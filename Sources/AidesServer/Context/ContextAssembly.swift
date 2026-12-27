@@ -64,6 +64,14 @@ extension TurnSession {
         var retained = Set<UUID>()
         var plainLocal = false
         let dated = local && !lookup && TaskContext.dated(base.currentMessage.text)
+        if !local, !lookup, !privateTurn, request.selection?.reference == nil,
+           request.sensitiveReply == nil, request.projectWork == nil, request.handoffDigest == nil,
+           let count = history.recentSinceGap, !TaskContext.historical(base.currentMessage.text) {
+            // Restrict the already-approved cloud tail. Never substitute
+            // local recovery material or disclose why an exchange is absent.
+            recent = Array(recent.suffix(count))
+            gap = history.previousUnavailable
+        }
         if local, !lookup, !privateTurn, request.selection == nil, request.sensitiveReply == nil,
            request.projectWork == nil, request.handoffDigest == nil, request.editIntent == nil,
            request.basisVersion == 1, request.basis?.target.provider.isLocal == true,

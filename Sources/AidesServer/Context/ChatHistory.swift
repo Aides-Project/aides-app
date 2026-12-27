@@ -139,19 +139,21 @@ struct ChatHistory {
         var legacy: [Message] = []
         for i in messages.indices where messages[i].role == .user {
             let user = messages[i]
+            let included = state.includesOriginal(user.id, through: request?.cutoff ?? state.app.revision)
             let next = i + 1 < index ? messages[i + 1] : nil
             let before = turns.count
             defer {
                 if index - i <= 6 && tail.last?.1.first?.id != user.id { tail.removeAll() }
                 // Neither side of a gap may supply a definition for the other.
                 if turns.count == before || pairs[user.id] == nil { start = turns.count }
-                if turns.count == before, localRequest != nil, let next, next.role == .assistant,
-                   let trace = state.context.traces[next.id], trace.restricted,
+                if turns.count == before, localRequest != nil || !local, let next, next.role == .assistant,
+                   let trace = state.context.traces[next.id], trace.restricted || !included,
                    let end = trace.completedAtRevision, end <= (request?.cutoff ?? -1) {
                     lastGap = turns.count
                 }
             }
             // Exclude both sides of the exchange before ranking or truncation.
+            guard included else { continue }
             let userLevel = CloudBoundary.classify(user.text)
             let answerLevel = next.map { $0.role == .assistant ? CloudBoundary.classify($0.text) : .ordinary } ?? .ordinary
             let level = max(userLevel, answerLevel)
@@ -209,8 +211,10 @@ struct ChatHistory {
             cost += size
         }
         restrictedIDs = restricted
-        if local, let request, let last = messages.last, last.role == .assistant,
-           let trace = state.context.traces[last.id], trace.restricted,
+        if let request, let last = messages.last, last.role == .assistant,
+           let trace = state.context.traces[last.id],
+           trace.restricted || (messages.count >= 2 &&
+             !state.includesOriginal(messages[messages.count - 2].id, through: request.cutoff)),
            let end = trace.completedAtRevision, end <= request.cutoff {
             previousUnavailable = turns.last?.last?.id != last.id
         } else {
@@ -306,7 +310,8 @@ extension ServerState {
     /// cannot make an exchange replayable in the cloud or after replacement.
     func canReplay(_ task: Run, for request: ContextRequest, local: Bool,
                    parents: [UUID: ChatHistory.LocalPair] = [:], candidate: ChatHistory.LocalPair? = nil) -> Bool {
-        guard task.chatID == request.scope.chatID, task.status == .completed else { return false }
+        guard task.chatID == request.scope.chatID, task.status == .completed,
+              includesOriginal(task.inputMessageID, through: request.cutoff) else { return false }
         let prior = context.requests[task.id]
         let trace = context.traces[task.id]
         guard prior != nil || task.authority == .historic else { return false }

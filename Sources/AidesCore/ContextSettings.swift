@@ -32,6 +32,8 @@ public struct ContextNote: Codable, Identifiable, Sendable {
 }
 
 public struct MemorySettings: Codable, Sendable {
+    /// User message IDs withheld from automatic context. Optional for old hosts.
+    public var excluded: Set<UUID>?
     public let revision: Int
     public let notes: [ContextNote]
     public let disabled: Set<ContextScope>
@@ -44,6 +46,7 @@ public struct MemorySettings: Codable, Sendable {
 }
 
 public enum MemoryChange: Codable, Sendable {
+    case exclude(UUID, Bool)
     case save(ContextNote)
     case forget(UUID)
     case automatic(ContextScope, Bool)

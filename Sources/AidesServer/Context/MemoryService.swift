@@ -8,7 +8,13 @@ extension ServerState {
             notes: context.notes.values.filter { $0.status != .superseded && !$0.isGoalPreview }.sorted { $0.updated > $1.updated },
             disabled: disabledMemory ?? [])
         result.refinementModelID = refinementModelID
+        result.excluded = Set((contextVisibility ?? [:]).compactMap { $0.value == 0 ? $0.key : nil })
         return result
+    }
+
+    func includesOriginal(_ origin: UUID, through cutoff: Int) -> Bool {
+        guard let floor = contextVisibility?[origin] else { return true }
+        return floor > 0 && floor <= cutoff
     }
 
     func validateScope(_ scope: ContextScope) throws {
@@ -36,6 +42,17 @@ extension ServerState {
     mutating func editMemory(_ edit: MemoryEdit, device: UUID) throws {
         try editContext(edit.revision, device: device)
         switch edit.change {
+        case let .exclude(origin, exclude):
+            guard app.chats.contains(where: { chat in
+                chat.archivedAt == nil && chat.messages.contains { $0.id == origin && $0.role == .user }
+            }) else { throw Abort(.notFound) }
+            guard exclude == includesOriginal(origin, through: app.revision) else { return }
+            if contextVisibility == nil { contextVisibility = [:] }
+            contextVisibility?[origin] = exclude ? 0 : app.revision
+            if exclude {
+                context.notes = context.notes.filter { !$0.value.automatic || $0.value.source != origin }
+                context.summaries = context.summaries.filter { $0.value.user != origin }
+            }
         case .refinement(let id):
             if let id {
                 guard app.models.contains(where: { $0.id == id && $0.kind == .mlx && $0.supportsLocalReview }) else {
@@ -133,6 +150,7 @@ extension ServerState {
     }
 
     func automaticAllowed(for request: ContextRequest) -> Bool {
+        guard includesOriginal(request.origin, through: request.cutoff) else { return false }
         guard request.scope.path.allSatisfy({ disabledMemory?.contains($0) != true }) else { return false }
         guard let basis = request.basis else { return request.scope.revision == contextRevision }
         return basis.automaticEpochs == request.scope.path.map { automaticEpochs?[$0] }

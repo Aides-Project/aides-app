@@ -223,6 +223,9 @@ struct MemorySettingsEditor {
     func request(_ change: MemoryChange) -> MemoryEdit? {
         guard let settings else { return nil }
         switch change {
+        case .exclude(let id, let hidden):
+            guard fromMessage, draft?.source == id, let excluded = settings.excluded,
+                  excluded.contains(id) != hidden else { return nil }
         case .save(let note):
             guard note.scope == scope else { return nil }
             if let draft, note.id == draft.id {
