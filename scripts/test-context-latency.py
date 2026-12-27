@@ -63,6 +63,18 @@ def intervals(log, offset, row, start, visible, completed):
     with log.open("rb") as file:
         file.seek(offset)
         events = [line.split() for line in file if line.startswith(b"AIDES_LATENCY ")]
+    # The submission's final membership check and the queued worker run
+    # concurrently. Validate each ordered stream independently.
+    names = [b"committed", b"validating", b"validated"]
+    response = [event for event in events if event[1] in names]
+    if response:
+        require([e[1] for e in response] == names, "Missing submission timing")
+        events = [event for event in events if event[1] not in names]
+        commit, encode, check = [int(e[2]) for e in response]
+        require(start <= commit <= encode <= check <= completed, "Mismatched submission clocks")
+        row["throughCommitMS"] = milliseconds(start, commit)
+        row["encodeMS"] = milliseconds(commit, encode)
+        row["membershipMS"] = milliseconds(encode, check)
     expected = [b"prepare"] + [b"dispatch"] * row["calls"] + ([b"text"] if visible else [])
     require(row["calls"] >= 1 and [event[1] for event in events] == expected,
             "Incomplete or out-of-order timing markers")
@@ -186,7 +198,8 @@ def exercise(server, case, turns, rows, stages):
     key = "visibleMS" if streaming else "throughTraceMS"
     result["phases"] = {p: stats(r[key] for r in rows if r["phase"] == p) for p in ("first", "warm", "restart")}
     result["metrics"] = {k: stats(r[k] for r in rows if k in r)
-                         for k in ("acceptedMS", "submitToPrepareMS", "prepareToDispatchMS", "dispatchToTextMS",
+                         for k in ("acceptedMS", "throughCommitMS", "encodeMS", "membershipMS",
+                                   "submitToPrepareMS", "prepareToDispatchMS", "dispatchToTextMS",
                                    "textToClientMS", "visibleMS", "polledCompletionMS", "throughTraceMS", "inputBytes")}
     result["measurement"] = ("Paired preview including long-poll wakeup. Synthetic waits 30 ms + 450 ms. "
                              "Final state polled every 120 ms."

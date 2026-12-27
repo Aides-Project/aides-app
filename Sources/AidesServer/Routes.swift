@@ -1,4 +1,8 @@
 import AidesCore
+#if DEBUG
+import AidesExecution
+private enum FixtureSubmission: StorageKey { typealias Value = String }
+#endif
 import Foundation
 import Vapor
 
@@ -59,7 +63,13 @@ struct WorkspaceSessionMiddleware: AsyncMiddleware {
         // The server sets this flag only after committing a self-revocation.
         // A client cannot opt out by passing a target ID or a header.
         if request.storage[SelfRevoked.self] != true {
+            #if DEBUG
+            if let name = request.storage[FixtureSubmission.self] { ContextFixtureTiming.validating.record(name) }
+            #endif
             try await session.validate(in: service.store.snapshot())
+            #if DEBUG
+            if let name = request.storage[FixtureSubmission.self] { ContextFixtureTiming.validated.record(name) }
+            #endif
         }
         return response
     }
@@ -229,7 +239,14 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
         guard input.attachments?.isEmpty != false else {
             throw Abort(.badRequest, reason: "Use the attachment endpoint to send images or files.")
         }
-        return try await json(service.message(in: id(request), input: input, deviceID: device))
+        let result = try await service.message(in: id(request), input: input, deviceID: device)
+        #if DEBUG
+        if let model = result.models.first(where:{ $0.id == input.modelID }), model.kind == .mock {
+            request.storage[FixtureSubmission.self] = model.model
+            ContextFixtureTiming.committed.record(model.model)
+        }
+        #endif
+        return try json(result)
     }
     api.on(.POST, ":id", "attachment-messages", body: .collect(maxSize: "2mb")) { request in
         let device = try await service.authenticatedDevice(request)

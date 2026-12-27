@@ -3,7 +3,7 @@ import Foundation
 #if DEBUG
 /// Timestamp-only markers for serial runs of scripts/test-context-latency.py.
 package enum ContextFixtureTiming: String {
-    case prepare, dispatch, text
+    case committed, validating, validated, prepare, dispatch, text
 
     static let enabled = ProcessInfo.processInfo.environment["AIDES_TEST_CONTEXT_LATENCY"] == "1"
 
