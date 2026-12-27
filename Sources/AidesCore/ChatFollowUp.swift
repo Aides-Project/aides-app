@@ -31,10 +31,13 @@ package struct ChatFollowUpRequest: Codable, Sendable, Equatable {
     package let expectedRoute: ChatModelRoute
     package let approveCloud: Bool
     package let cloudPreferenceRevision: Int?
+    /// As for a new message, a queued edit must match the policy the sender saw.
+    package let expectedApproval: UUID?
 
     package init(workspaceID: UUID, chatID: UUID, taskID: UUID, originMessageID: UUID,
                  attemptID: UUID?, requestID: UUID, mode: ChatFollowUpMode, text: String,
-                 expectedRoute: ChatModelRoute, approveCloud: Bool, cloudPreferenceRevision: Int? = nil) {
+                 expectedRoute: ChatModelRoute, approveCloud: Bool, cloudPreferenceRevision: Int? = nil,
+                 expectedApproval: UUID? = nil) {
         self.workspaceID = workspaceID
         self.chatID = chatID
         self.taskID = taskID
@@ -46,6 +49,7 @@ package struct ChatFollowUpRequest: Codable, Sendable, Equatable {
         self.expectedRoute = expectedRoute
         self.approveCloud = approveCloud
         self.cloudPreferenceRevision = cloudPreferenceRevision
+        self.expectedApproval = expectedApproval
     }
 }
 

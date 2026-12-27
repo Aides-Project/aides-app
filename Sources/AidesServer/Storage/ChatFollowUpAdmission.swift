@@ -20,7 +20,7 @@ private enum FollowUpError {
 extension AidesService {
     func followUp(in id: UUID, input: ChatFollowUpRequest, deviceID: UUID) async throws -> AppState {
         guard id == input.chatID else { throw FollowUpError.changed }
-        let state = try await store.submitFollowUp(input, device: deviceID, host: host.deviceDescription)
+        let state = try await store.submitFollowUp(input, device: deviceID, host: host)
         if input.mode == .steer, let attempt = input.attemptID {
             let key = ChatSubmission.messageID(device: deviceID, chat: id, request: input.requestID)
             if let entry = state.chatFollowUps.first(where: { $0.id == key && $0.taskID == input.taskID }),
@@ -41,7 +41,7 @@ extension AidesService {
 private extension StateStore where State == ServerState {
     /// Matching a lost response, reading the progress snapshot and accepting
     /// this submission all happen on the existing store actor without an await.
-    func submitFollowUp(_ input: ChatFollowUpRequest, device: UUID, host: DeviceDescription) throws -> AppState {
+    func submitFollowUp(_ input: ChatFollowUpRequest, device: UUID, host: Host) throws -> AppState {
         let state = snapshot()
         try state.requirePairedDevice(device)
         guard input.workspaceID == state.workspaceID else { throw FollowUpError.changed }
@@ -105,7 +105,7 @@ extension ContextRequest {
 
 private extension ServerState {
     mutating func receiveFollowUp(_ input: ChatFollowUpRequest, device: UUID, digest: String,
-                                  progress: TaskProgress?, host: DeviceDescription) throws {
+                                  progress: TaskProgress?, host: Host) throws {
         let task = input.taskID
         guard let index = runs.firstIndex(where: { $0.chatID == input.chatID && !$0.status.isTerminal }),
               runs[index].id == task, runs[index].inputMessageID == input.originMessageID,
@@ -152,7 +152,7 @@ private extension ServerState {
             catch { throw FollowUpError.unsupported }
         }
         if input.mode == .steer {
-            guard editInquiryLanguage(runs[index]) == nil, handoff(forTargetTask: task) == nil,
+            guard input.expectedApproval == nil, editInquiryLanguage(runs[index]) == nil, handoff(forTargetTask: task) == nil,
                   pin.deviceTurn?.target == nil || pin.projectWork != nil || pin.editIntent != nil,
                   pin.editIntent.map({ editFolders?[$0.project]?.remoteSelection == nil }) ?? true
             else { throw FollowUpError.unsupported }
@@ -186,12 +186,19 @@ private extension ServerState {
             let selection = NewMessage(text:text, modelID:model.id, approveCloud:input.approveCloud,
                 cloudPreferenceRevision:nil,
                 computerObservation:nil, attachments:nil, toolkitResourceID:nil, toolkitMailAccountID:nil,
-                expectedRoute:input.expectedRoute, requestID:input.requestID)
+                expectedRoute:input.expectedRoute, expectedApproval:input.expectedApproval, requestID:input.requestID)
             let scope = try resolve(app.chats[chat])
+            // Without edit negotiation there is no review UI. Do not turn a
+            // project edit into a plain reply or a generic device operation.
+            if scope.projectID != nil, !ChatProjection.projectEditEnabled,
+               ProjectEditDirective.parse(text) != nil {
+                throw Abort(.upgradeRequired, reason: "Update Aides before queuing project edits.")
+            }
             let board = devices
             app.chats[chat].messages.append(message)
             try enqueueMessage(message, input:selection, replyID:reply, deviceID:device, scope:scope, model:model,
-                               hostInfo:host, submissionDigest:digest)
+                               hostInfo:host.deviceDescription, submissionDigest:digest,
+                               editWorkspace:ChatProjection.projectEditEnabled ? host.directory : nil)
             // Do not replace the active turn's device display or target.
             devices = board
             context.requests[reply]?.queuedAfter = task

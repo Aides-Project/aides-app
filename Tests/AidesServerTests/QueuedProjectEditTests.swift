@@ -25,7 +25,8 @@ struct QueuedProjectEditTests {
         return ChatFollowUpRequest(workspaceID: parent.owner.workspaceID, chatID: parent.chatID,
             taskID: parent.run.id, originMessageID: parent.origin, attemptID: parent.owner.attemptID,
             requestID: UUID(), mode: .queue, text: prompt,
-            expectedRoute: try #require(ChatModelRoute(f.model, in: state.app)), approveCloud: false)
+            expectedRoute: try #require(ChatModelRoute(f.model, in: state.app)), approveCloud: false,
+            expectedApproval: state.app.chats.first { $0.id == parent.chatID }?.approval?.version)
     }
 
     private func submit(_ input: ChatFollowUpRequest, in f: OperationFixture) async throws -> AppState {
@@ -116,7 +117,52 @@ struct QueuedProjectEditTests {
         let request = try await queue(f, after: parent)
         _ = try await f.service.setApproval(f.chat.id, change: .init(mode: .full, previous: nil, confirmed: true),
                                             device: f.owner)
-        await #expect(throws: Abort.self) { try await submit(request, in: f) }
+        do {
+            _ = try await submit(request, in: f)
+            Issue.record("Accepted the previous approval version.")
+        } catch let error as Abort {
+            #expect(error.status == .conflict)
+        }
+        let state = await f.service.store.snapshot()
+        #expect(state.runs.count == 1 && state.app.chats.first?.messages.count == 1)
+        #expect(state.chatState(for: f.peer).chatFollowUps.isEmpty)
+
+        let fresh = try await queue(f, after: parent)
+        let wire = try AppJSON.encoder().encode(fresh)
+        let accepted = try await submit(AppJSON.decoder().decode(ChatFollowUpRequest.self, from: wire), in: f)
+        let child = try #require(accepted.chatFollowUps.first?.queuedTaskID)
+        let version = try #require(fresh.expectedApproval)
+        let pending = await f.service.store.snapshot()
+        let intent = try #require(pending.context.requests[child]?.editIntent)
+        #expect(intent.setting?.version == version && intent.requiresReview)
+        try await f.service.store.update { current in
+            try current.setProjectEditAccess(project: f.project.id, device: f.owner, target: f.owner,
+                previous: intent.revision, root: nil, access: nil, workspace: f.service.host.directory)
+            current.revise()
+        }
+        _ = try await f.service.cancelTask(parent.run.id, deviceID: f.owner)
+        if let claim = try await f.service.store.claimQueuedReply() {
+            let revoked = await f.service.store.snapshot()
+            let pin = try #require(revoked.context.requests[claim.run.id])
+            #expect(throws: (any Error).self) {
+                try intent.validate(request: pin, run: claim.run, state: revoked, workspace: f.service.host.directory)
+            }
+        }
+        #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: "reading").path))
+    }
+
+    @Test func queueWithoutEditSupportCannotRouteProjectEditsToADevice() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await bind(f)
+        let parent = try await ContinuityConversation(fixture: f).submit("Suggest a title.")
+        let request = try await queue(f, after: parent)
+        do {
+            _ = try await f.service.followUp(in: f.chat.id, input: request, deviceID: f.peer)
+            Issue.record("Queued an edit without review support.")
+        } catch let error as Abort {
+            #expect(error.status == .upgradeRequired)
+        }
         let state = await f.service.store.snapshot()
         #expect(state.runs.count == 1 && state.app.chats.first?.messages.count == 1)
         #expect(state.chatState(for: f.peer).chatFollowUps.isEmpty)

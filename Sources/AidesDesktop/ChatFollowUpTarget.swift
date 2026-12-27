@@ -10,6 +10,7 @@ struct ChatFollowUpTarget: Encodable, Equatable, Sendable {
     let attemptID: UUID?
     let route: ChatModelRoute
     let cloudPreferenceRevision: Int?
+    let expectedApproval: UUID?
 
     static func firstUnfinished(in chat: UUID, state: AppState) -> RunSummary? {
         state.tasks.first {
@@ -43,6 +44,7 @@ struct ChatFollowUpTarget: Encodable, Equatable, Sendable {
         attemptID = task.followUpAttemptID
         self.route = route
         cloudPreferenceRevision = route.kind.isLocal ? nil : state.settings.preferenceRevision
+        expectedApproval = chat.projectID == nil ? nil : chat.approval?.version
     }
 
     func current(in state: AppState, workspace: UUID?) -> Bool {
@@ -57,7 +59,8 @@ struct ChatFollowUpTarget: Encodable, Equatable, Sendable {
         return ChatFollowUpRequest(workspaceID: workspaceID, chatID: chatID, taskID: taskID,
             originMessageID: originMessageID, attemptID: attemptID, requestID: key,
             mode: mode, text: text, expectedRoute: route, approveCloud: approved,
-            cloudPreferenceRevision: approved ? cloudPreferenceRevision : nil)
+            cloudPreferenceRevision: approved ? cloudPreferenceRevision : nil,
+            expectedApproval: mode == .queue ? expectedApproval : nil)
     }
 }
 

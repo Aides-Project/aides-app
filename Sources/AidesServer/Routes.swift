@@ -210,7 +210,8 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
         let device = try await service.authenticatedDevice(request)
         let input = try decode(ChatFollowUpRequest.self, request)
         let fields: Set<String> = ["workspaceID", "chatID", "taskID", "originMessageID", "attemptID",
-                                   "requestID", "mode", "text", "expectedRoute", "approveCloud", "cloudPreferenceRevision"]
+                                   "requestID", "mode", "text", "expectedRoute", "approveCloud", "cloudPreferenceRevision",
+                                   "expectedApproval"]
         guard let body = request.body.data,
               let values = try? JSONSerialization.jsonObject(with: Data(body.readableBytesView)) as? [String: Any],
               fields.isSuperset(of: values.keys) else {
