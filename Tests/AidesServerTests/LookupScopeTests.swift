@@ -6,6 +6,9 @@ import Testing
 
 struct LookupScopeTests {
     @Test(arguments:["How many minutes are in an hour?", "今天星期几？", "Proofread: ‘Review the Standard document.’",
+                     "Compare 240 with 90. Which is greater?", "请比较橙色和黄色。",
+                     "Check this phrase for typos: Standard reports a problem.", "Read this line and fix spelling: Standard.",
+                     "参考下面的说明，把它改写成白话。说明是大家好。",
                      "把下面这句话译成英文：请打开 Standard 文档，对照我的项目资料。",
                      "Suggest a title for a lecture called Review-Spec.", "按我贴出的这一段答题：Standard 一共有三份。共几份？"])
     func passiveTopicsDoNotInviteAFileOrMethod(_ question:String) async throws {
@@ -63,7 +66,11 @@ struct LookupScopeTests {
         #expect(f.audit.physicalReads.isEmpty)
     }
 
-    @Test(arguments:["Only read Standard.md. Do not check Broken.md.","只读 Standard，别再打开 Broken。"])
+    @Test(arguments:["Only read Standard.md. Do not check Broken.md.","只读 Standard，别再打开 Broken。",
+                     "请打开「Standard.md」，读完总结。","Check only Standard.md. Leave Broken.md alone.",
+                     "仅读取Standard.md。也别读 Broken.md。","Don't read Broken.md. Pull a line from Standard.md.",
+                     "Read Standard.md alone. Do not consult any other source, including Broken.md.",
+                     "Open Standard.md in my workspace. What's left?"])
     func oneNamedDocumentIsTheCeiling(_ question:String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -73,6 +80,12 @@ struct LookupScopeTests {
         #expect(turn.catalog.skills.isEmpty && f.pin.basis?.operationGrants == nil)
         #expect(f.pin.basis?.workspaceRead?.hasSearchTargets != true)
         #expect(try turn.plan(.reply,model:f.model).input.reviewableText().contains("Offline evidence"))
+        #expect(!f.audit.physicalReads.contains(f.missing.id))
+        _ = try turn.plan(.lookup,model:f.model)
+        await #expect(throws:(any Error).self) {
+            try await turn.evaluate(#"{"requests":[{"op":"search_resources","handle":"r2","query":"evidence"}]}"#, latest:fixedState(f.state))
+        }
+        try await turn.fallback(latest:fixedState(f.state))
         #expect(!f.audit.physicalReads.contains(f.missing.id))
     }
 
