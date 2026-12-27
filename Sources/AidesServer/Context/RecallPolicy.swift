@@ -62,7 +62,7 @@ struct LookupIntent {
             filenames.formUnion(mentions.requested)
             excluded.formUnion(mentions.excluded)
             suspended = suspended || mentions.ambiguous
-            if !filenames.isEmpty, mentions.excluded.isEmpty,
+            if (documents || !filenames.isEmpty), mentions.excluded.isEmpty,
                has(head,#"(?:等我(?:批准|确认|同意)|(?:先|暂时)?(?:不要|别|勿)(?:再)?(?:打开|开|读|查)(?:它|了)?$|\b(?:do not|don['’]t|never)\s+(?:open|read|check|access)(?: (?:it|them|that|yet|now))*[. ]*$|\b(?:after|until|once) (?:i|we) (?:approve|confirm)\b)"#) {
                 suspended = true
             }
@@ -203,7 +203,7 @@ enum LookupScope: String, Codable, Sendable {
         }
         // Separate what the user supplies from positive instructions to
         // consult another source. A question mark in quoted input is inert.
-        let supplied = #"(?:当前|这|本|下|以[下上])(?:一?段|一?条|一?句|一?行)?(?:文字|文本|段落|内容|消息|话|记录)|本段|\b(?:this|these|current|following|below) (?:message|information|facts?|passage|text|line)|\b(?:text|passage|line) (?:below|above|i (?:am )?past)"#
+        let supplied = #"(?:当前|这|本|下|以[下上])(?:一?段|一?条|一?句|一?行)?(?:文字|文本|段落|内容|消息|话|记录)|本段|(?:文件|文档)名|\bfile ?names?\b|\b(?:this|these|current|following|below) (?:message|information|facts?|passage|text|line)|\b(?:text|passage|line) (?:below|above|i (?:am )?past)"#
         let limited = #"(?:只|仅|按本|根据本|\b(?:only|solely|strictly|restrict yourself to|nothing else)\b)"#
         var read = false, files = false, methods = false, toolsOff = false
         var vetoedSource = false
