@@ -86,6 +86,23 @@ private extension StateStore where State == ServerState {
     }
 }
 
+extension ContextRequest {
+    /// An empty review and a preference-only review carry no source grants.
+    /// Match the entire frozen selection so new fields fail closed.
+    func permitsCloudFollowUp(contextRevision: Int?) -> Bool {
+        guard let selection else { return true }
+        guard let basis, let contextRevision,
+              (selection.approvePreference == true) == (basis.cloudPreferenceRevision != nil) else { return false }
+        var allowed = TurnSelection(revision: contextRevision)
+        allowed.modelID = modelID
+        allowed.connectionID = connectionID
+        allowed.credentialRevision = credentialRevision
+        allowed.preferenceRevision = preferenceRevision
+        allowed.approvePreference = selection.approvePreference
+        return (try? TaskBasis.fingerprint(allowed)) == basis.selectionDigest
+    }
+}
+
 private extension ServerState {
     mutating func receiveFollowUp(_ input: ChatFollowUpRequest, device: UUID, digest: String,
                                   progress: TaskProgress?, host: DeviceDescription) throws {
@@ -118,13 +135,15 @@ private extension ServerState {
             // Require a second, explicit decision for this text and recipient.
             guard input.approveCloud, basis.approvedCloud, runs[index].approvedCloud,
                   let preference = input.cloudPreferenceRevision, preference == app.settings.preferenceRevision,
-                  basis.cloudPreferenceRevision == preference, pin.preferenceRevision == preference,
+                  pin.preferenceRevision == preference,
+                  basis.cloudPreferenceRevision == nil || basis.cloudPreferenceRevision == preference,
                   pin.connectionID == input.expectedRoute.connectionID,
                   pin.credentialRevision == input.expectedRoute.credentialRevision,
                   basis.method == input.expectedRoute.method else {
                 throw Abort(.forbidden, reason: "Review this message and the receiving model again.")
             }
-            guard pin.selection == nil, basis.attachmentDigest == nil, pin.projectWork == nil,
+            guard pin.permitsCloudFollowUp(contextRevision: contextRevision),
+                  basis.attachmentDigest == nil, pin.projectWork == nil,
                   pin.editIntent == nil, pin.deviceTurn?.target == nil, pin.deviceTurn?.action == nil,
                   (pin.lookupCount ?? 0) == 0, basis.operationGrants == nil else {
                 throw FollowUpError.unsupported
@@ -162,8 +181,10 @@ private extension ServerState {
         if input.mode == .queue {
             let reply = UUID()
             let message = Message(text, role:.user, id:id)
+            // The follow-up version binds the review to the current settings.
+            // It never grants a separate queued turn access to a preference.
             let selection = NewMessage(text:text, modelID:model.id, approveCloud:input.approveCloud,
-                cloudPreferenceRevision:input.cloudPreferenceRevision,
+                cloudPreferenceRevision:nil,
                 computerObservation:nil, attachments:nil, toolkitResourceID:nil, toolkitMailAccountID:nil,
                 expectedRoute:input.expectedRoute, requestID:input.requestID)
             let scope = try resolve(app.chats[chat])

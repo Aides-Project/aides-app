@@ -52,18 +52,25 @@ struct DispatchPolicy: Sendable {
                 return
             }
             if plan.purpose == .lookup || plan.purpose == .reply {
-                let steering = state.context.requests[claim.owner.taskID]?.steering ?? .init()
+                let pin = state.context.requests[claim.owner.taskID]
+                let steering = pin?.steering ?? .init()
                 guard plan.steering == steering else { throw SteeringChanged() }
                 guard plan.input.userUpdates == steering.entries.map(\.text) else { throw ObsoleteAttempt() }
                 try steering.validateDevices(in: state)
+                if !model.kind.isLocal, let pin, pin.queuedAfter != nil || steering.sequence > 0 {
+                    guard pin.preferenceRevision == state.app.settings.preferenceRevision,
+                          pin.permitsCloudFollowUp(contextRevision: state.contextRevision),
+                          pin.queuedAfter == nil || claim.run.cloudPreferenceRevision == nil,
+                          plan.input.preference == nil || claim.run.cloudPreferenceRevision == pin.preferenceRevision
+                    else { throw StorageError("Review these updates and the receiving model again.") }
+                }
                 if steering.sequence > 0 {
                     let approved = model.kind.isLocal
                         ? plan.input.localOnly && steering.entries.allSatisfy { $0.cloudModel == nil }
-                        : claim.run.approvedCloud && claim.run.cloudPreferenceRevision == state.app.settings.preferenceRevision &&
-                            state.context.requests[claim.owner.taskID]?.sensitiveReply == nil &&
+                        : claim.run.approvedCloud && pin?.sensitiveReply == nil &&
                             steering.entries.allSatisfy {
                                 $0.cloudModel == TaskBasis.Model(model) &&
-                                    $0.cloudPreferenceRevision == claim.run.cloudPreferenceRevision &&
+                                    $0.cloudPreferenceRevision == state.app.settings.preferenceRevision &&
                                     CloudBoundary.classify($0.text) == .ordinary
                             }
                     guard approved else { throw StorageError("Review these updates and the receiving model again.") }

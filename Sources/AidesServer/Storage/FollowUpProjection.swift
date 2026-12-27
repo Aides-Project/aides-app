@@ -15,12 +15,19 @@ extension ServerState {
                            links: inout [UUID: RunFollowUp]) throws {
         let invalid = StorageError("Invalid follow-up receipt or queue association.")
         guard let request, let basis = request.basis else { throw invalid }
+        // A follow-up receipt records the reviewed settings revision even
+        // when the original message did not grant use of the preference.
+        func matchesReview(_ item: RunFollowUp) -> Bool {
+            let revision = basis.approvedCloud ? request.preferenceRevision : nil
+            return item.cloudModel == (basis.approvedCloud ? basis.target : nil) &&
+                item.cloudPreferenceRevision == revision &&
+                (basis.cloudPreferenceRevision == nil || basis.cloudPreferenceRevision == revision)
+        }
         if let item = links.removeValue(forKey: run.id) {
             let receipt = item.display
             guard request.queuedAfter == receipt.taskID, run.chatID == receipt.chatID, original.id == receipt.id,
                   original.text == receipt.text, request.deviceID == item.deviceID, run.submissionID == item.requestID,
-                  run.submissionDigest == item.digest, item.cloudModel == (basis.approvedCloud ? basis.target : nil),
-                  item.cloudPreferenceRevision == basis.cloudPreferenceRevision else { throw invalid }
+                  run.submissionDigest == item.digest, matchesReview(item) else { throw invalid }
             switch receipt.status {
             case .queued:
                 guard run.status == .queued, request.queueHistoryRevision == nil else { throw invalid }
@@ -40,8 +47,7 @@ extension ServerState {
                   receipt.originMessageID == original.id, ids.insert(receipt.id).inserted,
                   receipt.id == ChatSubmission.messageID(device: item.deviceID, chat: run.chatID, request: item.requestID),
                   !receipt.text.isEmpty, receipt.text.count <= 4000, item.digest.utf8.count == 64,
-                  item.cloudModel == (basis.approvedCloud ? basis.target : nil),
-                  item.cloudPreferenceRevision == basis.cloudPreferenceRevision else { throw invalid }
+                  matchesReview(item) else { throw invalid }
             if item.independentQuestion == true {
                 guard receipt.mode == .steer, item.cloudModel == nil else { throw invalid }
                 // A recorded dispatch without a response is an uncertain
