@@ -88,6 +88,9 @@ struct PresentationOffer: Sendable {
             if !references.isEmpty {
                 lines.append("For " + references.sorted().joined(separator: ", ") + " use source and fallback, no payload.")
             }
+            if kinds.contains("table") {
+                lines.append("For a source table supply only kind, source and fallback. Never send its rows or totals.")
+            }
             if kinds.contains("chart") { lines.append("For chart source is optional.") }
             if kinds.contains("canvas") { lines.append("For canvas a source token is required.") }
             lines.append("Allowed source tokens: " + sources.sorted().joined(separator: ", ") + ".")
@@ -288,7 +291,10 @@ private extension PresentationOffer {
     func block(_ item: ComponentJSON, id: String) -> PresentationProposal.Block {
         let fallback = plain(item["fallback"])
         let unavailable = chinese ? "此内容暂时无法显示。" : "This content is unavailable."
-        let rejected = PresentationProposal.Block(id: id, kind: "fallback", fallback: fallback ?? unavailable)
+        // A rejected reference must not leave invented measurements or
+        // filenames behind as if the host itself had verified them.
+        let safe = item["source"] == nil ? fallback : nil
+        let rejected = PresentationProposal.Block(id: id, kind: "fallback", fallback: safe ?? unavailable)
         guard let fields = item.objectValue, let kind = fields["kind"]?.stringValue,
               kinds.contains(kind), fields["fallback"] == nil || fallback != nil else { return rejected }
         let keys = Set(fields.keys)
@@ -315,15 +321,16 @@ private extension PresentationOffer {
                          text: text, payload: payload)
         }
         guard let fallback else { return rejected }
-        if Self.referenced.contains(kind) {
+        if Self.referenced.contains(kind) || (kind == "table" && source != nil) {
             guard keys == ["kind", "source", "fallback"], source != nil else { return rejected }
-            return .init(id: id, kind: kind, fallback: fallback, source: source)
+            return .init(id: id, kind: kind, fallback: unavailable, source: source)
         }
         guard Self.structured.contains(kind),
               keys.isSubset(of: ["kind", "fallback", "payload", "source"]),
               kind != "table" || source == nil,
               kind != "canvas" || sources.isEmpty || source != nil,
               payload?.objectValue != nil else { return rejected }
-        return .init(id: id, kind: kind, fallback: fallback, payload: payload, source: source)
+        return .init(id: id, kind: kind, fallback: source == nil ? fallback : unavailable,
+                     payload: payload, source: source)
     }
 }

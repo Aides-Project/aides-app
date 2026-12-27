@@ -113,9 +113,13 @@ struct PresentationSelection {
                 kinds.insert("math")
                 rules.append("Put LaTeX in text without delimiters, external resources or macros.")
             }
-            if intent.matches(#"表格|列成表|制表|\b(?:table|tabulate|tabular)\b"#) {
+            if intent.matches(#"表格|列成表|制表|明细|\b(?:table|tabulate|tabular|filterable rows|daily breakdown)\b"#) {
                 kinds.insert("table")
-                rules.append(#"Use a small table payload {"columns":["Name","Value"],"rows":[["Example",10]]}. Use unique column labels and equally wide rows of strings, numbers, booleans or null. No formulas."#)
+                if sources.isEmpty {
+                    rules.append(#"Use a small table payload {"columns":["Name","Value"],"rows":[["Example",10]]}. Use unique column labels and equally wide rows of strings, numbers, booleans or null. No formulas."#)
+                } else {
+                    rules.append("Choose the complete source table by token. Never invent sample rows.")
+                }
             }
             if requestsFile(intent) {
                 guard !sources.isEmpty else { return missing }

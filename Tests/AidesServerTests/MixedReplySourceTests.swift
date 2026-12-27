@@ -90,3 +90,45 @@ struct MixedReplySourceTests {
         #expect(reply.presentation?.blocks.filter { $0.kind == "citation" }.count == 2)
     }
 }
+
+extension MixedReplySourceTests {
+    @Test func tableSelectorsCannotSupplyRowsOrReuseAnUnrelatedSource() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await Fixture(root, question: "Show a table and cite the notes.")
+        let offer = try #require(f.plan.presentationOffer)
+        let key = try #require(f.plan.trace.sources.first { $0.location.id == f.source.first.id }?.id)
+        let note = try #require(f.plan.trace.sources.first { $0.location.id == f.other.id }?.id)
+        let body = #"""
+        {"summary":"Reading","blocks":[
+          {"kind":"table","source":"\#(key)","fallback":"Fake total"},
+          {"kind":"table","source":"\#(note)","fallback":"Fake total"},
+          {"kind":"table","source":"\#(key)","payload":{"rows":[[999]]},"fallback":"Fake total"},
+          {"kind":"citation","source":"R999","fallback":"Fake source"}]}
+        """#
+        let proposal = PresentationProposal.parse(offer.header + "\n" + body, offer: offer)
+        let projection = TrustedReplyProjection(claim: f.claim, plan: f.plan, state: f.state)
+        var calls = 0
+        let result = try #require(proposal.materialize { block in
+            projection.resolveTable(block) { table, id, reference, _ in
+                calls += 1
+                #expect(table.rows == [["Monday", "20"], ["Tuesday", "30"]])
+                return MessageBlock(id: id, kind: "table", fallback: "Checked", payload: .object(["key": .string(reference)]))
+            }
+        })
+        #expect(calls == 1)
+        #expect(result.blocks.map(\.kind) == ["table", "fallback", "fallback", "fallback"])
+        #expect(result.blocks.allSatisfy { !$0.fallback.contains("Fake") })
+    }
+
+    @Test func sourceOnAnotherAttemptDoesNotUnlockPinnedContent() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var f = try await Fixture(root, question: "Sum minutes.")
+        let message = try f.complete("777")
+        let block = try #require(message.presentation?.blocks.first)
+        #expect(f.state.canDisplayReplySource(block, chat: f.claim.chatID, task: message.id, device: f.request.deviceID))
+        f.state.context.requests[message.id]?.attemptID = UUID()
+        #expect(!f.state.canDisplayReplySource(block, chat: f.claim.chatID, task: message.id, device: f.request.deviceID))
+    }
+}

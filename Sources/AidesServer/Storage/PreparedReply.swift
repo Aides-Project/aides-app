@@ -202,8 +202,10 @@ extension ServerState {
         guard !blocks.isEmpty || !citations.isEmpty else { return prepared() }
         let rich = blocks.isEmpty ? [Self.summaryBlock(answer)] : blocks
         let extra = citations.prefix(max(0, MessagePresentationLimits.maxBlocks - rich.count))
-        let combined = MessagePresentation(blocks: rich + extra).validated ?? presentation
-        guard let combined else { return prepared() }
+        let pinned = rich.compactMap(projection.pinInline)
+        let all = pinned + extra.compactMap(projection.pinInline)
+        guard let combined = MessagePresentation(blocks: all).validated ??
+            MessagePresentation(blocks: pinned).validated else { return prepared(projection) }
         let references = combined.blocks.compactMap(\.artifact)
         return prepared(projection, combined.blocks, objects.filter { references.contains($0.record.ref) })
     }
@@ -213,7 +215,7 @@ extension ServerState {
     }
 
     /// Recheck current grants and object ownership before changing the index.
-    /// Use a copy for the complete batch so a conflict cannot expose a subset.
+    /// Publish only the subset with valid leases, atomically with its reply.
     mutating func adoptPresentation(_ prepared: PreparedReply?, claim: ClaimedReply, trace: ContextTrace,
                                     text: String, cards: [MessageBlock]) -> MessagePresentation? {
         let id = claim.run.id
@@ -229,7 +231,7 @@ extension ServerState {
         let current = prepared?.projection?.isCurrent(claim: claim, trace: trace, state: self) == true
         let blocks = current ? prepared?.blocks ?? [] : []
         if blocks.isEmpty, cards.isEmpty { return snapshots }
-        let body = blocks.isEmpty ? [Self.summaryBlock(text)] : blocks
+        var body = blocks.isEmpty ? [Self.summaryBlock(text)] : blocks
         // Snapshot references are already indexed under the user's message.
         // Only newly staged, host-owned objects enter the artifact index.
         guard let presentation = MessagePresentation(blocks: body).validated else { return snapshots }
@@ -239,16 +241,31 @@ extension ServerState {
                   let chat = app.chats.first(where: { $0.id == claim.chatID }),
                   let scope = try? resolve(chat) else { return nil }
             var index = artifacts
-            do {
-                for object in prepared.objects {
-                    let record = object.record
-                    guard refs.contains(record.ref), record.workspaceID == scope.workspaceID,
-                          record.chatID == scope.chatID, record.messageID == id,
-                          record.areaID == scope.areaID, record.projectID == scope.projectID else { return nil }
-                    try record.checkLifetime()
+            var unavailable = [ArtifactRef]()
+            for object in prepared.objects {
+                let record = object.record
+                guard refs.contains(record.ref), record.workspaceID == scope.workspaceID,
+                      record.chatID == scope.chatID, record.messageID == id,
+                      record.areaID == scope.areaID, record.projectID == scope.projectID else { return nil }
+                do {
                     try object.insert(into: &index)
+                } catch {
+                    // A missing or expired blob cannot publish a locator. Keep
+                    // other independently verified files in the same commit.
+                    unavailable.append(record.ref)
                 }
-            } catch { return nil }
+            }
+            if !unavailable.isEmpty {
+                if refs.count == 1, snapshots == nil, cards.isEmpty,
+                   body.allSatisfy({ $0.kind == "markdown" || $0.kind == "canvas" }) { return nil }
+                body = body.map { block in
+                    guard let ref = block.artifact, unavailable.contains(ref) else { return block }
+                    let chinese = text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+                    return MessageBlock(id: block.id, kind: "fallback",
+                                        fallback: chinese ? "此内容已不可用。" : "This item is unavailable.")
+                }
+                guard MessagePresentation(blocks: body).validated != nil else { return snapshots }
+            }
             artifacts = index
         }
         let photos = snapshots?.blocks.filter { $0.kind == "gallery" } ?? []

@@ -76,7 +76,7 @@ struct TrustedReplyProjection: Sendable {
             var table: VerifiedReplyTable?
             var origin: ArtifactSource?
             let offered = offer?.sources.contains(key) == true &&
-                (exportRequested || offer?.kinds.contains("chart") == true ||
+                (exportRequested || offer?.kinds.contains("chart") == true || offer?.kinds.contains("table") == true ||
                  (canvasInput?.key == key && offer?.kinds.contains("canvas") == true))
             switch use {
             case let .document(id, version, mode):
@@ -217,6 +217,26 @@ struct TrustedReplyProjection: Sendable {
     func resolve(_ block: PresentationProposal.Block) -> MessageBlock? {
         guard block.kind == "citation", let source = allowed(block) else { return nil }
         return citation(source.key, id: block.id)
+    }
+
+    /// The model can only place a table, never supply a value or row ID.
+    /// The host renderer is intentionally given no access to other sources.
+    func resolveTable(_ block: PresentationProposal.Block,
+                      render: (VerifiedReplyTable, String, String, Bool) -> MessageBlock?) -> MessageBlock? {
+        guard block.kind == "table", block.payload == nil, block.text == nil,
+              canvasInput == nil, let item = allowed(block), let table = item.table, item.origin != nil,
+              let result = render(table, block.id, item.key, chinese),
+              result.id == block.id, result.kind == "table", result.payload?["key"]?.stringValue == item.key,
+              result.artifact == nil, result.text == nil else { return nil }
+        return result
+    }
+
+    /// Pin the final inline value only after the proposal identity has been
+    /// checked. Generated tables cannot attach their own source key.
+    func pinInline(_ block: MessageBlock) -> MessageBlock? {
+        guard block.kind == "table" || block.kind == "citation",
+              let key = block.payload?["key"]?.stringValue else { return block }
+        return sources.first { $0.key == key }?.identity.pin(block)
     }
 
     func remaining(excluding blocks: [MessageBlock]) -> [MessageBlock] {
