@@ -76,6 +76,8 @@ struct OperationBook: Codable, Sendable {
                  (.dispatched, .verified), (.dispatched, .failed), (.dispatched, .unknown),
                  (.unknown, .verified):
                 break
+            case (.dispatched, .denied) where entry.reason == "steeredBeforeLaunch":
+                break
             case (.dispatched, .dispatched) where entry.operation.action.retryableRead:
                 break
             default: throw CheckpointError()
@@ -119,6 +121,15 @@ extension TaskLedger {
         guard run.operationSeal != nil else { return }
         if previous == nil, run.status == .queued { return try initializeOperations(run) }
         var book = try operations(run, in: state)
+        guard let request = state.context.requests[run.id], let plan = request.projectWork else { throw CheckpointError() }
+        let narrowed = plan.operations.indices.contains(book.completed) &&
+            request.steering.blocks(plan.operations[book.completed].action)
+        // Withdraw an unspent approval, without manufacturing a completed
+        // operation or losing an uncertain dispatch that needs reconciliation.
+        if narrowed, var current = book.current, current.status == .pending || current.status == .approved {
+            current.finish(.denied, reason: "steeredBeforeLaunch")
+            book.entries[book.entries.count - 1] = current
+        }
         switch run.status {
         case .running:
             guard book.attempts < OperationLimits.attempts else { throw CheckpointError() }
@@ -133,14 +144,15 @@ extension TaskLedger {
                 book.entries[book.entries.count - 1] = current
             }
         case .completed:
-            guard book.completed == state.context.requests[run.id]?.projectWork?.operations.count else {
+            guard book.completed == plan.operations.count ||
+                    (narrowed && (book.current == nil || book.current?.reason == "steeredBeforeLaunch")) else {
                 throw CheckpointError()
             }
         case .queued:
             guard book.current?.status != .pending, book.attempts < OperationLimits.attempts else {
                 throw Abort(.conflict, reason: "Resolve this operation before continuing.")
             }
-            return
+            if !narrowed { return }
         default: return
         }
         try saveOperations(book)

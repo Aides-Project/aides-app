@@ -28,6 +28,7 @@ struct DispatchPolicy: Sendable {
     /// A project proposal must fit as one complete batch. Use the existing
     /// answer limit only for this isolated step, never a wider context.
     func outputLimit(for purpose: ContextPurpose) -> Int {
+        if plan.sideQuestionID != nil { return min(purpose.outputLimit, 256) }
         if purpose == .lookup && plan.dependencies.projectTool != nil { return ContextPurpose.reply.outputLimit }
         return purpose.outputLimit
     }
@@ -46,6 +47,30 @@ struct DispatchPolicy: Sendable {
                 throw StorageError("Private access expired. Select the source again.")
             }
             try claim.validate(in: state, model: model, status: status)
+            if plan.sideQuestionID != nil {
+                try validateSideQuestion(in: state)
+                return
+            }
+            if plan.purpose == .lookup || plan.purpose == .reply {
+                let steering = state.context.requests[claim.owner.taskID]?.steering ?? .init()
+                guard plan.steering == steering else { throw SteeringChanged() }
+                guard plan.input.userUpdates == steering.entries.map(\.text) else { throw ObsoleteAttempt() }
+                try steering.validateDevices(in: state)
+                if steering.sequence > 0 {
+                    let approved = model.kind.isLocal
+                        ? plan.input.localOnly && steering.entries.allSatisfy { $0.cloudModel == nil }
+                        : claim.run.approvedCloud && claim.run.cloudPreferenceRevision == state.app.settings.preferenceRevision &&
+                            state.context.requests[claim.owner.taskID]?.sensitiveReply == nil &&
+                            steering.entries.allSatisfy {
+                                $0.cloudModel == TaskBasis.Model(model) &&
+                                    $0.cloudPreferenceRevision == claim.run.cloudPreferenceRevision &&
+                                    CloudBoundary.classify($0.text) == .ordinary
+                            }
+                    guard approved else { throw StorageError("Review these updates and the receiving model again.") }
+                }
+            } else if !plan.input.userUpdates.isEmpty {
+                throw StorageError("Updates belong to the active task only.")
+            }
             if let tool = plan.dependencies.projectTool {
                 guard let pin = state.context.requests[claim.owner.taskID] else { throw ObsoleteAttempt() }
                 try tool.validate(self, pin: pin, state: state, verifyFiles: verifyFiles)
@@ -57,6 +82,7 @@ struct DispatchPolicy: Sendable {
             }
         } catch is CancellationError { throw CancellationError() }
         catch is ObsoleteAttempt { throw ObsoleteAttempt() }
+        catch is SteeringChanged { throw SteeringChanged() }
         catch { throw ApprovalExpired(error) }
     }
 

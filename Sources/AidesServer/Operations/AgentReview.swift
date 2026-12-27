@@ -17,7 +17,8 @@ extension ServerState {
             return (key, try RuleHandoff.review(record, row: row, in: self))
         }
         let binding = try activeBinding(bindingID)
-        _ = try Policy().agentAction(request, binding: binding, payload: payload, id: key, in: self)
+        let op = try Policy().agentAction(request, binding: binding, payload: payload, id: key, in: self)
+        try checkComponentSteering(request, operation: op)
         if let record = handoff(forTargetTask: id), case .rename = record.proposal.action {
             return (key, try FileHandoff.review(record, row: row, in: self))
         }

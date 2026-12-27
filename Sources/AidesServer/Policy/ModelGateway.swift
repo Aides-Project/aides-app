@@ -17,6 +17,9 @@ struct ModelGateway: Sendable {
         try policy.validate(snapshot)
         try policy.validateMaterial(snapshot)
         let plan = policy.plan
+        if plan.steering.sequence > 0 && !snapshot.hasReplySlot(policy.claim.run.id) {
+            throw SteeringLimit()
+        }
         if let pass = policy.refinement, plan.purpose == .extraction {
             return try await perform(policy, model: pass.profile, input: pass.input, purpose: .extraction)
         }
@@ -49,6 +52,18 @@ struct ModelGateway: Sendable {
                 try policy.validateMaterial(state)
                 try policy.checkServiceDestination(model, purpose: purpose, in: state)
                 try policy.checkDeadline()
+                if purpose == .reply, let pin = state.context.requests[policy.claim.run.id], pin.hasQuestion {
+                    guard state.hasReplySlot(pin.taskID) else { throw SteeringLimit() }
+                    if let question = pin.pendingQuestion {
+                        guard policy.plan.sideQuestionID == question.display.id else { throw SideQuestionPending() }
+                        guard question.sideDispatchID == nil else { throw ObsoleteAttempt() }
+                        state.context.requests[pin.taskID]?.followUps?[question.display.sequence - 1].sideDispatchID = id
+                    }
+                }
+                if policy.plan.steering.sequence > 0 && purpose != .review {
+                    guard state.hasReplySlot(policy.claim.run.id) else { throw SteeringLimit() }
+                    try state.applySteering(policy.plan.steering, to: policy.claim.run.id)
+                }
                 try state.reserveCall(id, for: policy.claim, purpose: purpose, modelID: model.id,
                                       reviewing: purpose == .review ? policy.plan.purpose : nil)
                 state.context.calls[id]?.dispatchedAt = .now
@@ -58,9 +73,9 @@ struct ModelGateway: Sendable {
         if model.kind == .mlx {
             output = try await localModels.withModel(model) { location in
                 #if DEBUG
-                let requireComplete = purpose != .reply || completeBenchmarkReply
+                let requireComplete = purpose != .reply || policy.plan.sideQuestionID != nil || completeBenchmarkReply
                 #else
-                let requireComplete = purpose != .reply
+                let requireComplete = purpose != .reply || policy.plan.sideQuestionID != nil
                 #endif
                 // A negotiated reply is either JSON or the single sentence for
                 // a host-verified table. Both must fit the same reply budget.

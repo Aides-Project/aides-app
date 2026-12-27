@@ -23,6 +23,7 @@ struct SandboxManager: Sendable {
     init() {}
 
     func run(_ input: Data, linux: Bool, permit: OperationPermit,
+             beforeLaunch: @escaping @Sendable () async throws -> Void = {},
              validate: @escaping @Sendable () async throws -> Void) async throws -> SandboxResult {
         guard !input.isEmpty, input.count <= 16_384, !input.contains(0),
               String(data: input, encoding: .utf8) != nil else { throw SandboxError.invalidScript }
@@ -46,7 +47,7 @@ struct SandboxManager: Sendable {
             guard let binary = VMIdentity.helper(server: getpid()) else { throw SandboxError.linuxUnavailable }
             let result = try await SandboxProcess.run(
                 arguments: [binary.path], directory: work, input: input, deadline: deadline,
-                maxRSS: 1 << 30, maxOutput: 16_388, virtualized: true, verify: check)
+                maxRSS: 1 << 30, maxOutput: 16_388, virtualized: true, beforeLaunch: beforeLaunch, verify: check)
             if result.exitCode == 75 { throw SandboxError.exceededLimit }
             if result.exitCode == 76 { throw SandboxError.timedOut }
             guard result.exitCode == 0, result.output.count >= 4, result.output.starts(with: [0x41, 0x56, 1])
@@ -55,7 +56,7 @@ struct SandboxManager: Sendable {
         }
         let seatbelt = Seatbelt(directory: work)
         try await seatbelt.probe(until: deadline, verify: check)
-        return try await seatbelt.execute(input, until: deadline, verify: check)
+        return try await seatbelt.execute(input, until: deadline, beforeLaunch: beforeLaunch, verify: check)
     }
 }
 
@@ -110,12 +111,13 @@ private struct Seatbelt {
     }
 
     func execute(_ input: Data, until deadline: ContinuousClock.Instant,
+                 beforeLaunch: @escaping @Sendable () async throws -> Void = {},
                  verify: @escaping @Sendable () async throws -> Void) async throws -> SandboxResult {
         try await SandboxProcess.run(
             arguments: ["/usr/bin/sandbox-exec", "-D", "WORK=" + directory, "-p", Self.policy,
                         "/bin/sh", "-eu", "-c", Self.bootstrap, "check.sh"],
             directory: directory, input: input, deadline: deadline,
-            maxRSS: 64 << 20, maxOutput: 16_384, verify: verify)
+            maxRSS: 64 << 20, maxOutput: 16_384, beforeLaunch: beforeLaunch, verify: verify)
     }
 }
 
@@ -124,6 +126,7 @@ private struct Seatbelt {
 private enum SandboxProcess {
     static func run(arguments: [String], directory: String, input: Data, deadline: ContinuousClock.Instant,
                     maxRSS: UInt64, maxOutput: Int, virtualized: Bool = false,
+                    beforeLaunch: @escaping @Sendable () async throws -> Void,
                     verify: @escaping @Sendable () async throws -> Void)
                     async throws -> SandboxResult {
         let feed = Pipe(), output = Pipe()
@@ -145,6 +148,7 @@ private enum SandboxProcess {
             try feed.fileHandleForWriting.close()
         }
         try await verify()
+        if !virtualized { try await beforeLaunch() }
         guard .now < deadline else { throw SandboxError.timedOut }
         let pid = try launch(arguments, directory, feed.fileHandleForReading, output.fileHandleForWriting,
                              diagnostics?.fileHandleForWriting)
@@ -157,6 +161,7 @@ private enum SandboxProcess {
                 throw SandboxError.linuxUnavailable
             }
             try await verify()
+            try await beforeLaunch()
             // A two-byte length makes a crash during delivery distinguishable
             // from a complete shorter command. A full script can fill the pipe.
             let frame = Data([UInt8(input.count >> 8), UInt8(input.count & 255)]) + input

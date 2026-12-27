@@ -7,7 +7,11 @@ extension ServerState {
     /// the latest task, re-running an intent or reauthorizing old attachments.
     func acceptedSubmission(_ id: UUID?, digest: String?, chatID: UUID, deviceID: UUID) throws -> Bool {
         try requirePairedDevice(deviceID)
-        guard let id, let run = runs.first(where: {
+        guard let id else { return false }
+        if context.followUpOwners[FollowUpKey(device: deviceID, request: id)] != nil {
+            throw Abort(.conflict, reason: "This message request has already been used. Review the original message.")
+        }
+        guard let run = runs.first(where: {
             $0.submissionID == id && $0.chatID == chatID && context.requests[$0.id]?.deviceID == deviceID
         }) else { return false }
         guard let digest, run.submissionDigest == digest, context.requests[run.id]?.scope.workspaceID == workspaceID,

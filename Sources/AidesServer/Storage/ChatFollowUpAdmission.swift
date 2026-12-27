@@ -1,0 +1,182 @@
+import AidesCore
+import Foundation
+import Vapor
+
+struct FollowUpKey: Hashable, Sendable {
+    let device: UUID
+    let request: UUID
+}
+
+private enum FollowUpError {
+    static var changed: Abort { Abort(.conflict, reason: "Review the active task and send again.") }
+    static var reused: Abort {
+        Abort(.conflict, reason: "This follow-up request changed. Review the message and send again.")
+    }
+    static var unsupported: Abort {
+        Abort(.badRequest, reason: "Follow-ups are unavailable for this task or message.")
+    }
+}
+
+extension AidesService {
+    func followUp(in id: UUID, input: ChatFollowUpRequest, deviceID: UUID) async throws -> AppState {
+        guard id == input.chatID else { throw FollowUpError.changed }
+        return try await store.submitFollowUp(input, device: deviceID, host: host.deviceDescription)
+    }
+
+    func withdrawFollowUp(in id: UUID, input: ChatFollowUpWithdrawal, deviceID: UUID) async throws -> AppState {
+        guard id == input.chatID else { throw FollowUpError.changed }
+        return try await store.withdrawFollowUp(input, device: deviceID)
+    }
+}
+
+private extension StateStore where State == ServerState {
+    /// Matching a lost response, reading the progress snapshot and accepting
+    /// this submission all happen on the existing store actor without an await.
+    func submitFollowUp(_ input: ChatFollowUpRequest, device: UUID, host: DeviceDescription) throws -> AppState {
+        let state = snapshot()
+        try state.requirePairedDevice(device)
+        guard input.workspaceID == state.workspaceID else { throw FollowUpError.changed }
+        let digest = try TaskBasis.fingerprint(input)
+        let key = FollowUpKey(device: device, request: input.requestID)
+        if let owner = state.context.followUpOwners[key] {
+            guard owner == input.taskID, state.context.requests[owner]?.followUps?.contains(where: {
+                $0.deviceID == device && $0.requestID == input.requestID && $0.digest == digest
+            }) == true else { throw FollowUpError.reused }
+            return state.chatState(for: device)
+        }
+        let progress = try inspect { _, tx in try TaskLedger(tx).summary(input.taskID)?.display }
+        return try update { live in
+            try live.requirePairedDevice(device)
+            try live.receiveFollowUp(input, device:device, digest:digest, progress:progress, host:host)
+            live.revise()
+            return live.chatState(for: device)
+        }
+    }
+
+    func withdrawFollowUp(_ input: ChatFollowUpWithdrawal, device: UUID) throws -> AppState {
+        let state = snapshot()
+        try state.requirePairedDevice(device)
+        guard state.workspaceID == input.workspaceID,
+              let addition = state.context.requests[input.taskID]?.followUps?.first(where: { $0.display.id == input.id }),
+              addition.display.chatID == input.chatID, addition.display.taskID == input.taskID,
+              addition.display.queuedTaskID == input.queuedTaskID, addition.display.mode == .queue else {
+            throw FollowUpError.changed
+        }
+        if addition.display.status == .withdrawn { return state.chatState(for: device) }
+        guard addition.display.status == .queued,
+              state.context.requests[input.queuedTaskID]?.queuedAfter == input.taskID,
+              state.runs.contains(where: { $0.id == input.queuedTaskID && $0.inputMessageID == input.id &&
+                  $0.chatID == input.chatID && $0.status == .queued }) else {
+            throw Abort(.conflict, reason: "This queued message has already started.")
+        }
+        return try update { live in
+            try live.requirePairedDevice(device)
+            _ = try live.cancelReply(input.queuedTaskID)
+            return live.chatState(for: device)
+        }
+    }
+}
+
+private extension ServerState {
+    mutating func receiveFollowUp(_ input: ChatFollowUpRequest, device: UUID, digest: String,
+                                  progress: TaskProgress?, host: DeviceDescription) throws {
+        let task = input.taskID
+        guard let index = runs.firstIndex(where: { $0.chatID == input.chatID && !$0.status.isTerminal }),
+              runs[index].id == task, runs[index].inputMessageID == input.originMessageID,
+              let pin = context.requests[task], pin.followUpTarget == input.attemptID,
+              pin.queuedAfter == nil || pin.queueHistoryRevision != nil,
+              let progress, progress.workspaceID == input.workspaceID, progress.chatID == input.chatID,
+              progress.taskID == task, progress.originMessageID == input.originMessageID,
+              progress.matchesFollowUpTarget(input.attemptID), progress.status == runs[index].status,
+              progress.phase != .resumed || pin.pendingFollowUpAttemptID != nil,
+              let chat = app.chats.firstIndex(where: { $0.id == input.chatID && $0.archivedAt == nil }),
+              let model = app.models.first(where: { $0.id == input.expectedRoute.modelID }),
+              (app.chats[chat].modelID ?? app.settings.defaultModelID) == model.id,
+              input.expectedRoute.available(in:app), pin.modelID == model.id,
+              let basis = pin.basis, basis.target == TaskBasis.Model(model),
+              pin.needsNewApproval != true, runs[index].error != "componentUnknown",
+              (try? validateRequest(runs[index], model:model)) != nil else { throw FollowUpError.changed }
+        let text = try AidesService.required(input.text,max:4000)
+        guard CloudBoundary.classify(text) == .ordinary, pin.sensitiveReply == nil,
+              pin.handoffDigest == nil, context.mail[task] == nil, pin.selection?.handoffChatID == nil,
+              pin.selection?.canvasRevision == nil, pin.selection?.canvasSummary == nil,
+              pin.selection?.analysisDocuments == nil, pin.selection?.reportCanvas == nil,
+              pin.selection?.analysisConnector == nil else { throw FollowUpError.unsupported }
+        if model.kind.isLocal {
+            guard !input.approveCloud, input.cloudPreferenceRevision == nil else { throw FollowUpError.changed }
+        } else {
+            // The original approval is only evidence about the original turn.
+            // Require a second, explicit decision for this text and recipient.
+            guard input.approveCloud, basis.approvedCloud, runs[index].approvedCloud,
+                  let preference = input.cloudPreferenceRevision, preference == app.settings.preferenceRevision,
+                  basis.cloudPreferenceRevision == preference, pin.preferenceRevision == preference,
+                  pin.connectionID == input.expectedRoute.connectionID,
+                  pin.credentialRevision == input.expectedRoute.credentialRevision,
+                  basis.method == input.expectedRoute.method else {
+                throw Abort(.forbidden, reason: "Review this message and the receiving model again.")
+            }
+            guard pin.selection == nil, basis.attachmentDigest == nil, pin.projectWork == nil,
+                  pin.editIntent == nil, pin.deviceTurn?.target == nil, pin.deviceTurn?.action == nil,
+                  (pin.lookupCount ?? 0) == 0, basis.operationGrants == nil else {
+                throw FollowUpError.unsupported
+            }
+            do { try CloudBoundary.validate(text) }
+            catch { throw FollowUpError.unsupported }
+        }
+        if input.mode == .steer {
+            guard editInquiryLanguage(runs[index]) == nil, handoff(forTargetTask: task) == nil,
+                  pin.deviceTurn?.target == nil || pin.projectWork != nil || pin.editIntent != nil,
+                  pin.editIntent.map({ editFolders?[$0.project]?.remoteSelection == nil }) ?? true
+            else { throw FollowUpError.unsupported }
+            // A local method can use its existing on-host resources. A network
+            // connector or a private copy needs a separate send review.
+            for id in basis.selectedConnectors ?? [] {
+                guard let binding = bindings?.first(where: { $0.id == id }),
+                      let package = installed?[binding.component],
+                      components.settings[id]?["connection"] == nil,
+                      let operations = try? ComponentContextRead.available(binding, package: package,
+                          state: self, basis: basis, offset: 0),
+                      operations.allSatisfy({
+                        !$0.privateTurn && $0.descriptor["effects"]?.strings.contains("outbound") == false
+                      }) else { throw FollowUpError.unsupported }
+            }
+        }
+        let additions = pin.followUps ?? []
+        guard additions.count < 24, additions.reduce(text.utf8.count,{ $0 + $1.display.text.utf8.count }) <= 32768 else {
+            throw Abort(.conflict, reason: "The follow-up limit was reached. Wait for this task to finish.")
+        }
+        let id = ChatSubmission.messageID(device:device, chat:input.chatID, request:input.requestID)
+        guard !app.chats[chat].messages.contains(where: { $0.id == id }),
+              !runs.contains(where: { $0.submissionID == input.requestID && context.requests[$0.id]?.deviceID == device })
+        else { throw FollowUpError.reused }
+        var queued: UUID?
+        if input.mode == .queue {
+            let reply = UUID()
+            let message = Message(text, role:.user, id:id)
+            let selection = NewMessage(text:text, modelID:model.id, approveCloud:input.approveCloud,
+                cloudPreferenceRevision:input.cloudPreferenceRevision,
+                computerObservation:nil, attachments:nil, toolkitResourceID:nil, toolkitMailAccountID:nil,
+                expectedRoute:input.expectedRoute, requestID:input.requestID)
+            let scope = try resolve(app.chats[chat])
+            let board = devices
+            app.chats[chat].messages.append(message)
+            try enqueueMessage(message, input:selection, replyID:reply, deviceID:device, scope:scope, model:model,
+                               hostInfo:host, submissionDigest:digest)
+            // Do not replace the active turn's device display or target.
+            devices = board
+            context.requests[reply]?.queuedAfter = task
+            queued = reply
+        }
+        var receipt = ChatFollowUp(id:id, chatID:input.chatID, taskID:task, originMessageID:pin.origin,
+            attemptID:input.attemptID, mode:input.mode, text:text, sequence:additions.count + 1,
+            status:queued == nil ? .received : .queued, queuedTaskID:queued)
+        if input.mode == .steer { receipt.progress = progress }
+        context.requests[task]?.followUps = additions + [
+            RunFollowUp(deviceID:device, requestID:input.requestID, digest:digest, display:receipt,
+                        cloudModel:input.approveCloud ? basis.target : nil, cloudPreferenceRevision:input.cloudPreferenceRevision)
+        ]
+        context.followUpOwners[FollowUpKey(device: device, request: input.requestID)] = task
+        context.followUpRevision = app.revision + 1
+        if input.mode == .steer { try reviewSteering(at:index) }
+    }
+}

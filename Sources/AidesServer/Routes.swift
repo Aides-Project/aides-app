@@ -195,6 +195,24 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
         return try await json(service.selectChatModel(input.modelID, in: id(request), deviceID: device,
                                                       expecting: input.expectedRoute, previous: input.previousModelID))
     }
+    // Never reinterpret an in-flight submission as a new, ordinary turn.
+    api.on(.POST, ":id", "follow-ups", body: .collect(maxSize: "32kb")) { request in
+        let device = try await service.authenticatedDevice(request)
+        let input = try decode(ChatFollowUpRequest.self, request)
+        let fields: Set<String> = ["workspaceID", "chatID", "taskID", "originMessageID", "attemptID",
+                                   "requestID", "mode", "text", "expectedRoute", "approveCloud", "cloudPreferenceRevision"]
+        guard let body = request.body.data,
+              let values = try? JSONSerialization.jsonObject(with: Data(body.readableBytesView)) as? [String: Any],
+              fields.isSuperset(of: values.keys) else {
+            throw Abort(.badRequest, reason: "Follow-ups are unavailable for this task or message.")
+        }
+        return try await json(service.followUp(in: id(request), input: input, deviceID: device))
+    }
+    api.on(.POST, ":id", "withdraw-follow-up", body: .collect(maxSize: "4kb")) { request in
+        let device = try await service.authenticatedDevice(request)
+        let input = try decode(ChatFollowUpWithdrawal.self, request)
+        return try await json(service.withdrawFollowUp(in: id(request), input: input, deviceID: device))
+    }
     // Separate path so an older host that ignores new JSON fields
     // cannot reinterpret an exclusive submission as an ordinary one.
     api.on(.POST, ":id", "selected-messages", body: .collect(maxSize: "2mb")) { request in

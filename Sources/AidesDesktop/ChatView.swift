@@ -17,6 +17,10 @@ struct ChatView: View {
     @ViewState private var editor = ChatComposerFocus()
     @ViewState private var sources = ChatTurnSources()
     @ViewState private var contextRequest: ContextRequest?
+    @AppStorage(ChatFollowUpMode.preferenceKey) private var followUpMode = ChatFollowUpMode.initial
+    @ViewState private var sendingFollowUp = false
+    @ViewState private var unconfirmedFollowUp = false
+    @ViewState private var followUpReview: ChatFollowUpReview?
 
     private struct ContextRequest: Identifiable {
         let id = UUID()
@@ -90,9 +94,7 @@ struct ChatView: View {
     }
 
     private var pendingReply: RunSummary? {
-        workspace.state.tasks.first {
-            $0.chatID == chat.id && $0.isPendingReply
-        }
+        ChatFollowUpTarget.firstUnfinished(in: chat.id, state: workspace.state)
     }
 
     var body: some View {
@@ -142,6 +144,16 @@ struct ChatView: View {
                 nextSetup = (action, session)
                 modelDialog = nil
             }.environment(\.desktopTypography, typography)
+        }
+        .sheet(item: $followUpReview, onDismiss: editor.restore) { review in
+            ChatFollowUpReviewSheet(review: review, current: canConfirm(review)) { approved in
+                guard followUpReview?.id == review.id else { return }
+                followUpReview = nil
+                if approved, canConfirm(review) {
+                    submitFollowUp(to: review.target, mode: review.mode, session: review.session,
+                                   review: review, retryID: review.retryID)
+                }
+            }
         }
         .sheet(item: $remember, onDismiss: editor.restore) { review in
             MemorySettingsView(workspace: workspace, initial: .chat(chat.id), message: review.message, excerpt: review.excerpt)
@@ -202,15 +214,17 @@ struct ChatView: View {
 
     private var timeline: some View {
         let metrics = ChatReadingMetrics(typography)
+        let flow = ChatFollowUpFlow(chat:chat, state:workspace.state, workspaceID:workspace.currentWorkspaceID)
+        let history = flow.visibleMessages(in:chat.messages)
         let menu = ChatMenuTarget(chat, in: workspace)
         let preview = workspace.replyPreview(for: chat.id)
-        let messages = ChatReplyRows.inserting(preview, in: chat.messages)
-        let hasPreview = messages.count != chat.messages.count
-        let replies = ChatReplyRows(chat: chat, tasks: workspace.state.tasks, origins: workspace.replyOrigins,
+        let messages = ChatReplyRows.inserting(preview, in: history)
+        let hasPreview = messages.count != history.count
+        let replies = ChatReplyRows(chat: chat, tasks: flow.visibleTasks(in:workspace.state.tasks), origins: workspace.replyOrigins,
                                     workspaceID: ChatPresentationMode.enabled ? workspace.currentWorkspaceID : nil,
                                     project: workspace.state.projects.first { $0.id == chat.projectID })
         let isWaiting = preview == nil && replies.hasDetachedPending
-        let turns = ChatTimelineTurns(chat.messages)
+        let turns = ChatTimelineTurns(history)
         // Target the last row to correct estimates for appended replies.
         // Keep the margin outside deferred Markdown so its nested lazy
         // paragraphs stay visible when they replace the placeholder.
@@ -233,6 +247,9 @@ struct ChatView: View {
                                                       reference: { reviewContext(reference: message) }) { review in
                                     editor.save()
                                     remember = review
+                                }
+                                if let entries = flow.byOrigin[message.id] {
+                                    ChatFollowUpSegments(entries:entries)
                                 }
                                 if let task = replies.byOrigin[message.id], message.handoff?.showsTask ?? true {
                                     ReplyProgressView(workspace: workspace, task: task, origin: message.id,
@@ -272,8 +289,8 @@ struct ChatView: View {
             }
             .modifier(ChatTimelineScrolling(
                 scroll: scroll, chat: chat.id, jump: chatJump, turns: turns, preview: hasPreview ? preview : nil,
-                bottomTarget: bottomTarget, lastMessageID: chat.messages.last?.id,
-                tail: ChatReplyTail(messages.last), headerHeight: headerHeight
+                bottomTarget: bottomTarget, lastMessageID: history.last?.id,
+                tail: ChatReplyTail(messages.last,followUps:flow.tail), headerHeight: headerHeight
             ))
         }
     }
@@ -335,6 +352,10 @@ struct ChatView: View {
             case .ready, .choose, .disconnected:
                 EmptyView()
             }
+            ChatFollowUpReceipts(workspace: workspace, chatID: chat.id)
+                .id(chat.id)
+                .frame(maxWidth: chatWidth)
+                .padding(.horizontal, DesktopSurface.pageInset)
             composer
         }
     }
@@ -359,8 +380,34 @@ struct ChatView: View {
         return !workspace.canUse(selection, for: chat, model: selectedModel)
     }
 
+    private var activeTask: RunSummary? {
+        ChatFollowUpTarget.active(in: chat.id, state: workspace.state)
+    }
+
+    private var plainTextOnly: Bool {
+        draftAttachments.isEmpty && !isPickingFiles && composition == nil &&
+            documentRequest.wrappedValue?.chatID != chat.id && workspace.turnSelections[chat.id] == nil &&
+            workspace.projectSelections[chat.id] == nil && workspace.files.targets[chat.id] == nil
+    }
+
+    private func followUpTarget(_ task: RunSummary) -> ChatFollowUpTarget? {
+        guard plainTextOnly, modelPrompt == .ready else { return nil }
+        return ChatFollowUpTarget(task: task, chat: chat, state: workspace.state,
+                                  workspaceID: workspace.currentWorkspaceID, route: route)
+    }
+
     private var composer: some View {
         let approval = workspace.submissionApproval(for: chat)
+        // Both entry points use the task shown with this draft, even if it ends
+        // between processing the key event and starting the request.
+        let active = activeTask
+        let idle = active == nil && pendingReply == nil
+        let target = active.flatMap(followUpTarget)
+        let mode = followUpMode
+        let submit: (ChatFollowUpMode) -> Void = { choice in
+            if active != nil { sendFollowUp(to: target, mode: choice) }
+            else if idle { sendDraft(approval) }
+        }
         return ChatComposerCard(focused: editor.isFocused) {
             if workspace.approvalMode(for: chat) == .delegate { ReviewerNotice(workspace: workspace) }
             if let selection = workspace.projectSelections[chat.id] {
@@ -405,13 +452,26 @@ struct ChatView: View {
                     .foregroundStyle(DesktopSecondary())
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if let delivery = workspace.pendingFollowUps[chat.id], !sendingFollowUp {
+                recovery(for: delivery, target: target)
+            } else if sendingFollowUp || unconfirmedFollowUp || active != nil {
+                followUpNotice(target, mode: mode)
+            } else if pendingReply != nil {
+                Text(L10n.text("Waiting to start. Open the queue to withdraw a message."))
+                    .desktopUIFont(.caption)
+                    .foregroundStyle(DesktopSecondary())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("chat-follow-up-waiting")
+            }
             ChatComposerInput(
-                text: $draft, placeholder: L10n.text("Message Aides ..."), fontSize: typography.contentSize,
-                send: { sendDraft(approval) }, focus: editor, sources: turnTarget == nil ? nil : sources,
+                text: $draft, placeholder: target == nil ? L10n.text("Message Aides ...") : mode.placeholder,
+                fontSize: typography.contentSize, send: { submit(mode) },
+                sendAlternate: { submit(mode.other) }, focus: editor,
+                sources: active == nil && turnTarget != nil ? sources : nil,
                 presentSelection: { editor.save(); textRequest = $0 }
             )
                 .sheet(item: $textRequest, onDismiss: editor.restore) { SelectionSheet(request: $0) }
-                .onChange(of: draft) { textRequest = nil }
+                .onChange(of: draft) { textRequest = nil; unconfirmedFollowUp = false }
                 .padding(.vertical, 4)
                 .padding(.horizontal, 3)
             if modelPrompt == .ready, let selectedModel, !selectedModel.kind.isLocal || !workspace.isLocalMode {
@@ -440,7 +500,7 @@ struct ChatView: View {
                     // Preserve the three layout slots while setup owns the only model actions.
                     Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
                 }
-                sendButton(approval)
+                sendButton(approval, active: active, mode: mode, target: target)
             }
         }
     }
@@ -465,24 +525,97 @@ struct ChatView: View {
             L10n.text("Send this message and approved context to \(model.name) in the cloud once")
     }
 
-    private func sendButton(_ approval: ChatSubmissionApproval) -> some View {
-        let canAct = pendingReply == nil ? canSendDraft : !workspace.isWorking
-        let title = pendingReply == nil ? Self.sendLabel(for: modelPrompt == .ready ? selectedModel : nil) : L10n.text("Stop reply")
-        return Button {
-            if let reply = pendingReply {
-                Task { await workspace.cancel(reply.id) }
-            } else {
-                sendDraft(approval)
+    private func recovery(for delivery: ChatFollowUpDelivery, target: ChatFollowUpTarget?) -> some View {
+        let connected = ChatSession(workspace) != nil
+        let same = delivery.matches(draft, in: chat)
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(L10n.text("Check the previous follow-up before sending again."))
+            HStack(spacing: 12) {
+                Button(L10n.text("Check delivery")) {
+                    Task {
+                        if await workspace.checkFollowUp(delivery) {
+                            clearAttempt(delivery)
+                        }
+                    }
+                }
+                .disabled(!connected)
+                .accessibilityIdentifier("chat-follow-up-check")
+                if same, target == delivery.target, !delivery.confirmed(in: workspace.state) {
+                    Button(L10n.text("Retry")) {
+                        sendFollowUp(to: target, mode: delivery.mode, retryID: delivery.id)
+                    }
+                    .disabled(!connected)
+                    .accessibilityIdentifier("chat-follow-up-retry")
+                }
+                Button(same ? L10n.text("Discard draft") : L10n.text("Dismiss check")) {
+                    if workspace.discardFollowUp(delivery) { clearAttempt(delivery) }
+                }
+                .help(L10n.text("This does not cancel a message the host already received."))
+                .accessibilityIdentifier("chat-follow-up-discard")
             }
-        } label: {
-            Image(systemName: pendingReply == nil ? "paperplane.fill" : "stop.fill")
-                .desktopUIFont(.title3, weight: .semibold)
+            .disabled(workspace.isWorking)
+            .desktopLink()
         }
-        .buttonStyle(ChatSendButtonStyle())
-        .accessibilityLabel(title)
-        .help(title)
-        .keyboardShortcut(.return, modifiers: .command)
-        .disabled(!canAct)
+        .desktopUIFont(.callout)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func clearAttempt(_ delivery: ChatFollowUpDelivery) {
+        unconfirmedFollowUp = false
+        if delivery.matches(draft, in: chat) { draft = "" }
+    }
+
+    private func followUpNotice(_ target: ChatFollowUpTarget?, mode: ChatFollowUpMode) -> some View {
+        let message: String
+        if sendingFollowUp {
+            message = L10n.text("Waiting for delivery confirmation…")
+        } else if unconfirmedFollowUp {
+            message = L10n.text("Delivery unconfirmed. Check the conversation before sending again.")
+        } else if ChatSession(workspace) == nil {
+            message = L10n.text("Reconnect to send a follow-up.")
+        } else if !workspace.state.supportsChatFollowUps || workspace.currentWorkspaceID == nil {
+            message = L10n.text("Update the host to send follow-ups, or wait for this task to finish.")
+        } else if !plainTextOnly {
+            message = L10n.text("Clear attachments and selections to send a text follow-up.")
+        } else if target == nil {
+            message = L10n.text("Follow-ups are unavailable for this task or message.")
+        } else {
+            message = mode.sendLabel + " ↩"
+        }
+        return Text(verbatim: message).desktopUIFont(.caption)
+            .foregroundStyle(DesktopSecondary())
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("chat-follow-up-notice")
+    }
+
+    @ViewBuilder private func sendButton(_ approval: ChatSubmissionApproval, active: RunSummary?,
+                                         mode: ChatFollowUpMode, target: ChatFollowUpTarget?) -> some View {
+        if let active {
+            let session = ChatSession(workspace)
+            ChatFollowUpButtons(mode: mode, canSend: target != nil && canSendFollowUp(retryID: nil),
+                                canStop: session != nil && !workspace.isWorking) {
+                sendFollowUp(to: target, mode: $0)
+            } stop: {
+                Task {
+                    guard let session, ChatSession(workspace) == session,
+                          let current = activeTask, current.id == active.id,
+                          current.followUpAttemptID == active.followUpAttemptID else { return }
+                    await workspace.cancel(active.id)
+                }
+            }
+        } else {
+            let title = Self.sendLabel(for: modelPrompt == .ready ? selectedModel : nil)
+            Button {
+                sendDraft(approval)
+            } label: {
+                Image(systemName: "paperplane.fill").desktopUIFont(.title3, weight: .semibold)
+            }
+            .buttonStyle(ChatSendButtonStyle())
+            .accessibilityLabel(title)
+            .help(title)
+            .keyboardShortcut(.return, modifiers: .command)
+            .disabled(!canSendDraft)
+        }
     }
 
     private var contextButton: some View {
@@ -630,8 +763,53 @@ struct ChatView: View {
 
     private var canSendDraft: Bool {
         workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil &&
-            !workspace.isWorking && pendingReply == nil && !isPickingFiles && !draft.trimmed.isEmpty &&
+            workspace.pendingFollowUps[chat.id] == nil &&
+            !workspace.isWorking && pendingReply == nil && !sendingFollowUp && !isPickingFiles && !draft.trimmed.isEmpty &&
             modelPrompt == .ready && contextReady && attachmentWarning == nil && !staleProjectCheck
+    }
+
+    private func canSendFollowUp(retryID: UUID?) -> Bool {
+        workspace.pendingFollowUps[chat.id]?.id == retryID &&
+            !sendingFollowUp && !workspace.isWorking && ChatSession(workspace) != nil &&
+            plainTextOnly && !draft.trimmed.isEmpty
+    }
+
+    private func sendFollowUp(to target: ChatFollowUpTarget?, mode: ChatFollowUpMode, retryID: UUID? = nil) {
+        guard let target, canSendFollowUp(retryID: retryID), followUpReview == nil, let session = ChatSession(workspace),
+              editor.field?.hasMarkedText() != true else { return }
+        if let event = NSApp.currentEvent, event.type == .keyDown && event.isARepeat { return }
+        if !target.route.kind.isLocal {
+            guard let review = ChatFollowUpReview(target: target, mode: mode, text: draft.trimmed,
+                                                  session: session, retryID: retryID) else {
+                workspace.error = L10n.text("Sensitive material was withheld. Remove the details or select a local model.")
+                return
+            }
+            editor.save()
+            followUpReview = review
+            return
+        }
+        submitFollowUp(to: target, mode: mode, session: session, retryID: retryID)
+    }
+
+    private func canConfirm(_ review: ChatFollowUpReview) -> Bool {
+        canSendFollowUp(retryID: review.retryID) && review.session == ChatSession(workspace) &&
+            review.matches(review.target, mode: review.mode, text: draft.trimmed) &&
+            activeTask.flatMap(followUpTarget) == review.target
+    }
+
+    private func submitFollowUp(to target: ChatFollowUpTarget, mode: ChatFollowUpMode, session: ChatSession,
+                                review: ChatFollowUpReview? = nil, retryID: UUID? = nil) {
+        let original = draft
+        sendingFollowUp = true
+        unconfirmedFollowUp = false
+        Task {
+            defer { sendingFollowUp = false }
+            guard session == ChatSession(workspace), plainTextOnly else { return }
+            let accepted = await workspace.sendFollowUp(original, to: target, mode: mode, review: review, retryID: retryID)
+            guard draft == original else { return }
+            if accepted { draft = "" }
+            else { unconfirmedFollowUp = true }
+        }
     }
 
     private func sendDraft(_ approval: ChatSubmissionApproval) {
@@ -706,194 +884,6 @@ struct ThinkingIndicator: View {
             }
         }
         .desktopUIFont(.callout, weight: .medium)
-    }
-}
-
-private struct ChatReplyTail: Equatable {
-    let id: UUID?
-    let text: String?
-    let revision: Int?
-
-    init(_ message: Message?) {
-        id = message?.id
-        text = ChatPresentationMode.enabled ? message?.text : message.map(ChatPresentationMode.durableText)
-        revision = ChatPresentationMode.enabled ? message?.presentation?.revision : nil
-    }
-}
-
-/// Keep high-frequency geometry and visibility changes local to the scroll
-/// view. They must not rebuild the transcript, turn index or reply rows.
-private struct ChatTimelineScrolling: ViewModifier {
-    let scroll: ScrollViewProxy
-    let chat: UUID
-    @Binding var jump: ChatMessageJump?
-    let turns: ChatTimelineTurns
-    let preview: ReplyPreview?
-    let bottomTarget: UUID?
-    let lastMessageID: UUID?
-    let tail: ChatReplyTail
-    let headerHeight: CGFloat
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("aides.chatTimeline.bookmarks") private var storedBookmarks = ""
-    @ViewState private var followsLatestReply = true
-    @ViewState private var isScrollingManually = false
-    @ViewState private var visibleMessages: Set<UUID> = []
-    @ViewState private var scrollPosition = ScrollPosition(idType: UUID.self)
-    @ViewState private var scrollableHeight: CGFloat = 0
-    @ViewState private var scrubHeight: CGFloat?
-
-    func body(content: Content) -> some View {
-        let hasTimeline = !turns.userMessages.isEmpty
-        content
-            .onPreferenceChange(ChatOpenBlockKey.self) { open in
-                if open { stopFollowing() }
-            }
-            .contentMargins(.top, headerHeight, for: .scrollContent)
-            .contentMargins(.leading, hasTimeline ? ChatTimelineRail.gutter : 0, for: .scrollContent)
-            .onScrollTargetVisibilityChange(idType: UUID.self, threshold: 0.02) { ids in
-                visibleMessages = Set(ids)
-            }
-            .mask(alignment: .top) {
-                VStack(spacing: 0) {
-                    LinearGradient(
-                        // Leave the title and its menu clear, including when a
-                        // copy control scrolls behind the title's baseline.
-                        stops: [.init(color: .clear, location: 0.65), .init(color: .black, location: 1)],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                    .frame(height: headerHeight + 14)
-                    Color.black
-                }
-            }
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .scrollPosition($scrollPosition)
-            .chatReadingAnchor(chat: chat, position: $scrollPosition,
-                               enabled: !followsLatestReply && !isScrollingManually && scrubHeight == nil,
-                               headerHeight: headerHeight, stopFollowing: stopFollowing)
-            .environment(\.chatMarkdownJump, { location in
-                stopFollowing()
-                scroll.scrollTo(location, anchor: .center)
-            })
-            .task(id: jump?.id) {
-                guard let pending = jump, pending.link.chat == chat else { return }
-                followsLatestReply = false
-                await Task.yield()
-                guard !Task.isCancelled, jump?.id == pending.id else { return }
-                scrollPosition.scrollTo(id: pending.link.message, anchor: .center)
-                jump = nil
-            }
-            .onScrollGeometryChange(for: Viewport.self) { geometry in
-                Viewport(height: max(0, geometry.contentSize.height - geometry.containerSize.height
-                    + geometry.contentInsets.top + geometry.contentInsets.bottom), nearEnd: Self.isNearEnd(geometry),
-                         offset: geometry.contentOffset.y + geometry.contentInsets.top)
-            } action: { previous, current in
-                if previous.height == current.height, previous.nearEnd != current.nearEnd, scrubHeight == nil {
-                    // Keyboard, AX and direct clip-view scrolling can change
-                    // the offset without delivering a gesture phase.
-                    if current.nearEnd {
-                        if !followsLatestReply, !isScrollingManually, let bottomTarget,
-                           !visibleMessages.contains(bottomTarget) {
-                            scrollPosition.scrollTo(id: bottomTarget, anchor: .bottom)
-                        }
-                        followsLatestReply = true
-                    } else {
-                        // A direct jump to the beginning must displace the
-                        // pinned edge. Elsewhere leave native offsets alone.
-                        if !isScrollingManually, current.offset <= headerHeight, scrollPosition.edge == .bottom {
-                            scrollPosition.scrollTo(y: current.offset)
-                        }
-                        stopFollowing()
-                    }
-                }
-                // Content growth moves the bottom away from a stationary
-                // reader. Follow it only if they were already at the end.
-                if scrollableHeight != current.height {
-                    scrollableHeight = current.height
-                    if followsLatestReply, !isScrollingManually, current.height > 0 {
-                        // Keep an explicit last-row target through asynchronous
-                        // measurements instead of reverting to an estimate.
-                        if let bottomTarget, scrollPosition.viewID(type: UUID.self) == bottomTarget { return }
-                        scrollPosition.scrollTo(edge: .bottom)
-                    }
-                }
-            }
-            .overlay {
-                if hasTimeline {
-                    let committedVisible = turns.visibleUserIDs(for: visibleMessages)
-                    let visibleTurns = if let preview, visibleMessages.contains(preview.id) {
-                        committedVisible.union([preview.originMessageID])
-                    } else {
-                        committedVisible
-                    }
-                    ChatTimelineRail(
-                        turns: turns, visibleIDs: visibleTurns,
-                        bookmarkedIDs: Set(storedBookmarks.split(separator: ",").compactMap { UUID(uuidString: String($0)) }),
-                        jump: { id, animate in
-                            scrubHeight = nil
-                            followsLatestReply = id == lastMessageID
-                            // Far jumps land directly. Animating through hundreds of lazily measured rows
-                            // can change the scroll estimate while the animation is already in flight.
-                            let animation: Animation? = animate && !reduceMotion && visibleMessages.contains(id)
-                                ? .easeOut(duration: 0.16) : nil
-                            withAnimation(animation) {
-                                // Replace the bottom edge in the bound position too.
-                                // A proxy-only jump snaps back on the next resize.
-                                scrollPosition.scrollTo(id: id, anchor: .top)
-                            }
-                        },
-                        scrub: { fraction in
-                            followsLatestReply = false
-                            let height = scrubHeight ?? scrollableHeight
-                            scrubHeight = height
-                            scrollPosition.scrollTo(y: fraction * height)
-                        },
-                        toggleBookmark: toggleBookmark
-                    )
-                    .padding(.top, headerHeight)
-                    .padding(.bottom, 12)
-                }
-            }
-            .onScrollPhaseChange { _, phase, context in
-                switch phase {
-                case .tracking, .interacting, .decelerating:
-                    isScrollingManually = true
-                case .idle:
-                    if isScrollingManually { followsLatestReply = Self.isNearEnd(context.geometry) }
-                    isScrollingManually = false
-                default:
-                    break
-                }
-            }
-            .onChange(of: tail) { _, _ in
-                guard followsLatestReply, !isScrollingManually else { return }
-                if let bottomTarget, !visibleMessages.contains(bottomTarget) {
-                    scrollPosition.scrollTo(id: bottomTarget, anchor: .bottom)
-                } else {
-                    scrollPosition.scrollTo(edge: .bottom)
-                }
-            }
-    }
-
-    private struct Viewport: Equatable {
-        let height: CGFloat
-        let nearEnd: Bool
-        let offset: CGFloat
-    }
-
-    private func stopFollowing() {
-        followsLatestReply = false
-        if scrollPosition.edge == .bottom { scrollPosition = ScrollPosition(idType: UUID.self) }
-    }
-
-    private func toggleBookmark(_ id: UUID) {
-        var bookmarks = Set(storedBookmarks.split(separator: ",").map(String.init))
-        if !bookmarks.insert(id.uuidString).inserted { bookmarks.remove(id.uuidString) }
-        storedBookmarks = bookmarks.sorted().joined(separator: ",")
-    }
-
-    private static func isNearEnd(_ geometry: ScrollGeometry) -> Bool {
-        geometry.contentSize.height - geometry.visibleRect.maxY <= 2
     }
 }
 

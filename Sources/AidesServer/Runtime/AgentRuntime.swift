@@ -35,6 +35,12 @@ actor AgentRuntime {
                   state.app.canUse(model, interactively: true) else { throw ModelExecutionError.unavailable }
             do { try claim.validate(in: state, model: model) }
             catch let error as StorageError { throw ApprovalExpired(error) }
+            // Recovery must not repeat tools when an interrupted generation
+            // already used the last possible reply reservation.
+            let request = state.context.requests[claim.run.id]
+            if claim.run.operationSeal != nil || (request?.steering.sequence ?? 0) > 0 || request?.hasQuestion == true {
+                guard state.hasReplySlot(claim.run.id) else { throw SteeringLimit() }
+            }
             let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: registry,
                                               clock: clock, useLoop: useLoop)
             if claim.run.handoffID != nil || state.handoff(forTargetTask: claim.run.id) != nil {
@@ -85,20 +91,35 @@ actor AgentRuntime {
         // A private operation can leave a turn even if no excerpt survived
         // fitting. Do not infer preview access from the fitted excerpts alone.
         let snapshot = await gateway.store.snapshot()
-        if initial.chartClarification != nil {
+        if initial.chartClarification != nil && snapshot.context.requests[claim.run.id]?.steering.sequence == 0 &&
+            snapshot.context.requests[claim.run.id]?.hasQuestion != true {
             let policy = DispatchPolicy(claim: claim, model: model, plan: initial, registry: registry)
             if snapshot.canClarifyChartLocally(policy) {
-                try policy.validate(snapshot)
-                let elapsed = elapsedMilliseconds
-                try await gateway.store.update { state in
-                    try state.completeChartClarification(policy, elapsed: elapsed)
-                }
-                return
+                do {
+                    try policy.validate(snapshot)
+                    let elapsed = elapsedMilliseconds
+                    try await gateway.store.update { state in
+                        try policy.validate(state, verifyFiles: false)
+                        guard state.context.requests[policy.claim.run.id]?.pendingQuestion == nil else { throw SteeringChanged() }
+                        try state.completeChartClarification(policy, elapsed: elapsed)
+                    }
+                    return
+                } catch is SteeringChanged { /* Process the new request below. */ }
             }
         }
         let privateTurn = snapshot.context.mail[claim.run.id] != nil
         while true {
             try Task.checkCancellation()
+            let pin = await gateway.store.snapshot().context.requests[claim.run.id]
+            if let question = pin?.pendingQuestion {
+                try await gateway.answerQuestion(question, claim: claim, model: model, registry: registry)
+                continue
+            }
+            let updates = pin?.steering ?? .init()
+            if plan.steering != updates {
+                firstText = nil
+                plan = try initial.incorporating(updates, model: model)
+            }
             let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
             // A structured provider may omit the header, or start with code.
             // Only the final validated answer can safely expose these replies.
@@ -106,19 +127,28 @@ actor AgentRuntime {
                 !plan.checksPlainTotal && plan.chartClarification == nil
             let stream = try await notifications.openStream(claim.owner, previewsText: previewsText)
             streamID = stream
-            let result: CallResult
             do {
-                defer { streamID = nil }
-                result = try await gateway.invoke(policy) { [weak self] delta in
-                    if previewsText { await self?.append(delta, stream: stream) }
+                let result: CallResult
+                do {
+                    defer { streamID = nil }
+                    result = try await gateway.invoke(policy) { [weak self] delta in
+                        if previewsText { await self?.append(delta, stream: stream) }
+                    }
                 }
+                try await finish(result, policy: policy, mayCorrect: true)
+                return
+            } catch is SideQuestionPending {
+                continue
+            } catch is SteeringChanged {
+                // No restart of the tool loop. The new generation reuses
+                // the same verified receipts and consumes a reply slot.
+                firstText = nil
+                continue
             } catch MLXRuntimeError.contextExceeded {
                 firstText = nil
                 guard try plan.trimOptional() else { throw MLXRuntimeError.contextExceeded }
                 continue
             }
-            try await finish(result, policy: policy, mayCorrect: true)
-            return
         }
     }
 
@@ -126,6 +156,7 @@ actor AgentRuntime {
         do {
             let snapshot = await gateway.store.snapshot()
             try policy.validate(snapshot, verifyFiles: false)
+            guard snapshot.context.requests[claim.run.id]?.pendingQuestion == nil else { throw SideQuestionPending() }
             let (prepared, issue) = try await snapshot.checkedReply(
                 claim: claim, result: result, plan: policy.plan, workspace: gateway.host.directory,
                 compile: CanvasRunner.checkSyntax
@@ -133,7 +164,7 @@ actor AgentRuntime {
             defer { withExtendedLifetime(prepared) {} }
             let current = await gateway.store.snapshot()
             try policy.validate(current)
-            if mayCorrect, let issue,
+            if mayCorrect, current.context.requests[claim.run.id]?.hasQuestion != true, let issue,
                let (retry, corrected) = try await correctCanvas(issue, result, policy, current) {
                 do {
                     try await gateway.account(result, owner: claim.owner)
@@ -144,16 +175,20 @@ actor AgentRuntime {
                 try await finish(corrected, policy: retry, mayCorrect: false)
                 return
             }
-            var trace = policy.plan.trace
+            var delivered = policy.plan
+            let hasQuestion = current.context.requests[claim.run.id]?.hasQuestion == true
+            if hasQuestion { delivered.restrictUpdates(includingQuestion: true) }
+            var trace = delivered.trace
             trace.firstTextMilliseconds = firstText ?? elapsedMilliseconds
             let saved = trace
             let coverage = policy.plan.coverage
             let checkLateCorrection = mayCorrect && issue != nil && policy.model.kind == .mlx
             try await gateway.store.update { state in
                 try policy.validate(state, verifyFiles: false)
+                guard state.context.requests[policy.claim.run.id]?.pendingQuestion == nil else { throw SideQuestionPending() }
                 state.context.finalCoverage = (policy.claim.run.id, coverage.verified, coverage.missing)
                 var finalTrace = saved
-                if checkLateCorrection {
+                if checkLateCorrection || policy.plan.steering.sequence > 0 || hasQuestion {
                     // The timer or the post-handoff clock check may have
                     // discarded a known reply. Count the receipt exactly once,
                     // never an unreturned reservation or a previous attempt.
@@ -164,13 +199,31 @@ actor AgentRuntime {
                         finalTrace.inputTokens += call.inputTokens ?? 0
                     }
                 }
+                if policy.plan.steering.sequence > 0 || hasQuestion {
+                    state.context.requests[policy.claim.run.id]?.steeredReplyID = result.id
+                }
                 try state.completeReply(policy.claim, model: policy.model, result: result, trace: finalTrace, prepared: prepared)
             }
             await gateway.store.scheduleChatCardExpiry(policy.claim.run.id)
+        } catch is SideQuestionPending {
+            // Do not discard a valid main result for a separate question.
+            // Re-check the original claim, evidence and presentation again
+            // after the independently verified answer is visible.
+            do {
+                guard let question = await gateway.store.snapshot().context.requests[claim.run.id]?.pendingQuestion else {
+                    throw ObsoleteAttempt()
+                }
+                _ = try await notifications.openStream(claim.owner, previewsText: false)
+                try await gateway.answerQuestion(question, claim: claim, model: policy.model, registry: registry)
+                try await finish(result, policy: policy, mayCorrect: false)
+            } catch {
+                try? await gateway.account(result, owner: claim.owner)
+                throw error
+            }
         } catch {
             // Accounting is idempotent for each handoff, including a result
             // that became stale during compilation or the bounded correction.
-            if error is ObsoleteAttempt || error is ApprovalExpired || error is CancellationError {
+            if error is ObsoleteAttempt || error is ApprovalExpired || error is CancellationError || error is SteeringChanged {
                 try? await gateway.account(result, owner: claim.owner)
             }
             throw error
@@ -220,7 +273,10 @@ actor AgentRuntime {
     private func fail(_ error: any Error) async -> WorkStatus {
         let status: WorkStatus
         let message: String
-        if error is ProjectIO || error is UnconfirmedEffect {
+        if error is SteeringLimit {
+            status = .failed
+            message = "The reply limit was reached. Check completed actions before sending any remaining work as a new message."
+        } else if error is ProjectIO || error is UnconfirmedEffect {
             status = .waiting
             message = "The operation cannot be confirmed. Check the host before starting a new request."
         } else if let failure = error as? ModelExecutionError {

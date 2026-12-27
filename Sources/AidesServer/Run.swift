@@ -140,6 +140,7 @@ extension RunSummary {
               inputMessageID == nil || inputMessageID == event.originMessageID else { return nil }
         var result = RunSummary(replyID: id, chat: event.chatID, input: event.originMessageID, model: modelID,
                           created: createdAt, updated: updatedAt, status: status)
+        if !status.isTerminal { result.followUpAttemptID = event.attemptID }
         result.hasOperations = hasOperations
         result.hasOperationDetails = hasOperationDetails
         result.projectEditReview = projectEditReview

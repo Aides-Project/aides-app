@@ -1,0 +1,333 @@
+import AidesCore
+import AidesExecution
+import Foundation
+import Testing
+@testable import AidesServer
+
+private extension ContinuityConversation {
+    func addition(_ target: ClaimedReply, _ mode: ChatFollowUpMode, _ text: String,
+                  request: UUID = UUID(), stale: Bool = false) async throws -> ChatFollowUpRequest {
+        let state = await service.store.snapshot()
+        return ChatFollowUpRequest(workspaceID: target.owner.workspaceID, chatID: target.chatID, taskID: target.run.id,
+            originMessageID: target.origin, attemptID: stale ? UUID() : target.owner.attemptID,
+            requestID: request, mode: mode, text: text, expectedRoute: try #require(ChatModelRoute(fixture.model, in: state.app)),
+            approveCloud: false)
+    }
+
+    func submit(_ input: ChatFollowUpRequest, peer: Bool = false) async throws -> AppState {
+        try await service.followUp(in: input.chatID, input: input, deviceID: peer ? fixture.peer : fixture.owner)
+    }
+}
+
+struct FollowUpAdmissionTests {
+    @Test func simultaneousDeliveryPreservesOneReceiptPerSenderAndAttempt() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let parent = try await chat.submit("Draft the comparison.")
+        let initial = await f.service.store.snapshot()
+        let request = try await chat.addition(parent, .steer, "Limit it to three items.")
+        async let first = chat.submit(request)
+        async let retry = chat.submit(request)
+        async let peer = chat.submit(request, peer: true)
+        let (a, b, _) = try await (first, retry, peer)
+        #expect(!a.chatFollowUps.isEmpty && !b.chatFollowUps.isEmpty)
+        let live = await f.service.store.snapshot()
+        let view = live.chatState(for: f.owner)
+        #expect(view.supportsChatFollowUps && !live.chatState.supportsChatFollowUps)
+        #expect(live.chatState.chatFollowUps.isEmpty)
+        #expect(view.revision == initial.app.revision + 2)
+        #expect(view.chatFollowUps.map(\.sequence) == [1, 2])
+        #expect(Set(view.chatFollowUps.map(\.id)).count == 2)
+        #expect(view.chatFollowUps.allSatisfy { $0.status == .received && $0.taskID == parent.run.id &&
+            $0.attemptID == request.attemptID && $0.progress?.taskID == parent.run.id && $0.answer == nil })
+        #expect(live.runs.count == 1 && live.runs[0].status == .running)
+        #expect(view.chats.first?.messages.count == 1)
+        let changed = try await chat.addition(parent, .queue, "Replace it.", request: request.requestID)
+        let stale = try await chat.addition(parent, .steer, "Old target.", stale: true)
+        await #expect(throws: (any Error).self) { try await chat.submit(changed) }
+        await #expect(throws: (any Error).self) { try await chat.submit(stale) }
+        await #expect(throws: (any Error).self) {
+            try await f.service.followUp(in: UUID(), input: request, deviceID: f.owner)
+        }
+        await #expect(throws: (any Error).self) {
+            try await f.service.followUp(in: f.chat.id, input: request, deviceID: UUID())
+        }
+        let ordinary = NewMessage(text: request.text, modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil, requestID: request.requestID)
+        await #expect(throws: (any Error).self) {
+            try await f.service.message(in: f.chat.id, input: ordinary, deviceID: f.owner)
+        }
+        _ = try await f.service.cancelTask(parent.run.id, deviceID: f.owner)
+        let duplicate = try await chat.submit(request)
+        #expect(duplicate.chatFollowUps.count == 2 && duplicate.chatFollowUps.allSatisfy { $0.status == .unapplied })
+        let late = try await chat.addition(parent, .queue, "Late message.")
+        await #expect(throws: (any Error).self) { try await chat.submit(late) }
+        #expect(await f.service.store.snapshot().runs.count == 1)
+    }
+
+    @Test func queueSeesCompletedPredecessorOnlyWhenItsTurnStarts() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let parent = try await chat.submit("Choose a title.")
+        let first = try await chat.addition(parent, .queue, "Use that title in a caption.")
+        let second = try await chat.addition(parent, .queue, "Then write a sketch. FUTURE77.")
+        let accepted = try await chat.submit(first, peer: true)
+        let again = try await chat.submit(first, peer: true)
+        #expect(again.revision == accepted.revision)
+        let both = try await chat.submit(second)
+        #expect(both.chatFollowUps.map(\.status) == [.queued, .queued])
+        let initial = try await chat.plan(parent)
+        #expect(initial.input.history.isEmpty)
+        #expect(initial.input.currentMessage.text == "Choose a title.")
+        try await chat.complete(parent, initial, answer: "Amber Night AR53")
+        let claim = try #require(try await f.service.store.claimQueuedReply())
+        #expect(claim.run.id == both.chatFollowUps.first?.queuedTaskID)
+        let pin = try #require(await f.service.store.snapshot().context.requests[claim.run.id])
+        #expect(pin.deviceID == f.peer && pin.queuedAfter == parent.run.id)
+        #expect((pin.queueHistoryRevision ?? 0) > pin.cutoff)
+        let next = try await chat.plan(claim)
+        #expect(next.input.history.contains { $0.role == .assistant && $0.text.contains("AR53") })
+        #expect(!next.input.history.contains { $0.text.contains("FUTURE77") })
+        let withdrawal = ChatFollowUpWithdrawal(workspaceID: first.workspaceID, chatID: first.chatID,
+            taskID: first.taskID, id: claim.origin, queuedTaskID: claim.run.id)
+        await #expect(throws: (any Error).self) {
+            try await f.service.withdrawFollowUp(in: f.chat.id, input: withdrawal, deviceID: f.peer)
+        }
+        try await chat.complete(claim, next, answer: "Caption MM61")
+        let last = try #require(try await f.service.store.claimQueuedReply())
+        #expect(last.run.id == both.chatFollowUps.last?.queuedTaskID)
+        let final = try await chat.plan(last)
+        #expect(final.input.history.contains { $0.role == .assistant && $0.text.contains("MM61") })
+        #expect(await f.service.store.snapshot().chatState(for: f.owner).chatFollowUps.map(\.status) == [.started, .started])
+    }
+
+    @Test func interruptedHeadBlocksQueueUntilCancelledAndWithdrawalSurvivesRestart() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let parent = try await chat.submit("Work in stages.")
+        let first = try await chat.addition(parent, .queue, "Withdraw this.")
+        let next = try await chat.addition(parent, .queue, "Keep this.")
+        let accepted = try await chat.submit(first)
+        let item = try #require(accepted.chatFollowUps.first)
+        let remove = ChatFollowUpWithdrawal(workspaceID: first.workspaceID, chatID: first.chatID, taskID: first.taskID,
+            id: item.id, queuedTaskID: try #require(item.queuedTaskID))
+        let other = try await chat.submit(next, peer: true)
+        let removed = try await f.service.withdrawFollowUp(in: first.chatID, input: remove, deviceID: f.owner)
+        #expect(removed.chatFollowUps.map(\.status) == [.withdrawn, .queued])
+        let reopened = try await AidesService(host: f.service.host)
+        let after = await reopened.store.snapshot()
+        #expect(after.runs.first?.status == .waiting)
+        #expect(try await reopened.store.claimQueuedReply() == nil)
+        let retried = try await reopened.followUp(in: next.chatID, input: next, deviceID: f.peer)
+        #expect(retried.chatFollowUps == removed.chatFollowUps)
+        let duplicate = try await reopened.withdrawFollowUp(in: first.chatID, input: remove, deviceID: f.owner)
+        #expect(duplicate.revision == retried.revision)
+        _ = try await reopened.cancelTask(parent.run.id, deviceID: f.owner)
+        let claim = try #require(try await reopened.store.claimQueuedReply())
+        #expect(claim.run.id == other.chatFollowUps.last?.queuedTaskID)
+        #expect(claim.run.inputMessageID != item.id)
+    }
+
+    @Test func earlySubmissionAndLaterAttemptUseDifferentTargets() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let message = NewMessage(text: "Use the first draft.", modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil)
+        let before = try await f.service.message(in: f.chat.id, input: message, deviceID: f.owner)
+        let queued = try #require(before.tasks.first)
+        let state = await f.service.store.snapshot()
+        let workspace = try #require(state.workspaceID)
+        let origin = try #require(queued.inputMessageID)
+        let route = try #require(ChatModelRoute(f.model, in: before))
+        @Sendable func early() -> ChatFollowUpRequest {
+            .init(workspaceID: workspace, chatID: f.chat.id, taskID: queued.id, originMessageID: origin,
+                attemptID: nil, requestID: UUID(), mode: .steer, text: "Keep the first paragraph.",
+                expectedRoute: route, approveCloud: false)
+        }
+        let chat = ContinuityConversation(fixture: f)
+        let first = early()
+        let receipt = try await chat.submit(first, peer: true)
+        #expect(receipt.chatFollowUps.first?.progress?.phase == .queued)
+        let claim = try #require(try await f.service.store.claimQueuedReply())
+        await #expect(throws: (any Error).self) { try await chat.submit(early()) }
+        let duplicate = try await chat.submit(first, peer: true)
+        #expect(duplicate.chatFollowUps == receipt.chatFollowUps)
+        let stale = try await chat.addition(claim, .queue, "Another item.")
+        try await f.service.store.update { try $0.stopReply(claim, status: .waiting, reason: "interrupted") }
+        let resumed = try await f.service.resumeTask(queued.id, deviceID: f.owner)
+        let pending = try #require(resumed.tasks.first?.followUpAttemptID)
+        #expect(pending != claim.owner.attemptID)
+        await #expect(throws: (any Error).self) { try await chat.submit(stale) }
+        let beforeLaunch = ChatFollowUpRequest(workspaceID: workspace, chatID: f.chat.id,
+            taskID: queued.id, originMessageID: origin, attemptID: pending, requestID: UUID(),
+            mode: .steer, text: "Use read-only mode.", expectedRoute: route, approveCloud: false)
+        let updated = try await chat.submit(beforeLaunch)
+        #expect(updated.chatFollowUps.last?.progress?.phase == .resumed)
+        #expect(updated.chatFollowUps.last?.attemptID == pending)
+        let next = try #require(try await f.service.store.claimQueuedReply())
+        #expect(next.run.id == claim.run.id && next.owner.attemptID == pending)
+        await #expect(throws: (any Error).self) { try await chat.submit(stale) }
+        let current = try await chat.addition(next, .queue, "Another item.")
+        let result = try await chat.submit(current)
+        #expect(result.chatFollowUps.map(\.attemptID) == [nil, pending, next.owner.attemptID])
+        #expect(result.chatFollowUps.map(\.sequence) == [1, 2, 3])
+        let reloaded = try await AidesService(host: f.service.host)
+        #expect(await reloaded.store.snapshot().chatState(for: f.owner).chatFollowUps == result.chatFollowUps)
+    }
+
+    @Test func revokedQueueAuthorCannotResumeOrMoveTheirMessage() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let parent = try await chat.submit("Write a comment.")
+        let request = try await chat.addition(parent, .queue, "Write the caption.")
+        _ = try await chat.submit(request, peer: true)
+        var moved = await f.service.store.snapshot()
+        let child = try #require(moved.runs.last)
+        moved.context.requests[child.id]?.queuedAfter = UUID()
+        #expect(throws: StorageError.self) { try moved.validateRuns() }
+        let revoked = try await f.service.revoke(f.peer, deviceID: f.owner)
+        #expect(revoked.chatFollowUps.first?.status == .withdrawn)
+        #expect(revoked.tasks.first?.status == .running)
+        await #expect(throws: (any Error).self) { try await chat.submit(request, peer: true) }
+        _ = try await f.service.cancelTask(parent.run.id, deviceID: f.owner)
+        #expect(try await f.service.store.claimQueuedReply() == nil)
+        let reopened = try await AidesService(host: f.service.host)
+        #expect(try await reopened.store.claimQueuedReply() == nil)
+    }
+
+    @Test func localQueueCanReplayPlainSteeredResultWhileDevicesRemainPaired() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let parent = try await chat.submit("Choose a title for my story.")
+        let steer = try await chat.addition(parent, .steer, "Keep it short.")
+        let queue = try await chat.addition(parent, .queue, "Use that title in a caption.")
+        _ = try await chat.submit(steer, peer: true)
+        _ = try await chat.submit(queue)
+        let gateway = ModelGateway(host: f.service.host, store: f.service.store, chatGPT: f.service.chatGPT,
+                                   localModels: f.service.localModels, client: ModelClient())
+        let status = await AgentRuntime(parent, gateway: gateway, notifications: ReplyNotifications(),
+                                        registry: chat.registry, useLoop: true).run()
+        try #require(status == .completed)
+        let claim = try #require(try await f.service.store.claimQueuedReply())
+        let active = await f.service.store.snapshot()
+        let trace = try #require(active.context.traces[parent.run.id])
+        #expect(trace.restricted && trace.localHistory?.isEmpty == true)
+        #expect(active.chatState(for: f.owner).chatFollowUps.map(\.status) == [.applied, .started])
+        let plan = try await chat.plan(claim)
+        #expect(plan.input.history.contains { $0.sourceMessageID == parent.run.id && $0.role == .assistant })
+        #expect(plan.input.history.contains { $0.sourceMessageID == parent.origin && $0.role == .user &&
+            $0.text.contains(steer.text) && $0.localOnly == true })
+        _ = try await f.service.revoke(f.peer, deviceID: f.owner)
+        let after = try await chat.plan(claim)
+        #expect(!after.input.history.contains { $0.sourceMessageID == parent.run.id })
+        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+        let revoked = await f.service.store.snapshot()
+        #expect(throws: (any Error).self) { try policy.validate(revoked, verifyFiles: false) }
+    }
+
+    @Test(arguments: [4096, 8192])
+    func manualLocalSuccessorRecoversAppliedCorrectionsAfterRestart(window: Int) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = f.service
+        let store = service.store
+        let peer = f.peer
+        try await store.update { state in
+            state.app.models[0].contextLength = window
+            state.revise()
+        }
+        let model = try #require(await store.snapshot().app.models.first)
+        let chat = ContinuityConversation(fixture: f)
+        let original = "Write four lines using room number DF72."
+        let parent = try await chat.submit(original)
+        let first = try await chat.addition(parent, .steer, "Correction, change it to AB49.")
+        let final = try await chat.addition(parent, .steer, "Keep the rhythm. Use RV35 instead.")
+        _ = try await chat.submit(first, peer: true)
+        _ = try await chat.submit(final)
+        let gateway = ModelGateway(host: service.host, store: store, chatGPT: service.chatGPT,
+                                   localModels: service.localModels, client: ModelClient())
+        let runtime = AgentRuntime(parent, gateway: gateway, notifications: ReplyNotifications(),
+                                   registry: chat.registry, useLoop: true)
+        try #require(await runtime.run() == .completed)
+        let live = try await AidesService(host: service.host)
+        let question = "What room number did I personally choose last?"
+        let request = NewMessage(text: question, modelID: model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil)
+        _ = try await live.message(in: f.chat.id, input: request, deviceID: peer)
+        let claim = try #require(try await live.store.claimQueuedReply())
+        let state = await live.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        #expect(pin.queuedAfter == nil)
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
+        var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: model,
+                                            registry: chat.registry, base: base)
+        let plan = try session.plan(.reply, model: model)
+        let history = plan.input.history
+        #expect(history.map(\.sourceMessageID) == [parent.origin, parent.run.id])
+        let entry = try #require(history.first)
+        #expect(entry.role == .user && entry.localOnly == true)
+        let a = try #require(entry.text.range(of: original))
+        let b = try #require(entry.text.range(of: first.text))
+        let c = try #require(entry.text.range(of: final.text))
+        #expect(a.upperBound < b.lowerBound && b.upperBound < c.lowerBound)
+        #expect(history.last?.role == .assistant && plan.input.currentMessage.text == question)
+        #expect(session.history.planningTurns.isEmpty && session.history.search("RV35").isEmpty)
+        let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: chat.registry)
+        try policy.validate(state, verifyFiles: false)
+        var corrupt = state
+        corrupt.context.requests[parent.run.id]?.steeredReplyID = UUID()
+        #expect(throws: (any Error).self) { try policy.validate(corrupt, verifyFiles: false) }
+    }
+
+    @Test func unstartedHeadIsWithdrawableEvenWhenAnotherChatHasTheWorker() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let parent = try await chat.submit("Write a draft.")
+        let other = Chat(title: "Other", role: .task, projectID: f.project.id, areaID: f.project.areaID)
+        try await f.service.store.update { state in
+            state.app.chats.append(other)
+            state.revise()
+        }
+        let otherText = NewMessage(text: "Other task.", modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil)
+        _ = try await f.service.message(in: other.id, input: otherText, deviceID: f.peer)
+        let queued = try await chat.addition(parent, .queue, "Next document.")
+        let receipt = try #require(try await chat.submit(queued).chatFollowUps.first)
+        _ = try await f.service.cancelTask(parent.run.id, deviceID: f.owner)
+        let busy = try #require(try await f.service.store.claimQueuedReply())
+        try #require(busy.chatID == other.id)
+        let id = try #require(receipt.queuedTaskID)
+        let premature = ChatFollowUpRequest(workspaceID: queued.workspaceID, chatID: f.chat.id, taskID: id,
+            originMessageID: receipt.id, attemptID: nil, requestID: UUID(), mode: .steer, text: "Add a statement.",
+            expectedRoute: queued.expectedRoute, approveCloud: false)
+        await #expect(throws: (any Error).self) { try await chat.submit(premature) }
+        let withdrawal = ChatFollowUpWithdrawal(workspaceID: queued.workspaceID, chatID: f.chat.id,
+            taskID: parent.run.id, id: receipt.id, queuedTaskID: id)
+        let after = try await f.service.withdrawFollowUp(in: f.chat.id, input: withdrawal, deviceID: f.owner)
+        #expect(after.chatFollowUps.first?.status == .withdrawn)
+        #expect(after.tasks.first(where: { $0.id == busy.run.id })?.status == .running)
+    }
+
+    @Test func cancelledPredecessorDoesNotBecomeAnOlderAnswer() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let older = try await chat.reply("Suggest a design.", answer: "Olive BL83.")
+        let parent = try await chat.submit("Find a different design.")
+        _ = try await chat.submit(chat.addition(parent, .queue, "Continue."))
+        _ = try await f.service.cancelTask(parent.run.id, deviceID: f.owner)
+        let queue = try #require(try await f.service.store.claimQueuedReply())
+        let plan = try await chat.plan(queue)
+        #expect(!plan.input.history.contains { $0.sourceMessageID == older.claim.run.id })
+    }
+}

@@ -15,6 +15,9 @@ extension StateStore where State == ServerState {
             guard let plan = state.context.requests[claim.run.id]?.projectWork,
                   entry.attempt == claim.owner.attemptID, entry.status == .pending || entry.status == .denied ||
                     entry.status == .unknown || entry.status == .failed else { throw ObsoleteAttempt() }
+            if entry.status == .pending || entry.status == .denied {
+                try state.checkSteering(claim.run.id, before: entry.operation.action)
+            }
             let ledger = TaskLedger(tx)
             var book = try ledger.operations(claim.run, in: state)
             try book.set(entry, in: plan)
@@ -142,7 +145,9 @@ extension AidesService {
                   summary.attemptID == pending.attempt, summary.originMessageID == pin.origin,
                   let run = current.runs.first(where: { $0.id == id && $0.status == .waiting }),
                   let live = current.context.requests[id], live.attemptID == pending.attempt,
-                  let plan = live.projectWork, plan == pin.projectWork else { throw Abort(.conflict) }
+                  let plan = live.projectWork, plan == pin.projectWork,
+                  !live.steering.blocks(pending.operation.action) else { throw Abort(.conflict) }
+            try live.steering.validateDevices(in: current)
             var saved = try ledger.operations(run, in: current)
             guard var entry = saved.current, entry.status == .pending, entry.operation.id == input.id,
                   entry.fingerprint == input.fingerprint else { throw Abort(.conflict) }

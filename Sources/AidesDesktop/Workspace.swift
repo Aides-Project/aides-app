@@ -95,6 +95,7 @@ final class Workspace {
     var turnSelections: [UUID: TurnSelection] = [:]
     var chatRoutesSeen: [UUID: ChatModelRoute] = [:]
     @ObservationIgnored private var pendingSends: [UUID: ChatSubmissionAttempt] = [:]
+    private(set) var pendingFollowUps: [UUID: ChatFollowUpDelivery] = [:]
     var cloudError: String?
     var error: String?
     var connectionError: String?
@@ -707,6 +708,7 @@ final class Workspace {
     private func pairingRevoked() {
         disconnect()
         pendingSends.removeAll()
+        pendingFollowUps.removeAll()
         workspaceResetRevision += 1
         if isLocalMode, let item = connection.active { localRecovery = LocalPairingRecovery(identity: item.identity) }
         connectionError = ConnectionChangeError.authorizationRevoked(local: isLocalMode).localizedDescription
@@ -1247,6 +1249,110 @@ final class Workspace {
         }
     }
 
+    private func readFollowUp(_ delivery: ChatFollowUpDelivery, session: ServerClient) async throws -> Bool {
+        let latest: AppState = try await session.get(["state"])
+        try requireCurrentSession(session)
+        guard currentWorkspaceID == delivery.target.workspaceID, session.credential?.deviceID == delivery.device else {
+            throw CancellationError()
+        }
+        apply(latest)
+        return delivery.confirmed(in: state)
+    }
+
+    func checkFollowUp(_ delivery: ChatFollowUpDelivery) async -> Bool {
+        var confirmed = false
+        await perform {
+            let chatID = delivery.target.chatID
+            let session = try authenticated()
+            guard pendingFollowUps[chatID]?.id == delivery.id,
+                  currentWorkspaceID == delivery.target.workspaceID, session.credential?.deviceID == delivery.device else {
+                throw CancellationError()
+            }
+            if !delivery.confirmed(in: state) {
+                guard try await readFollowUp(delivery, session: session) else {
+                    throw ServerError.response(status:409, message:L10n.text("The host has not confirmed this follow-up."))
+                }
+            }
+            guard pendingFollowUps[chatID]?.id == delivery.id else { return }
+            pendingFollowUps[chatID] = nil
+            confirmed = true
+        }
+        return confirmed
+    }
+
+    func discardFollowUp(_ delivery: ChatFollowUpDelivery) -> Bool {
+        let id = delivery.target.chatID
+        guard !isWorking, pendingFollowUps[id]?.id == delivery.id else { return false }
+        pendingFollowUps[id] = nil
+        return true
+    }
+
+    /// No fallback to /messages, and no retry on a lost acknowledgement.
+    /// A subsequent explicit retry reuses the same request ID after readback.
+    func sendFollowUp(_ text: String, to target: ChatFollowUpTarget, mode: ChatFollowUpMode,
+                      review: ChatFollowUpReview? = nil, retryID: UUID? = nil) async -> Bool {
+        var sent = false
+        await perform {
+            let session = try authenticated()
+            let id = target.chatID
+            let message = text.trimmed
+            let changed = ServerError.response(status:409, message:L10n.text("Review the active task and send again."))
+            guard pendingFollowUps[id]?.id == retryID, !message.isEmpty, let device = session.credential?.deviceID,
+                  let chat = state.chats.first(where: { $0.id == id }),
+                  turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
+                  target.current(in:state,workspace:currentWorkspaceID) else { throw changed }
+            guard ModelContent.classify(message) == .ordinary else {
+                throw ServerError.response(status:400, message:L10n.text("Follow-ups are unavailable for this task or message."))
+            }
+            let reviewed = target.route.kind.isLocal ? review == nil :
+                review?.retryID == retryID &&
+                review?.consume(for: target, mode: mode, text: message, session: ChatSession(self)) == true
+            guard reviewed else {
+                throw ServerError.response(status:403, message:L10n.text("Review this message and the receiving model again."))
+            }
+            let attempt: ChatFollowUpDelivery
+            if let previous = pendingFollowUps[id] {
+                guard previous.target == target, previous.device == device, previous.mode == mode,
+                      previous.matches(message, in: chat) else { throw changed }
+                if try await readFollowUp(previous, session: session) {
+                    pendingFollowUps[id] = nil
+                    sent = true
+                    return
+                }
+                guard target.current(in:state, workspace:currentWorkspaceID),
+                      turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
+                      pendingFollowUps[id]?.id == retryID else { throw changed }
+                attempt = previous
+            } else {
+                attempt = try ChatFollowUpDelivery(target:target, mode:mode, text:message, device:device, chat:chat)
+            }
+            let body = target.request(attempt.id, mode:mode, text:message, review:review)
+            pendingFollowUps[id] = attempt
+            do {
+                try await update(chatRoutes.path(.followUp,in:id),body)
+            } catch let ServerError.response(status, message) where (400..<500).contains(status) {
+                pendingFollowUps[id] = nil
+                throw ServerError.response(status:status, message:message)
+            } catch {
+                try requireCurrentSession(session)
+                guard try await readFollowUp(attempt, session: session) else { throw error }
+            }
+            guard body.accepted(in:state,device:device) else { throw ServerError.invalidResponse }
+            pendingFollowUps[id] = nil
+            sent = true
+        }
+        return sent
+    }
+
+    func withdrawFollowUp(_ item: ChatFollowUp) async {
+        await perform {
+            guard let request = item.withdrawal(in:state,workspace:currentWorkspaceID) else {
+                throw ServerError.response(status:409, message:L10n.text("This queued message has already started."))
+            }
+            try await update(chatRoutes.path(.withdrawFollowUp,in:item.chatID),request)
+        }
+    }
+
     func send(
         _ message: String, in chatID: UUID, modelID: UUID, approveCloud: Bool,
         attachments: [ChatFileAttachment] = [], draftID: UUID? = nil, approval: ChatSubmissionApproval? = nil
@@ -1254,6 +1360,9 @@ final class Workspace {
         var sent = false
         await perform {
             let source = draftID ?? chatID
+            guard pendingFollowUps[chatID] == nil else {
+                throw ServerError.response(status:409, message:L10n.text("Check the previous follow-up before sending again."))
+            }
             guard let route = chatRoutesSeen[source], route.modelID == modelID,
                   approveCloud == !route.kind.isLocal, route.available(in: state),
                   let model = state.chatModels.first(where: { $0.id == modelID }),

@@ -291,6 +291,7 @@ struct ComponentInvocation: Sendable {
     func execute(name:String, args:CJ, child:Bool = false) async throws -> CJ {
         let state = await store.snapshot()
         let op = try resolve(state,name:name,child:child)
+        if case .agent(let request) = source { try state.checkComponentSteering(request, operation: op) }
         guard let execution = op["execution"], let schema = op["input"], let output = op["output"],
               let record = state.installed?[binding.component] else { throw ComponentAdapterError.invalid }
         if case .agent = source, !child {
@@ -418,6 +419,7 @@ struct ComponentInvocation: Sendable {
             if execution["action"]?.text == "documents" {
                 let current = await store.snapshot()
                 _ = try resolve(current,name:name,child:child)
+                if case .agent(let request) = source { try current.checkComponentSteering(request, operation: op) }
                 let slot = execution["slot"]?.stringValue
                 if case .rule = source { throw ComponentAdapterError.denied }
                 if child || source.name == "agent" {
@@ -467,6 +469,7 @@ struct ComponentInvocation: Sendable {
             if effects.isSubset(of:["read"]) {
                 let current = await store.snapshot()
                 _ = try resolve(current,name:name,child:child)
+                if case .agent(let request) = source { try current.checkComponentSteering(request, operation: op) }
                 if KnowledgeFavorites.handles(op, binding: binding, state: current),
                    try !KnowledgeFavorites.canRetain(op, binding: binding, state: current) {
                     return .object(["items": .array([]), "revision": .int(0), "total": .int(0), "partial": .bool(false)])
@@ -476,6 +479,7 @@ struct ComponentInvocation: Sendable {
             }
             return try await store.update { current in
                 _ = try resolve(current,name:name,child:child)
+                if case .agent(let request) = source { try current.checkComponentSteering(request, operation: op) }
                 var set = try current.grantedDataset(binding,execution:execution)
                 guard current.components.receipts[id]?["status"]?.text == "dispatching" else { throw ComponentAdapterError.denied }
                 if record.manifest.id == "travel", binding.entry == "itinerary",
@@ -612,6 +616,7 @@ struct ComponentInvocation: Sendable {
         let name = try payload.field("operation")
         let initial = await store.snapshot()
         let op = try resolve(initial,name:name)
+        if case .agent(let request) = source { try initial.checkComponentSteering(request, operation: op) }
         if payload["chatGesture"] != nil {
             guard case .page(let page) = source, page.kind == .view,
                   let record = initial.installed?[binding.component],
@@ -659,6 +664,7 @@ struct ComponentInvocation: Sendable {
                 ? try await reviewGitHubComment(op,state:initial) : nil
             let decision: CJ? = try await store.update { state in
                 guard try resolve(state,name:name) == op else { throw Abort(.conflict) }
+                if case .agent(let request) = source { try state.checkComponentSteering(request, operation: op) }
                 if let grant, try hostGrant(op,in:state) != grant { throw Abort(.conflict) }
                 let previous = state.components.receipts[id]
                 // Local storage has no HostRequest. Pin its live source
@@ -940,6 +946,10 @@ struct ComponentInvocation: Sendable {
                         let conflict = (error as? ComponentAdapterError) == .conflict && journal == nil
                         let reason = apple ? error as? AppleFailure : nil
                         var terminal = try receipt(reason?.receiptStatus ?? (local || conflict ? "failed" : "unknown"),grant:grant,fileJournal:journal)
+                        if local, error is SteeringChanged, var fields = terminal.objectValue {
+                            fields["steeredBeforeLaunch"] = .bool(true)
+                            terminal = .object(fields)
+                        }
                         if let reason, var fields = terminal.objectValue {
                             fields["appleFailure"] = .string(reason.rawValue)
                             terminal = .object(fields)

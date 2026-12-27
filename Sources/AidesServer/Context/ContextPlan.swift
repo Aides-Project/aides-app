@@ -14,6 +14,19 @@ struct ResolvedScope: Codable, Equatable, Sendable {
     }
 }
 
+/// Per-run additions are independent of the immutable authority and input.
+struct RunFollowUp: Codable, Sendable {
+    let deviceID: UUID
+    let requestID: UUID
+    let digest: String
+    var display: ChatFollowUp
+    var independentQuestion: Bool?
+    var sideDispatchID: UUID?
+    var sideReplyID: UUID?
+    var cloudModel: TaskBasis.Model?
+    var cloudPreferenceRevision: Int?
+}
+
 struct ContextRequest: Codable, Sendable {
     let scope: ResolvedScope
     let deviceID: UUID
@@ -44,6 +57,11 @@ struct ContextRequest: Codable, Sendable {
     var componentLocale: String?
     var sensitiveReply: SensitiveReplyConsent?
     var handoffDigest: String?
+    var followUps: [RunFollowUp]?
+    var steeredReplyID: UUID?
+    var pendingFollowUpAttemptID: UUID?
+    var queuedAfter: UUID?
+    var queueHistoryRevision: Int?
 
     func accepts(_ current: ResolvedScope) -> Bool {
         if basis == nil { return basisVersion == nil && scope == current }
@@ -81,6 +99,45 @@ struct ContextPlan: Sendable {
     private var plainInput: ModelContext?
     var canvasInput: CanvasInputGrant?
     var projectDraftsAllowed = false
+    private(set) var steering = SteeringSnapshot()
+    var sideQuestionID: UUID?
+
+    /// Refit against the same optional removal order. The target, approved
+    /// material, original user message and every accepted update are required.
+    func incorporating(_ updates: SteeringSnapshot, model: ModelProfile) throws -> Self {
+        guard updates.sequence != 0 else { return self }
+        guard purpose == .reply || purpose == .lookup, steering.sequence == 0 else {
+            throw StorageError("Review the task and its model before continuing.")
+        }
+        var plan = self
+        plan.steering = updates
+        let texts = updates.entries.map(\.text)
+        plan.input = try input.addingUserUpdates(texts, local: model.kind.isLocal)
+        plan.plainInput = try plainInput?.addingUserUpdates(texts, local: model.kind.isLocal)
+        let budget = ContextBudget(model: model, purpose: dependencies.projectTool == nil ? purpose : .reply)
+        while !budget.accommodates(plan.input) {
+            guard try plan.trimOptional() else {
+                throw StorageError("The updates do not fit this model. Review the task before retrying.")
+            }
+        }
+        plan.trace.estimatedBytes = try plan.input.inputBytes()
+        plan.restrictUpdates()
+        return plan
+    }
+
+    mutating func restrictUpdates(includingQuestion: Bool = false) {
+        guard steering.sequence > 0 || includingQuestion else { return }
+        // Preserve only already verified local history links. Revalidation
+        // must include the complete chain and every contributing author.
+        if !dependencies.local || trace.localMemory != nil || trace.sources.contains(where: { $0.kind != .history }) {
+            trace.localHistory = nil
+        } else if !trace.restricted && trace.sources.isEmpty {
+            trace.localHistory = [:]
+        }
+        trace.restricted = true
+        trace.localReplayRevision = nil
+        trace.localMemory = nil
+    }
 
     /// Replace the selected document before capturing *either* the enriched
     /// or the retry context. The model is allowed to see only the fixed schema.
@@ -183,6 +240,7 @@ struct ContextPlan: Sendable {
         guard presentationOffer == nil, let smaller = input.discardingOldestOptionalContent(),
               purpose != .reply || dependencies.keepsReference(in: smaller) else { return false }
         try dependencies.fit(smaller, trace: &trace)
+        restrictUpdates()
         input = smaller
         return true
     }

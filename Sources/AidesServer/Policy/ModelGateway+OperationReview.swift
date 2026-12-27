@@ -56,6 +56,11 @@ extension ModelGateway {
             try await store.update { latest in
                 guard ContinuousClock.now < deadline else { throw OperationReviewError.timeout }
                 try check(latest)
+                if let operation = latest.context.requests[claim.run.id]?.projectWork?.operations.first(where: {
+                    $0.id == input.operationID
+                }) {
+                    try latest.checkSteering(claim.run.id, before: operation.action)
+                }
                 try latest.reserveOperationReview(callID, owner: claim, model: profile.id, binding: binding)
             }
         }

@@ -170,12 +170,22 @@ extension ServerState: WorkspaceMigration {
         let index = MessageIndex(app.chats)
         var ids = Set<UUID>()
         var inputs = Set<UUID>()
+        var pendingQueueLinks = [UUID: RunFollowUp]()
         for run in runs {
             guard ids.insert(run.id).inserted, inputs.insert(run.inputMessageID).inserted,
                   run.status != .scheduled, run.status != .waitingApproval,
                   let origin = index.input(run) else { throw StorageError("Invalid run or message association.") }
             let request = context.requests[run.id]
             try run.checkAuthority(request)
+            if let pending = request?.pendingFollowUpAttemptID {
+                guard run.status == .queued, let previous = request?.attemptID, previous != pending else {
+                    throw StorageError("Invalid pending attempt.")
+                }
+            }
+            if request?.followUps != nil || request?.queuedAfter != nil || request?.queueHistoryRevision != nil ||
+                pendingQueueLinks[run.id] != nil {
+                try validateFollowUps(for: run, request: request, original: origin.message, links: &pendingQueueLinks)
+            }
             if let request {
                 guard request.scope.workspaceID == workspaceID, request.cutoff <= app.revision,
                       request.cutoff >= 0, legacyAttempts?[run.id] == nil else {
@@ -186,6 +196,7 @@ extension ServerState: WorkspaceMigration {
                 }
             }
         }
+        guard pendingQueueLinks.isEmpty else { throw StorageError("Missing queued reply.") }
     }
 }
 

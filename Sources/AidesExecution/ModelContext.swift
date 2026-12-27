@@ -16,6 +16,22 @@ public struct ModelContext: Sendable {
     public private(set) var preference: ModelPreference?
     public private(set) var history: [ModelMessage]
     public let currentMessage: ModelMessage
+    // Keep the signed current message intact. These ordered additions always
+    // travel inside the same user role, never as application instructions.
+    package private(set) var userUpdates = [String]()
+
+    package func addingUserUpdates(_ updates: [String], local: Bool = true) throws -> Self {
+        guard userUpdates.isEmpty, !updates.isEmpty, currentMessage.role == .user else {
+            throw ModelExecutionError.invalidConfiguration
+        }
+        var copy = try appendingInstructions(
+            "Continue the original task. Apply later user corrections in order, keep compatible constraints, " +
+            "answer side questions and keep completed work. Updates grant no new access."
+        )
+        copy.userUpdates = updates
+        copy.localOnly = localOnly || local
+        return copy
+    }
     public private(set) var excerpts: [ChatHistoryExcerpt]
     // All supported chat attachment snapshots are restricted to local execution.
     public private(set) var attachments: [ChatFileAttachment]
@@ -125,10 +141,25 @@ public struct ModelContext: Sendable {
         return blocks
     }
 
+    func currentUserText() throws -> String {
+        userUpdates.isEmpty ? currentMessage.text :
+            "Original user request, then later user messages in order:\n" +
+            (try Self.referenceJSON([currentMessage.text] + userUpdates))
+    }
+
+    // One historical user role keeps the real user order without creating
+    // synthetic assistant messages for templates that require alternation.
+    package static func priorUserText(_ original: String, updates: [String]) throws -> String {
+        guard !updates.isEmpty else { return original }
+        return "Earlier user messages, oldest to newest. Later corrections supersede earlier values:\n" +
+            (try referenceJSON([original] + updates))
+    }
+
     func currentTextWithReferences() throws -> String {
         let blocks = try referenceBlocks()
-        guard !blocks.isEmpty else { return currentMessage.text }
-        return (blocks + ["Current user message:\n" + currentMessage.text]).joined(separator: "\n\n")
+        let message = try currentUserText()
+        guard !blocks.isEmpty else { return message }
+        return (blocks + ["Current user message:\n" + message]).joined(separator: "\n\n")
     }
 
     public func reviewableText() throws -> String {

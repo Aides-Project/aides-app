@@ -421,7 +421,8 @@ enum SettingsPane: String, CaseIterable {
         if query.isEmpty || matchesKey(titleKey) { return true }
         switch self {
         case .general:
-            return matchesKey("Language") || AppLanguage.allCases.contains { matchesKey($0.label(in: .english)) }
+            return ["Language", "Follow-up behavior", "Queue", "Steer"].contains(where: matchesKey) ||
+                AppLanguage.allCases.contains { matchesKey($0.label(in: .english)) }
         case .appearance:
             return ["Color mode", "Theme", "Font sizes", "Interface", "Code", "Content", "Reset font sizes"]
                 .contains(where: matchesKey) ||
@@ -612,6 +613,9 @@ struct GeneralSettingsView: View {
                     .desktopUIFont(.callout)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Section {
+                ChatFollowUpSettings()
             }
         }
         .formStyle(.desktopSettings)
