@@ -65,6 +65,34 @@ struct HomeDependencyTests {
         let projection = try completed.homeSnapshot(for: f.creator.id, now: now)
         #expect(!projection.items.contains { $0.kind == .dependency })
         #expect(completed.runs.count == 2 && completed.context.calls.isEmpty)
+
+        // Freeze real host evidence and simulate a classifier returning after
+        // changes. No model can recreate a removed grant or message.
+        let local = ModelProfile(name: "Offline", kind: .mlx, endpoint: "", model: "synthetic", downloadAvailable: true)
+        var live = completed
+        live.app.models.append(local)
+        live.homeAgent?.settings.modelID = local.id
+        let candidate = try #require(live.homeCandidates(for: f.creator.id, now: now).first { $0.kind == .dependency })
+        let work = HomeObservation(device: f.creator.id, item: candidate, model: local)
+        let ready = HomeAssessment(reason: .ready, references: ["E1", "E2", "E3"], inputTokens: 224, outputTokens: 10, window: 1024)
+        let before = live
+        try work.commit(ready, in: &live, now: now)
+        let accepted = try live.homeSnapshot(for: f.creator.id, now: now)
+        #expect(accepted.items.contains { $0.kind == .dependency && $0.suggested && !$0.eligible })
+        #expect(live.runs.count == before.runs.count && live.components.receipts == before.components.receipts)
+        #expect(!work.valid(in: live, now: now))
+        for race in 0..<5 {
+            var changed = before
+            switch race {
+            case 0: changed.workspaceID = UUID()
+            case 1: changed.context.forgotten[record.sourceMessageID] = true
+            case 2: changed.components.receipts[decision.id] = nil
+            case 3: changed.app.devices.removeAll { $0.id == f.manager.id }
+            default: changed.homeAgent?.settings.suggestions = false
+            }
+            #expect(throws: CancellationError.self) { try work.commit(ready, in: &changed, now: now) }
+            #expect(changed.homeAgent?.entries[candidate.version]?.assessedBy == nil)
+        }
         var restored = try #require(try StateStore<ServerState>.readExisting(directory: service.host.directory))
         restored.maintainHomeDependencies(now: now)
         #expect(restored.context.homeDependencyIDs == [record.id])

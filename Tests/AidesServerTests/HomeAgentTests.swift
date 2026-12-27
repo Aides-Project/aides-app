@@ -50,6 +50,9 @@ struct HomeAgentTests {
         let id = snapshot.workspaceID
         let read = HomeAgentAction(workspaceID: id, action: .read, item: item)
         #expect(try await service.homeAction(read, device: f.base.owner).items.first?.isRead == true)
+        let revision = await f.latest().app.revision
+        _ = try await service.homeAction(read, device: f.base.peer)
+        #expect(await f.latest().app.revision == revision)
         var ask = HomeAgentAction(workspaceID: id, action: .ask, item: item)
         ask.question = "Why now?"
         ask.conversationID = UUID()
