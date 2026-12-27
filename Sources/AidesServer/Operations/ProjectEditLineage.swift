@@ -284,6 +284,13 @@ extension OperationGateway {
         guard let first = batches.first(where: { $0.plan.run == run }) else { return [] }
         let grant = try policy.editGrant(project: first.plan.project, device: device, state: state,
                                          workspace: registry.workspace, revision: first.grant.binding.revision)
+        return try editChains(run: run, batches: batches, grant: grant)
+    }
+
+    /// The resource process has only its local grant and recovery journal.
+    /// Its caller has already checked the authenticated job against that grant.
+    func editChains(run: UUID, batches: [ProjectEditBatch], grant: ProjectEditGrant) throws
+        -> [ProjectEditVersionChain] {
         let now = Date.now
         let lineage = try ProjectEditLineage(batches: batches, grant: grant, now: now)
         let vault = ProjectEditRecovery(directory: registry.workspace, workspace: grant.workspace)

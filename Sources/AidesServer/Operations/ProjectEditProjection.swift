@@ -23,8 +23,8 @@ struct ProjectEditProjection: Sendable {
 struct ProjectEditResultScope {
     let run: Run
     let grant: ProjectEditGrant
-    let editable: Bool
-    private let policy: UUID?
+    let history: ProjectEditHistory
+    var editable: Bool { history.editable }
 
     init(run id: UUID, device: UUID, state: ServerState, gateway: OperationGateway) throws {
         try state.requirePairedDevice(device)
@@ -41,27 +41,50 @@ struct ProjectEditResultScope {
               grant.area == area, grant.workspace == state.workspaceID else { throw Abort(.forbidden) }
         self.run = run
         self.grant = grant
-        policy = chat.approval?.version
-        editable = chat.archivedAt == nil && grant.binding.access.mode != .readOnly
+        let waiting = run.status == .waiting && run.error == "projectEditApproval" &&
+            state.context.requests[run.id]?.editIntent?.revision == grant.binding.revision
+        history = .init(run: run.id, chat: run.chatID, origin: run.inputMessageID,
+                        editable: chat.archivedAt == nil && grant.binding.access.mode != .readOnly,
+                        setting: chat.approval, waiting: waiting)
     }
 
     func contains(_ batch: ProjectEditBatch) -> Bool {
-        batch.plan.run == run.id && batch.chat == run.chatID && batch.origin == run.inputMessageID &&
-            batch.grant == grant && batch.plan.project == grant.project && batch.plan.device == grant.grantor &&
-            batch.plan.items.allSatisfy { grant.binding.access.allows($0.kind, path: $0.name, destination: $0.destination) }
+        history.contains(batch, grant: grant)
     }
 
     func permitsReview(_ batch: ProjectEditBatch, state: ServerState) -> Bool {
-        guard editable, batch.selected == nil, batch.plan.expires > .now, batch.policy == policy,
-              (try? state.requirePairedDevice(batch.requester)) != nil else { return false }
-        if batch.action != .apply { return true }
-        return run.status == .waiting && run.error == "projectEditApproval" &&
-            state.context.requests[run.id]?.editIntent?.revision == grant.binding.revision
+        history.permitsReview(batch) && (try? state.requirePairedDevice(batch.requester)) != nil
     }
 
     func results(_ batches: [ProjectEditBatch], verified: [ProjectEditProjection], state: ServerState) throws
         -> (summary: ProjectEditResults, details: [ProjectEditProjection]) {
-        let history = batches.filter(contains)
+        try history.results(batches, grant: grant, verified: verified) { permitsReview($0, state: state) }
+    }
+}
+
+/// No message, credentials, local folder or server state crosses to the file
+/// owner. The host revalidates this projection for every dispatch and permit.
+struct ProjectEditHistory: Codable, Equatable, Sendable {
+    let run, chat, origin: UUID
+    let editable: Bool
+    let setting: ApprovalSetting?
+    let waiting: Bool
+
+    func contains(_ batch: ProjectEditBatch, grant: ProjectEditGrant) -> Bool {
+        batch.plan.run == run && batch.chat == chat && batch.origin == origin &&
+            batch.grant == grant && batch.plan.project == grant.project && batch.plan.device == grant.grantor &&
+            batch.plan.items.allSatisfy { grant.binding.access.allows($0.kind, path: $0.name, destination: $0.destination) }
+    }
+
+    func permitsReview(_ batch: ProjectEditBatch) -> Bool {
+        editable && batch.selected == nil && batch.plan.expires > .now && batch.policy == setting?.version &&
+            (batch.action != .apply || waiting)
+    }
+
+    func results(_ batches: [ProjectEditBatch], grant: ProjectEditGrant, verified: [ProjectEditProjection],
+                 review: (ProjectEditBatch) -> Bool) throws
+        -> (summary: ProjectEditResults, details: [ProjectEditProjection]) {
+        let history = batches.filter { contains($0, grant: grant) }
         guard let revision = history.map(\.revision).max() else { throw Abort(.notFound) }
         var details = editable ? verified : verified.map { $0.readOnly() }
         var reviews = [ProjectEditReview]()
@@ -72,7 +95,7 @@ struct ProjectEditResultScope {
             case .undo: .undo
             case .redo: .redo
             }
-            let waiting = permitsReview(batch, state: state)
+            let waiting = review(batch)
             if waiting {
                 reviews.append(.init(id: plan.id, fingerprint: plan.fingerprint, sequence: plan.sequence,
                                      expires: plan.expires, selected: plan.items.map(\.id), action: direction))
@@ -90,7 +113,7 @@ struct ProjectEditResultScope {
             }
         }
         guard Set(details.map(\.file.id)).count == details.count else { throw Abort(.conflict) }
-        return (.init(run: run.id, chat: run.chatID, area: grant.area, project: grant.project,
+        return (.init(run: run, chat: chat, area: grant.area, project: grant.project,
                       target: grant.grantor, binding: grant.binding.revision, revision: revision,
                       files: details.map(\.file), reviews: reviews), details)
     }

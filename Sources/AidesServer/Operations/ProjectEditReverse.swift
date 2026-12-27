@@ -8,7 +8,21 @@ extension OperationGateway {
     func reverseEdits(run: UUID, request: ProjectEditReverseRequest, batches: [ProjectEditBatch],
                       device: UUID, state: ServerState, journal: ProjectEditJournal) throws {
         let scope = try ProjectEditResultScope(run: run, device: device, state: state, gateway: self)
-        let grant = scope.grant
+        guard scope.grant.remoteSelection == nil else { throw ProjectIO.changed }
+        if var prepared = try prepareReversal(scope: scope.history, grant: scope.grant, request: request,
+                                              batches: batches, device: device, journal: journal),
+           prepared.rule == .routine {
+            try executeBatch(&prepared.batch, decision: nil, device: device, state: state,
+                             journal: journal, validate: prepared.proposal.check)
+        }
+    }
+
+    /// Persist first. A remote caller needs the immutable fingerprint and
+    /// item IDs before it can issue a one-use authorization for each item.
+    func prepareReversal(scope: ProjectEditHistory, grant: ProjectEditGrant, request: ProjectEditReverseRequest,
+                         batches: [ProjectEditBatch], device: UUID, journal: ProjectEditJournal) throws
+        -> (batch: ProjectEditBatch, proposal: ProjectEditReversal, rule: OperationRule)? {
+        let run = scope.run
         let selected = Set(request.selected)
         guard scope.editable, journal.workspace == grant.workspace, request.action != .apply,
               (1...ProjectEditBudget.hardItems).contains(selected.count), selected.count == request.selected.count,
@@ -20,37 +34,34 @@ extension OperationGateway {
             TaskBasis.fingerprint(request)
         ])
         if let prior = batches.first(where: { $0.plan.id == request.id }) {
-            guard scope.contains(prior), prior.action == action, prior.requester == device, prior.intent == intent
+            guard scope.contains(prior, grant: grant), prior.action == action, prior.requester == device, prior.intent == intent
             else { throw ProjectIO.changed }
             // Includes interrupted, pending-review, denied and partial results.
             // Even an undelivered response is never permission to redispatch.
-            return
+            return nil
         }
         let project = try journal.batches(project: grant.project)
         guard project.filter({ $0.grant == grant }) == batches,
-              batches.filter(scope.contains).map(\.revision).max() == request.revision,
-              let chat = state.app.chats.first(where: { $0.id == scope.run.chatID }) else { throw ProjectIO.changed }
-        let chains = try editChains(run: run, batches: batches, device: device, state: state)
+              batches.filter({ scope.contains($0, grant: grant) }).map(\.revision).max() == request.revision
+        else { throw ProjectIO.changed }
+        let chains = try editChains(run: run, batches: batches, grant: grant)
             .filter { selected.contains($0.file.id) }
         guard chains.count == selected.count else { throw ProjectIO.changed }
         let proposed = try ProjectEditReversal(chains: chains, action: action, history: batches)
-        let rule = try proposed.rule(grant: grant, setting: chat.approval)
+        let rule = try proposed.rule(grant: grant, setting: scope.setting)
         let expiry = min(proposed.deadline, Date.now.addingTimeInterval(OperationLimits.approvalLifetime))
         let plan = ProjectEditPlan(id: request.id, run: run, project: grant.project, device: grant.grantor,
                                    undoOf: nil, expires: expiry, recoveryExpires: expiry, sequence: 1,
                                    fingerprint: "", items: proposed.items)
-        var batch = try ProjectEditBatch(plan: plan, grant: grant, chat: scope.run.chatID,
-                                         origin: scope.run.inputMessageID, requester: device,
-                                         policy: chat.approval?.version, intent: intent, targets: proposed.targets,
+        var batch = try ProjectEditBatch(plan: plan, grant: grant, chat: scope.chat,
+                                         origin: scope.origin, requester: device,
+                                         policy: scope.setting?.version, intent: intent, targets: proposed.targets,
                                          destinations: proposed.destinations, action: action,
                                          predecessors: proposed.predecessors, incoming: proposed.incoming)
         try batch.rejectUnresolvedOverlap(project)
         try proposed.check()
         try journal.saveBatch(&batch)
-        if rule == .routine {
-            try executeBatch(&batch, decision: nil, device: device, state: state,
-                             journal: journal, validate: proposed.check)
-        }
+        return (batch, proposed, rule)
     }
 
     /// A human choice can narrow the original proposal. Resolve each selected
@@ -59,7 +70,7 @@ extension OperationGateway {
                             device: UUID, state: ServerState, journal: ProjectEditJournal) throws {
         let run = batch.plan.run
         let scope = try ProjectEditResultScope(run: run, device: device, state: state, gateway: self)
-        guard scope.editable, journal.workspace == scope.grant.workspace, scope.contains(batch),
+        guard scope.grant.remoteSelection == nil, scope.editable, journal.workspace == scope.grant.workspace, scope.contains(batch),
               batch.action != .apply, decision.id == batch.plan.id else { throw ProjectIO.changed }
         if let prior = batch.decision {
             guard prior == decision, batch.approver == device else { throw ProjectIO.changed }
@@ -72,33 +83,42 @@ extension OperationGateway {
             }
             return
         }
-        let project = try journal.batches(project: scope.grant.project)
-        let history = project.filter { $0.grant == scope.grant && $0.plan.id != batch.plan.id }
-        let chosen = Set(decision.selected)
+        let proposed = try recheckReversal(batch, selected: decision.selected, setting: scope.history.setting,
+                                           automatic: false, journal: journal)
+        try executeBatch(&batch, decision: decision, device: device, state: state,
+                         journal: journal, validate: proposed.check)
+    }
+
+    func recheckReversal(_ batch: ProjectEditBatch, selected: [UUID], setting: ApprovalSetting?,
+                         automatic: Bool, journal: ProjectEditJournal) throws -> ProjectEditReversal {
+        guard batch.action != .apply, batch.selected == nil, batch.policy == setting?.version,
+              batch.grant.workspace == journal.workspace else { throw ProjectIO.changed }
+        let project = try journal.batches(project: batch.grant.project)
+        let history = project.filter { $0.grant == batch.grant && $0.plan.id != batch.plan.id }
+        let chosen = Set(selected)
         let items = batch.plan.items.filter { chosen.contains($0.id) }
         var ids = [UUID: UUID]()
         for item in items {
             guard let prior = batch.predecessors[item.id], ids.updateValue(item.id, forKey: prior) == nil
             else { throw ProjectIO.changed }
         }
-        let chains = try editChains(run: run, batches: history, device: device, state: state)
+        let chains = try editChains(run: batch.plan.run, batches: history, grant: batch.grant)
             .filter { ids[$0.head.item.id] != nil }
-        guard chains.count == decision.selected.count,
-              let chat = state.app.chats.first(where: { $0.id == batch.chat }) else { throw ProjectIO.changed }
+        guard chains.count == selected.count else { throw ProjectIO.changed }
         let proposed = try ProjectEditReversal(chains: chains, action: batch.action, history: history, ids: ids)
         guard proposed.items == items, proposed.targets == batch.targets.filter({ chosen.contains($0.key) }),
               proposed.destinations == batch.destinations.filter({ chosen.contains($0.key) }),
               proposed.incoming == batch.incoming.filter({ chosen.contains($0.key) }) else { throw ProjectIO.changed }
-        _ = try proposed.rule(grant: scope.grant, setting: chat.approval)
+        let rule = try proposed.rule(grant: batch.grant, setting: setting)
+        guard !automatic || rule == .routine else { throw ProjectIO.changed }
         try batch.rejectUnresolvedOverlap(project)
-        try executeBatch(&batch, decision: decision, device: device, state: state,
-                         journal: journal, validate: proposed.check)
+        return proposed
     }
 }
 
 /// The original receipts determine ordering, independently of the order in
 /// which a client selected rows. Each entry names one exact, disjoint object.
-private struct ProjectEditReversal {
+struct ProjectEditReversal {
     var items = [ProjectEditItem]()
     var targets = [UUID: ProjectEditTarget]()
     var destinations = [UUID: ProjectEditTarget]()
