@@ -12,5 +12,8 @@
  "p11":[{"requests":[{"op":"read_resource","handle":"a1"}]},{"requests":[{"op":"read_operation","handle":"@Maple","input":{"limit":7}}]},{"action":"answer"}],
  "p12":[{"action":"answer"}],
  "p13":[{"action":"answer"}],
- "p14":[{"requests":[{"op":"load_skill","handle":"s1"}]},{"requests":[{"op":"read_resource","handle":"a1"}]},{"requests":[{"op":"read_operation","handle":"@Maple","input":{"limit":7}}]}]
+ "p14":[{"requests":[{"op":"load_skill","handle":"s1"}]},{"requests":[{"op":"read_resource","handle":"a1"}]},{"requests":[{"op":"read_operation","handle":"@Maple","input":{"limit":7}}]}],
+ "p15":[{"requests":[{"op":"read_operation","handle":"@Birch","input":{"limit":5}}]},{"action":"answer"}],
+ "p16":[{"requests":[{"op":"read_operation","handle":"@Maple","input":{"limit":5}}]},{"action":"answer"}],
+ "p17":[{"requests":[{"op":"read_operation","handle":"@Maple","input":{"limit":2}}]},{"action":"answer"}]
 }
