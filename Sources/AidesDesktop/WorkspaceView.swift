@@ -336,10 +336,7 @@ struct WorkspaceView: View {
                 if editor.reset == workspace.workspaceResetRevision {
                     ContextSettingsSheet(workspace: workspace, area: editor.id,
                                          installationID: editor.installation?.id,
-                                         generation: editor.installation?.generation, browse: {
-                        guard lease == routeLease, areaEditor == editor else { return }
-                        routeQueue.enqueue(.components(nil), lease: lease)
-                    })
+                                         generation: editor.installation?.generation)
                     .id(editor)
                 }
             }

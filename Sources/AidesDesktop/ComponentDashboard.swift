@@ -191,7 +191,7 @@ struct AreaDashboard: View {
             Task { await client.refresh() }
         }) { target in
             ContextSettingsSheet(workspace: workspace, area: area.id, installationID: target.installation,
-                                 generation: target.generation, initialComponents: true, browse: openSettings)
+                                 generation: target.generation, initialComponents: true)
         }
     }
 
