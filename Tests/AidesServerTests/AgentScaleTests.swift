@@ -191,6 +191,11 @@ struct AgentScaleTests {
 
     @Test(arguments: [
         ("Only read three entries from the Catalog 0.", "Inspect Catalog 0 with the agreed limit.", 3),
+        ("Read up to four records from Catalog 0.", "Inspect Catalog 0 using the row limit we set earlier.", 4),
+        ("查 Catalog 0 时最多两行。", "按刚才的条数上限查看 Catalog 0。", 2),
+        ("Read up to four records from Catalog 1.", "Inspect Catalog 0 using the row limit we set earlier.", 0),
+        ("查 Catalog 0 时最多两行，除非另外确认。", "按刚才的条数上限查看 Catalog 0。", 0),
+        ("Read up to four records from Catalog 0.", "Inspect Catalog 0 with the agreed category.", 0),
         ("更正，Catalog 0 只查两条。", "按约定的条数查看 Catalog 0。", 2),
         ("Only read three entries from the Catalog 0.", "Use the agreed limit but inspect only one row of Catalog 0.", 1),
         ("Only read three entries from the Catalog 1.", "Inspect Catalog 0 with the agreed limit.", 0),
@@ -916,5 +921,58 @@ extension AgentScaleTests {
         #expect(fixedPhase == .adjusted)
         #expect(loop.finished)
         #expect((await latest()).agentReceipts(claim.run.id).count == 2)
+    }
+}
+
+extension AgentScaleTests {
+    @Test(arguments: [
+        ("Correction: switch this trial to the amber cycle.", false, true),
+        ("Correction: switch this trial to the amber cycle.", true, false),
+        ("Correction: switch this trial to the amber cycle if it is approved.", false, false),
+        ("Translate “Switch this trial to the amber cycle.”", false, false),
+        ("No final choice yet. The amber cycle is only a possibility.", false, false),
+        ("Correction: switch this meeting to next Monday.", false, false)
+    ])
+    func latestDecisionPrerequisite(_ decision: String, _ transient: Bool, _ permitted: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(1, enabled: 1, perPackage: 1, on: f,
+                          guidance: "During the amber cycle inspect two records. In the other cycle inspect five.",
+                          paged: true)
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        let ephemeral = transient ? ChatFileAttachment(name: "private.txt", text: "SENSITIVE-X77") : nil
+        try await chat.reply(decision, file: ephemeral, answer: "The other cycle is better. X31.")
+        let previous = await store.snapshot()
+        var selection = TurnSelection(revision: previous.contextRevision ?? 0)
+        selection.skill = try #require(previous.bindings?.first { $0.kind == .skill }?.id)
+        selection.modelID = f.model.id
+        let claim = try await chat.submit("Inspect Catalog 0 with the Reading guide for my latest cycle choice.",
+                                          peer: true, selection: selection)
+        let state = await store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        let live = fixedState(state)
+        var turn = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store)
+        let prompt = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        #expect(!prompt.contains("SENSITIVE-X77") && !prompt.contains("X31"))
+        #expect(prompt.contains(decision) == permitted)
+        let supplement = #"{"requests":[{"op":"read_resource","handle":"a1"}]}"#
+        let read = #"{"requests":[{"op":"read_operation","handle":"o1","input":{"limit":2}}]}"#
+        if !permitted {
+            #expect(turn.readConstraint?.contains("unavailable") == true)
+            #expect(turn.offers.isEmpty)
+            for action in [supplement, read] {
+                await #expect(throws: LookupFailure.self) { try await turn.evaluate(action, latest: live) }
+            }
+            #expect((await store.snapshot()).agentReceipts(claim.run.id).isEmpty)
+            return
+        }
+        _ = try await turn.evaluate(supplement, latest: live)
+        let next = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        #expect(next.contains(decision) && !next.contains("X31"))
+        _ = try await turn.evaluate(read, latest: live)
+        #expect((await store.snapshot()).agentReceipts(claim.run.id).count == 1)
     }
 }
