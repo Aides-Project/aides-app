@@ -120,6 +120,7 @@ extension ServerState {
                 "The report save could not be verified. Check the file result."
         }
         app.chats[chat].messages.insert(Message(text, role: .assistant, id: id), at: origin.index + 1)
+        runs[index].weeklyWriteVerified = status == .verified
         transitionRun(at: index, to: .completed)
         runs[index].updatedAt = .now
         runs[index].error = nil

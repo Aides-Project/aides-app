@@ -57,7 +57,7 @@ struct ProjectEditResultScope {
                 throw Abort(.forbidden)
             }
             // An uncommitted preview remains a report, not project data.
-            if run.status != .completed {
+            if run.status != .completed || run.weeklyWriteVerified != true {
                 guard try save.request.read(in: state, device: device, directory: gateway.registry.workspace)
                     .attempt == save.sourceAttempt else { throw Abort(.forbidden) }
             }

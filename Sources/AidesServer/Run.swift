@@ -24,6 +24,7 @@ struct Run: Codable, Identifiable, Sendable {
     /// Independent of the existing check/report capability. Nil on old runs.
     var editSeal: String?
     var weeklySave: WeeklyReportProjectSave?
+    var weeklyWriteVerified: Bool?
     var projectEditAccessNeeded: Bool?
     var editInquiry: ProjectEditInquiry?
     /// A remote submission ID is a retry key, never a client-chosen message or run ID.
@@ -110,6 +111,9 @@ extension Run {
                 result.error = issue.rawValue
             }
         }
+        if weeklySave != nil && status == .failed {
+            result.error = "Save could not be verified. Check the destination before trying again."
+        }
         result.projectEditAccessNeeded = projectEditAccessNeeded
         result.projectEditHistory = projectEditHistory
         return result
@@ -140,6 +144,10 @@ extension RunSummary {
         result.hasOperationDetails = hasOperationDetails
         result.projectEditReview = projectEditReview
         if let issue = projectEditPlanningIssue { result.error = issue.rawValue }
+        if modelID == nil, projectEditReview == false, status == .failed,
+           error == "Save could not be verified. Check the destination before trying again." {
+            result.error = error
+        }
         result.projectEditAccessNeeded = projectEditAccessNeeded
         result.projectEditHistory = projectEditHistory
         return result

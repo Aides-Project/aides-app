@@ -143,6 +143,14 @@ struct ServerState: Codable, Sendable {
             runs[index].updatedAt = .now
         }
         for index in runs.indices where runs[index].status == .running {
+            // A save is never a model retry. Leave recovery to the original
+            // journal and do not infer whether a dispatched write took effect.
+            if runs[index].weeklySave != nil {
+                transitionRun(at: index, to: .failed)
+                runs[index].error = "reportSave"
+                runs[index].updatedAt = .now
+                continue
+            }
             transitionRun(at: index, to: .waiting)
             let unknown = agentReceipts(runs[index].id).filter { ["unknown","dispatching"].contains($0.1["status"]?.text) }
             for (id,row) in unknown {
@@ -191,7 +199,8 @@ struct ServerState: Codable, Sendable {
             attachments.deviceID == deviceID ? taskID : nil
         }).union(context.requests.values.filter { $0.deviceID == deviceID }.map(\.taskID))
         for taskID in affected { discardChatAttachments(for: taskID) }
-        for index in runs.indices where affected.contains(runs[index].id) && !runs[index].status.isTerminal {
+        for index in runs.indices where !runs[index].status.isTerminal &&
+            (affected.contains(runs[index].id) || runs[index].weeklySave?.intent.device == deviceID) {
             transitionRun(at: index, to: .cancelled)
             runs[index].updatedAt = .now
             runs[index].approvedCloud = false
