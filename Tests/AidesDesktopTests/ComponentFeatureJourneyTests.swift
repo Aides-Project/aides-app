@@ -178,6 +178,25 @@ final class FeatureJourneyPeer {
 
 @Suite(.serialized)
 @MainActor struct ComponentFeatureJourneyTests {
+    @Test func onlyMatchingManifestApprovalSuffixesCoalesceWithVerifiedServiceStatus() {
+        for (name, expected) in [
+            ("Channel (pending approval)", "Channel"),
+            ("频道（待审批）", "频道"),
+            ("Channel (pending approval) archive", "Channel (pending approval) archive"),
+            ("Channel (pending access)", "Channel (pending access)"),
+            ("（待审批）", "（待审批）")
+        ] {
+            let entry = ComponentJSON.object(["id": .string("channel"), "name": .string(name)])
+            let item = ComponentJSON.object(["manifest": .object(["connectors": .array([entry])])])
+            let row = ComponentJSON.object(["kind": .string("connector"), "entry": .string("channel")])
+            let choices = ComponentFeatureChoices(row: row, item: item)
+            #expect(choices.inlineName(servicePending: true) == expected)
+            #expect(choices.inlineName(servicePending: false) == name)
+            #expect(choices.name == name)
+            #expect(choices.matches(name))
+        }
+    }
+
     @Test func staleReviewCannotTargetAnotherInstallationOrRevokedMembership() async throws {
         for folder in ["connector", "connectors"] {
             for change in ["update", "replace", "revoke"] {

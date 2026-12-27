@@ -336,6 +336,7 @@ extension ComponentFeatureJourneyTests {
                 try await screen.wait("youtube-\(layout)") { screen.groups == screen.names && screen.switches.count == 15 }
                 let suffix = layout + (dark ? "-zh-dark" : "-en-light")
                 #expect(screen.labels.contains(dark ? "连接器" : "Connectors"))
+                #expect(!screen.labels.contains { $0.hasSuffix(" (pending approval)") || $0.hasSuffix("（待审批）") })
                 try screen.capture("youtube-" + suffix)
                 try screen.verifyLayout()
                 let expected = ["connector:youtubepublic-search"] +

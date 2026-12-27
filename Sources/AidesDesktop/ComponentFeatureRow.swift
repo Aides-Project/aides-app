@@ -26,6 +26,21 @@ extension ComponentCapabilitySummary {
     }
 }
 
+extension ComponentFeatureChoices {
+    /// A shipped name may already end in a service-approval marker. Hide
+    /// only that exact suffix when the host independently supplies the same
+    /// inline status. Search, binding names and operation labels stay intact.
+    func inlineName(servicePending: Bool) -> String {
+        let title = name
+        guard servicePending else { return title }
+        for suffix in [" (pending approval)", "（待审批）"] where title.hasSuffix(suffix) {
+            let base = String(title.dropLast(suffix.count))
+            if !base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return base }
+        }
+        return title
+    }
+}
+
 /// The switches control the user's reviewed selection. A checked switch
 /// alone never represents access to a service or permission to run a task.
 struct ComponentFeatureRow: View {
@@ -54,7 +69,7 @@ struct ComponentFeatureRow: View {
             }
         } else if row.text("reason") != "binding" {
             ComponentFeatureLine(
-                title: choices.name, selected: !choices.switchedOff,
+                title: choices.inlineName(servicePending: group?.id == "approval"), selected: !choices.switchedOff,
                 identifier: "activation-" + row.activationKey, hint: group?.title,
                 editable: allowsSwitching && choices.editable && group?.serviceBlocked != true
             ) { on in

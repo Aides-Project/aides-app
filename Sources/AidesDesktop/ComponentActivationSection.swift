@@ -427,7 +427,7 @@ struct ComponentActivationSection: View {
         let selectSource = row.text("reason") == "binding" || intent["bindings"]?[row.activationKey] != nil
         VStack(alignment: .leading, spacing: 6) {
             if model.isSource || row.text("reason") == "binding" {
-                Text(verbatim: model.name).desktopUIFont(.callout, weight: .medium)
+                Text(verbatim: model.inlineName(servicePending: group?.id == "approval")).desktopUIFont(.callout, weight: .medium)
                     .foregroundStyle(DesktopSecondary()).accessibilityAddTraits(.isHeader)
             }
             if let group {
