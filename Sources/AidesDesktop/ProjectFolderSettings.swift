@@ -2,11 +2,19 @@ import AidesCore
 import SwiftUI
 
 extension ProjectPlatform {
+    var pickerLabel: String {
+        switch self {
+        case .untrustedMac: ccText("Inspect only", "仅查看")
+        case .trustedMac: ccText("Isolated macOS process", "macOS 隔离进程")
+        case .linux: ccText("Linux virtual machine", "Linux 虚拟机")
+        }
+    }
+
     var label: LocalizedText {
         switch self {
-        case .untrustedMac: "Inspect only · execution blocked"
-        case .trustedMac: "Trusted macOS script · isolated process"
-        case .linux: "Linux script · isolated virtual machine"
+        case .untrustedMac: "Inspect only (execution blocked)"
+        case .trustedMac: "Run a trusted macOS script in an isolated process"
+        case .linux: "Run a Linux script in an isolated virtual machine"
         }
     }
 }
@@ -119,7 +127,7 @@ struct ProjectFolderSettings: View {
            let area = project.areaID, workspace.state.areas.contains(where: { $0.id == area }) {
             ProjectFolderForm(workspace: workspace, project: project, areaID: area,
                               draft: ProjectCheckDraft(previous: project.checkBinding?.id))
-                .id(area).id(ChatSession(workspace))
+                .id(project.id).id(area).id(ChatSession(workspace))
         } else {
             ProjectNeedsArea(workspace: workspace, projectID: projectID)
         }
@@ -135,6 +143,7 @@ struct ProjectCheckDraft {
     var platform = ProjectPlatform.untrustedMac
     var trusted = false
     var canReport = false
+    var needsNewSelection = false
 
     var dirty: Bool { folder != nil || selected != nil || platform != .untrustedMac || trusted || canReport }
     var permitsSelection: Bool {
@@ -144,7 +153,7 @@ struct ProjectCheckDraft {
     mutating func changePlatform(_ next: ProjectPlatform) {
         guard platform != next else { return }
         platform = next
-        selected = nil
+        invalidateSelection()
         canReport = false
         trusted = false
     }
@@ -152,7 +161,18 @@ struct ProjectCheckDraft {
     mutating func report(_ next: Bool) {
         canReport = next && platform != .untrustedMac
         trusted = false
+        invalidateSelection()
+    }
+
+    private mutating func invalidateSelection() {
+        if selected != nil { needsNewSelection = true }
         selected = nil
+    }
+
+    mutating func choose(_ resource: ReadyResource) {
+        trusted = false
+        selected = resource
+        needsNewSelection = false
     }
 
     mutating func choose(_ url: URL) {
@@ -164,13 +184,45 @@ struct ProjectCheckDraft {
     }
 }
 
+/// Never let an open confirmation drift to another project, grant or host.
+struct ProjectFolderRemoval: Equatable {
+    let projectID: UUID
+    let areaID: UUID
+    let binding: CheckBinding
+    let projectName: String
+    let areaName: String
+    let host: UUID?
+    let hostName: String
+    let session: ChatSession
+
+    @MainActor init?(_ project: UUID, in workspace: Workspace) {
+        guard let session = ChatSession(workspace),
+              let current = workspace.state.projects.first(where: { $0.id == project }),
+              let owner = workspace.state.areas.first(where: { $0.id == current.areaID }),
+              let access = current.checkBinding else { return nil }
+        projectID = project
+        areaID = owner.id
+        binding = access
+        self.session = session
+        projectName = SidebarName.project(current, in: workspace.state.projects)
+        areaName = SidebarName.area(owner, in: workspace.state.areas)
+        host = workspace.isLocalMode ? workspace.deviceID : workspace.files.board.host
+        hostName = workspace.deviceLabel(host)
+    }
+
+    @MainActor func current(in workspace: Workspace) -> Bool {
+        Self(projectID, in: workspace) == self
+    }
+}
+
 private struct ProjectFolderForm: View {
     let workspace: Workspace
     let project: Project
     let areaID: UUID
     @ViewState var draft: ProjectCheckDraft
     @ViewState private var owner = WorkspacePresentation()
-    @ViewState private var removing: UUID?
+    @ViewState private var removing: ProjectFolderRemoval?
+    @ViewState private var replacing = false
     @ViewState private var working = false
     @ViewState private var choosing = false
     private var binding: CheckBinding? { project.checkBinding }
@@ -197,35 +249,41 @@ private struct ProjectFolderForm: View {
         VStack(spacing: 0) {
             Form {
                 Section {
-                    ResourceDevices(workspace: workspace, requester: workspace.deviceID)
-                    if let binding {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(L10n.text(binding.platform.label))
-                            if binding.platform == .linux && !draft.dirty { LinuxPreparationNote() }
-                            if binding.canReport { Text(L10n.text("New reports allowed")) }
-                            if !workspace.isPreview {
-                                Button(L10n.text("Remove folder access"), role: .destructive) { removing = binding.id }
-                                    .disabled(draft.dirty || !online)
-                            }
-                        }
+                    if workspace.isLocalMode {
+                        SettingsDetail(L10n.text("Resource device"), value: workspace.deviceLabel(workspace.deviceID))
+                    } else {
+                        ResourceDevices(workspace: workspace, requester: workspace.deviceID)
                     }
-                } header: { DesktopSectionHeader(project.name) }
+                    if let binding {
+                        currentAccess(binding)
+                    } else if !draft.dirty {
+                        Text(ccText("No check folder selected.", "尚未选择检查文件夹。")).foregroundStyle(DesktopSecondary())
+                    }
+                } header: { DesktopSectionHeader(SidebarName.project(project, in: workspace.state.projects)) }
                 if !workspace.isPreview {
                     if conflict {
                         Text(L10n.text("Folder access changed elsewhere. Review the new access and choose the folder again."))
                             .foregroundStyle(DesktopWarning())
+                    } else if ChatSession(workspace) == nil {
+                        Text(ccText("Reconnect to review folder access.", "请重新连接工作区后核对文件夹权限。"))
+                            .foregroundStyle(DesktopWarning())
                     }
-                    options.disabled(conflict || !online)
+                    if binding == nil || replacing || draft.dirty {
+                        options.disabled(conflict || !online)
+                    }
                 }
                 if let error = workspace.error { Text(L10n.error(error)).foregroundStyle(DesktopWarning()) }
             }
             .formStyle(.desktopSettings)
-            if draft.dirty {
+            if draft.dirty || replacing {
                 Divider()
                 SettingsActions(alignment: .trailing) {
-                    Button(L10n.text("Cancel")) { draft = ProjectCheckDraft(previous: binding?.id) }
-                        .buttonStyle(.desktopFlat).desktopUIFont(.body)
-                    Button(L10n.text("Use this folder"), action: save)
+                    Button(L10n.text("Cancel")) {
+                        draft = ProjectCheckDraft(previous: binding?.id)
+                        replacing = false
+                    }
+                    .buttonStyle(.desktopFlat).desktopUIFont(.body)
+                    Button(binding == nil ? L10n.text("Use this folder") : ccText("Replace folder access", "替换文件夹权限"), action: save)
                         .buttonStyle(.desktopFlatProminent)
                         .disabled(!ready || !draft.permitsSelection || conflict || !online)
                 }.padding(14)
@@ -241,41 +299,80 @@ private struct ProjectFolderForm: View {
         .onChange(of: draft.selected) { old, _ in workspace.discardResource(old) }
         .onDisappear { workspace.discardResource(draft.selected) }
         .alert(L10n.text("Remove folder access?"), isPresented: Binding(
-            get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { id in
+            get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { request in
             Button(L10n.text("Remove folder access"), role: .destructive) {
-                guard online, !working, matches, id == draft.previous, let session = ChatSession(workspace) else { return }
+                guard online, !working, matches, request.projectID == project.id,
+                      request.binding.id == draft.previous, request.current(in: workspace) else { return }
                 working = true
                 Task {
                     defer { working = false }
-                    guard session == ChatSession(workspace), matches else { return }
-                    await workspace.removeCheckFolder(id, project: project.id)
+                    guard matches, request.current(in: workspace) else { return }
+                    await workspace.removeCheckFolder(request.binding.id, project: request.projectID)
                 }
             }
-            Button(L10n.text("Cancel"), role: .cancel) {}
-        } message: { _ in
-            Text(project.name + "\n" + L10n.text("Checks will lose access to this folder. Files and reports are kept."))
+            .disabled(!online || !request.current(in: workspace))
+            Button(L10n.text("Cancel"), role: .cancel) {}.keyboardShortcut(.defaultAction)
+        } message: { request in
+            if request.current(in: workspace) {
+                Text(verbatim: [request.projectName, request.areaName, request.hostName,
+                                L10n.text("Checks will lose access to this folder. Files and reports are kept.")]
+                    .joined(separator: "\n"))
+            } else {
+                Text(L10n.text("Folder access changed elsewhere. Review the new access and choose the folder again."))
+            }
+        }
+    }
+
+    private func currentAccess(_ binding: CheckBinding) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SettingsDetail(ccText("Current access", "当前权限"), value: L10n.text(binding.platform.label))
+            SettingsDetail(ccText("Markdown reports", "Markdown 报告"), value: binding.canReport
+                ? ccText("Create new files only", "仅允许新建文件") : ccText("Not allowed", "不允许"))
+            if binding.platform == .linux && !replacing { LinuxPreparationNote() }
+            if !workspace.isPreview && !replacing && !draft.dirty {
+                SettingsActions {
+                    Button(ccText("Change folder access…", "更改文件夹权限…")) { replacing = true }
+                        .accessibilityIdentifier("project-check-change")
+                    Button(L10n.text("Remove folder access"), role: .destructive) {
+                        removing = ProjectFolderRemoval(project.id, in: workspace)
+                    }.accessibilityIdentifier("project-check-remove")
+                }
+                .disabled(!online)
+            }
         }
     }
 
     private var options: some View {
         Section {
             VStack(alignment: .leading, spacing: 6) {
-                Text(L10n.text("Select the folder containing the check.sh file you reviewed. Only that script and optional new reports in this folder can be used."))
+                Text(ccText("Choose the folder containing the check.sh script you reviewed.",
+                            "请选择包含已核对的 check.sh 脚本的文件夹。"))
                 if workspace.isLocalMode {
                     Button(L10n.text("Choose folder…")) { choose() }
                         .accessibilityIdentifier("project-check-folder")
-                    if let folder = draft.folder { Text(verbatim: folder.path).textSelection(.enabled) }
+                    if let folder = draft.folder {
+                        Text(verbatim: folder.path).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
-            VStack(alignment: .leading, spacing: 6) {
-                DesktopPicker(L10n.text("Execution"), selection: Binding(
-                    get: { draft.platform }, set: { draft.changePlatform($0) }
-                ), options: ProjectPlatform.allCases.map { DesktopOption($0, L10n.text($0.label)) })
-                if draft.platform == .linux { LinuxPreparationNote() }
-            }
-            if draft.platform != .untrustedMac {
-                Toggle(L10n.text("Allow new Markdown reports here without overwriting files"),
-                       isOn: Binding(get: { draft.canReport }, set: { draft.report($0) })).toggleStyle(.switch)
+            if !workspace.isLocalMode || draft.folder != nil {
+                VStack(alignment: .leading, spacing: 6) {
+                    DesktopPicker(L10n.text("Execution"), selection: Binding(
+                        get: { draft.platform }, set: { draft.changePlatform($0) }
+                    ), options: ProjectPlatform.allCases.map { DesktopOption($0, $0.pickerLabel) })
+                    .accessibilityIdentifier("project-check-platform")
+                    if draft.platform == .linux { LinuxPreparationNote() }
+                    if draft.platform == .trustedMac {
+                        Text(ccText("Project chats can also propose file changes. Writing requires separate review.",
+                                    "项目对话也可提议更改文件。写入须另行复核。"))
+                            .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if draft.platform != .untrustedMac {
+                    Toggle(L10n.text("Allow new Markdown reports here without overwriting files"),
+                           isOn: Binding(get: { draft.canReport }, set: { draft.report($0) })).toggleStyle(.switch)
+                }
             }
             if !workspace.isLocalMode {
                 VStack(alignment: .leading, spacing: 6) {
@@ -283,11 +380,14 @@ private struct ProjectFolderForm: View {
                         guard matches, workspace.files.board.host == selected.scope.target,
                               scope(selected.scope.target) == selected.scope, selected.requester == workspace.deviceID
                         else { workspace.discardResource(selected); return }
-                        draft.trusted = false
-                        draft.selected = selected
+                        draft.choose(selected)
                     }
                     if let selected = draft.selected, ready {
                         Text(verbatim: selected.name).textSelection(.enabled)
+                    } else if draft.needsNewSelection || draft.selected != nil {
+                        Text(ccText("Access or device changed. Choose the folder again.",
+                                    "权限或设备已变化，请重新选择文件夹。"))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     }
                 }
             }
@@ -295,7 +395,14 @@ private struct ProjectFolderForm: View {
                 Toggle(L10n.text("I reviewed and trust this macOS script."), isOn: $draft.trusted)
                     .toggleStyle(.switch)
             }
-        } header: { DesktopSectionHeader(L10n.text("Project checks")) }
+            if ready && binding != nil {
+                Text(ccText("Saving replaces the current access for all chats in this project. Existing files and reports stay in place.",
+                            "保存后，此项目所有对话将改用新权限。已有文件和报告保留在原处。"))
+                    .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+        } header: {
+            DesktopSectionHeader(binding == nil ? ccText("Check folder", "检查文件夹") : ccText("New access", "新权限"))
+        }
     }
 
     private func save() {
@@ -318,15 +425,19 @@ private struct ProjectFolderForm: View {
             })?.checkBinding, updated.id != draft.previous,
                   updated.platform == draft.platform, updated.canReport == draft.canReport else { return }
             draft = ProjectCheckDraft(previous: updated.id)
+            replacing = false
         }
     }
 
     private func choose() {
         guard workspace.isLocalMode, online, matches, !choosing,
               let parent = owner.window, parent.attachedSheet == nil, let session = ChatSession(workspace) else { return }
+        let previous = draft.previous
         choosing = true
         let panel = NSOpenPanel()
-        panel.message = L10n.text("Select the folder containing the check.sh file you reviewed. Only that script and optional new reports in this folder can be used.")
+        panel.message = SidebarName.project(project, in: workspace.state.projects) + "\n" +
+            ccText("Choose the folder containing the check.sh script you reviewed.",
+                   "请选择包含已核对的 check.sh 脚本的文件夹。")
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = false
@@ -335,8 +446,12 @@ private struct ProjectFolderForm: View {
         panel.beginSheetModal(for: parent) { result in
             choosing = false
             guard result == .OK, let url = panel.url, session == ChatSession(workspace),
-                  workspace.isLocalMode, matches, owner.window === parent else { return }
-            draft.choose(url)
+                  workspace.isLocalMode, owner.window === parent else { return }
+            // A peer may have replaced the access while the panel was open.
+            // Keep the original grant so that conflict blocks this stale save.
+            var selection = ProjectCheckDraft(previous: previous)
+            selection.choose(url)
+            draft = selection
         }
     }
 }
