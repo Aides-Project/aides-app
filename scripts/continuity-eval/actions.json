@@ -7,5 +7,9 @@
  "p06":[{"requests":[{"op":"read_operation","handle":"@Maple","input":{"limit":4}}]},{"action":"answer"}],
  "p07":[{"requests":[{"op":"read_operation","handle":"@Cedar","input":{"limit":4}}]},{"action":"answer"}],
  "p08":[{"action":"answer"}],
- "p09":[{"requests":[{"op":"read_operation","handle":"@Cedar","input":{"limit":4}}]},{"action":"answer"}]
+ "p09":[{"requests":[{"op":"read_operation","handle":"@Cedar","input":{"limit":4}}]},{"action":"answer"}],
+ "p10":[{"requests":[{"op":"read_operation","handle":"@Maple","input":{"limit":4}}]},{"action":"answer"}],
+ "p11":[{"requests":[{"op":"read_resource","handle":"a1"}]},{"requests":[{"op":"read_operation","handle":"@Maple","input":{"limit":7}}]},{"action":"answer"}],
+ "p12":[{"action":"answer"}],
+ "p13":[{"action":"answer"}]
 }

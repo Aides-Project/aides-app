@@ -15,6 +15,8 @@ struct OfflinePlanningProbe {
         let selected: Bool?
         let manual: Bool?
         let accounts: [String]?
+        let binding: String?
+        let supplement: String?
     }
     struct Step: Encodable {
         var input: String
@@ -56,9 +58,13 @@ struct OfflinePlanningProbe {
         let skill = "---\nname: sampling\ndescription: Sampling procedure.\n---\n" +
             "Check the current ledger selection and scope. Do not change any records. Respect the current user's exclusions.\n" +
             (row.rule ?? "No size specified. Ask first.")
-        let archive = LocalImport(source: "synthetic", files: [
+        var files = [
             "component.json": Data(manifest.utf8), "connector/ledger.json": Data(definition.utf8),
-            "skills/sampling/SKILL.md": Data(skill.utf8)])
+            "skills/sampling/SKILL.md": Data(skill.utf8)]
+        if let text = row.supplement {
+            files["skills/sampling/references/details.md"] = Data(text.utf8)
+        }
+        let archive = LocalImport(source: "synthetic", files: files)
         return try await f.service.store.update { state in
             state.contextRevision = 0
             try registry.install(archive, state: &state)
@@ -114,11 +120,21 @@ struct OfflinePlanningProbe {
             try await chat.reply(pair[0], file: file, answer: pair[1])
         }
         var selection: TurnSelection?
-        if row.selected == true {
+        if row.selected == true || row.binding != nil {
             var chosen = TurnSelection(revision: await store.snapshot().contextRevision ?? 0)
             chosen.modelID = f.model.id
-            guard let id else { throw StorageError("Missing synthetic skill.") }
-            chosen.skill = id
+            if row.selected == true {
+                guard let id else { throw StorageError("Missing synthetic skill.") }
+                chosen.skill = id
+            }
+            if let target = row.binding {
+                let state = await store.snapshot()
+                let binding = try #require(state.bindings?.first {
+                    state.components.settings[$0.id]?["name"] == .string(target + " ledger")
+                })
+                chosen.approved = [binding.id]
+                chosen.lookup = true
+            }
             selection = chosen
         }
         let claim = try await chat.submit(row.ask, peer: true, selection: selection)
