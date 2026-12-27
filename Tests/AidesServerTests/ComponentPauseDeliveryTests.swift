@@ -12,6 +12,24 @@ struct ComponentPauseDeliveryTests {
         func dispatch(_ source: UUID) { sources.append(source) }
     }
 
+    /// A counted response alone does not authorize publication. The real
+    /// sync path needs a complete draft pinned to the current rule lock.
+    private enum FixtureAdapter: ServiceAdapter {
+        static let routes = [
+            ServiceRoute(profile: "demo", operation: "refresh", action: "refresh", origin: "https://example.org",
+                         endpoint: .official("https://example.org"), methods: ["token"], scopes: ["list"],
+                         callers: ["automation"], inputs: [], requiresResource: false)
+        ]
+
+        static func execute(_ session: ServiceSession) async throws -> CJ {
+            try await session.sync(queryVersion: "v1", mode: .delta) { _ in
+                .page([.upsert("one", .string("synthetic"))], next: nil, baseline: "v1")
+            } project: { rows in
+                .object(["count": .int(rows.count)])
+            }
+        }
+    }
+
     /// Count calls at the service adapter boundary. A matching, unaffected
     /// grant in a second Area proves that the scheduler and probe are live.
     @Test(arguments: ["area", "member", "both"])
@@ -50,7 +68,7 @@ struct ComponentPauseDeliveryTests {
         let delivery = ComponentDelivery(testHostHandler: { request in
             await probe.dispatch(request.binding.id)
             #expect(request.capability == "sync" && request.action == "refresh")
-            return .object(["count": .int(1)])
+            return try await SyncHost.execute(request, adapters: [FixtureAdapter.self])
         })
         let restarted = try await AidesService(host: fixture.service.host)
         let gateway = ModelGateway(host: restarted.host, store: restarted.store, chatGPT: restarted.chatGPT,
@@ -64,6 +82,9 @@ struct ComponentPauseDeliveryTests {
         #expect(!paused.enabled && paused.pending.isEmpty && paused.spent == 0 && paused.current == nil)
         #expect(paused.events.count == 1 && paused.events.first?.started == nil)
         #expect(allowed.enabled && allowed.spent == 1)
+        #expect(allowed.status == .completed && allowed.result?["count"] == .int(1))
+        #expect(try final.components.checkpoint(live)?.committed?.rows["one"] == .string("synthetic"))
+        #expect(final.components.sync?[target] == nil)
         #expect(await probe.sources == [control.id])
         #expect(final.components.connections == state.components.connections)
     }
