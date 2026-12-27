@@ -2,6 +2,17 @@ import AidesCore
 import Foundation
 import Vapor
 
+extension ProjectEditAccess {
+    /// An old one-way receipt may still be displayed. Never accept an offer
+    /// to act on it from a peer that predates the inverse-permission check.
+    func coversRemoteResult(_ file: ProjectEditFile) -> Bool {
+        if file.canUndo || file.canRedo || file.status == .pending {
+            return allows(file.kind, path: file.name, destination: file.destination)
+        }
+        return coversRecord(file.kind, path: file.name, destination: file.destination)
+    }
+}
+
 /// Body bytes live only for this authenticated request. The ordinary result
 /// endpoint serializes file metadata, never this type or a host journal entry.
 struct ProjectEditProjection: Sendable {
@@ -74,12 +85,16 @@ struct ProjectEditHistoryScope: Codable, Equatable, Sendable {
     func contains(_ batch: ProjectEditBatch, grant: ProjectEditGrant) -> Bool {
         batch.plan.run == run && batch.chat == chat && batch.origin == origin &&
             batch.grant == grant && batch.plan.project == grant.project && batch.plan.device == grant.grantor &&
-            batch.plan.items.allSatisfy { grant.binding.access.allows($0.kind, path: $0.name, destination: $0.destination) }
+            batch.plan.items.allSatisfy {
+                grant.binding.access.coversRecord($0.kind, path: $0.name, destination: $0.destination)
+            }
     }
 
     func permitsReview(_ batch: ProjectEditBatch) -> Bool {
         editable && batch.selected == nil && batch.plan.expires > .now && batch.policy == setting?.version &&
-            (batch.action != .apply || waiting)
+            (batch.action != .apply || waiting) && batch.plan.items.allSatisfy {
+                batch.grant.binding.access.allows($0.kind, path: $0.name, destination: $0.destination)
+            }
     }
 
     func results(_ batches: [ProjectEditBatch], grant: ProjectEditGrant, verified: [ProjectEditProjection],

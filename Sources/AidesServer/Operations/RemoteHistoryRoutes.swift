@@ -133,7 +133,7 @@ extension RemoteDiskHistory {
               Set(summary.files.map(\.id)).count == summary.files.count,
               Set(summary.reviews.map(\.id)).count == summary.reviews.count,
               summary.files.allSatisfy({
-                  grant.binding.access.allows($0.kind, path: $0.name, destination: $0.destination) &&
+                  grant.binding.access.coversRemoteResult($0) &&
                       (scope.editable || (!$0.canUndo && !$0.canRedo))
               }) else { throw ProjectIO.changed }
         for review in summary.reviews {

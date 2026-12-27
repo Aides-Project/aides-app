@@ -77,7 +77,7 @@ extension StateStore where State == ServerState {
               grant.binding.revision == results.binding, results.revision > 0,
               results.files.count <= 4096, Set(results.files.map(\.id)).count == results.files.count,
               results.files.allSatisfy({
-                  $0.order >= 0 && grant.binding.access.allows($0.kind, path: $0.name, destination: $0.destination)
+                  $0.order >= 0 && grant.binding.access.coversRemoteResult($0)
               }) else { throw ProjectIO.changed }
         let changed = try ProjectEditJournal.access(directory: storageDirectory, workspace: grant.workspace,
                                                     create: true) { try $0.record(results) }
