@@ -7,9 +7,13 @@ public enum ApprovalMode: String, Codable, Sendable, CaseIterable {
 public struct ApprovalSetting: Codable, Sendable, Equatable {
     public let mode: ApprovalMode
     public let version: UUID
+    /// A versioned return to project defaults. A missing field on an
+    /// existing .ask record always means the user requested review.
+    public let followsProjectAccess: Bool?
 
-    package init(_ mode: ApprovalMode) {
+    package init(_ mode: ApprovalMode, followsProjectAccess: Bool = false) {
         self.mode = mode
+        self.followsProjectAccess = followsProjectAccess ? true : nil
         version = UUID()
     }
 }
@@ -18,11 +22,13 @@ public struct ChangeApproval: Codable, Sendable {
     public let mode: ApprovalMode
     public let previous: UUID?
     public let confirmed: Bool
+    public let followsProjectAccess: Bool?
 
-    public init(mode: ApprovalMode, previous: UUID?, confirmed: Bool) {
+    public init(mode: ApprovalMode, previous: UUID?, confirmed: Bool, followsProjectAccess: Bool = false) {
         self.mode = mode
         self.previous = previous
         self.confirmed = confirmed
+        self.followsProjectAccess = followsProjectAccess ? true : nil
     }
 }
 

@@ -162,7 +162,8 @@ extension Policy {
         guard size != .blocked else { return .blocked }
         // ProjectAuthority.mode includes a legacy default of .ask. Only an
         // explicit review setting can tighten a user's separate direct grant.
-        guard access.mode == .direct, setting?.mode != .ask, risk == .ordinary, size == .ordinary,
+        let explicitReview = setting?.mode == .ask && setting?.followsProjectAccess != true
+        guard access.mode == .direct, !explicitReview, risk == .ordinary, size == .ordinary,
               items.allSatisfy({ $0.kind == .create || $0.kind == .modify }) else { return .human }
         return .routine
     }

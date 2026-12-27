@@ -41,7 +41,16 @@ extension AidesService {
             guard let index = state.app.chats.firstIndex(where: { $0.id == chat && $0.archivedAt == nil }),
                   state.app.chats[index].approval?.version == edit.previous else { throw Abort(.conflict) }
             guard edit.mode != .full || edit.confirmed else { throw Abort(.forbidden) }
-            state.app.chats[index].approval = ApprovalSetting(edit.mode)
+            let follow = edit.followsProjectAccess == true
+            if follow {
+                guard ChatProjection.projectEditEnabled else { throw Abort(.upgradeRequired) }
+                guard edit.mode == .ask, edit.confirmed, state.app.chats[index].projectID != nil else {
+                    throw Abort(.forbidden)
+                }
+            }
+            // Never clear the policy version. Returning to defaults must
+            // invalidate pending permits, even those created before any choice.
+            state.app.chats[index].approval = ApprovalSetting(edit.mode, followsProjectAccess: follow)
         }
     }
 
