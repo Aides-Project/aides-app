@@ -142,6 +142,27 @@ struct ReadingPerformanceTests {
             #expect(diff.rows.count == count * 2)
         }
         try record("fullReviewDiff", samples)
+
+        // Chat reads bounded pages of verified results. The full-file
+        // projection above is still used for legacy proposal review.
+        let file = UUID()
+        var first: [Double] = []
+        var next: [Double] = []
+        for _ in 0..<3 {
+            let start = ContinuousClock.now
+            let page = try ProjectLineDiff.page(before: before, after: after, file: file, revision: 1, offset: 0)
+            first.append(elapsed(start))
+            let cursor = try #require(page.next)
+            let resume = ContinuousClock.now
+            let more = try ProjectLineDiff.page(before: before, after: after, file: file, revision: 1, offset: cursor)
+            next.append(elapsed(resume))
+            #expect(page.rows.count == 512 && more.rows.count == 512)
+            #expect(page.rows.first?.old == 1 && page.rows.last?.old == 512)
+            #expect(more.rows.first?.old == 513 && more.rows.last?.old == 1024)
+            #expect(more.rows.first?.id == cursor)
+        }
+        try record("firstDiffPage", first)
+        try record("nextDiffPage", next)
     }
 }
 #endif
