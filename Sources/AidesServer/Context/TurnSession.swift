@@ -281,9 +281,10 @@ struct TurnSession: Sendable {
             LookupLimits.permitsCall(after: request.lookupCount ?? 0) && !Self.isGreeting(base.currentMessage.text)))
         let access = try TurnAccess(request, state: state, registry: registry, local: local, discover: discover)
         catalog = access.catalog
-        conditions = componentStore != nil && !access.catalog.operations.isEmpty
+        var limits = componentStore != nil && !access.catalog.operations.isEmpty
             ? ReadConditions(RecallPolicy.direct(base.currentMessage.text), operations: access.catalog.operations) : nil
-        if request.basis?.lookupScope == .noMethods { conditions?.method = false }
+        if request.basis?.lookupScope == .noMethods { limits?.method = false }
+        conditions = limits
         self.registry = registry
         guard let history = access.history, request.taskID == work.id else { throw StorageError("Missing message.") }
         self.history = history
