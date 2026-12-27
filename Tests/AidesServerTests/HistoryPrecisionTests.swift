@@ -43,6 +43,12 @@ struct HistoryPrecisionTests {
             key.gap(at:6)
             #expect(key.originals.isEmpty)
         }
+        var idOnly = try #require(KeyedHistory("What is the label on RZ38?"))
+        idOnly.consider(first,at:0)
+        let update = Message("RZ38 现用 HB26。",role:.user)
+        idOnly.consider(update,at:2)
+        idOnly.consider(Message("Books RZ38 cost 12.",role:.user),at:4)
+        #expect(idOnly.originals.map(\.id) == [first.id,update.id])
         var key = try #require(KeyedHistory("What is the label on RZ38?"))
         key.consider(change,at:0)
         for i in 1...5 { key.consider(Message("If RZ38 had label SX\(i), what then?",role:.user),at:i*2) }

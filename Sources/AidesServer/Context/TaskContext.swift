@@ -256,6 +256,16 @@ extension TaskContext {
         return true
     }
 
+    /// An unnamed amendment has no keyword of its own. Only use a
+    /// direct reference or an elliptical replacement in the next
+    /// verified user turn. Preserve the entire line, including negation.
+    private static func amendment(_ text: String) -> Bool {
+        guard text.utf8.count <= 240, !startsScope(text),
+              !matches(text,#"^\s*(?:[“「『">]|如果|假设|(?:if|suppose|example|quote)\b)"#) else { return false }
+        return matches(text,#"^\s*(?:(?:请|就)?(?:改[用成为]|换[成为]|采用|用(?:前|后)者)|(?:correction|(?:scratch|change|move|replace|cancel|use) (?:that|it|this)|use [^.!?]{1,48} instead)\b)"#) ||
+            matches(text,#"(?:原定|原计划|刚才).{0,16}(?:错|改|取消|作废)|(?:写错|有误)[了，, ]{0,3}(?:改|换)|\b(?:the|that|it) (?:\w+ )?(?:was |is |has been )?cancelled\b"#)
+    }
+
     /// Supplement at most two ordinary hits from the uninterrupted local
     /// suffix. No directory, search result, or planner gains these neighbours.
     mutating func recoverLocalHit(_ question: String, in history: ChatHistory, recent: Set<UUID>,
@@ -361,8 +371,14 @@ extension TaskContext {
                 // match across intervening turns under a different label.
                 if related.contains(user.id), !related.contains(next.id), j > i + 1, acknowledgement,
                    substantive.count >= 3, repeatedConfirmation(j), history.localPairs[next.id]?.derived == false { continue }
-                if (j == i + 1 && !acknowledgement) || paired(i, j) || HistoryQuery(user.text).score(next.text) >= 2 ||
-                    HistoryQuery.repeatsSubject(user.text, in: next.text) { keep(next) }
+                var words = [String]()
+                let shared = HistoryQuery(user.text).score(next.text,matches:&words)
+                // A single incidental word (for example a location in
+                // two unrelated events) cannot establish a shared topic.
+                let incidental = words.count == 1 && shared < 512 && words[0].allSatisfy(\.isASCII) &&
+                    match.score(words[0]) == 0 && match.score(next.text) == 0
+                if (j == i + 1 && (!acknowledgement || Self.amendment(next.text))) || paired(i, j) ||
+                    (shared >= 2 && !incidental) || HistoryQuery.repeatsSubject(user.text, in: next.text) { keep(next) }
             }
         }
         // A later user message may have depended directly on this exchange
