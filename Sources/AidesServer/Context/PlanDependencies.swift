@@ -13,7 +13,7 @@ enum SourceUse: Hashable, Sendable {
     case skill(UUID, Int, MethodUse)
     case note(UUID, Int)
     case history(UUID, MessageRole, String)
-    case taskQuote(SourceLocation, MessageRole, String)
+    case taskQuote(SourceLocation, MessageRole, String, UUID?)
     case selectedMessage(UUID)
     case record(UUID)
     case attachmentStatus(UUID)
@@ -117,7 +117,11 @@ struct PlanDependencies: Sendable {
             guard let uses = blocks[key], uses.count == 1 else { return nil }
             switch uses.first {
             case let .history(id, _, _): ids.insert(id)
-            case let .taskQuote(source, _, _): ids.insert(source.id)
+            case let .taskQuote(source, _, _, choice):
+                ids.insert(source.id)
+                // An assistant definition depends on the adjacent user
+                // choice as well, including after any subsequent fitting.
+                if let choice { ids.insert(choice) }
             default: return nil
             }
         }
@@ -290,9 +294,9 @@ struct TurnAccess {
                 }
             case let .note(id, version):
                 guard catalog.notes.contains(where: { $0.id == id && $0.version == version }) else { throw changed }
-            case let .taskQuote(source, role, text):
-                guard local, let message = history?.taskSource(source),
-                      message.role == role, message.text == text else { throw changed }
+            case let .taskQuote(source, role, text, choice):
+                guard local, let checked = history?.taskSource(source), checked.choice == choice,
+                      checked.message.role == role, checked.message.text == text else { throw changed }
             case let .history(id, role, text):
                 guard let message = messages[id], message.role == role, message.text == text else { throw changed }
             case let .record(token):

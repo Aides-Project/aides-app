@@ -6,18 +6,23 @@ struct ChatHistory {
     let earlier: [Message]
     let restrictedIDs: Set<UUID>
     let previousUnavailable: Bool
+    let recentSinceGap: Int?
     let localPairs: [UUID: LocalPair]
     let taskTurns: ArraySlice<[Message]>
 
     /// Older derived user corrections stay private to the final local reply.
     /// The history tools continue to see only their original catalog.
-    func taskSource(_ location: SourceLocation) -> Message? {
+    func taskSource(_ location: SourceLocation) -> (message: Message, choice: UUID?)? {
         guard location.position == "task", let pair = localPairs[location.id],
               pair.revision == location.version,
-              let turn = taskTurns.first(where: { $0.last?.id == pair.reply }),
-              let original = turn.first(where: { $0.id == location.id }),
-              original.role == .user || !pair.derived else { return nil }
-        return original
+              let index = taskTurns.firstIndex(where: { $0.last?.id == pair.reply }),
+              let original = taskTurns[index].first(where: { $0.id == location.id }) else { return nil }
+        if original.role == .assistant {
+            guard index + 1 < taskTurns.endIndex,
+                  TaskContext.hasChoice(taskTurns[index + 1][0].text) else { return nil }
+            return (original, taskTurns[index + 1][0].id)
+        }
+        return (original, nil)
     }
 
     /// One entry per eligible pair, addressable by either original message.
@@ -94,6 +99,7 @@ struct ChatHistory {
         }
         var turns = [[Message]]()
         var start = 0
+        var lastGap: Int?
         var legacy: [Message] = []
         for i in messages.indices where messages[i].role == .user {
             let user = messages[i]
@@ -102,6 +108,11 @@ struct ChatHistory {
             defer {
                 // Neither side of a gap may supply a definition for the other.
                 if turns.count == before || pairs[user.id] == nil { start = turns.count }
+                if turns.count == before, localRequest != nil, let next, next.role == .assistant,
+                   let trace = state.context.traces[next.id], trace.restricted,
+                   let end = trace.completedAtRevision, end <= (request?.cutoff ?? -1) {
+                    lastGap = turns.count
+                }
             }
             // Exclude both sides of the exchange before ranking or truncation.
             let userLevel = CloudBoundary.classify(user.text)
@@ -159,6 +170,7 @@ struct ChatHistory {
         } else {
             previousUnavailable = false
         }
+        recentSinceGap = lastGap.map { min(count, turns.count - $0) * 2 }
         localPairs = pairs
         taskTurns = localRequest == nil ? [] : turns[start...].suffix(TaskContext.limit)
         recent = turns.suffix(count).flatMap { $0 }

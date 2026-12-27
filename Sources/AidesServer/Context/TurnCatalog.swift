@@ -353,8 +353,12 @@ extension ServerState {
         case .history:
             let history = ChatHistory(self, chat: chat, before: index, work: work, local: local)
             if location.position == "task" {
-                guard let message = history.taskSource(location) else { throw invalid }
-                return .text(message.text)
+                guard let checked = history.taskSource(location) else { throw invalid }
+                if let links = context.traces[task]?.localHistory {
+                    guard ChatHistory.LocalPair.links(Set(links.keys), to: task, in: history.localPairs,
+                                                      cutoff: pin.cutoff) == links else { throw invalid }
+                }
+                return .text(checked.message.text)
             }
             guard context.forgotten[location.id] == nil,
                   let message = (history.earlier + history.recent).first(where: { $0.id == location.id }) else { throw invalid }
