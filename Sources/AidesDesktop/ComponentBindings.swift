@@ -44,11 +44,11 @@ struct ComponentEntrySettings: View {
             }
             ForEach(bound, id: \.fieldID) { binding in
                 bindingRow(binding)
-                if documents && client.project == nil && binding["slots"] == nil {
+                if documents && !client.isPaused(item) && client.project == nil && binding["slots"] == nil {
                     copies(binding)
                 }
             }
-            if client.areaEnabled && client.project == nil {
+            if client.areaEnabled && !client.isPaused(item) && client.project == nil {
                 if kind == "connector" {
                     sourceActions
                 } else if !VercelBinding.previewOnly(item, kind: kind) && (bound.isEmpty || kind != "skill") {
@@ -143,13 +143,13 @@ struct ComponentEntrySettings: View {
         let source = client.bindingSource(binding, workspace: workspace)
         let nickname = binding["widgetLayout"]?.text("name").trimmed ?? ""
         let title = nickname.isEmpty ? client.entryTitle(binding) : nickname
-        let status = pending.map { CenterAreaStatus.bindingStatus(binding, package: item, client: client, pending: $0) } ?? .unknown
+        let status = CenterAreaStatus.bindingStatus(binding, package: item, client: client, pending: pending)
         return VStack(alignment: .leading, spacing: 6) {
             let header = kind == "connector" ? item.sourceTitle(entry) : item.displayName(kind, entry)
             if title != header || bound.count > 1 {
                 Text(verbatim: title).fixedSize(horizontal: false, vertical: true)
             }
-            if let issue = client.accountIssue(for: binding) {
+            if status == .account, let issue = client.accountIssue(for: binding) {
                 AccountAccessNotice(workspace: workspace, issue: issue)
             } else {
                 Label(status.label, systemImage: status == .available ? "checkmark.circle" : "exclamationmark.circle")
@@ -171,7 +171,7 @@ struct ComponentEntrySettings: View {
                     }
                 }
             }
-            if client.project == nil {
+            if client.project == nil && !client.isPaused(item) {
                 SettingsActions {
                     Button(L10n.text("Edit…")) { edit(binding) }.disabled(!client.areaEnabled)
                         .accessibilityIdentifier("edit-binding-" + binding.fieldID)
@@ -335,7 +335,11 @@ struct ComponentBindingEditor: View {
     @ViewState private var confirmDiscard = false
 
     private var savingOrChecking: Bool { client.busy || saving || verifyingDrive || reviewingSource || choosingFolder != nil }
-    private var scopeChanged: Bool { client.revision != revision }
+    private var paused: Bool {
+        let current = client.installations.first { $0.fieldID == item.fieldID } ?? item
+        return client.isPaused(current)
+    }
+    private var scopeChanged: Bool { client.revision != revision || paused }
     private var schema: ComponentJSON? {
         guard activation == nil else { return nil }
         return ComponentSettingsEntry.configuration(item, kind: kind, entry: entry.fieldID)
@@ -716,7 +720,11 @@ struct ComponentBindingEditor: View {
                             Text(L10n.text("The selection expired or changed. Review the resource and choose again."))
                                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                         }
-                        if scopeChanged {
+                        if paused {
+                            Text(ccText("This component is paused in this Area. Your draft has not been saved.",
+                                        "此组件已在当前领域暂停。草稿尚未保存。"))
+                                .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
+                        } else if scopeChanged {
                             Text(L10n.text("The configuration changed on another device. Your draft is still here. Review the current settings before making a new edit."))
                                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
                         }
@@ -851,6 +859,9 @@ struct ComponentBindingEditor: View {
         .alert(L10n.text("Discard unsaved changes?"), isPresented: $confirmDiscard) {
             Button(L10n.text("Keep editing"), role: .cancel) {}.keyboardShortcut(.defaultAction)
             Button(L10n.text("Discard changes"), role: .destructive) { if !savingOrChecking { leave() } }
+        } message: {
+            Text(ccText("Your unsaved setup and access choices will be discarded.",
+                        "将放弃尚未保存的配置和授权选择。"))
         }
     }
 

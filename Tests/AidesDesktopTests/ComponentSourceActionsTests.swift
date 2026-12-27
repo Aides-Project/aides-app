@@ -88,4 +88,27 @@ struct ComponentSourceActionsTests {
         #expect(local.addSource)
         #expect(!local.connect)
     }
+
+    @Test func anotherDevicePausingKeepsTheOriginalDraftButBlocksNewEditors() async throws {
+        let area = UUID()
+        let original = item(UUID().uuidString).updating("memberAreas", .array([.string(area.uuidString)]))
+        let entry = try #require(original["manifest"]?.items("connectors").first)
+        let paused = original.updating("pausedComponentAreas", .array([.string(area.uuidString)]))
+        final class Snapshot { var value: ComponentJSON = .null }
+        let state = Snapshot()
+        state.value = .object(["workspaceID": .string(UUID().uuidString), "memberships": .bool(true),
+                               "componentPause": .number(1), "areaEnabled": .bool(true), "revision": .number(1),
+                               "installations": .array([original])])
+        let client = ComponentClient(area: area) { _ in state.value }
+        await client.refresh(force: true)
+        let draft = try #require(ComponentBindingSession(client: client, revision: 1, item: original, entry: entry,
+                                                          kind: "connector", existing: nil))
+        state.value = state.value.updating("revision", .number(2)).updating("installations", .array([paused]))
+        await client.refresh(force: true)
+        #expect(draft.isVisible(in: client))
+        #expect(draft.revision == 1)
+        #expect(client.isPaused(paused))
+        #expect(ComponentBindingSession(client: client, revision: 2, item: original, entry: entry,
+                                        kind: "connector", existing: nil) == nil)
+    }
 }

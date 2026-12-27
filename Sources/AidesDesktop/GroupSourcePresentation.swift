@@ -63,8 +63,10 @@ struct ComponentSourceActions {
         }
         connections = scoped
         connect = canConnect && scoped.isEmpty
-        addSource = scoped.contains { client.accountStatus($0.fieldID) == .active } ||
-            connector.items("operations").contains { $0["connection"] == nil }
+        let service = ServiceResourceSelection(connector: connector, entry: entry, installation: item.fieldID)
+        addSource = scoped.contains {
+            client.accountStatus($0.fieldID) == .active && (service?.accepts($0) ?? true)
+        } || connector.items("operations").contains { $0["connection"] == nil }
     }
 }
 
