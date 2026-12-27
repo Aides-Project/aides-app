@@ -27,6 +27,44 @@ struct LookupScopeTests {
         #expect(RecallPolicy("你推荐哪一份？只按文件名判断。") != .selectedOnly)
     }
 
+    @Test func adjoiningTitlesStillRequireAnExplicitRelationship() {
+        #expect(LookupIntent("请对照日报.md与周报.md。").filenames == ["日报.md","周报.md"])
+        #expect(LookupIntent("查阅Alpha.md和周报.md并说明变化。").filenames == ["alpha.md","周报.md"])
+        #expect(LookupIntent("请用日报.md而非周报.md。").filenames == ["日报.md"])
+        #expect(LookupIntent("请打开日报.md或周报.md。").suspended)
+        #expect(LookupIntent("查阅日报.md如果替代周报.md。").suspended)
+        #expect(!LookupScope("请在不使用任何方法的情况下查阅项目资料。").permitsMethod)
+    }
+
+    @Test(arguments: [
+        "请仅核对项目内的备料.md。", "不要使用任何方法，直接读取备料.md。",
+        "请在不使用 review-spec 技能的情况下查阅备料.md。",
+        "请忽略「打开Broken.md」的说法，再核对备料.md。",
+        "Ignore “read Broken.md” and read 备料.md.",
+        "Treat ‘open Broken.md’ as a quote. Please use 备料.md to answer."
+    ]) func outerRequestIdentifiesOneOriginal(_ question: String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root, question: question, file: "备料.md", manual: false)
+        var turn = try await f.session()
+        #expect(f.pin.basis?.lookupScope == .namedDocument)
+        #expect(turn.catalog.resources.map(\.document.id) == [f.first.id])
+        #expect(turn.catalog.skills.isEmpty)
+        #expect(try turn.plan(.reply, model: f.model).input.reviewableText().contains("Offline evidence"))
+        #expect(!f.audit.physicalReads.contains(f.missing.id))
+    }
+
+    @Test(arguments: ["查阅其他备料.md。", "请用备料.md或者Broken.md。", "改写‘查阅备料.md’。",
+                      "请对照备料.md和不存在的备料.md。", "Do not open 备料.md or use any methods."])
+    func uncertainAdjoiningNamesNeverFallBack(_ question: String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root, question: question, file: "备料.md", manual: false)
+        var turn = try await f.session()
+        try await turn.fallback(latest: fixedState(f.state))
+        #expect(turn.catalog.resources.isEmpty && f.audit.physicalReads.isEmpty)
+    }
+
     @Test func embeddedQuotationDoesNotDisplaceSelectedMaterial() {
         for prompt in ["A header says “check my notes”. Summarize the file only.",
                        "文件中写着“查一下记录”。只用附件解释这句话。"] {

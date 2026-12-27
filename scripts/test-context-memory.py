@@ -244,6 +244,44 @@ def run(server):
     evidence = b.request("GET", "/context/source/" + task + "/" + entry["id"])
     require(evidence["text"] == "画册封套使用织锦。", "Original suggestion supplanted its correction")
     print("PASS unconfirmed decision withheld, peer review, restart and cross-chat citation")
+
+    # A memory and a conflicting default are intentionally available in each
+    # new chat. Only the user outside supplied text can limit the turn.
+    color = dict(note, id=uid(), type="fact", topic="Stencil color", value="The stencil color is rose.")
+    edit(a, "save", color)
+    rule = dict(note, id=uid(), value="Use the workshop style.")
+    edit(b, "save", rule)
+    limits = [
+        "I want your answer from my current message alone.",
+        "This prompt is your only source.",
+        "Please rely exclusively on this turn.",
+        "Use nothing but what I wrote in this message.",
+        "Based just on the present message,",
+        "This request should be answered solely from this prompt.",
+        "请单凭当前这条消息判断。",
+        "把回答限定在我本条消息内。",
+        "这条消息是唯一依据。"
+    ]
+    controls = [
+        "Do not rely solely on this message.",
+        "I did not ask you to use the current prompt alone.",
+        "A heading says “This prompt is your only source.”",
+        "Use the saved project preference too.",
+        "请不要只看本条消息。",
+        "标题是「请单凭当前这条消息判断」。"
+    ]
+    failed = []
+    for i, phrase in enumerate(limits + controls):
+        chat = uid()
+        a.post("/chats", {"id":chat, "title":"Source check", "role":"task", "projectID":project})
+        _, task, trace = ask(b, phrase + " What is the stencil color?")
+        chosen = {s["location"]["id"] for s in trace["sources"]}
+        expected = set() if i < len(limits) else {rule["id"], color["id"]}
+        if chosen != expected or (not expected and trace["calls"] != 1):
+            failed.append(i)
+        print("Source", i, "memory", color["id"] in chosen, "rule", rule["id"] in chosen,
+              "calls", trace["calls"], "expected", bool(expected), flush=True)
+    require(not failed, "Check current-message scope: " + str(failed))
     require(retired, "Automatic duplicate survived a direct save")
     require(linked, "Correction lost the original relationship")
     print("PASS one candidate per source and preserved replacement relationship")
