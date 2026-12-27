@@ -157,6 +157,26 @@ struct LibrarySearch {
             sqlite3_exec(db, "SELECT rowid FROM docs LIMIT 1", nil, nil, nil) == SQLITE_OK
     }
 
+    /// A hint only, scoped to the current grant. Require at least two
+    /// distinct terms on the same row before opening an untitled match.
+    /// Never return bytes from the index or build a missing index here.
+    static func suggests(_ terms: [String], in partition: LibraryPartition) -> Bool {
+        guard terms.count >= 2 else { return false }
+        var db: OpaquePointer?, info = stat()
+        defer { sqlite3_close(db) }
+        let path = sqlitePath(partition.url)
+        guard lstat(path,&info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+              sqlite3_open_v2(path,&db,SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW,nil) == SQLITE_OK,
+              matches(db,partition:partition) else { return false }
+        var seen = Set<Int>()
+        for word in terms {
+            guard !Task.isCancelled, let hits = rank(db,terms:[word],count:2000) else { return false }
+            if !seen.isDisjoint(with:hits) { return true }
+            seen.formUnion(hits)
+        }
+        return false
+    }
+
     private static func bm25(_ query: String, _ corpus: [Passage], index: LibraryPartition?) -> [Int]? {
         let terms = tokens(query, query: true).prefix(48)
         guard !terms.isEmpty else { return [] }

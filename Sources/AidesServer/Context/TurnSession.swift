@@ -382,14 +382,21 @@ struct TurnSession: Sendable {
         if needsLookup && !recovering && readBarrier == .ready && conditions?.scope == nil {
             // Leave room for a full batch of directed lookups after bounded automatic recall.
             let pair = comparesLibraryPair
-            for resource in catalog.resources.prefix(8)
-                where reads < LookupLimits.prefetchReads && (pair || rank(resource.document.name) > 0) {
+            let direct = RecallPolicy.direct(question)
+            let query = HistoryQuery(direct)
+            let terms = libraryQuestion(direct) ? query.searchTerms : []
+            if !terms.isEmpty, let method = namedLibraryMethod(direct) {
+                try await loadOptionalMethod(method, latest:latest)
+            }
+            let candidates = catalog.resources.prefix(8).map { ($0,query.score($0.document.name)) }
+            for (resource, score) in candidates.sorted(by: { $0.1 > $1.1 })
+                where reads < LookupLimits.prefetchReads && (pair || score > 0 || !terms.isEmpty) {
                 guard now() < deadline else { break }
                 let current: TurnAccess
                 do { current = try beforeLookup(await latest(), verifyFiles: true) }
                 catch is SteeringChanged { break }
                 let active = try current.catalog.resource(resource.document.id, version: resource.document.version)
-                try prefetch(active, access: current, byName: pair)
+                try prefetch(active, access: current, byName: pair, indexedTerms: pair || score > 0 ? [] : terms)
             }
         }
         if needsLookup {
@@ -506,6 +513,27 @@ struct TurnSession: Sendable {
     }
 
     private func rank(_ text: String) -> Int { ContextBuilder.score(question, in: text) }
+
+    private func libraryQuestion(_ direct: String) -> Bool {
+        guard local, !catalog.resources.isEmpty, selection == nil, base.attachments.isEmpty,
+              request.steering.sequence == 0, question.utf8.count <= 1024,
+              direct.range(of:#"不[要用得能]|勿|禁止|排除|仅[限用]|只[看用读]|翻译|\b(?:no|not|never|don['’]t|except|without|exclude|translate|only (?:read|use|search))\b"#,
+                           options:[.regularExpression,.caseInsensitive]) == nil else { return false }
+        return direct.range(of:#"资料库|项目资料|对照|对比|比较|核对|审查|\b(?:library|compare|against|project documents)\b"#,
+                            options:[.regularExpression,.caseInsensitive]) != nil
+    }
+
+    private func namedLibraryMethod(_ direct: String) -> TurnCatalog.Skill? {
+        guard request.basis?.lookupScope?.permitsMethod != false, loaded.isEmpty,
+              direct.range(of:#"(?:用|按|遵循|依照|\b(?:use|using|follow|apply)\b)[^。！？.!?\n]{0,64}(?:技能|方法|\bskill\b)"#,
+                           options:[.regularExpression,.caseInsensitive]) != nil else { return nil }
+        let named = catalog.skills.filter { skill in
+            let id = NSRegularExpression.escapedPattern(for:skill.entry.id)
+            return direct.range(of:"(?<![a-z0-9_-])" + id + "(?![a-z0-9_-])",
+                                options:[.regularExpression,.caseInsensitive]) != nil
+        }
+        return named.count == 1 && named.first?.binding.manual == false ? named.first : nil
+    }
 
     // “Both documents” can name an unambiguous pair without mentioning
     // either filename. Keep the normal excerpt, read and approval limits.
@@ -1101,29 +1129,37 @@ struct TurnSession: Sendable {
         return Point(target, text)
     }
 
-    private mutating func prefetch(_ active: TurnCatalog.Resource, access: TurnAccess, byName: Bool = false) throws {
+    private mutating func prefetch(_ active: TurnCatalog.Resource, access: TurnAccess, byName: Bool = false,
+                                   indexedTerms: [String] = []) throws {
         let op = Lookup(op: .search_resources, handle: nil, query: byName ? active.document.name : question, filter: nil)
         let target = SourceLocation(active.document.id, version: active.document.version)
         let key = try Read.key(op, target: target)
         guard now() < deadline, LookupLimits.permitsRead(after: reads),
               !checked.contains(where: { $0.fingerprint == key }) else { return }
         reads += 1
-        let read = try access.gateway.execute(ResolvedLookup(op.op, target, key: key), in: access) { grant in
-            try search(op, active, target, key, automatic: true, using: grant)
+        let read: Read = try access.gateway.execute(ResolvedLookup(op.op, target, key: key), in: access) { grant in
+            if !indexedTerms.isEmpty, !LibrarySearch.suggests(indexedTerms, in:try grant.index(for:active.document)) {
+                return Read(operation:op.op, target:target, fingerprint:key, outcome:.noMatch, points:[], automatic:true)
+            }
+            return try search(op, active, target, key, automatic: true, using: grant, matching:indexedTerms)
         }
         checked.append(read)
     }
 
     private mutating func search(_ op: Lookup, _ resource: TurnCatalog.Resource, _ target: SourceLocation,
-                                 _ key: String, automatic: Bool = false, using grant: borrowing ComponentRead) throws -> Read {
+                                 _ key: String, automatic: Bool = false, using grant: borrowing ComponentRead,
+                                 matching terms: [String] = []) throws -> Read {
         guard let result = try documents.search(op.query ?? "", in: resource, limit: automatic ? 2 : 8, using: grant) else {
             omissions.append("An optional document was unreadable.")
             return Read(operation: op.op, target: target, fingerprint: key, outcome: .unavailable, points: [], automatic: automatic)
         }
         consulted.insert(resource.use(.excerpt))
         if result.degraded { omissions.append("Search used a limited fallback.") }
-        for hit in result.hits { accept(hit) }
-        let points = result.hits.map { Point($0.location, $0.text) }
+        let hits = terms.isEmpty ? result.hits : result.hits.filter {
+            Set(LibrarySearch.tokens($0.text,query:true)).intersection(terms).count >= 2
+        }
+        for hit in hits { accept(hit) }
+        let points = hits.map { Point($0.location, $0.text) }
         return Read(operation: op.op, target: target, fingerprint: key,
                     outcome: points.isEmpty ? .noMatch : result.degraded ? .partial : .hit,
                     points: points, automatic: automatic)
@@ -1486,6 +1522,19 @@ struct TurnSession: Sendable {
                      verified: verifiedCount, missing: missingCount)
     }
 
+    private mutating func loadOptionalMethod(_ method: TurnCatalog.Skill, latest: @Sendable () async -> ServerState) async throws {
+        let target = SourceLocation(method.binding.id, version: method.binding.version)
+        let op = Lookup(op: .load_skill, handle: nil, query: nil, filter: nil)
+        let key = try Read.key(op, target: target)
+        guard !checked.contains(where: { $0.fingerprint == key }) else { return }
+        let fresh = try beforeLookup(await latest())
+        guard now() < deadline, LookupLimits.permitsRead(after:reads) else { return }
+        reads += 1
+        var read = try perform(op, target: target, key: key, access: fresh)
+        read.automatic = true
+        checked.append(read)
+    }
+
     mutating func fallback(latest: @Sendable () async -> ServerState) async throws {
         guard request.basis?.blocksDiscovery != true else { return }
         omissions.append("Lookup incomplete. Used available evidence.")
@@ -1493,19 +1542,11 @@ struct TurnSession: Sendable {
         guard mailSources.isEmpty, calls > 0, now() < deadline, LookupLimits.permitsRead(after: reads) else { return }
         let current = try beforeLookup(await latest(), verifyFiles: true).catalog
         if let method = current.skills.first(where: { !$0.binding.manual && !loaded.contains($0.binding.id) && rank($0.entry.searchable) > 0 }) {
-            let target = SourceLocation(method.binding.id, version: method.binding.version)
-            let op = Lookup(op: .load_skill, handle: nil, query: nil, filter: nil)
-            let key = try Read.key(op, target: target)
-            if !checked.contains(where: { $0.fingerprint == key }) {
-                let fresh = try beforeLookup(await latest())
-                guard now() < deadline else { return }
-                reads += 1
-                let read = try perform(op, target: target, key: key, access: fresh)
-                checked.append(read)
-            }
+            try await loadOptionalMethod(method, latest:latest)
         }
+        let query = HistoryQuery(RecallPolicy.direct(question))
         for resource in current.resources.prefix(8)
-            where LookupLimits.permitsRead(after: reads) && rank(resource.document.name) > 0 {
+            where LookupLimits.permitsRead(after: reads) && query.score(resource.document.name) > 0 {
             guard now() < deadline else { break }
             let renewed = try beforeLookup(await latest(), verifyFiles: true)
             let active = try renewed.catalog.resource(resource.document.id, version: resource.document.version)

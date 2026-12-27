@@ -5,6 +5,33 @@ import Testing
 @testable import AidesServer
 
 struct LookupScopeTests {
+    @Test(arguments: ["en", "zh", "unrelated", "missingIndex", "changed", "blocked"])
+    func compareFromVerifiedContentOnly(_ scenario:String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let english = "Use the review-spec skill to compare the report against the acceptance criteria in the library."
+        let request = scenario == "zh" ? "根据项目资料，首次渲染耗时多少？" :
+            scenario == "blocked" ? "Do not use any tools. " + english : english
+        let relevant = scenario != "unrelated"
+        let content = relevant ? "Acceptance criteria. 首次渲染用了 9 秒。 SY81" : "Ship the boxes to the library. IR83"
+        let f = try LookupFixture(root,question:request,file:"Shipping.md",contents:content,manual:false)
+        let store = try StateStore(directory:root, defaultState:f.state)
+        if scenario != "missingIndex" {
+            try await OperationGateway(registry:f.registry).rebuild(f.first,store:store)
+        }
+        let before = f.audit.physicalReads.count
+        if scenario == "changed" { try Data("changed SY81".utf8).write(to:f.registry.file(f.first.id)) }
+        var turn = try await f.session()
+        let result = try turn.plan(.reply,model:f.model)
+        let text = try result.input.reviewableText()
+        #expect(text.contains("SY81") == ["en","zh"].contains(scenario))
+        #expect(!text.contains("IR83"))
+        #expect(result.trace.sources.contains { $0.kind == .skill } == !["blocked","zh"].contains(scenario))
+        if ["blocked","unrelated","missingIndex"].contains(scenario) {
+            #expect(f.audit.physicalReads.count == before)
+        }
+    }
+
     @Test(arguments:[
         "Please translate “Find the Standard report” into Chinese. Do not look up anything.",
         "只用这条消息回答，Standard 是哪个？","Without using any tools, summarize the Standard checklist.",

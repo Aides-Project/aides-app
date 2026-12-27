@@ -79,6 +79,14 @@ struct HistoryQuery {
 
     var hasIdentifier: Bool { terms.values.contains(512) }
 
+    /// Optional library preselection uses complete tokens from the question,
+    /// never output qualifiers or a word fragment in an unrelated file name.
+    var searchTerms: [String] {
+        Array(terms.keys.filter { !qualifiers.contains($0) && ($0.count > 2 ||
+            $0.first?.unicodeScalars.first?.properties.isIdeographic == true) }
+            .sorted().prefix(24))
+    }
+
     func identifierSupport(in text: String) -> Int? {
         var hits = [String]()
         _ = score(text,matches:&hits)
