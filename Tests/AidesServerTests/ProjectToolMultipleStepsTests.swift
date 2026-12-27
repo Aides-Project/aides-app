@@ -321,3 +321,47 @@ extension ProjectToolMultipleStepsTests {
         #expect(summary.files.first?.canUndo == true)
     }
 }
+
+extension ProjectToolMultipleStepsTests {
+    @Test func rejectingDestructiveRepairKeepsTheFirstEditAndNeverRepeatsTheCheck() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let turn = try await Turn(f, question: "Edit a.md. Run the project check and fix any failures.", checkExit: 1)
+        let status = await turn.run { request in
+            guard request.context.applicationInstructions.contains("Project check failed") else {
+                return try Self.proposal(request, edits: [("one", "1")])
+            }
+            let whole = String(decoding: Self.bytes("1 two three").dropFirst(3), as: UTF8.self)
+            return try Self.proposal(request, from: "1 two three", edits: [(whole, "replacement")])
+        }
+        try #require(status == .waiting)
+        let store = f.service.store
+        let pending = try await store.routedEditResult(turn.task, device: f.owner).summary
+        let review = try #require(pending.reviews.first)
+        let previous = try #require(pending.files.first { $0.status == .verified })
+        #expect(previous.operation != review.id && pending.reviews.count == 1)
+        #expect(!review.selected.contains(previous.id))
+        // Reading the prior verified receipt must not release the later wait.
+        let reread = try await store.routedEditResult(turn.task, device: f.peer).summary
+        #expect(reread == pending)
+        #expect(try await store.claimQueuedReply() == nil)
+        #expect(try Data(contentsOf: turn.file) == Self.bytes("1 two three"))
+        let reject = ProjectEditReviewRequest(revision: pending.revision, id: review.id,
+            fingerprint: review.fingerprint, sequence: review.sequence, selected: [])
+        let result = try await store.routedEditResult(turn.task, device: f.owner, command: .decide(reject)).summary
+        #expect(result.reviews.isEmpty)
+        #expect(result.files.contains { $0.status == .denied && $0.operation == review.id })
+        let next = try #require(try await store.claimQueuedReply())
+        let resumed = await turn.run(next) { _ in
+            Issue.record("The rejected repair was retried")
+            throw CancellationError()
+        }
+        #expect(resumed == .completed)
+        let operations = try await f.service.operationDetails(turn.task, device: f.peer)
+        #expect(operations.entries.filter { $0.action == .validate }.compactMap(\.exitCode) == [1])
+        #expect(try turn.batches().flatMap { $0.receipts.values }.count == 1)
+        #expect(try Data(contentsOf: turn.file) == Self.bytes("1 two three"))
+        let final = try await store.routedEditResult(turn.task, device: f.peer).summary
+        #expect(final.files.contains { $0.id == previous.id && $0.canUndo })
+    }
+}
