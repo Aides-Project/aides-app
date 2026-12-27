@@ -88,13 +88,17 @@ final class SentryTileSession {
         // other service cards. Retain only a typed projection after the read.
         let request = ServiceWidgetSession()
         defer { request.clear() }
-        await request.load(client,binding:widget,validate:SentryTileTrend.validate) {
+        await request.load(client,binding:widget,validate:SentryTileTrend.validate,acceptsRateLimit:{ data in
+            guard let trend = SentryTileTrend(data,resource:expected.access.resource),
+                  case .rateLimited = trend.outcome else { return false }
+            return true
+        },scope:{
             reading == token && current() == expected ? expected.lease : nil
-        }
+        })
         guard reading == token else { return }
         guard !Task.isCancelled, current() == expected, request.current(expected.lease),
               result(for:expected) != nil else { clear(); return }
-        if let failure = request.failure {
+        if let failure = request.failure ?? request.snapshot?.failures.first {
             state = .failure(failure)
         } else if let sample = request.snapshot, sample.failures.isEmpty, sample.fields == widget["configuration"],
                   let data = sample.data["trend"], let trend = SentryTileTrend(data,resource:expected.access.resource) {

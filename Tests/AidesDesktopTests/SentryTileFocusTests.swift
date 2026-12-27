@@ -189,6 +189,32 @@ struct SentryTileFocusTests {
         #expect(h.calls == ["page","invoke","page","invoke","page","invoke"])
     }
 
+    @Test func rateLimitRequiresAValidatedEmptyReceiptForThisProject() async throws {
+        let h = Host()
+        let receipt = SentryTileTrendTests.data("rateLimited").updating("retryAfter",.number(15))
+        await h.read()
+        for rejected in [receipt.updating("project",.string("99")),
+                         receipt.updating("items",SentryTileTrendTests.data()["items"]),
+                         receipt.updating("retryAfter",.number(86401))] {
+            h.response = rejected
+            await h.read()
+            let state = try #require(h.session.result(for:h.focus))
+            guard case .failure = state else {
+                Issue.record("An invalid limit retained a count or blocked retries")
+                return
+            }
+        }
+        h.response = receipt
+        let generic = ServiceWidgetSession()
+        await generic.load(h.client,binding:h.widget,scope:{ h.focus?.lease })
+        let snapshot = try #require(generic.snapshot)
+        #expect(snapshot.data.isEmpty)
+        #expect(!snapshot.failures.isEmpty)
+        h.duringRead = { [unowned h] in h.visible = false }
+        await h.read()
+        #expect(h.session.deadline == nil)
+    }
+
     @Test func aLaterReadWinsEvenAfterReturningToSameAccount() async throws {
         let h = Host()
         h.duringRead = { [unowned h] in

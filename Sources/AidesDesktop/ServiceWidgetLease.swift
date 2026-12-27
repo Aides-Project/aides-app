@@ -215,6 +215,7 @@ final class ServiceWidgetSession {
 
     func load(_ client: ComponentClient, binding: ComponentJSON,
               validate: (ComponentPage) throws -> Void = { _ in },
+              acceptsRateLimit: (ComponentJSON) -> Bool = { _ in false },
               scope: () -> ServiceWidgetLease?) async {
         guard !Task.isCancelled else { return }
         clear()
@@ -312,7 +313,13 @@ final class ServiceWidgetSession {
                 guard ["ok","success","empty"].contains(response.text("status")) else {
                     throw envelope ?? .unavailable
                 }
-                if let content, content != .partial { throw content }
+                if let content, content != .partial {
+                    // A dedicated card can validate a scoped, row-free backoff
+                    // receipt. Generic widgets must never render failure data.
+                    guard content == .rateLimited, response.text("status") != "empty",
+                          let data = response["data"], data["items"] == .array([]),
+                          acceptsRateLimit(data) else { throw content }
+                }
                 guard response.text("status") == "empty" || (response["data"] ?? .null) != .null
                 else { throw ExternalServiceState.unavailable }
                 return true
