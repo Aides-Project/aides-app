@@ -34,6 +34,11 @@ def exercise(server):
                 fixture["wait_for_task"](client, task, "completed")
                 trace = client.request("GET", "/context/trace/" + task)
                 fixture["require"](trace["calls"] == 1, "Unexpected lookup")
+                fixture["require"]("localHistory" not in trace, "Private dependency IDs exposed")
+                if n >= 6 and name == "match":
+                    display = client.request("GET", "/context/trace/" + task + "?display=citation")
+                    fixture["require"]("localHistory" not in display["trace"], "Private citation data exposed")
+                    fixture["require"](trace["restricted"], "A local continuation became unrestricted")
                 traces.append(trace)
             if n >= 6:
                 delta = traces[1]["estimatedBytes"] - traces[0]["estimatedBytes"]

@@ -185,3 +185,168 @@ struct ChatContinuityTests {
         await #expect(throws: (any Error).self) { try await chat.submit("New message") }
     }
 }
+
+extension ChatContinuityTests {
+    @Test func rollingWindowTracksDirectDependencies() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = Conversation(fixture: f)
+        let seed = Array(Scenario.match.questions.prefix(7))
+        let follow = (101...140).map { String(repeating: "w\($0) ", count: 160) + "." }
+        let start = ContinuousClock.now
+        var previous = [UUID]()
+        var sizes = [Int]()
+        var width = 0
+        var root: UUID?
+        for (offset, text) in (seed + follow).enumerated() {
+            let sent = try await chat.reply(text, peer: offset.isMultiple(of: 2))
+            if offset == 0 { root = sent.claim.run.id }
+            if offset >= 6 {
+                let state = await chat.service.store.snapshot()
+                var trace = try #require(state.context.traces[sent.claim.run.id])
+                let links = try #require(trace.localHistory)
+                #expect(trace.restricted && trace.localReplayRevision == nil)
+                #expect(state.context.summaries[sent.claim.run.id] == nil && state.context.notes[sent.claim.run.id] == nil)
+                #expect(sent.plan.input.history.suffix(2).compactMap(\.sourceMessageID) == previous)
+                width = max(width, links.count)
+                let bytes = try AppJSON.encoder().encode(trace).count
+                trace.localHistory = nil
+                sizes.append(bytes - (try AppJSON.encoder().encode(trace).count))
+                if [6, 26, 46].contains(offset) {
+                    let thread = state.app.chats[0]
+                    let before = try #require(thread.messages.firstIndex { $0.id == sent.claim.origin })
+                    let clock = ContinuousClock.now
+                    for _ in 0..<5 {
+                        let view = ChatHistory(state, chat: thread, before: before, work: sent.claim.run, local: true)
+                        #expect(view.recent.last?.id == previous.last)
+                    }
+                    print("rolling n=\(offset + 1) history5=\(clock.duration(to: .now)) links=\(links.count) bytes=\(sizes.last ?? 0)")
+                }
+            }
+            previous = [sent.claim.origin, sent.claim.run.id]
+        }
+        print("rolling width=\(width) total=\(sizes.reduce(0, +)) elapsed=\(start.duration(to: .now))")
+        #expect(width == 1)
+        let claim = try await chat.submit("继续")
+        var state = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
+        let live = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        #expect(live.history.last?.sourceMessageID == previous.last)
+        state.context.traces[try #require(root)] = nil
+        let revoked = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        #expect(!revoked.history.contains { $0.sourceMessageID == previous.last })
+    }
+}
+
+extension ChatContinuityTests {
+    @Test func revokedOrChangedRootBreaksDescendantsButUnrelatedEditsDoNot() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = Conversation(fixture: f)
+        let questions = Scenario.english.questions
+        let first = try await chat.reply(questions[0], peer: true)
+        let unrelated = try await chat.reply(questions[1])
+        for text in questions[2...5] { try await chat.reply(text) }
+        let cited = try await chat.reply(questions[6])
+        let inherited = try await chat.reply(questions[7])
+        let next = try await chat.submit(questions[8])
+        let state = await chat.service.store.snapshot()
+        let root = first.claim.run.id
+        let middle = cited.claim.run.id
+        let last = inherited.claim.run.id
+        let affected = Set([cited.claim.origin, middle, inherited.claim.origin, last])
+        let plan = try await chat.plan(next)
+        let policy = DispatchPolicy(claim: next, model: f.model, plan: plan, registry: chat.registry)
+        func ids(_ snapshot: ServerState) throws -> Set<UUID> {
+            let input = try ChatContextPreparation.prepare(work: next.run, model: f.model, snapshot: snapshot)
+            return Set(input.history.compactMap(\.sourceMessageID))
+        }
+        #expect(try affected.isSubset(of: ids(state)))
+        #expect(state.context.traces[middle]?.localHistory?[root] != nil)
+        #expect(state.context.traces[last]?.localHistory?[middle] != nil)
+        #expect(!MemoryWorkspaceAdapter.canReference(cited.claim.origin, in: state))
+        #expect(!MemoryWorkspaceAdapter.canReference(last, in: state))
+        let pin = try #require(state.context.requests[next.run.id])
+        #expect(!state.canReplay(inherited.claim.run, for: pin, local: false))
+        var edited = state
+        try edited.editMemory(.init(edited.contextRevision ?? 0, .forget(unrelated.claim.run.id)), device: f.owner)
+        #expect(try affected.isSubset(of: ids(edited)))
+        try policy.validate(edited)
+
+        let changes: [(inout ServerState) throws -> Void] = [
+            { $0.context.traces[root] = nil },
+            { $0.context.requests[root] = nil },
+            { $0.context.traces[root]?.completedAtRevision = pin.cutoff + 1 },
+            { $0.app.chats[0].messages.removeFirst(2) },
+            { $0.app.chats[0].messages[1] = Message("Replaced", role: .assistant, id: root) },
+            { $0.app.devices.removeAll { $0.id == f.peer } },
+            { $0.context.traces[middle]?.localHistory = nil },
+            { $0.context.traces[middle]?.localHistory = [:] },
+            { $0.context.traces[middle]?.localHistory = [middle: "cycle"] },
+            { $0.context.traces[middle]?.localHistory = [last: "future"] },
+            { try $0.editMemory(.init($0.contextRevision ?? 0, .forget(root)), device: f.owner) }
+        ]
+        for change in changes {
+            var stale = state
+            try change(&stale)
+            #expect(try affected.isDisjoint(with: ids(stale)))
+            #expect(throws: ApprovalExpired.self) { try policy.validate(stale) }
+        }
+        try edited.editMemory(.init(edited.contextRevision ?? 0, .forget(root)), device: f.owner)
+        #expect(MemoryWorkspaceAdapter.canReference(first.claim.origin, in: edited))
+        #expect(edited.context.summaries[root] == nil)
+    }
+
+    @Test func standingRulesAreStillRequiredThroughIndirectReplay() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = Conversation(fixture: f)
+        let rule = ContextNote(scope: .project(f.project.id), type: .instruction, value: "Be concise.")
+        try await chat.service.store.update { state in
+            try state.editMemory(.init(state.contextRevision ?? 0, .save(rule)), device: f.owner)
+        }
+        let questions = Scenario.match.questions
+        for text in questions.prefix(6) { try await chat.reply(text) }
+        let cited = try await chat.reply(questions[6])
+        let follow = try await chat.reply(questions[7], peer: true)
+        let next = try await chat.submit(questions[8])
+        let plan = try await chat.plan(next)
+        let ids = Set([cited.claim.run.id, follow.claim.run.id])
+        #expect(ids.isSubset(of: Set(plan.input.history.compactMap(\.sourceMessageID))))
+        #expect(plan.trace.localReplayRevision == nil && plan.trace.localHistory != nil)
+        #expect(plan.trace.sources.map(\.kind) == [.instruction])
+        let state = await chat.service.store.snapshot()
+        for expire in [false, true] {
+            var changed = state
+            if expire {
+                changed.context.notes[rule.id]?.expires = .distantPast
+            } else {
+                changed.context.notes[rule.id]?.version += 1
+            }
+            let input = try ChatContextPreparation.prepare(work: next.run, model: f.model, snapshot: changed)
+            #expect(ids.isDisjoint(with: input.history.compactMap(\.sourceMessageID)))
+        }
+    }
+
+    @Test func explicitHistoryLookupRemainsOneTurnAfterAllOptionalContentIsRemoved() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = Conversation(fixture: f)
+        for text in Scenario.match.questions.prefix(6) { try await chat.reply(text) }
+        let claim = try await chat.submit("Recall 蓝杉")
+        let state = await chat.service.store.snapshot()
+        let request = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(request, latest: fixedState(state), work: claim.run,
+                                         model: f.model, registry: chat.registry, base: base)
+        _ = try turn.plan(.lookup, model: f.model)
+        let read = #"{"requests":[{"op":"search_history","query":"蓝杉"}]}"#
+        _ = try await turn.evaluate(read, latest: fixedState(state))
+        var plan = try turn.plan(.reply, model: f.model)
+        #expect(!plan.dependencies.lookup.isEmpty && plan.trace.localHistory == nil)
+        while try plan.trimOptional() {}
+        #expect(plan.trace.restricted && plan.trace.localHistory == nil && plan.trace.sources.isEmpty)
+        try await chat.complete(claim, plan)
+        let after = try await chat.reply("继续")
+        #expect(!after.plan.input.history.contains { $0.sourceMessageID == claim.run.id })
+    }
+}
