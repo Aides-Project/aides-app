@@ -21,7 +21,7 @@ extension ChatCodeSyntax {
         case .mermaid: "mmd"
         case .plain: "txt"
         }
-        return ReadingExport(basename:"Code", suffix:ext, scope:L10n.text("Code example · UTF-8 · .\(ext)"))
+        return ReadingExport(basename:"Code", suffix:ext, scope:ccText("UTF-8 code example (.\(ext))", "UTF-8 代码示例（.\(ext)）"))
     }
 }
 
@@ -81,6 +81,7 @@ struct ChatCodeView: View {
     @ViewState private var panel: NSSavePanel?
     @ViewState private var failed = false
     @ViewState private var diagram = false
+    @ViewState private var saved = false
 
     private struct Request: Equatable, Sendable {
         let source: String
@@ -106,17 +107,16 @@ struct ChatCodeView: View {
                     Button(diagram ? L10n.text("Hide diagram") : L10n.text("Show diagram")) {
                         diagram.toggle()
                     }
-                    .desktopUIFont(.callout)
+                    .desktopLink().desktopUIFont(.callout)
                 }
                 ChatCopyButton(value: self.source, label: L10n.text("Copy code"), canCopy: canExport)
                     .accessibilityIdentifier("chat-code-copy")
                 Button(action: save) {
-                    Image(systemName: "square.and.arrow.down")
+                    Label(saved ? ccText("Saved", "已保存") : ccText("Save…", "保存…"),
+                          systemImage: saved ? "checkmark" : "square.and.arrow.down")
                         .desktopUIFont(.callout)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28).contentShape(.rect)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.desktopFlat)
                 .disabled(panel != nil)
                 .accessibilityLabel(L10n.text("Save code as…"))
                 .accessibilityIdentifier("chat-code-save")
@@ -173,6 +173,7 @@ struct ChatCodeView: View {
         highlighted = nil
         diagram = false
         failed = false
+        saved = false
     }
 
     private func save() {
@@ -181,13 +182,14 @@ struct ChatCodeView: View {
         let choice = syntax.exportChoice
         let picker = choice.panel()
         failed = false
+        saved = false
         panel = picker
         picker.beginSheetModal(for: parent) { response in
             guard panel === picker else { return }
             panel = nil
             guard response == .OK, let destination = picker.url else { return }
             guard parent.isVisible, canExport(), choice.accepts(destination) else { failed = true; return }
-            do { try ChatCodeSnippet.save(source, to: destination) }
+            do { try ChatCodeSnippet.save(source, to: destination); saved = true }
             catch { failed = true }
         }
     }

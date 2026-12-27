@@ -32,6 +32,8 @@ struct ChatMermaidView: View {
     @ViewState private var camera = MermaidCamera()
     @ViewState private var panel: NSSavePanel?
     @ViewState private var failed = false
+    @ViewState private var copyFailed = false
+    @ViewState private var saved = false
     @GestureState private var drag = CGSize.zero
     @GestureState private var magnification: CGFloat = 1
 
@@ -58,7 +60,10 @@ struct ChatMermaidView: View {
             case nil:
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 252)
             }
-            if failed {
+            if copyFailed {
+                Text(verbatim: label("Couldn’t copy the source. Check access.", "无法复制源码，请检查访问权限。"))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+            } else if failed {
                 Text(verbatim: label("Could not export. Check access and choose a new filename.",
                                      "导出失败，请检查访问权限并选择新文件名。"))
                     .desktopUIFont(.caption).foregroundStyle(.secondary)
@@ -72,6 +77,8 @@ struct ChatMermaidView: View {
             camera = MermaidCamera()
             showSource = false
             failed = false
+            copyFailed = false
+            saved = false
             let output = await Self.prepare(source)
             guard !Task.isCancelled else { return }
             result = output
@@ -91,40 +98,43 @@ struct ChatMermaidView: View {
         } label: {
             Label(title, systemImage: showSource ? "point.3.connected.trianglepath.dotted" : "chevron.left.forwardslash.chevron.right")
         }
-        .buttonStyle(.borderless)
+        .desktopLink()
         .desktopUIFont(.callout)
         .fixedSize()
         .accessibilityLabel(Text(verbatim: title))
     }
 
     private func controls(_ layout: MermaidLayout) -> some View {
-        HStack(spacing: 6) {
-            if !showSource {
-                action(label("Zoom out", "缩小"), "minus.magnifyingglass") { camera.zoom(0.8) }
-                action(label("Fit diagram", "适应窗口"), "arrow.down.right.and.arrow.up.left") {
-                    camera = MermaidCamera()
+        SettingsActions {
+            HStack(spacing: 4) {
+                if !showSource {
+                    action(label("Zoom out", "缩小"), "minus.magnifyingglass") { camera.zoom(0.8) }
+                    action(label("Fit diagram", "适应窗口"), "arrow.down.right.and.arrow.up.left") {
+                        camera = MermaidCamera()
+                    }
+                    action(label("Zoom in", "放大"), "plus.magnifyingglass") { camera.zoom(1.25) }
                 }
-                action(label("Zoom in", "放大"), "plus.magnifyingglass") { camera.zoom(1.25) }
+                copy
             }
-            copy
-            action(label("Export diagram as PNG", "导出 PNG 图像"), "square.and.arrow.down") { export(layout) }
+            Button(saved ? label("PNG saved", "已保存 PNG") : label("Export PNG…", "导出 PNG…")) { export(layout) }
                 .disabled(panel != nil)
         }
     }
 
     private var copy: some View {
         action(label("Copy Mermaid source", "复制 Mermaid 源码"), "doc.on.doc") {
-            guard canExport() else { failed = true; return }
+            failed = false
+            guard canExport() else { copyFailed = true; return }
             let board = NSPasteboard.general
             board.clearContents()
-            failed = !board.setString(source, forType: .string)
+            copyFailed = !board.setString(source, forType: .string)
         }
     }
 
     private func action(_ name: String, _ symbol: String, perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
             Image(systemName: symbol).frame(width: 24, height: 24).contentShape(Rectangle())
-        }.buttonStyle(.borderless).desktopUIFont(.body)
+        }.buttonStyle(DesktopIconButtonStyle()).desktopUIFont(.body)
             .accessibilityLabel(Text(verbatim: name)).help(name)
     }
 
@@ -166,7 +176,7 @@ struct ChatMermaidView: View {
 
     private func accessibleDiagram(_ diagram: MermaidDiagram) -> String {
         let nodes = diagram.nodes.map { node in
-            if let group = node.group { return diagram.groups[group] + " · " + node.label }
+            if let group = node.group { return diagram.groups[group] + label(", ", "，") + node.label }
             return node.label
         }
         let edges = diagram.edges.map { edge in
@@ -179,7 +189,7 @@ struct ChatMermaidView: View {
     }
 
     private func reason(_ error: MermaidDiagram.Failure) -> String {
-        let prefix = label("Line \(error.line) · ", "第 \(error.line) 行 · ")
+        let prefix = label("Line \(error.line)\n", "第 \(error.line) 行\n")
         let detail = switch error.reason {
         case .header: label("Use flowchart, sequenceDiagram or architecture-beta.", "支持流程图、时序图和架构图。")
         case .syntax: label("Unsupported Mermaid syntax.", "暂不支持这种 Mermaid 语法。")
@@ -198,9 +208,11 @@ struct ChatMermaidView: View {
     }
 
     private func export(_ layout: MermaidLayout) {
+        copyFailed = false
+        saved = false
         guard panel == nil, canExport(), let parent = NSApp.keyWindow,
               parent.isVisible, parent.attachedSheet == nil else { failed = true; return }
-        let choice = ReadingExport(basename: "Diagram", suffix: "png", scope: L10n.text("Complete diagram · PNG"))
+        let choice = ReadingExport(basename: "Diagram", suffix: "png", scope: label("Full diagram as PNG", "完整图解（PNG）"))
         let picker = choice.panel()
         panel = picker
         failed = false
@@ -211,7 +223,7 @@ struct ChatMermaidView: View {
             guard parent.isVisible, choice.accepts(url), canExport(),
                   let png = MermaidGraphic.png(layout, scheme: scheme, accent: accent)
             else { failed = true; return }
-            do { try PlotExport.write(png, to: url) }
+            do { try PlotExport.write(png, to: url); saved = true }
             catch { failed = true }
         }
     }

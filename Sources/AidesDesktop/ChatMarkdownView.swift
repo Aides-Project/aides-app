@@ -281,6 +281,7 @@ private struct ChatMarkdownPages<PageView: View>: View {
                     .accessibilityIdentifier("chat-markdown-next")
                 }
                 .labelStyle(.iconOnly)
+                .buttonStyle(.desktopFlat)
                 .desktopUIFont(.callout)
             }
         }
@@ -564,7 +565,7 @@ struct ChatCopyButton: View {
                 .frame(width: 28, height: 28)
                 .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DesktopIconButtonStyle())
         .help(copied ? L10n.text("Copied") : label)
         .accessibilityLabel(copied ? L10n.text("Copied") : label)
         .task(id: copied) {

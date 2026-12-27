@@ -77,21 +77,33 @@ struct ChatMathText: View {
                     case .display(let raw, let formula):
                         ChatDisplayFormula(raw: raw, formula: formula)
                     case .paragraph(let text, let inline):
+                        let formulas = text.runs.compactMap { run in
+                            run[ChatMathSpan.self].map { _ in String(text[run.range].characters) }
+                        }.uniquedMath
                         SelectionText(rich: text, headingSize: headingSize, bold: bold, formulas: inline)
-                            .contextMenu {
-                                ForEach(text.runs.compactMap { run in
-                                    run[ChatMathSpan.self].map { _ in String(text[run.range].characters) }
-                                }.uniquedMath, id: \.self) { raw in
-                                    Button {
-                                        NSPasteboard.general.clearContents()
-                                        NSPasteboard.general.setString(raw, forType: .string)
-                                    } label: {
-                                        Text(verbatim: "\(L10n.text("Copy LaTeX"))  \(raw.prefix(48))")
-                                    }
-                                }
+                            .contextMenu { copyChoices(formulas) }
+                        if let first = formulas.first {
+                            if formulas.count == 1 {
+                                Button(L10n.text("Copy LaTeX")) { copy(first) }.desktopLink().desktopUIFont(.callout)
+                            } else {
+                                DesktopActionMenu(L10n.text("Copy LaTeX")) { copyChoices(formulas) }
                             }
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    private func copy(_ source: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(source, forType: .string)
+    }
+
+    private func copyChoices(_ formulas: [String]) -> some View {
+        ForEach(formulas.indices, id: \.self) { index in
+            Button { copy(formulas[index]) } label: {
+                Text(verbatim: "\(L10n.text("Copy LaTeX"))  \(index + 1). \(formulas[index].prefix(48))")
             }
         }
     }
