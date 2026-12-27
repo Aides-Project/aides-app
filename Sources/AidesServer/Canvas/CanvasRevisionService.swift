@@ -67,6 +67,13 @@ extension ServerState {
     }
 }
 
+extension CanvasWork {
+    func revisionFallback(revision: Int, chinese: Bool) -> String {
+        let heading = chinese ? "交互画布第 \(revision) 版" : "Interactive canvas v\(revision)"
+        return [heading, title, summary].joined(separator: "\n")
+    }
+}
+
 extension AidesService {
     /// Imports are always inert copies. All other writes require an explicit
     /// test-run action. A bad script never advances the current revision.
@@ -100,8 +107,7 @@ extension AidesService {
                                      replacing: expected.base)
         defer { withExtendedLifetime(next) {} }
         let reference = next.record.ref
-        let prefix = request.chinese ? "交互画布 · 第 \(reference.revision) 版" : "Interactive canvas · v\(reference.revision)"
-        let description = "\(prefix) · \(proposed.work.title)\n\(proposed.work.summary)"
+        let description = proposed.work.revisionFallback(revision: reference.revision, chinese: request.chinese)
         let block = MessageBlock(id: "work", kind: "canvas", fallback: description, artifact: reference)
         let message = Message(description, role: .assistant, id: messageID, presentation: .init(blocks: [block]))
         let access = ArtifactAccess(workspaceID: request.workspaceID, areaID: request.areaID,
