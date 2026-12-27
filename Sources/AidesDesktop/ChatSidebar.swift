@@ -54,7 +54,8 @@ struct ChatSidebar: View {
     }
 
     private var sections: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let standalone = area == nil ? chats : chats.filter { $0.projectID == nil }
+        return VStack(alignment: .leading, spacing: 12) {
             if let area {
                 AreaSidebar(
                     area: area, chats: chats, selection: selection, canEdit: canEdit,
@@ -62,9 +63,9 @@ struct ChatSidebar: View {
                 )
             }
             ChatSidebarSection(title: L10n.text("Chats"), add: canEdit ? { newChat(nil) } : nil,
-                               addTitle: L10n.text("New Chat")) {
+                               addTitle: L10n.text("New Chat"), empty: !standalone.contains { $0.archivedAt == nil }) {
                 ChatSidebarRows(
-                    chats: area == nil ? chats : chats.filter { $0.projectID == nil }, selection: selection,
+                    chats: standalone, selection: selection,
                     canArchive: canEdit, archiveChat: archiveChat, openChat: openChat
                 )
             }
@@ -91,7 +92,7 @@ struct ChatSidebar: View {
                         .frame(width: typography.controlHeight(25), height: typography.controlHeight(25))
                         .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(DesktopIconButtonStyle())
                 .accessibilityLabel(L10n.text("Area Settings"))
                 .help(L10n.text("Area Settings"))
                 .accessibilityIdentifier("open-area-settings")
@@ -106,24 +107,34 @@ struct ChatSidebar: View {
 
 struct ChatSidebarSection<Content: View>: View {
     @Environment(\.desktopPalette) private var palette
-    @Environment(\.desktopTypography) private var typography
     let title: String
     var add: (() -> Void)?
     var addTitle: String
+    var empty = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(title).desktopUIFont(.callout, weight: .medium).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 4)
+            if empty {
                 Button { add?() } label: {
-                    Image(systemName: "plus").desktopUIFont(.body, weight: .medium)
-                        .frame(width: typography.controlHeight(24), height: typography.controlHeight(24))
-                        .contentShape(.rect)
-                }.buttonStyle(.plain).disabled(add == nil)
-                    .help(addTitle).accessibilityLabel(addTitle)
-            }.foregroundStyle(palette.secondary.color).padding(.leading, 8).padding(.trailing, 2)
+                    Label(addTitle, systemImage: "plus")
+                        .desktopUIFont(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .buttonStyle(.desktopFlat)
+                .disabled(add == nil)
+                .controlSize(.small)
+                .padding(.leading, 4)
+            } else {
+                HStack {
+                    Text(title).desktopUIFont(.callout, weight: .medium).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 4)
+                    Button { add?() } label: {
+                        Image(systemName: "plus").desktopUIFont(.body, weight: .medium)
+                    }.buttonStyle(DesktopIconButtonStyle()).disabled(add == nil)
+                        .help(addTitle).accessibilityLabel(addTitle)
+                }.foregroundStyle(palette.secondary.color).padding(.leading, 8).padding(.trailing, 2)
+            }
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -193,6 +204,10 @@ struct SidebarListRow<Content: View>: View {
     @FocusState private var focusedControl: Control?
 
     private var hovered: Bool { isEnabled && active && isHovering }
+    private var showsActions: Bool {
+        if case .project = rowActions { return true }
+        return selected || hovered || focusedControl != nil
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -232,8 +247,8 @@ struct SidebarListRow<Content: View>: View {
                     }
                 }
                 .padding(.trailing, 4)
-                .opacity(hovered || focusedControl != nil ? 1 : 0.001)
-                .allowsHitTesting(hovered || focusedControl != nil)
+                .opacity(showsActions ? 1 : 0.001)
+                .allowsHitTesting(showsActions)
             }
         }
         .background(

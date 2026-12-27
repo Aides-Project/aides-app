@@ -12,6 +12,7 @@ struct WorkspaceView: View {
     @ViewState private var presentation = WorkspacePresentation()
     @ViewState private var presentedError: String?
     @ViewState private var areaEditor: AreaEditor?
+    @ViewState private var archiveRequest: ChatSettingRequest?
     @ViewState private var routeQueue = WorkspaceRouteQueue()
     @ViewState private var noticeSession = UUID()
     @ViewState private var noticeRequest = UUID()
@@ -37,10 +38,10 @@ struct WorkspaceView: View {
     @ViewState private var chatJump: ChatMessageJump?
     @ViewState private var localModels = LocalModelLibrary()
 
-    private var canCreate: Bool { workspace.isConnected && !workspace.isConnectionBusy && !workspace.isWorking }
+    private var canCreate: Bool { ChatSession(workspace) != nil && !workspace.isWorking }
     private var allowsWorkspaceCommands: Bool {
         canCreate && !showsComponents && !showsSettings && !showsChatSearch &&
-        creationSheet == nil && areaEditor == nil && installs.review == nil && presentedError == nil
+        creationSheet == nil && areaEditor == nil && archiveRequest == nil && installs.review == nil && presentedError == nil
     }
 
     private var currentArea: Area? { workspace.state.areas.first { $0.id == navigation.location.areaID } }
@@ -83,7 +84,7 @@ struct WorkspaceView: View {
 
     private func showPage(_ page: WorkspacePage, in area: UUID) {
         if page == .areaSettings {
-            guard areaEditor == nil, workspace.state.areas.contains(where: { $0.id == area }) else { return }
+            guard areaEditor == nil && archiveRequest == nil, workspace.state.areas.contains(where: { $0.id == area }) else { return }
             areaEditor = AreaEditor(id: area, reset: workspace.workspaceResetRevision)
         } else if navigation.location == .area(area) {
             navigation.show(page)
@@ -119,7 +120,7 @@ struct WorkspaceView: View {
     /// A child asks to navigate only after its own draft/approval check.
     /// Finish dismissing the native sheet before presenting its destination.
     private func route(_ target: SettingsHistory.Departure) {
-        guard creationSheet == nil, presentedError == nil,
+        guard creationSheet == nil, presentedError == nil, archiveRequest == nil,
               setupDeparture == nil, readyForInstall else { return }
         if showsComponents || areaEditor != nil {
             routeQueue.enqueue(target, lease: routeLease)
@@ -183,7 +184,7 @@ struct WorkspaceView: View {
     }
 
     private func openInstall(_ target: OfficialInstallRequest) {
-        guard creationSheet == nil, areaEditor == nil, presentedError == nil,
+        guard creationSheet == nil, areaEditor == nil && archiveRequest == nil, presentedError == nil,
               !workspace.isPreview else { return }
         if workspace.finishedInitialRestore && !readyForInstall {
             workspace.error = L10n.text("Server not ready. Connect and open the link again.")
@@ -249,7 +250,7 @@ struct WorkspaceView: View {
             .onChange(of:navigation.page) { highlightNotice() }
             .focusedSceneValue(\.manageComponents, WorkspaceChatCommand {
                 guard presentation.receivesCommands, !showsChatSearch,
-                      areaEditor == nil, creationSheet == nil, presentedError == nil else { return }
+                      areaEditor == nil && archiveRequest == nil, creationSheet == nil, presentedError == nil else { return }
                 if showsSettings {
                     if setupDeparture == nil { setupDeparture = .components(nil) }
                 } else {
@@ -289,7 +290,7 @@ struct WorkspaceView: View {
     }
 
     private var errorBlocked: Bool {
-        presentedError != nil || showsComponents || creationSheet != nil || areaEditor != nil
+        presentedError != nil || showsComponents || creationSheet != nil || areaEditor != nil || archiveRequest != nil
     }
 
     private func presentError() {
@@ -322,6 +323,9 @@ struct WorkspaceView: View {
     var body: some View {
         let lease = routeLease
         workspaceWithAlerts
+            .sheet(item: $archiveRequest) { request in
+                ChatSettingsSheet(workspace: workspace, request: request)
+            }
             .sheet(item: $areaEditor, onDismiss: resumeRoute) { editor in
                 if editor.reset == workspace.workspaceResetRevision {
                     ContextSettingsSheet(workspace: workspace, area: editor.id,
@@ -357,7 +361,7 @@ struct WorkspaceView: View {
             }
             .environment(\.chatMessageNavigation, ChatMessageNavigation { link in
                 guard lease == routeLease, ChatSession(workspace) != nil,
-                      !showsSettings, !showsComponents, creationSheet == nil, areaEditor == nil,
+                      !showsSettings, !showsComponents, creationSheet == nil, areaEditor == nil && archiveRequest == nil,
                       let destination = ChatMessageNavigation.resolve(link, in: workspace.state) else { return }
                 showsChatSearch = false
                 navigate(to: destination)
@@ -437,6 +441,7 @@ struct WorkspaceView: View {
             setupDeparture = nil
             presentedError = nil
             areaEditor = nil
+            archiveRequest = nil
             showsChatSearch = false
             chatJump = nil
             localModels.reset()
@@ -686,7 +691,12 @@ struct WorkspaceView: View {
             search: { showsChatSearch = true },
             area: area, lease: routeLease,
             newChat: { projectID in showComposer(at: .init(location: location, projectID: projectID)) },
-            archiveChat: { id in Task { await workspace.archive(id) } },
+            archiveChat: { id in
+                guard lease == routeLease, location == navigation.location, allowsWorkspaceCommands,
+                      let chat = scopedChats.first(where: { $0.id == id }) else { return }
+                archiveRequest = ChatSettingRequest(.archive(chat: id, area: chat.areaID, project: chat.projectID),
+                                                    in: workspace)
+            },
             openChat: selectChat,
             scroll: Binding(get: { scrollPositions[location] ?? ScrollPosition(edge: .top) },
                             set: { scrollPositions[location] = $0 })
@@ -804,7 +814,7 @@ struct WorkspaceView: View {
     }
 
     private func openSettings(_ requested: SettingsPane) {
-        guard !showsChatSearch, !showsComponents, creationSheet == nil, areaEditor == nil else { return }
+        guard !showsChatSearch, !showsComponents, creationSheet == nil, areaEditor == nil && archiveRequest == nil else { return }
         let target = requested.entry(connected: ChatSession(workspace) != nil, preview: workspace.isPreview,
                                      previewHost: workspace.previewHost != nil)
         if showsSettings {

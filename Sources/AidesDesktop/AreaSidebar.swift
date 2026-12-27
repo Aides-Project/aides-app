@@ -95,7 +95,7 @@ struct AreaSidebar: View {
             }
         }
         ChatSidebarSection(title: L10n.text("Projects"), add: canEdit ? area.newProject : nil,
-                           addTitle: L10n.text("New Project")) {
+                           addTitle: L10n.text("New Project"), empty: area.projects.isEmpty) {
             if !area.legacyProjects.isEmpty {
                 DesktopActionMenu {
                     ForEach(area.legacyProjects) { project in
