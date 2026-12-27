@@ -73,7 +73,7 @@ extension ProjectToolBudgetTests {
         selection.approved = docs
         selection.analysisDocuments = docs
         let heading = scenario == .twoWithFirstFragment ? "First heading" : "Last heading"
-        let input = NewMessage(text: "Edit daily.md to replace \(heading) with Updated heading. Review the selected documents.",
+        let input = NewMessage(text: "Edit daily.md to replace \(heading) with Updated heading. Delegate checks of the selected documents.",
                                modelID: model.id, approveCloud: false, cloudPreferenceRevision: nil,
                                computerObservation: nil, attachments: nil, toolkitResourceID: nil,
                                toolkitMailAccountID: nil, selection: selection, requestID: UUID())
