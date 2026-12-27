@@ -274,7 +274,9 @@ extension OperationGateway {
             let value: SandboxResult
             do {
                 value = try await manager.run(proposal.payload, linux: op.environment == .linuxVM,
-                                              permit: permit, validate: validate)
+                                              permit: permit, beforeLaunch: {
+                    try await store.snapshot().checkSteering(claim.run.id, before: op.action)
+                }, validate: validate)
             } catch {
                 let outcome: CommandDisplay.Outcome
                 switch error {
@@ -327,6 +329,7 @@ private extension StateStore where State == ServerState {
     func performNative(_ proposal: ProjectProposal, permit: OperationPermit, claim: ClaimedReply, model: ModelProfile,
                        gateway: OperationGateway) throws -> FileIdentity {
         try gateway.validateProject(proposal, claim: claim, model: model, in: snapshot(), files: false)
+        try snapshot().checkSteering(claim.run.id, before: proposal.record.operation.action)
         let book = try operationBook(claim)
         guard let current = book.current, current.status == .dispatched,
               permit.environment == .native, permit.owner == claim.owner, permit.until > .now,

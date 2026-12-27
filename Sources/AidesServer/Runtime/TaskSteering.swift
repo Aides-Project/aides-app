@@ -55,6 +55,20 @@ extension ContextRequest {
 }
 
 extension ServerState {
+    /// Use only at a *new* handoff. Never reject an already-issued
+    /// operation's receipt merely because the user has since narrowed scope.
+    func checkSteering(_ id: UUID, before action: ProjectAction) throws {
+        guard let current = context.requests[id]?.steering else { throw ObsoleteAttempt() }
+        try current.validateDevices(in: self)
+        if current.blocks(action) { throw SteeringChanged() }
+    }
+
+    func checkEditSteering(_ id: UUID, planned: SteeringSnapshot? = nil) throws {
+        guard let current = context.requests[id]?.steering else { return } // Independent weekly save.
+        try current.validateDevices(in: self)
+        guard !current.readOnly, planned == nil || current == planned else { throw SteeringChanged() }
+    }
+
     /// Called by admission inside the same transaction that records the
     /// supplement. Do not resume an unknown delivery or an expired grant.
     mutating func reviewSteering(at index: Int) throws {

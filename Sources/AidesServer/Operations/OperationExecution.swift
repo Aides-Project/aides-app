@@ -112,6 +112,11 @@ extension OperationGateway {
         let state = await gateway.store.snapshot()
         guard let pin = state.context.requests[claim.run.id], let plan = pin.projectWork,
               let op = plan.operations.first(where: { $0.id == id }) else { throw CheckpointError() }
+        if book.current?.status != .unknown && book.current?.status != .dispatched {
+            try state.checkSteering(claim.run.id, before: op.action)
+        } else if op.action.retryableRead && pin.steering.blocks(op.action) {
+            throw UnconfirmedEffect()
+        }
         let binding = try policy.current(pin, in: state)
         if op.action == .validate && binding.binding.platform == .untrustedMac {
             // The Mac payload cannot run inside a Linux guest. Preserve an
@@ -134,10 +139,13 @@ extension OperationGateway {
         func commit(_ entry: OperationEntry, checkpoint: TaskCheckpoint) async throws {
             let verified = book.completed + (entry.status == .verified ? 1 : 0)
             _ = try await store.recordProgress(claim, stepID: UUID(), expectedStep: checkpoint.step - 1,
-                phase: entry.status == .verified ? .verified : .searching,
+                phase: entry.status == .verified ? .verified : entry.status == .denied ? .adjusted : .searching,
                 verified: verified, missing: plan.operations.count - verified,
                 checkpoint: checkpoint, operation: entry) { snapshot in
                     try validateProject(proposal, claim: claim, model: model, in: snapshot, files: false)
+                    if entry.status == .dispatched {
+                        try snapshot.checkSteering(claim.run.id, before: op.action)
+                    }
                     if let actor = entry.approver, entry.status == .dispatched {
                         try snapshot.requirePairedDevice(actor)
                         guard (entry.expires ?? .distantPast) > Date() else { throw ProjectIO.changed }
@@ -169,10 +177,15 @@ extension OperationGateway {
         }
         try await commit(dispatch, checkpoint: checkpoint)
         audit(.allowed)
-        let result: OperationEntry
+        var result: OperationEntry
         do {
             result = try await executeProject(proposal, claim: claim, model: model, store: store,
                                               manager: SandboxManager(), dispatched: dispatch)
+        } catch is SteeringChanged {
+            // This error is emitted exclusively before launch. No dispatched
+            // process or native operation is reclassified on return.
+            result = dispatch
+            result.finish(.denied, reason: "steeredBeforeLaunch")
         } catch is CancellationError { throw CancellationError() }
         catch is ObsoleteAttempt { throw ObsoleteAttempt() }
         catch {
@@ -197,7 +210,7 @@ extension OperationGateway {
         next.device = checkpoint.device
         next.accounted = checkpoint.accounted
         try await commit(result, checkpoint: next)
-        audit(.completed)
+        audit(result.status == .verified ? .completed : .denied)
         return 2
     }
 }
