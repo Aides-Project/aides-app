@@ -1,7 +1,7 @@
 import AidesCore
 import Foundation
 
-private struct HomeRuleSource {
+struct HomeRuleSource {
     let id: UUID
     let binding: ComponentBinding
     let version: Int

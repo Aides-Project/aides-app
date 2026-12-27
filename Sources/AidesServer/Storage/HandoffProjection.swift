@@ -150,6 +150,13 @@ extension ServerState {
         } catch { return false }
     }
 
+    /// Reuse the exact receipt and link checks used by the original chats.
+    /// The caller has already selected one recent record by its host-issued ID.
+    func verifiedPauseHandoff(_ record: AreaHandoffRecord, run: Run) -> Bool {
+        record.proposal.action == .pauseRule && run.id == record.targetTaskID &&
+            handoffStatus(record, run: run) == .completed && permitsHandoffLink(record, status: .completed)
+    }
+
     struct HandoffDisplay {
         let chatID: UUID
         let notice: HandoffNotice
