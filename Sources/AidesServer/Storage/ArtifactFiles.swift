@@ -96,7 +96,7 @@ struct ArtifactFiles: Sendable {
 
     func prepare(data: Data, format: ArtifactFormat, workspaceID: UUID, chatID: UUID, messageID: UUID,
                  areaID: UUID?, projectID: UUID?, source: ArtifactSource, expiresAt: Date? = nil,
-                 replacing base: ArtifactRecord? = nil) throws -> PreparedArtifact {
+                 replacing base: ArtifactRecord? = nil, reportReceipt: WeeklyReportReceipt? = nil) throws -> PreparedArtifact {
         try Task.checkCancellation()
         if let base {
             try base.checkLifetime()
@@ -110,11 +110,22 @@ struct ArtifactFiles: Sendable {
             }
         }
         guard format.accepts(data) else { throw ArtifactFileError.invalid }
-        let ref = ArtifactRef(id: base?.ref.id ?? UUID(), revision: (base?.ref.revision ?? 0) + 1)
+        let previous: Int
+        if let reportReceipt {
+            guard let base, base.format == .markdown, base.reportReceipt == nil, base.ref.revision == 1,
+                  reportReceipt.request.report.reference == base.ref,
+                  reportReceipt.request.expectedDigest == ArtifactFormat.digest(data),
+                  (1..<Int.max).contains(base.lastReportRevision ?? 1) else { throw ArtifactFileError.invalid }
+            previous = base.lastReportRevision ?? 1
+        } else {
+            previous = base?.ref.revision ?? 0
+        }
+        let ref = ArtifactRef(id: base?.ref.id ?? UUID(), revision: previous + 1)
         let record = ArtifactRecord(blobID: UUID(), ref: ref, workspaceID: workspaceID, chatID: chatID,
                                     messageID: messageID, areaID: areaID, projectID: projectID,
                                     format: format, byteCount: data.count, sha256: ArtifactFormat.digest(data),
-                                    createdAt: .now, source: source, expiresAt: expiresAt ?? base?.expiresAt)
+                                    createdAt: .now, source: source, expiresAt: expiresAt ?? base?.expiresAt,
+                                    reportReceipt: reportReceipt)
         try record.checkLifetime()
         guard let result = try withFolder(workspaceID, create: true, { folder in
             try publish(data, record: record, base: base, folder: folder)

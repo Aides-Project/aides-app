@@ -26,6 +26,11 @@ struct ArtifactRecord: Codable, Equatable, Sendable {
     let createdAt: Date
     let source: ArtifactSource
     let expiresAt: Date?
+    // Only on the original. Revoking a cover must not recycle an old
+    // reference for a different export, even after a restart.
+    var lastReportRevision: Int?
+    // Only on derived versions. Persist no token, destination or input bytes.
+    var reportReceipt: WeeklyReportReceipt?
 
     func checkLifetime() throws {
         if let expiresAt, !(expiresAt > .now) { throw ArtifactFileError.expired }

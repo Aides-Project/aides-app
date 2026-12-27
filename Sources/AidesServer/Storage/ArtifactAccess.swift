@@ -28,7 +28,6 @@ extension ServerState {
     func requireArtifact(_ access: ArtifactAccess, deviceID: UUID) throws -> ArtifactRecord {
         try requirePairedDevice(deviceID)
         guard ChatProjection.available, workspaceID == access.workspaceID, context.mail[access.messageID] == nil,
-              let viewer = access.owningMessage(in: app),
               let chat = app.chats.first(where: { $0.id == access.chatID }) else {
             throw ArtifactFileError.unavailable
         }
@@ -41,6 +40,11 @@ extension ServerState {
               (1...record.format.maximumBytes).contains(record.byteCount) else { throw ArtifactFileError.unavailable }
         try record.checkLifetime()
 
+        if record.reportReceipt != nil {
+            _ = try requireWeeklyReport(access, record: record, deviceID: deviceID)
+            return record
+        }
+        guard let viewer = access.owningMessage(in: app) else { throw ArtifactFileError.unavailable }
         if case .snapshot = record.source {
             guard ownsSnapshot(record, in: chat, viewer: viewer) else { throw ArtifactFileError.unavailable }
         } else {
@@ -110,7 +114,8 @@ extension ServerState {
             source = expiry(binding)
         case .document(let document, let version):
             let pin = context.requests[record.messageID]
-            if let choice = pin?.selection?.scopedCanvasSummary ?? pin?.selection?.reportCanvas, record.format == .canvas {
+            if let choice = pin?.selection?.scopedCanvasSummary ?? pin?.selection?.reportCanvas,
+               choice.documentID == document, choice.version == version {
                 source = expiry(choice.bindingID)
             } else {
                 guard let basis = pin?.basis else { return .distantPast }
@@ -180,10 +185,26 @@ extension ServerState {
                 }
             }
         }
-        for record in artifacts.values {
+        // A derived report is reachable through its original, never by a
+        // fabricated block. Remove missing inputs before checking children.
+        for record in artifacts.values where record.reportReceipt == nil {
             guard record.workspaceID == workspaceID, let (chatID, refs) = live[record.messageID],
                   chatID == record.chatID, refs.contains(record.ref), retainsArtifactSource(record),
                   record.expiresAt.map({ $0 > now }) ?? true else {
+                artifacts[record.blobID] = nil
+                continue
+            }
+        }
+        let derived = artifacts.values.filter { $0.reportReceipt != nil }
+        guard !derived.isEmpty else { return }
+        let originals = Dictionary(grouping: artifacts.values.filter { $0.ref.revision == 1 }, by: { $0.ref.id })
+        for record in derived {
+            guard let receipt = record.reportReceipt, receipt.request.valid, record.workspaceID == workspaceID,
+                  let (chatID, refs) = live[record.messageID], record.chatID == chatID,
+                  context.requests[record.messageID]?.attemptID == receipt.attempt,
+                  record.expiresAt.map({ $0 > now }) ?? true,
+                  [receipt.request.report.reference, receipt.request.cover, receipt.request.canvas]
+                    .compactMap({ $0 }).allSatisfy({ refs.contains($0) && originals[$0.id]?.count == 1 }) else {
                 artifacts[record.blobID] = nil
                 continue
             }
@@ -211,7 +232,12 @@ extension AidesService {
     func authorizedArtifact(_ access: ArtifactAccess, deviceID: UUID) async throws -> ArtifactDownload {
         try Task.checkCancellation()
         let (record, deadline) = try await currentArtifact(access, deviceID: deviceID)
-        let data = try ArtifactFiles(directory: host.directory).read(record)
+        let files = ArtifactFiles(directory: host.directory)
+        let data = try files.read(record)
+        if record.reportReceipt != nil {
+            let inputs = try await store.snapshot().requireWeeklyReport(access, record: record, deviceID: deviceID)
+            guard try inputs.render(files: files) == data else { throw ArtifactFileError.invalid }
+        }
         try Task.checkCancellation()
         guard try await currentArtifact(access, deviceID: deviceID) == (record, deadline),
               deadline.map({ $0 > .now }) ?? true else {
