@@ -15,6 +15,14 @@ extension HomeAgentItem.Kind {
 }
 
 enum HomeAgentCopy {
+    static func time(_ date: Date) -> String {
+        date.formatted(.dateTime.hour().minute().locale(L10n.locale))
+    }
+
+    static func when(_ value: Date) -> String {
+        Calendar.current.isDateInToday(value) ? time(value) : date(value)
+    }
+
     static func date(_ date: Date) -> String {
         date.formatted(.dateTime.month(.abbreviated).day().hour().minute().locale(L10n.locale))
     }

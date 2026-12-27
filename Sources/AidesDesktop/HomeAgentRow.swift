@@ -9,7 +9,9 @@ struct HomeAgentRow: View {
 
     let item: HomeAgentItem
     let source: String
+    let impact: String
     let primary: Bool
+    let replying: Bool
     let expanded: Bool
     let event: (Event) -> Void
     @Environment(\.desktopPalette) private var palette
@@ -24,7 +26,7 @@ struct HomeAgentRow: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 if primary || expanded {
-                    Text(verbatim: item.impact)
+                    Text(verbatim: impact)
                         .desktopContentFont()
                         .lineSpacing(ChatReadingMetrics.extraLineSpacing(font: .systemFont(ofSize: metrics.bodySize),
                                                                         target: metrics.bodyLineHeight))
@@ -73,17 +75,20 @@ struct HomeAgentRow: View {
 
     private var sourceLabel: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: item.isRead ? "circle" : "circle.fill")
-                .font(.system(size: min(11, type.uiSize * 0.58)))
-                .foregroundStyle(item.isRead ? palette.secondary.color : palette.link)
-                .help(item.isRead ? L10n.text("Read, still pending") : L10n.text("Unread"))
-                .accessibilityHidden(true)
+            if !item.isRead {
+                Image(systemName: "circle.fill")
+                    .font(.system(size: min(11, type.uiSize * 0.58)))
+                    .foregroundStyle(palette.link)
+                    .help(L10n.text("Unread"))
+                    .accessibilityHidden(true)
+            }
             Text(verbatim: source).fixedSize(horizontal: false, vertical: true)
         }
     }
 
     @ViewBuilder private var metadata: some View {
-        if let expires = item.expiresAt {
+        let deadlineInSummary = (primary || expanded) && (item.kind == .meeting || item.kind == .approval)
+        if let expires = item.expiresAt, !deadlineInSummary {
             Text(L10n.text("Expires \(HomeAgentCopy.date(expires))")).fixedSize(horizontal: false, vertical: true)
         }
         if item.snoozedUntil == nil {
@@ -128,10 +133,12 @@ struct HomeAgentRow: View {
             } else {
                 primaryAction.desktopLink()
             }
-            Button(L10n.text("Ask about this")) { event(.reply) }
-                .desktopLink()
-                .accessibilityValue(source)
-                .accessibilityIdentifier("home-agent-reply")
+            if !replying {
+                Button(L10n.text("Ask about this")) { event(.reply) }
+                    .desktopLink()
+                    .accessibilityValue(source)
+                    .accessibilityIdentifier("home-agent-reply")
+            }
             let choices = Self.snoozeDates(for: item, now: .now)
             if !choices.isEmpty {
                 DesktopActionMenu(L10n.text("Later")) {

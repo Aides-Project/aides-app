@@ -133,9 +133,11 @@ extension HomeAgentItem {
         switch kind {
         case .meeting:
             guard let eventDate else { return L10n.text("The linked event has changed") }
-            let time = HomeAgentCopy.date(eventDate)
-            if let previousEventDate, eventDate < previousEventDate {
-                return L10n.text("The linked event moved up to \(time)")
+            let time = HomeAgentCopy.when(eventDate)
+            if let previousEventDate {
+                let was = HomeAgentCopy.when(previousEventDate)
+                if eventDate < previousEventDate { return L10n.text("The event moved up from \(was) to \(time)") }
+                return L10n.text("The event moved from \(was) to \(time)")
             }
             return L10n.text("The linked event moved to \(time)")
         case .approval: return L10n.text("An operation needs your approval")
@@ -148,7 +150,19 @@ extension HomeAgentItem {
         }
     }
 
-    var impact: String {
+    func impact(in state: AppState) -> String {
+        guard kind == .approval || kind == .meeting, let expiresAt else { return impact }
+        let deadline = HomeAgentCopy.when(expiresAt)
+        if let chatID, let title = state.chats.first(where: { $0.id == chatID && $0.archivedAt == nil })?.title.trimmed,
+           !title.isEmpty {
+            return withQueue(L10n.text("An action in “\(title)” needs approval by \(deadline)."))
+        }
+        return withQueue(L10n.text("Approval is pending and expires at \(deadline)."))
+    }
+
+    var impact: String { withQueue(advice) }
+
+    private func withQueue(_ advice: String) -> String {
         guard blockedCount > 0, kind == .approval || kind == .meeting || kind == .waiting else { return advice }
         let queued = blockedCount == 1 ? L10n.text("One more task is queued in this chat.")
             : L10n.text("\(blockedCount) more tasks are queued in this chat.")
@@ -177,11 +191,11 @@ extension HomeAgentItem {
     }
 
     /// No fallback to an old title, operation arguments or a raw identifier.
-    func source(in state: AppState) -> String {
+    func source(in state: AppState, includeChat: Bool = true) -> String {
         let chat = chatID.flatMap { id in state.chats.first { $0.id == id && $0.archivedAt == nil } }
         let area = areaID.flatMap { id in state.areas.first { $0.id == id } }
         let project = projectID.flatMap { id in state.projects.first { $0.id == id && $0.areaID == areaID } }
-        let parts = [area?.name, project?.name, chat.map(chatTitle)].compactMap { $0 }.filter { !$0.trimmed.isEmpty }
+        let parts = [area?.name, project?.name, includeChat ? chat.map(chatTitle) : nil].compactMap { $0 }.filter { !$0.trimmed.isEmpty }
         if !parts.isEmpty { return parts.joined(separator: "  ›  ") }
         if kind == .connection { return L10n.text("Accounts") }
         if kind == .automation || pageID != nil { return L10n.text("Activity") }

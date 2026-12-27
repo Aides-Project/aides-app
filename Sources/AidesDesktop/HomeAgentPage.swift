@@ -10,6 +10,7 @@ struct HomeAgentPage: View {
     @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopTypography) private var type
     @Environment(\.appearsActive) private var active
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatMessageNavigation) private var chatNavigation
     @ViewState private var focus = ChatComposerFocus()
     @ViewState private var mounted = false
@@ -269,8 +270,12 @@ struct HomeAgentPage: View {
     private var separator: some View { palette.edge.color.frame(height: 1) }
 
     private func row(_ item: HomeAgentItem, in snapshot: HomeAgentSnapshot, primary: Bool) -> some View {
-        HomeAgentRow(item: item, source: item.source(in: workspace.state), primary: primary,
-                     expanded: reading.expanded?.matches(item) == true) { event in
+        let expanded = reading.expanded?.matches(item) == true
+        let mentioned = (primary || expanded) && (item.kind == .meeting || item.kind == .approval) &&
+            item.expiresAt != nil && item.areaID != nil
+        return HomeAgentRow(item: item, source: item.source(in: workspace.state, includeChat: !mentioned),
+                     impact: item.impact(in: workspace.state), primary: primary,
+                     replying: reading.target.source?.matches(item) == true, expanded: expanded) { event in
             handle(event, item: item, snapshot: snapshot)
         }
     }
@@ -399,8 +404,20 @@ struct HomeAgentPage: View {
                 .lineSpacing(ChatReadingMetrics.extraLineSpacing(font: .systemFont(ofSize: metrics.bodySize),
                                                                 target: metrics.bodyLineHeight))
                 .textSelection(.enabled)
+            let items = turn.citedItems(in: snapshot)
+            ForEach(items.filter { $0.version != conversation.itemVersion }) { item in
+                Button {
+                    handle(.source, item: item, snapshot: snapshot)
+                } label: {
+                    Label { Text(verbatim: "\(item.nextStep) · \(item.source(in: workspace.state))") }
+                        icon: { Image(systemName: "arrow.up.right") }
+                        .multilineTextAlignment(.leading)
+                }
+                .desktopLink()
+                .accessibilityIdentifier("home-agent-item-source")
+            }
             if let tasks = turn.tasks {
-                ForEach(tasks) { task in
+                ForEach(tasks.filter { task in !items.contains { $0.taskID == task.taskID } }) { task in
                     if let chat = workspace.state.chats.first(where: { $0.id == task.chatID }),
                        task.link(in: workspace.state) != nil {
                         Button {
@@ -450,7 +467,7 @@ struct HomeAgentPage: View {
                               placeholder: selected ? L10n.text("Ask a follow-up…") : L10n.text("Ask about this workspace…"),
                               fontSize: type.contentSize, send: { submit(destination) }, focus: focus)
                 .id(destination)
-                .frame(maxHeight: shortWindow && reading.draft.isEmpty ? type.contentSize * 1.5 : nil)
+                .frame(maxHeight: reading.draft.isEmpty ? type.contentSize * 1.5 : nil)
                 .padding(.vertical, 4).padding(.horizontal, 3)
                 .accessibilityIdentifier("home-agent-input")
             HStack(spacing: 10) {
@@ -488,7 +505,9 @@ private extension HomeAgentPage {
         switch event {
         case .expand:
             let expanding = reading.expanded != ref
-            reading.expanded = expanding ? ref : nil
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                reading.expanded = expanding ? ref : nil
+            }
             if expanding && !item.isRead { perform(.init(workspaceID: snapshot.workspaceID, action: .read, item: item)) }
         case .reply:
             reading.reply(to: item, in: live)
@@ -499,8 +518,10 @@ private extension HomeAgentPage {
             }
             if !item.isRead { perform(.init(workspaceID: snapshot.workspaceID, action: .read, item: item)) }
         case .source:
+            let destination = reading.target
             perform(.init(workspaceID: snapshot.workspaceID, action: .open, item: item)) { result in
-                guard mounted, !covered, let current = result.items.first(where: ref.matches),
+                guard mounted, !covered, reading.target == destination, !reading.history, !reading.managing,
+                      reading.valid(in: result), let current = result.items.first(where: ref.matches),
                       workspace.home.snapshot?.items.contains(current) == true else { return }
                 open(current)
             }

@@ -82,3 +82,14 @@ extension WorkspaceNavigation {
         return true
     }
 }
+
+extension HomeAgentConversation.Turn {
+    func citedItems(in snapshot: HomeAgentSnapshot) -> [HomeAgentItem] {
+        var seen = Set<String>()
+        return (itemVersions ?? []).compactMap { version in
+            guard !version.isEmpty, seen.insert(version).inserted else { return nil }
+            let matches = snapshot.items.filter { $0.version == version && ($0.expiresAt ?? .distantFuture) > .now }
+            return matches.count == 1 ? matches.first : nil
+        }
+    }
+}
