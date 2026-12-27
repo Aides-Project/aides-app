@@ -279,6 +279,8 @@ extension ChatContinuityTests {
             { $0.app.chats[0].messages.removeFirst(2) },
             { $0.app.chats[0].messages[1] = Message("Replaced", role: .assistant, id: root) },
             { $0.app.devices.removeAll { $0.id == f.peer } },
+            { $0.runs.removeAll { $0.id == middle } },
+            { $0.context.requests[middle] = nil; $0.context.traces[middle] = nil },
             { $0.context.traces[middle]?.localHistory = nil },
             { $0.context.traces[middle]?.localHistory = [:] },
             { $0.context.traces[middle]?.localHistory = [middle: "cycle"] },
@@ -294,6 +296,25 @@ extension ChatContinuityTests {
         try edited.editMemory(.init(edited.contextRevision ?? 0, .forget(root)), device: f.owner)
         #expect(MemoryWorkspaceAdapter.canReference(first.claim.origin, in: edited))
         #expect(edited.context.summaries[root] == nil)
+    }
+
+    @Test func incompleteParentSetCannotKeepOnlyTheStillVisibleCitation() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = Conversation(fixture: f)
+        let questions = Scenario.english.questions
+        for text in questions.prefix(8) { try await chat.reply(text) }
+        let previous = try await chat.reply(questions[8])
+        let correction = try await chat.reply(questions[9])
+        let next = try await chat.submit(questions[10])
+        var state = await chat.service.store.snapshot()
+        let id = correction.claim.run.id
+        try #require(state.context.traces[id]?.localHistory?.count == 2)
+        let before = try ChatContextPreparation.prepare(work: next.run, model: f.model, snapshot: state)
+        #expect(before.history.last?.sourceMessageID == id)
+        state.context.traces[id]?.localHistory?[previous.claim.run.id] = nil
+        let after = try ChatContextPreparation.prepare(work: next.run, model: f.model, snapshot: state)
+        #expect(!after.history.contains { $0.sourceMessageID == id })
     }
 
     @Test func standingRulesAreStillRequiredThroughIndirectReplay() async throws {
