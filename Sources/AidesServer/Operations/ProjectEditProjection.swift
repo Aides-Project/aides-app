@@ -23,7 +23,7 @@ struct ProjectEditProjection: Sendable {
 struct ProjectEditResultScope {
     let run: Run
     let grant: ProjectEditGrant
-    let history: ProjectEditHistory
+    let history: ProjectEditHistoryScope
     var editable: Bool { history.editable }
 
     init(run id: UUID, device: UUID, state: ServerState, gateway: OperationGateway) throws {
@@ -64,7 +64,7 @@ struct ProjectEditResultScope {
 
 /// No message, credentials, local folder or server state crosses to the file
 /// owner. The host revalidates this projection for every dispatch and permit.
-struct ProjectEditHistory: Codable, Equatable, Sendable {
+struct ProjectEditHistoryScope: Codable, Equatable, Sendable {
     let run, chat, origin: UUID
     let editable: Bool
     let setting: ApprovalSetting?

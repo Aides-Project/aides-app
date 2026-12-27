@@ -19,7 +19,7 @@ extension OperationGateway {
 
     /// Persist first. A remote caller needs the immutable fingerprint and
     /// item IDs before it can issue a one-use authorization for each item.
-    func prepareReversal(scope: ProjectEditHistory, grant: ProjectEditGrant, request: ProjectEditReverseRequest,
+    func prepareReversal(scope: ProjectEditHistoryScope, grant: ProjectEditGrant, request: ProjectEditReverseRequest,
                          batches: [ProjectEditBatch], device: UUID, journal: ProjectEditJournal) throws
         -> (batch: ProjectEditBatch, proposal: ProjectEditReversal, rule: OperationRule)? {
         let run = scope.run
