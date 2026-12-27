@@ -88,6 +88,33 @@ struct ComponentPauseMigrationTests {
         #expect(try TaskBasis.fingerprint(state.components.activationChoices) == choices)
     }
 
+    @Test func ordinaryWorkspaceAndSubsequentUserEditsStayIntact() throws {
+        let f = Fixture()
+        var state = try f.original()
+        let original = try TaskBasis.fingerprint(state.bindings)
+        try state.migratePausedComponents(registry: f.registry)
+        #expect(try TaskBasis.fingerprint(state.bindings) == original)
+        #expect(state.components.memberEpochs == nil && state.components.areaEpochs?[f.area.id] == f.oldArea)
+        #expect(state.components.pauseMigrationNotices == nil && state.components.activationChoices == nil)
+
+        var backup = try f.original()
+        backup.components.pausedAreas = [f.area.id]
+        try backup.migratePausedComponents(registry: f.registry)
+        var first = try #require(backup.bindings?.first)
+        first.enabled = true
+        try backup.bind(first)
+        try backup.recordBindingChoice(first.id)
+        let chosen = try TaskBasis.fingerprint(backup.bindings)
+        let epoch = backup.componentEpoch(first)
+        let changed = try backup.migratePausedComponents(registry: f.registry)
+        #expect(!changed)
+        #expect(try TaskBasis.fingerprint(backup.bindings) == chosen)
+        #expect(backup.componentEpoch(first) == epoch)
+        #expect(try backup.activeBinding(first.id).enabled)
+        #expect(backup.components.activationChoices?.first { $0.binding == first.id }?.enabled == true)
+        #expect(backup.bindings?.first { $0.component == f.second }?.enabled == false)
+    }
+
     @Test func explicitEmptyMembershipAndDatasetsNeverAddMembers() throws {
         let f = Fixture()
         var state = try f.original()
