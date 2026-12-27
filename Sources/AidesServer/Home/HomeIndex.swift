@@ -81,8 +81,18 @@ extension ServerState {
             context.homePageReviews = ids.filter { components.receipts[$0]?["status"] == .string("waiting") }
         }
         if homeAgent?.workspace != workspaceID { homeAgent = nil }
+        if homeAgent?.settings.enabled == false {
+            // A stop is reversible. No source reads or classification while off.
+            // On reactivation all pointers must survive a fresh live-source check.
+            let paired = Set(app.devices.map(\.id))
+            homeAgent?.devices.formIntersection(paired)
+            homeAgent?.conversations.removeAll { !paired.contains($0.owner) }
+            homeAgent?.nextCheck = nil
+            return
+        }
+        maintainHomeDependencies(now: now)
         guard homeAgent != nil || homeEventLinks != nil || context.homeWaiting?.isEmpty == false ||
-                context.homePageReviews?.isEmpty == false || !components.rules.isEmpty else { return }
+                context.homePageReviews?.isEmpty == false || context.homeDependencyIDs?.isEmpty == false || !components.rules.isEmpty else { return }
         var ledger = homeAgent ?? HomeAgentLedger(workspace: workspaceID)
         let peers = Set(app.devices.map(\.id))
         ledger.devices.formIntersection(peers)
@@ -130,6 +140,8 @@ extension ServerState {
         ledger.entries = ledger.entries.filter { versions.contains($0.key) }
         ledger.conversations.removeAll { record in
             guard peers.contains(record.owner) else { return true }
+            let pins = record.value.turns.flatMap { $0.tasks ?? [] }
+            if !pins.isEmpty && !homeOverviewValid(pins, device: record.owner, now: now) { return true }
             guard record.sources.isSubset(of: authorized[record.owner] ?? []) else { return true }
             guard let version = record.value.itemVersion else { return false }
             return authorized[record.owner]?.contains(version) != true
@@ -190,6 +202,8 @@ extension ServerState {
         result.conversations = ledger.conversations.compactMap { record in
             guard record.owner == device, record.sources.isSubset(of: visible),
                   record.value.itemVersion.map(visible.contains) ?? true else { return nil }
+            let pins = record.value.turns.flatMap { $0.tasks ?? [] }
+            guard pins.isEmpty || homeOverviewValid(pins, device: device, now: now) else { return nil }
             return record.value
         }
         return result

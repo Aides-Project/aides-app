@@ -15,7 +15,7 @@ package struct HomeAgentSettings: Codable, Equatable, Sendable {
 
 package struct HomeAgentItem: Codable, Equatable, Sendable, Identifiable {
     package enum Kind: String, CaseIterable, Codable, Sendable {
-        case approval, waiting, connection, meeting, automation
+        case approval, waiting, connection, meeting, automation, dependency
     }
     package let id: String
     package let version: String
@@ -45,12 +45,29 @@ package struct HomeAgentItem: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+/// A navigation reference. The label and permission are always resolved
+/// against the current workspace before opening the original user turn.
+package struct HomeAgentTaskReference: Codable, Equatable, Sendable, Identifiable {
+    package var id: UUID { taskID }
+    package let chatID: UUID
+    package let taskID: UUID
+    package let messageID: UUID
+    package let version: String
+    package init(chatID: UUID, taskID: UUID, messageID: UUID, version: String) {
+        self.chatID = chatID
+        self.taskID = taskID
+        self.messageID = messageID
+        self.version = version
+    }
+}
+
 /// Dedicated local conversations are separate from ordinary chat and its
 /// history. A bound conversation is visible only while its exact source is.
 package struct HomeAgentConversation: Codable, Equatable, Sendable, Identifiable {
     package struct Turn: Codable, Equatable, Sendable {
         package let question: String
         package let answer: String
+        package var tasks: [HomeAgentTaskReference]?
         package init(question: String, answer: String) {
             self.question = question
             self.answer = answer
@@ -80,7 +97,7 @@ package struct HomeAgentSnapshot: Codable, Equatable, Sendable {
 
 package struct HomeAgentAction: Codable, Sendable {
     package enum Action: String, Codable, Sendable {
-        case read, snooze, resume, follow, unfollow, dismiss, open, claim, delivered, failed, ask, archive, delete, settings, clear
+        case read, openTask, snooze, resume, follow, unfollow, dismiss, open, claim, delivered, failed, ask, archive, delete, settings, clear
     }
     package let workspaceID: UUID
     package let action: Action
@@ -89,6 +106,7 @@ package struct HomeAgentAction: Codable, Sendable {
     package var until: Date?
     package var settings: HomeAgentSettings?
     package var conversationID: UUID?
+    package var task: HomeAgentTaskReference?
     package var question: String?
     package var language: String?
     package init(workspaceID: UUID, action: Action, item: HomeAgentItem? = nil) {

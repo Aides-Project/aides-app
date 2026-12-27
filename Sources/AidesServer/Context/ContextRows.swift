@@ -63,6 +63,8 @@ struct ContextRows: Sendable {
     // Ephemeral indexes, rebuilt once at startup. Runs are append-only.
     var homeWaiting: Set<Int>?
     var homeRevision: Int?
+    var homeRunOffsets: [UUID: Int] = [:]
+    var homeDependencyIDs: Set<UUID>?
     var homePageReviews: Set<UUID>?
     var transitions: (revision: Int, indices: Set<Int>)?
     var titleChange: (revision: Int, chatID: UUID, origin: UUID)?

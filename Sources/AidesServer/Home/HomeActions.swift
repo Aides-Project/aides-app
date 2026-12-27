@@ -46,7 +46,6 @@ extension ServerState {
             settings.notifications = false
             settings.version += 1
             ledger.settings = settings
-            if !settings.enabled { homeEventLinks = nil }
         case .clear:
             ledger.conversations.removeAll()
             ledger.following.removeAll()
@@ -65,7 +64,7 @@ extension ServerState {
             }) else { throw Abort(.conflict) }
             if action.action == .archive { ledger.conversations[index].value.archived = true }
             else { ledger.conversations.remove(at: index) }
-        case .claim, .ask:
+        case .claim, .ask, .openTask:
             throw Abort(.badRequest)
         default:
             let source = try homeSource(action, device: device, now: now)
@@ -111,6 +110,16 @@ extension AidesService {
     }
 
     func homeAction(_ action: HomeAgentAction, device: UUID, now: Date = .now) async throws -> HomeAgentSnapshot {
+        if action.action == .openTask {
+            let state = await store.snapshot()
+            let ledger = try state.homeLedger(action, device: device)
+            let result = try state.homeSnapshot(for: device, now: now)
+            guard ledger.settings.enabled, let ref = action.task,
+                  let conversation = result.conversations.first(where: { $0.id == action.conversationID }),
+                  conversation.turns.contains(where: { $0.tasks?.contains(ref) == true }),
+                  state.homeOverviewValid([ref], device: device, now: now) else { throw Abort(.conflict) }
+            return result
+        }
         if action.action == .ask { return try await homeReply(action, device: device, now: now) }
         try await store.update { state in
             try state.applyHomeAction(action, device: device, now: now)
