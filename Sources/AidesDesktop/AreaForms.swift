@@ -227,6 +227,11 @@ private struct CreationEditor<Content: View>: View {
     @ViewState private var closing: Bool?
     @ViewState private var size = ManagementLayout.preferred(NSApp?.keyWindow)
 
+    private func cancel() {
+        guard !submitting, closing == nil else { return }
+        if changed { closing = true } else { dismiss() }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             PageHeading(title)
@@ -241,13 +246,10 @@ private struct CreationEditor<Content: View>: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(2)
             }.scrollBounceBehavior(.basedOnSize)
             SettingsActions(alignment: .trailing) {
-                Button(L10n.text("Cancel")) {
-                    guard !submitting else { return }
-                    if changed { closing = true } else { dismiss() }
-                }
-                .keyboardShortcut(.cancelAction)
-                .buttonStyle(.desktopFlat).desktopUIFont(.body)
-                .disabled(submitting)
+                Button(L10n.text("Cancel"), action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                    .buttonStyle(.desktopFlat).desktopUIFont(.body)
+                    .disabled(submitting)
                 Button(L10n.text("Create"), action: create)
                     .buttonStyle(.desktopFlatProminent)
                     .keyboardShortcut(.defaultAction)
@@ -262,6 +264,7 @@ private struct CreationEditor<Content: View>: View {
         .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $closing) { _ in
             if !submitting { dismiss() }
         }
+        .modalBackdropDismiss(disabled: submitting || closing != nil) { cancel() }
     }
 }
 

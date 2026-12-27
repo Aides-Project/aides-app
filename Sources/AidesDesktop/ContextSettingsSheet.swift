@@ -352,6 +352,9 @@ struct ContextManagement: View {
         .managementDraftGuard(dirty: $history.dirty, blocked: $history.blocked, pending: $history.pending) {
             leave($0, discarding: true)
         }
+        .modalBackdropDismiss(disabled: history.blocked || history.pending != nil || memberSheet != nil) {
+            leave(.close)
+        }
         .onChange(of: member?.sameScope(workspace, client), initial: true) { _, valid in
             if valid == false { dismiss() }
         }
