@@ -229,6 +229,9 @@ extension TurnSession {
             instructions += "\nIf the user asks for just a value, give only the value. Otherwise cite relevant pages, lines or times. Use locations as references unless asked for them. Use only included evidence. OCR and transcripts can be wrong. Never infer visual properties without matching images."
         }
         if let constraint = readConstraint { instructions += "\n" + constraint }
+        if !lookup, catalog.resources.count > 1, comparingDocuments {
+            instructions += "\nA requested comparison requires evidence for each side. Identify missing sources or tests. Never infer that an unverified requirement passed."
+        }
         if plainLocal && !favored.isEmpty {
             instructions += "\nEarlier excerpts are chronological and precede the recent dialogue. They can omit intervening changes. If the requested version is unclear, ask."
         }

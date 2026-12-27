@@ -523,6 +523,18 @@ struct TurnSession: Sendable {
                             options:[.regularExpression,.caseInsensitive]) != nil
     }
 
+    var comparingDocuments: Bool {
+        let direct = RecallPolicy.direct(question)
+        return libraryQuestion(direct) &&
+            direct.range(of:#"对照|对比|比较|审查|\b(?:compare|against)\b"#,
+                         options:[.regularExpression,.caseInsensitive]) != nil
+    }
+
+    func needsAnotherDocument(_ selected: [ContextItem]) -> Bool {
+        let available = Set(catalog.resources.map(\.document.id))
+        return available.intersection(selected.lazy.filter { $0.kind == .reference }.map(\.source.id)).count < 2
+    }
+
     private func namedLibraryMethod(_ direct: String) -> TurnCatalog.Skill? {
         guard request.basis?.lookupScope?.permitsMethod != false, loaded.isEmpty,
               direct.range(of:#"(?:用|按|遵循|依照|\b(?:use|using|follow|apply)\b)[^。！？.!?\n]{0,64}(?:技能|方法|\bskill\b)"#,
@@ -1517,9 +1529,28 @@ struct TurnSession: Sendable {
             candidate.checked.append(read)
             updated = candidate
         }
+        if batch.isEmpty { try await updated.finishComparison(latest:latest) }
         self = updated
         return .init(answer: batch.isEmpty, duplicateOnly: duplicateOnly, gained: gained, adjusted: adjusted,
                      verified: verifiedCount, missing: missingCount)
+    }
+
+    /// The first pass reserves three reads for the planner. Only when the
+    /// planner has finished can a remaining slot cover a missing comparison
+    /// source. Recheck scope and never retry a source already considered.
+    private mutating func finishComparison(latest: @Sendable () async -> ServerState) async throws {
+        guard !catalog.resources.isEmpty, checked.filter(\.automatic).count >= LookupLimits.prefetchReads,
+              readBarrier == .ready, conditions?.scope == nil, !usedWorkspace, mailSources.isEmpty,
+              comparingDocuments, needsAnotherDocument(items) else { return }
+        let seen = Set(checked.compactMap { $0.target?.id })
+        let terms = HistoryQuery(RecallPolicy.direct(question)).searchTerms
+        guard terms.count >= 2 else { return }
+        for resource in catalog.resources.prefix(8) where !seen.contains(resource.document.id) {
+            guard now() < deadline, LookupLimits.permitsRead(after:reads), needsAnotherDocument(items) else { break }
+            let fresh = try beforeLookup(await latest(),verifyFiles:true)
+            let active = try fresh.catalog.resource(resource.document.id,version:resource.document.version)
+            try prefetch(active,access:fresh,indexedTerms:terms)
+        }
     }
 
     private mutating func loadOptionalMethod(_ method: TurnCatalog.Skill, latest: @Sendable () async -> ServerState) async throws {
@@ -1552,6 +1583,7 @@ struct TurnSession: Sendable {
             let active = try renewed.catalog.resource(resource.document.id, version: resource.document.version)
             try prefetch(active, access: renewed)
         }
+        try await finishComparison(latest:latest)
     }
 
     func evidence() throws -> VerifiedEvidence {
