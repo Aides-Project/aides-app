@@ -6,6 +6,7 @@ by the resource Mac. Pass a debug AidesServer binary with the mock model.
 """
 from contextlib import contextmanager, ExitStack
 import http.client
+import http.server
 import json
 import multiprocessing
 from pathlib import Path
@@ -14,6 +15,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 
@@ -25,6 +27,56 @@ def uid():
     return str(uuid.uuid4()).upper()
 
 
+EDIT = "X-Aides-Project-Edit"
+TURN = "X-Aides-Chat-Turn"
+
+
+class Proxy(http.server.BaseHTTPRequestHandler):
+    """Loopback TLS bridge. Drop a specified committed reply, never the request."""
+    def log_message(self, *args):
+        pass
+
+    def forward(self):
+        assert self.path.startswith("/api/v1/")
+        headers = {k: self.headers[k] for k in ["Content-Type", "Authorization", "Accept",
+                   "X-Aides-Message-Presentation", EDIT, TURN] if k in self.headers}
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.upstream, timeout=25)
+        try:
+            conn.request(self.command, self.path, self.rfile.read(int(self.headers.get("Content-Length", 0))), headers)
+            response = conn.getresponse()
+            data = response.read()
+            if self.server.drop == self.path and response.status == 200:
+                self.server.drop = None
+                self.close_connection = True
+                return
+            self.send_response(response.status)
+            for key in ("Content-Type", EDIT, TURN):
+                if response.getheader(key):
+                    self.send_header(key, response.getheader(key))
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        finally:
+            conn.close()
+
+    do_GET = do_POST = do_DELETE = forward
+
+
+@contextmanager
+def https_proxy(root, upstream):
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy) as proxy:
+        proxy.upstream = upstream
+        proxy.drop = None
+        proxy.socket = tls["make_tls"](root).wrap_socket(proxy.socket, server_side=True)
+        thread = threading.Thread(target=proxy.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield proxy
+        finally:
+            proxy.shutdown()
+            thread.join()
+
+
 def process(channel, port, certificate):
     context = ssl.create_default_context(cafile=certificate)
     headers = {"Content-Type": "application/json", "Accept": "application/json",
@@ -33,38 +85,47 @@ def process(channel, port, certificate):
         message = channel.recv()
         if message is None:
             break
-        path, body = message
-        connection = http.client.HTTPSConnection("127.0.0.1", port, context=context, timeout=12)
+        path, body, method, legacy = message
+        negotiated = headers if legacy else dict(headers, **{EDIT: "1", TURN: "1"})
+        connection = http.client.HTTPSConnection("127.0.0.1", port, context=context, timeout=30)
         try:
-            connection.request("GET" if body is None else "POST", "/api/v1" + path,
-                               None if body is None else json.dumps(body), headers)
+            connection.request(method or ("GET" if body is None else "POST"), "/api/v1" + path,
+                               None if body is None else json.dumps(body), negotiated)
             response = connection.getresponse()
             raw = response.read()
             value = json.loads(raw) if response.status == 200 else None
             if path == "/pair" and value:
                 headers["Authorization"] = "Bearer " + value.pop("token")
-            channel.send((response.status, value))
+            channel.send((response.status, value, response.getheader(EDIT)))
+        except http.client.RemoteDisconnected:
+            channel.send((0, None, None))
         finally:
             connection.close()
 
 
 @contextmanager
-def peer(root, proxy, server):
+def peer(root, proxy, server, *, legacy=True):
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
-    actor = context.Process(target=process, args=(child, proxy.server_port, str(root / "ca.pem")))
+    # run_path keeps this spawn target importable from sibling script fixtures.
+    actor = context.Process(target=runpy.run_path, args=(__file__,), kwargs=dict(
+        run_name="__tls_peer__", init_globals=dict(peer_args=(child, proxy.server_port, str(root / "ca.pem")))))
     actor.start()
     child.close()
 
-    def call(path, body=None, status=200):
-        parent.send((path, body))
-        if not parent.poll(18):
+    def call(path, body=None, status=200, *, legacy=legacy, method=None):
+        parent.send((path, body, method, legacy))
+        if not parent.poll(35):
             raise RuntimeError("TLS client timed out")
-        code, result = parent.recv()
-        if code != status:
+        code, result, call.version = parent.recv()
+        call.status = code
+        if code not in (status if isinstance(status, tuple) else (status,)):
             raise RuntimeError(f"Unexpected HTTP status {code}, expected {status}")
+        if not legacy and code == 200 and ("/edit-results" in path or path.endswith("/edit-folder")):
+            assert call.version == "1"
         return result
 
+    call.pid = actor.pid
     try:
         call.device = call("/pair", {"name": "Same Mac", "code": server.invite()})["deviceID"]
         call.workspace = call("/sync/bootstrap")["cursor"]["workspaceID"]
@@ -79,17 +140,21 @@ def peer(root, proxy, server):
             actor.join()
 
 
+def host(a, helper, server):
+    proof = subprocess.check_output([str(helper), "desktop-proof", a.workspace, a.device],
+                                    env=server.environment, text=True, timeout=10).strip()
+    profile = dict(id=a.device, alias="Same Mac", enabled=False, version=1, lastSeen="2025-01-01T00:00:00Z")
+    board = a("/device-files", dict(action="register", workspace=a.workspace, profile=profile,
+                                    accessVersion=1, localProof=proof))["board"]
+    assert board["host"] == a.device
+
+
 def exercise(root, proxy, server, helper):
     with ExitStack() as stack:
         actors = [stack.enter_context(peer(root, proxy, server)) for _ in range(3)]
         assert len({p.device for p in actors}) == 3 and len({p.workspace for p in actors}) == 1
         a, b, c = actors
-        proof = subprocess.check_output([str(helper), "desktop-proof", a.workspace, a.device],
-                                        env=server.environment, text=True, timeout=10).strip()
-        profile = dict(id=a.device, alias="Same Mac", enabled=False, version=1, lastSeen="2025-01-01T00:00:00Z")
-        board = a("/device-files", dict(action="register", workspace=a.workspace, profile=profile,
-                                        accessVersion=1, localProof=proof))["board"]
-        assert board["host"] == a.device
+        host(a, helper, server)
         model = a("/models", dict(name="Local", kind="mock", model="fixture", endpoint=""))["models"][-1]["id"]
         area, project, chat = uid(), uid(), uid()
         a("/areas", dict(id=area, name="Coding", icon="hammer"))
@@ -184,6 +249,10 @@ def exercise(root, proxy, server, helper):
                   "four verified writes and four verified inverses on A. Replay and ticket theft denied.")
 
 
+if __name__ == "__tls_peer__":
+    process(*peer_args)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="aides-project-parity-", dir="/private/tmp") as fixture:
         root = Path(fixture)
@@ -191,7 +260,7 @@ if __name__ == "__main__":
         helper = devices["stage_helper"](server, root)
         try:
             server.start()
-            with tls["https_proxy"](root, server.port) as proxy:
+            with https_proxy(root, server.port) as proxy:
                 exercise(root, proxy, server, helper)
         finally:
             server.stop()
