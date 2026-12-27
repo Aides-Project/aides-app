@@ -192,3 +192,45 @@ extension HistoryEvidenceTests {
         }
     }
 }
+
+extension HistoryEvidenceTests {
+    /// A visibility probe, not a model selection score. The skill read
+    /// itself uses the normal advertised handle and operation gateway.
+    @Test func planningVisibilityBaseline() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var f = try LookupFixture(root, question: "Review the chosen option with the updated scope.", manual: false)
+        let choice = "A. Canvas GF-15. B. Paper LD-26."
+        let change = "Correction: check LD-26 on macOS only."
+        let last = "Never report a check you did not perform."
+        f.state.app.chats[0].messages.insert(contentsOf: [
+            Message("Compare two covers.", role: .user), Message(choice, role: .assistant),
+            Message("Pick B.", role: .user), Message("Noted.", role: .assistant),
+            Message(change, role: .user), Message("OK.", role: .assistant)
+        ], at: 0)
+        var turn = try await f.session()
+        let before = try turn.plan(.lookup, model: f.model)
+        #expect(try before.input.reviewableText().contains("s1"))
+        _ = try await turn.consume(#"{"requests":[{"op":"load_skill","handle":"s1"}]}"#, latest: fixedState(f.state))
+        let next = try turn.plan(.lookup, model: f.model)
+        let reply = try turn.plan(.reply, model: f.model)
+        for (i, plan) in [before, next, reply].enumerated() {
+            let input = try plan.input.reviewableText()
+            print("planning baseline phase=\(i) menu=\(input.contains(choice)) selection=\(input.contains("Pick B.")) correction=\(input.contains(change)) entry=\(input.contains("Compare the supplied draft")) finalStep=\(input.contains(last)) bytes=\(plan.trace.estimatedBytes)")
+        }
+        let answer = try reply.input.reviewableText()
+        #expect(answer.contains(choice) && answer.contains(change) && answer.contains(last))
+        #expect(f.audit.recorded.filter { $0.action == "load_skill" }.count == 1)
+        #expect(reply.trace.restricted && reply.trace.localHistory == nil)
+    }
+
+    @Test func adjacentExceptionIsNotAnApprovalOrASuggestion() {
+        let menu = [Message("给出三种装订", role: .user), Message("甲平装，乙线装，丙精装。", role: .assistant)]
+        for instruction in ["是第二个。", "不含第 3 项。"] {
+            let selection = [Message(instruction, role: .user), Message("收到。", role: .assistant)]
+            let view = TaskContext.select("继续", turns: [menu, selection][...], recent: [], hits: [], gap: false)
+            #expect(view.quotes.contains { $0.original.id == menu[1].id && $0.text == menu[1].text })
+            #expect(view.quotes.contains { $0.original.id == selection[0].id && $0.text == instruction })
+        }
+    }
+}
