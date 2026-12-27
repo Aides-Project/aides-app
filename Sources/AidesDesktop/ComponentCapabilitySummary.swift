@@ -64,7 +64,7 @@ struct ComponentCapabilitySummary {
     @MainActor
     init(rows: [ComponentJSON], item: ComponentJSON, client: ComponentClient,
          services: ComponentCapabilityServices, pending: [ComponentJSON]?) {
-        let current = client.installations.contains(item) && client.project == nil && client.area != nil
+        let current = item.canJoinArea && client.installations.contains(item) && client.project == nil && client.area != nil
         let member = current && client.isMember(item)
         let bindings = client.bindings.filter { $0["installation"] == item["id"] && $0.items("projects").isEmpty }
         var connectors = Set<String>()
@@ -97,8 +97,8 @@ struct ComponentCapabilitySummary {
             let isConnector = row.text("kind") == "connector"
             let actions = isConnector ? ComponentSourceActions(item: item, entry: entry, client: client,
                                                                canConnect: services.canConnect(entry: entry)) : nil
-            let service = ServiceResourceSelection(connector: item["connectors"]?[entry], entry: entry,
-                                                   installation: item.fieldID)
+            let service = isConnector ? ServiceResourceSelection(connector: item["connectors"]?[entry], entry: entry,
+                                                                 installation: item.fieldID) : nil
             let accounts = actions?.connections.filter {
                 client.accountStatus($0.fieldID) == .active && $0["id"] != binding?["connection"] &&
                     (service?.accepts($0) ?? true)
@@ -162,7 +162,14 @@ struct ComponentCapabilitySummary {
             }
             if member && actions?.connect == true && accountStep != nil { connectors.insert(key) }
             if canPick && sourceStep != nil { selectors.insert(key) }
-            causes[key] = accountStep ?? sourceStep ?? reasons.first
+            // A mixed source must not put functioning actions under a heading
+            // implying that the entire service is blocked.
+            if row.text("status") == "ready", !reasons.isEmpty, accountStep == nil, sourceStep == nil,
+               row.items("options").contains(where: { $0.flag("available") }) {
+                causes[key] = "partial"
+            } else {
+                causes[key] = accountStep ?? sourceStep ?? reasons.first
+            }
         }
 
         // A page can be listed before its connector. Inherit a common reason

@@ -88,6 +88,12 @@ struct ComponentCapabilitySummaryTests {
         #expect(summary.group(for: row, option: local)?.id == "file")
         #expect(summary.group(for: row)?.canChooseSource(row) == true)
         #expect(summary.group(for: row)?.canConnect(row) == false)
+        let mixed = row.updating("options", .array([selected, locked]))
+        let partial = ComponentCapabilitySummary(rows: [mixed], item: item, client: await client(),
+            services: .init(["search": .approval]), pending: [])
+        #expect(partial.group(for: mixed)?.id == "partial")
+        #expect(partial.group(for: mixed, option: locked)?.id == "approval")
+        #expect(partial.group(for: mixed, option: selected) == nil)
     }
 
     @Test func turnedOffLocalOperationsRemainSelectableDuringServiceReview() async {
