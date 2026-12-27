@@ -132,7 +132,7 @@ private struct SettingsControlStyle: LabeledContentStyle {
     }
 }
 
-private struct SettingsSeparator: View {
+struct SettingsSeparator: View {
     @Environment(\.desktopPalette) private var palette
     @Environment(\.displayScale) private var scale
     let betweenGroups: Bool
