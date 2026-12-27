@@ -65,6 +65,21 @@ struct ProgressFollowUpTests {
         #expect(!base.history.contains { $0.text.contains("到哪一步") || $0.text.contains("What is the status") })
     }
 
+    @Test(arguments: ["插问：到哪一步了？继续原任务。", "Quick question: Where are we? Resume the task."])
+    func bareResumptionDoesNotAcknowledgeAnEarlierPendingCorrection(_ text: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let parent = try await chat.submit("Draft an outline.")
+        let first = try await f.sendFollowUp(to: parent, mode: .steer, "Keep three headings.")
+        let ack = try await f.sendFollowUp(to: parent, mode: .steer, text, by: f.owner)
+        let state = await f.service.store.snapshot()
+        let pin = try #require(state.context.requests[parent.run.id])
+        #expect(ack.answer != nil && ack.status == .applied)
+        #expect(pin.followUps?.first?.display == first)
+        #expect(pin.steering.entries.map(\.id) == [first.id] && !pin.hasQuestion)
+    }
+
     @Test(arguments: ["到哪一步了？后面只读，不要写入。", "Keep the code QX18. What is the status?",
                       "请把“到哪一步了？”写进标题。", "Progress? Then continue the outline, use green."])
     func aStatusPhraseCannotDiscardAnInstruction(_ text: String) async throws {
