@@ -79,6 +79,49 @@ struct HomeReplayTests {
         #expect(steps[4].snapshot?.items.first?.eligible == true)
         #expect(steps[5].granted != steps[5].peerGranted)
         #expect(steps[7].granted == false && steps[7].claims == 1)
+        let version = try #require(steps[4].snapshot?.items.first?.version)
+        #expect(steps[5].receipts[version]?.delivery == "claimed")
+        #expect(steps[7].receipts[version]?.claimedHere == steps[5].granted)
+    }
+
+    @Test func restartOfAnUnfinishedReplyProducesOneStableWaitBeforeTheFirstView() async throws {
+        let story = #"""
+        {"id":"interrupted","fixture":"approval","events":[
+          {"op":"tick"},{"op":"restart"},{"op":"restart"},{"op":"snapshot"}
+        ]}
+        """#
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        #expect(steps[0].taskStatus == .running && steps[0].indexed == 0 && steps[0].derived.isEmpty)
+        #expect(steps.prefix(3).allSatisfy { $0.snapshot == nil && $0.calls == 0 })
+        let wait = try #require(steps[1].derived.first)
+        #expect(steps[1].taskStatus == .waiting && wait.kind == .waiting && wait.indexed)
+        #expect(steps[2].derived == [wait] && steps[2].indexed == 1)
+        #expect(steps[3].snapshot?.items.first?.version == wait.version)
+        #expect(steps[3].snapshot?.items.first?.id == wait.id)
+        #expect(steps[2].receipts[wait.version]?.read == false)
+    }
+
+    @Test func derivedRowsRespectDeviceVisibilityAndReceiptsDescribeOnlyTheMatchedVersion() async throws {
+        let story = #"""
+        {"id":"privacy","fixture":"calendar","localOnly":true,"events":[
+          {"op":"link"},{"op":"move","seconds":1800},{"op":"tick","device":"peer"},
+          {"op":"snapshot","save":"m"},{"op":"read","use":"m"},{"op":"snooze","use":"m"},
+          {"op":"resume","use":"m"},{"op":"dismiss","use":"m"},{"op":"deny","device":"peer"},
+          {"op":"open","use":"m"}
+        ]}
+        """#
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        let meeting = try #require(steps[1].derived.first)
+        let plain = try #require(steps[2].derived.first)
+        #expect(steps[1].snapshot == nil && steps[2].snapshot == nil)
+        #expect(meeting.kind == .meeting && plain.kind == .approval && meeting.version != plain.version)
+        #expect(steps[2].receipts[meeting.version] == nil)
+        #expect(steps[4].receipts[meeting.version]?.read == true)
+        #expect(steps[5].receipts[meeting.version]?.snoozedUntil != nil)
+        #expect(steps[6].receipts[meeting.version]?.snoozedUntil == nil)
+        #expect(steps[7].derived.isEmpty && steps[7].receipts[meeting.version]?.dismissed == true)
+        #expect(steps[8].taskStatus == .cancelled && steps[8].receipts.isEmpty)
+        #expect(steps[9].status == 409 && steps[9].derived.isEmpty && steps[9].receipts.isEmpty)
     }
 
     @Test func malformedBatchInputCannotSilentlySelectAnotherDeviceOrFixture() async {
