@@ -36,6 +36,7 @@ struct ChatDataTable: View {
     @ViewState private var pending: Task<Void, Never>?
     @ViewState private var panel: NSSavePanel?
     @ViewState private var failure: String?
+    @ViewState private var success: String?
 
     private struct Query: Equatable, Sendable {
         var filters: [Int: String] = [:]
@@ -105,23 +106,24 @@ struct ChatDataTable: View {
             } else {
                 Color.clear.frame(height: tableHeight)
             }
-            HStack(spacing: 6) {
-                if updating {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Text(verbatim: count).foregroundStyle(.secondary)
-                        .desktopUIFont(.callout, monospacedDigit: true)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-                controls
+            if updating {
+                ProgressView().controlSize(.small)
+            } else {
+                Text(verbatim: count).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout, monospacedDigit: true)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            SettingsActions { controls }
             if let failure {
                 Text(verbatim: failure).foregroundStyle(DesktopWarning())
                     .fixedSize(horizontal: false, vertical: true)
+            } else if let success {
+                Label(success, systemImage: "checkmark.circle").desktopUIFont(.callout)
             }
         }
         .desktopUIFont(.body)
+        .onChange(of: query) { success = nil }
+        .onChange(of: selected) { success = nil }
         .privacySensitive()
         .onChange(of: table) {
             cancel()
@@ -158,7 +160,7 @@ struct ChatDataTable: View {
                         .italic(value == .null)
                         .foregroundStyle(value == .null ? .secondary : .primary)
                         .help(text)
-                        .accessibilityLabel(Text(verbatim: table.columns[column] + " · " + text))
+                        .accessibilityLabel(Text(verbatim: table.columns[column] + (chinese ? "，" : ", ") + text))
                 }
                 .width(min: typography.contentSize * 6, ideal: typography.contentSize * 9)
             }
@@ -168,7 +170,8 @@ struct ChatDataTable: View {
         .tableStyle(.inset)
         .overlay {
             if !updating && rows.isEmpty {
-                Text(label("No matching rows", "没有匹配的行")).foregroundStyle(.secondary)
+                Text(table.rows.isEmpty ? label("No rows loaded", "没有已载入的行") :
+                    label("No matching rows", "没有匹配的行")).foregroundStyle(.secondary)
             }
         }
         .accessibilityHint(L10n.text("Select rows with the arrow keys. Press Command-C to copy the selection."))
@@ -187,25 +190,26 @@ struct ChatDataTable: View {
 
     @ViewBuilder private var controls: some View {
         Button { filterOpen.toggle() } label: {
-            Label(label("Filter columns", "按列筛选"),
+            Label(label("Filter", "筛选"),
                   systemImage: query.filters.isEmpty ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
         }
         .accessibilityIdentifier("table-filters")
         .desktopPopover(isPresented: $filterOpen, width: 320) { filters }
         .help(label("Filter columns", "按列筛选"))
-        .labelStyle(.iconOnly).buttonStyle(.desktopFlat)
+        .disabled(table.rows.isEmpty)
         if query != Query() {
             Button { reset() } label: {
-                Label(label("Reset table", "重置表格"), systemImage: "arrow.counterclockwise")
+                Text(label("Reset", "重置"))
             }
             .help(label("Reset table", "重置表格"))
-            .labelStyle(.iconOnly).buttonStyle(.desktopFlat)
         }
-        Menu {
+        if selected.count == 1 {
+            Button(label("View full row", "查看完整行")) { detailOpen = true }
+                .desktopPopover(isPresented: $detailOpen, width: 360) { details }
+                .disabled(busy)
+        }
+        DesktopActionMenu(label("Copy & export", "复制与导出")) {
             if !selected.isEmpty {
-                if selected.count == 1 {
-                    Button(label("View full row", "查看完整行")) { detailOpen = true }
-                }
                 selectionActions(selected)
                 Divider()
             }
@@ -213,17 +217,14 @@ struct ChatDataTable: View {
                 .disabled(rows.isEmpty)
             Button(label("Export current result as CSV…", "将当前结果导出为 CSV…")) { export(filtered, scope: L10n.text("Rows in the current result")) }
                 .disabled(rows.isEmpty)
-            Button(label("Export all loaded rows as CSV…", "将已载入的全部行导出为 CSV…")) {
-                export(Array(table.rows.indices), scope: L10n.text("All loaded rows"))
-            }.disabled(table.rows.isEmpty)
-        } label: {
-            Label(label("Table actions", "表格操作"), systemImage: "ellipsis.circle")
+            if query != Query() {
+                Button(label("Export all loaded rows as CSV…", "将已载入的全部行导出为 CSV…")) {
+                    export(Array(table.rows.indices), scope: L10n.text("All loaded rows"))
+                }
+            }
         }
-        .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .disabled(busy)
-        .help(selected.isEmpty ? label("Table actions", "表格操作") : L10n.text("Copy selected rows (⌘C) and other actions"))
+        .disabled(busy || table.rows.isEmpty)
         .accessibilityIdentifier("table-actions")
-        .desktopPopover(isPresented: $detailOpen, width: 360) { details }
     }
 
     private func selectionActions(_ ids: Set<Int>) -> some View {
@@ -258,8 +259,9 @@ struct ChatDataTable: View {
             HStack {
                 Button(label("Reset", "重置")) { reset() }.disabled(query == Query())
                 Spacer(minLength: 0)
-                Button(label("Done", "完成")) { filterOpen = false }.keyboardShortcut(.defaultAction)
+                Button(label("Done", "完成")) { filterOpen = false }.buttonStyle(.desktopFlatProminent).keyboardShortcut(.defaultAction)
             }
+            .buttonStyle(.desktopFlat)
         }
     }
 
@@ -280,6 +282,7 @@ struct ChatDataTable: View {
         query = Query()
         selected = []
         failure = nil
+        success = nil
     }
 
     private func cancel() {
@@ -298,6 +301,7 @@ struct ChatDataTable: View {
                          action: @escaping @MainActor (String) throws -> Void) {
         guard pending == nil else { return }
         failure = nil
+        success = nil
         pending = Task {
             defer { if !Task.isCancelled { pending = nil } }
             do {
@@ -312,6 +316,14 @@ struct ChatDataTable: View {
                 try Task.checkCancellation()
                 guard context.isCurrent else { throw CancellationError() }
                 try action(text)
+                if failure == nil {
+                    switch purpose {
+                    case .copy: success = label("Copied", "已复制")
+                    case .cite: success = label("Attached to draft", "已引用到草稿")
+                    case .export: success = label("CSV saved on this Mac", "CSV 已存到本机")
+                    default: break
+                    }
+                }
             } catch {
                 if !Task.isCancelled {
                     failure = label("Could not complete the table action. Check access and try again.",
@@ -343,8 +355,14 @@ struct ChatDataTable: View {
     private func export(_ indices: [Int], scope: String) {
         guard !busy, !indices.isEmpty, indices.allSatisfy(table.rows.indices.contains),
               context.isCurrent, let parent = NSApp.keyWindow, parent.isVisible, parent.attachedSheet == nil else { return }
+        failure = nil
+        success = nil
+        let count = label("Exporting \(indices.count) of \(table.totalRows) rows to CSV.",
+                          "共 \(table.totalRows) 行，将导出 \(indices.count) 行到 CSV。")
+        let warning = label("Formula-like text gets a leading apostrophe. Check before opening in a spreadsheet.",
+                            "疑似公式的文本会加上前导单引号。请核对后再用电子表格打开。")
         let choice = ReadingExport(basename: "Table", suffix: "csv",
-                                   scope: L10n.text("CSV · \(scope) · \(indices.count) of \(table.totalRows) rows"))
+                                   scope: [scope, count, warning].joined(separator: "\n"))
         let picker = choice.panel()
         panel = picker
         picker.beginSheetModal(for: parent) { response in
@@ -370,11 +388,17 @@ struct ChatDataTable: View {
 
 enum ChatTableCount {
     static func label(shown: Int, loaded: Int, total: Int, filtered: Bool, chinese: Bool) -> String {
+        if loaded == 0 && total > 0 {
+            return chinese ? "共 \(total) 行，尚未载入数据" : "0 of \(total) rows loaded"
+        }
         if loaded < total {
-            if chinese { return "匹配 \(shown) 行 · 共 \(total) 行，仅载入前 \(loaded) 行" }
+            if chinese {
+                let available = "共 \(total) 行，仅载入前 \(loaded) 行"
+                return filtered ? "匹配 \(shown) 行\n" + available : available
+            }
+            let available = "Loaded the first \(loaded) of \(total) rows"
             let matches = shown == 1 ? "1 match" : "\(shown) matches"
-            let unit = total == 1 ? "row" : "rows"
-            return "\(matches) · first \(loaded) of \(total) \(unit) available"
+            return filtered ? matches + "\n" + available : available
         }
         if !filtered { return chinese ? "共 \(total) 行" : "Rows: \(total)" }
         if chinese { return "匹配 \(shown) 行，共 \(total) 行" }
