@@ -1296,7 +1296,7 @@ struct ComponentPanel: View {
         }
         mailReads.update(visible,page:page,invoke:{ source in
             try await invoke(source,row:.null,readOnly:true)
-        },revoke:revoke)
+        },revoke:{ await revoke(denied: false) })
     }
 
     private var originalData: [String:ComponentJSON] {
