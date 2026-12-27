@@ -38,10 +38,14 @@ extension SelectedMaterial {
             options.pixels ? "Only the matching separate image contains pixels." : "Text only. Colour and geometry not verified."
         ]
         if multiple { result.coverage.append("First frame only. Additional images or animation were not reviewed.") }
-        if rows.isEmpty { result.coverage.append("No text recognized. Try a closer crop or send pixels to a vision model.") }
+        if rows.isEmpty {
+            result.notice = .noText
+            result.coverage.append("No text recognized. Try a closer crop or send pixels to a vision model.")
+        }
         let budget = try options.previewBytes(images:options.pixels ? 1 : 0)
         result.text = try selectedRows(rows,query:options.query,budget:budget)
         if result.text.count < rows.count {
+            result.notice = .shortened
             result.coverage.append("OCR excerpts only. \(result.text.count)/\(rows.count) detected rows. Other rows omitted.")
         }
         if options.pixels {

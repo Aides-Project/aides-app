@@ -12,8 +12,10 @@ struct MaterialTime: Equatable, Sendable {
         guard start.isFinite, end.isFinite, start >= 0, end >= start, end <= 86_400 else {
             throw SelectedMaterial.rangeError
         }
-        self.start = start
-        self.end = end
+        // Normalize both cue and query before half-open comparisons. Adding
+        // minutes to fractional seconds can otherwise move a boundary by 1 ulp.
+        self.start = (start*1000).rounded()/1000
+        self.end = (end*1000).rounded()/1000
     }
 
     static func format(_ seconds: Double) -> String {
@@ -41,9 +43,11 @@ struct MaterialTime: Equatable, Sendable {
         if value.isEmpty {
             // A single unambiguous time in the user's draft may suggest a
             // preview. Never scan cue text for another request.
-            let times = question.lowercased().matches(of: /(?:^|[^0-9:.])((?:[0-9]{1,2}:){1,2}[0-9]{2}(?:\.[0-9]{1,3})?(?![0-9])|[0-9]{1,4}(?:\.[0-9]{1,3})?(?=\s*(?:秒|s\b|seconds?\b)))/)
-            guard times.count == 1, let match = times.first else { return nil }
-            let point = try parse(String(match.output.1))
+            let clock = #"(?:[0-9]{1,2}:){1,2}[0-9]{2}(?:[.,][0-9]{1,3})?(?![0-9])"#
+            let seconds = #"[0-9]{1,4}(?:[.,][0-9]{1,3})?(?=\s*(?:秒|s\b|seconds?\b))"#
+            guard let value = try MaterialRange.single(question,pattern:"(?<![0-9:.])("+clock+"|"+seconds+")")
+            else { return nil }
+            let point = try parse(value)
             return try Self(point,point)
         }
         let parts = value.split(separator:"-", omittingEmptySubsequences:false)

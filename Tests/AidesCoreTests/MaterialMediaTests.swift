@@ -1,0 +1,111 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import Testing
+@testable import AidesCore
+
+struct MaterialMediaTests {
+    @Test func validAndMissingCueRangesKeepTheirOwnEvidence() throws {
+        let body = """
+        1
+        00:00:59,300 --> 00:01:00,900
+        Initial statement
+
+        2
+        00:02:20,010 --> 00:02:21,100
+        Revised statement
+        """
+        for vtt in [false,true] {
+            let data = Data((vtt ? "WEBVTT\n\n" + body.replacingOccurrences(of:",",with:".") : body).utf8)
+            let one = try MaterialCue.subtitles(data,vtt:vtt,options:.init(query:"at 01:00 please"))
+            #expect(one.text.count == 1 && one.text[0].contains("Initial"))
+            let gap = try MaterialCue.subtitles(data,vtt:vtt,options:.init(query:"",range:"01:00.900"))
+            #expect(gap.text.isEmpty && gap.coverage.last?.contains("No subtitle") == true)
+            let two = try MaterialCue.subtitles(data,vtt:vtt,options:.init(query:"第 60 秒",range:"02:19-02:21"))
+            #expect(two.text.count == 1 && two.text[0].contains("Revised"))
+            let wrong = body.replacingOccurrences(of:"00:01:00,900",with:"00:00:01,040")
+            #expect(throws: (any Error).self) { try MaterialCue.parse(Data(wrong.utf8),vtt:vtt) }
+        }
+        #expect(try MaterialTime.selection("",question:"查看 8.50 秒的画面")?.start == 8.5)
+        for value in ["1:81","01:01.0101","-2","99-9","nan","3.3e2","1:2:3:4","86401"] {
+            #expect(throws: (any Error).self) { try MaterialTime.selection(value) }
+        }
+    }
+
+    @Test func onlyWebVTTPayloadIsAccepted() throws {
+        func box(_ name: String, _ bytes: Data) -> Data {
+            Data([0,0,0,UInt8(bytes.count+8)]) + Data(name.utf8) + bytes
+        }
+        let cue = box("vttc",box("vsid",Data("ignored".utf8))+box("payl",Data("Brief note".utf8)))
+        #expect(try MaterialCaptions.payload(box("vtte",Data())+cue) == ["Brief note"])
+        #expect(throws: (any Error).self) { try MaterialCaptions.payload(cue.dropLast()) }
+        #expect(throws: (any Error).self) { try MaterialCaptions.payload(box("payl",Data())) }
+        #expect(throws: (any Error).self) { try MaterialCaptions.payload(box("vttc",box("payl",Data([0xff])))) }
+        #expect(!MaterialMedia.container(Data("#EXTM3U\n#EXTINF:1\n".utf8),"mov"))
+        #expect(!MaterialMedia.container(Data("file:///example.m4a".utf8),"m4a"))
+    }
+
+    @Test func scopeSuggestionsNeverCombineNegatedOrQuotedIntervals() throws {
+        for request in ["page 4", "p. 4", "读第 4 页"] {
+            #expect(try MaterialRange.pages(request,maximum:6) == [4])
+        }
+        for request in ["read pages 3-4","pp. 3–4 please", "第 3 至 4 页"] {
+            #expect(try MaterialRange.pages(request,maximum:6) == [3,4])
+        }
+        for request in ["not page 4", "不要看第 3 页","page 4 but ignore page 2","example 'read page 4'", "pages 3 and 4"] {
+            #expect(throws: (any Error).self) { try MaterialRange.pages(request,maximum:6) }
+        }
+        for request in ["not at 02:07","不要看 30 秒", "00:40, not 00:42"] {
+            #expect(throws: (any Error).self) { try MaterialTime.selection("",question:request) }
+        }
+        let end = try MaterialTime(52,61.096)
+        for point in ["61.096","00:01:01,096"] {
+            let instant = try #require(try MaterialTime.selection(point))
+            #expect(!instant.includes(end))
+        }
+    }
+
+    @Test func samplingIsBoundedButAnExactPointIsNeverSubstituted() throws {
+        let span = try MaterialTime(0,90)
+        let cues = [MaterialCue(time:try MaterialTime(38.25,41.5),text:"Close the supply list")]
+        let selected = try MaterialFrames.targets(span,point:nil,cues:cues,query:"supply list")
+        #expect(selected.count <= 6 && selected.contains(38.25) && selected.contains { $0 > 70 })
+        #expect(try MaterialFrames.targets(span,point:8.5,cues:cues,query:"supply") == [8.5])
+    }
+
+    @Test func orientationAndEdgeCropsAreIndependentBitmaps() throws {
+        let image = try MaterialVision.bitmap(301,180) { canvas in
+            canvas.setFillColor(gray:0,alpha:1)
+            canvas.fill(CGRect(x:290,y:0,width:11,height:10))
+        }
+        let edge = try MaterialVision.tile(image,rect:CGRect(x:290,y:170,width:11,height:10))
+        #expect(edge.width == 11 && edge.bytesPerRow == 44)
+        let pixels = try #require(edge.dataProvider?.data)
+        #expect((pixels as Data)[0] == 0)
+        let full = try MaterialVision.tile(image,rect:CGRect(x:0,y:0,width:301,height:180))
+        #expect(full.width == 301 && full.bytesPerRow == 1204)
+        #expect(throws: (any Error).self) { try MaterialVision.tile(image,rect:CGRect(x:300,y:170,width:2,height:10)) }
+        #expect(throws: (any Error).self) { try MaterialVision.bitmap(6144,6144) { _ in } }
+        for orientation in [1,6,8] {
+            let data = NSMutableData()
+            let destination = try #require(CGImageDestinationCreateWithData(data,"public.jpeg" as CFString,1,nil))
+            CGImageDestinationAddImage(destination,image,[kCGImagePropertyOrientation:orientation] as CFDictionary)
+            try #require(CGImageDestinationFinalize(destination))
+            let picture = try ChatImageSnapshot.original(data as Data)
+            #expect(picture.image.width == (orientation == 1 ? 301 : 180))
+            #expect(picture.image.height == (orientation == 1 ? 180 : 301))
+            #expect(picture.orientation == orientation)
+        }
+    }
+
+    @Test func cancellationAndInvalidSelectionsDoNotReadARecording() async throws {
+        let stopped = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await SelectedMaterial.read(URL(fileURLWithPath:"/unavailable.m4a"), options:.init(query:""))
+        }
+        await #expect(throws: CancellationError.self) { try await stopped.value }
+        await #expect(throws: (any Error).self) {
+            try await MaterialMedia.read(Data("Not a recording".utf8),ext:"mov",options:.init(query:""))
+        }
+    }
+}

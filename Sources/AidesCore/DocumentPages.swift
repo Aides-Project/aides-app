@@ -132,26 +132,11 @@ package final class DocumentPages {
         }
     }
 
-    /// Read page references only from the user's own draft. A page mentioned
-    /// inside the file is evidence, never a request to include another page.
-    private static func requestedPages(_ draft: String, maximum: Int) throws -> [Int] {
-        let pattern = try NSRegularExpression(pattern: #"(?i)(?:\bpage\s+([0-9]+)\b|第\s*([0-9]+)\s*页)"#)
-        let found = pattern.matches(in:draft,range:NSRange(draft.startIndex...,in:draft))
-        var pages = Set<Int>()
-        for match in found {
-            guard let range = Range(match.range(at:match.range(at:1).location == NSNotFound ? 2 : 1),in:draft),
-                  let page = Int(draft[range]), (1...maximum).contains(page) else { throw SelectedMaterial.rangeError }
-            pages.insert(page)
-            guard pages.count <= 12 else { throw SelectedMaterial.rangeError }
-        }
-        return pages.sorted()
-    }
-
     static func excerpt(_ data: Data, _ options: MaterialOptions) throws -> MaterialDraft {
         let reader = try DocumentPages(data)
         let count = reader.document.pageCount
         let explicit = try options.positions(maximum: count, limit: 12)
-        var pages = try explicit.isEmpty ? requestedPages(options.query, maximum:count) : explicit
+        var pages = try explicit.isEmpty ? MaterialRange.pages(options.query,maximum:count) : explicit
         let directed = !pages.isEmpty
         var native = [Int:String](), recognized = [Int:String]()
         var draft = MaterialDraft()
@@ -224,6 +209,7 @@ package final class DocumentPages {
             }
         }
         if excerpts {
+            draft.notice = .shortened
             draft.coverage.insert("Line excerpts only. Nonconsecutive lines are separate. Other lines were omitted.",at:0)
         }
         draft.timing = reader.timing

@@ -102,6 +102,7 @@ enum MaterialMedia {
         if skipped > 0 { result.coverage.append("Inactive or unsupported tracks not read: \(skipped).") }
         var cues = [MaterialCue]()
         if captions.count == 1 {
+            options.progress(.captions)
             let start = Date()
             do {
                 cues = try await MaterialCaptions.read(asset,track:captions[0],time:interval,deadline:deadline)
@@ -116,6 +117,7 @@ enum MaterialMedia {
         }
         var spoken = [MaterialCue]()
         if sounds.count == 1 && !options.language.isEmpty {
+            options.progress(.speech)
             var spans = [interval]
             if interval.end-interval.start > 120 {
                 if requested != nil { throw SelectedMaterial.narrow }
@@ -128,6 +130,7 @@ enum MaterialMedia {
                 do {
                     guard let clip = try await MaterialSpeech.read(track:sounds[0],time:span,
                         language:options.language,directory:directory) else {
+                        result.notice = .noVoice
                         result.coverage.append("On-device transcription unavailable for \(options.language). Attach SRT or WebVTT.")
                         break
                     }
@@ -138,6 +141,7 @@ enum MaterialMedia {
                     spoken += clip.cues
                 } catch {
                     try Task.checkCancellation()
+                    result.notice = .noVoice
                     result.coverage.append("Speech not transcribed at \(span.label). Attach SRT or WebVTT.")
                 }
             }
@@ -158,6 +162,7 @@ enum MaterialMedia {
             result.text.append(kind + "\n" + selected.map(\.line).joined(separator:"\n"))
         }
         if !videoTimes.isEmpty {
+            options.progress(.frames)
             let room = budget - result.text.reduce(0,{ $0+$1.utf8.count+2 })
             try await MaterialFrames.read(asset,times:videoTimes,interval:interval,options:options,
                                            budget:room,draft:&result,deadline:deadline)

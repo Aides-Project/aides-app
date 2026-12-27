@@ -31,6 +31,7 @@ enum MaterialFrames {
         generator.requestedTimeToleranceBefore = .zero
         defer { generator.cancelAllCGImageGeneration() }
         var seen = Set<String>(), attempted = [String](), excerpts = [(Double,String)]()
+        var sampled = Set<String>()
         var unreadable = 0, duplicates = 0
         for at in times {
             try Task.checkCancellation()
@@ -46,13 +47,17 @@ enum MaterialFrames {
                 continue
             }
             let time = actual.seconds
+            // A still frame may legitimately remain visible for seconds.
+            // The generator requested that exact display time. Keep its real
+            // presentation timestamp and never borrow outside the interval.
             guard time.isFinite, time >= 0, time < interval.end, time >= interval.start,
-                  abs(time-at) <= 0.25, image.width <= 2560, image.height <= 2160 else {
+                  time <= at+0.001, image.width <= 2560, image.height <= 2160 else {
                 unreadable += 1
                 continue
             }
             draft.timing["frame",default:0] += SelectedMaterial.ms(began)
             let stamp = MaterialTime.format(time)
+            guard sampled.insert(stamp).inserted else { continue }
             attempted.append(stamp)
             let area = CGRect(x:0,y:0,width:image.width,height:image.height)
             let start = Date()
@@ -88,7 +93,8 @@ enum MaterialFrames {
             text += "\n" + selected.joined(separator:"\n")
             excerpts.append((time,text))
         }
-        draft.coverage.append("Video sampled at \(attempted.joined(separator:", ")). Brief changes may be missing.")
+        draft.coverage.append(attempted.isEmpty ? "No video frame was read in this interval." :
+            "Video sampled at \(attempted.sorted().joined(separator:", ")). Brief changes may be missing.")
         if unreadable > 0 { draft.coverage.append("Unavailable frames or OCR failures: \(unreadable).") }
         if duplicates > 0 { draft.coverage.append("Repeated screen text skipped: \(duplicates).") }
         draft.coverage.append(draft.images.isEmpty ? "No pixels provided. Shape and colour unverified." :

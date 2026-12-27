@@ -4,14 +4,18 @@ import Foundation
 /// A choice on the requesting device. No URL, path or reusable file grant
 /// crosses the attachment boundary. Nonempty ranges are strict, never hints.
 package struct MaterialOptions: Sendable {
+    package enum Stage: Sendable { case image, text, captions, speech, frames }
+    package var progress: @Sendable (Stage) -> Void = { _ in }
     package let query: String
     package let range: String
     package let pixels: Bool
     package let language: String
+    private let incompleteDraft: Bool
     private let remaining: Int
     package init(query: String, range: String = "", pixels: Bool = false, language: String = "en-US",
                  contextLength: Int? = nil, existing: [ChatFileAttachment] = []) {
         self.query = String(query.prefix(800))
+        incompleteDraft = query.count > 800
         self.range = range.trimmingCharacters(in: .whitespacesAndNewlines)
         self.pixels = pixels
         self.language = language
@@ -45,9 +49,15 @@ package struct MaterialOptions: Sendable {
         }
         return numbers.sorted()
     }
+
+    func requireCompleteScope() throws {
+        if range.isEmpty && incompleteDraft { throw MaterialRange.manual }
+    }
 }
 
 package struct MaterialReview: Sendable {
+    package enum Notice: Sendable { case shortened, noVoice, noText }
+    package let notice: Notice?
     package let digest: String
     package let files: [ChatFileAttachment]
     package let coverage: [String]
@@ -55,6 +65,7 @@ package struct MaterialReview: Sendable {
 }
 
 struct MaterialDraft {
+    var notice: MaterialReview.Notice?
     var coverage = [String]()
     var text = [String]()
     var images = [(String, Data)]()
@@ -77,7 +88,7 @@ struct MaterialDraft {
             let group = UUID()
             for index in files.indices { files[index].reviewGroup = group }
         }
-        return .init(digest: digest, files: files, coverage: coverage, timing: timing)
+        return .init(notice:notice,digest: digest, files: files, coverage: coverage, timing: timing)
     }
 }
 
@@ -109,6 +120,7 @@ package enum SelectedMaterial {
         try Task.checkCancellation()
         let ext = url.pathExtension.lowercased()
         let type = kind(url)
+        if type != .text && type != .image { try options.requireCompleteScope() }
         guard type != .text || textFormats.contains(ext) else { throw unsupported }
         let start = Date()
         let limit: Int = switch type {
@@ -118,6 +130,12 @@ package enum SelectedMaterial {
         }
         let data = try ChatFileSnapshot.data(url, limit: limit)
         let elapsed = ms(start)
+        switch type {
+        case .image: options.progress(.image)
+        case .text,.pdf: options.progress(.text)
+        case .subtitles: options.progress(.captions)
+        default: break
+        }
         var draft: MaterialDraft
         switch type {
         case .pdf: draft = try DocumentPages.excerpt(data, options)
