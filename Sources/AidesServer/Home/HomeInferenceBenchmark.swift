@@ -11,6 +11,7 @@ enum HomeInferenceBenchmark {
         let id: String
         let evidence: [String]
         let window: Int?
+        let foreground: String?
     }
 
     private struct Observation: Encodable {
@@ -67,27 +68,56 @@ enum HomeInferenceBenchmark {
         let output = try temporaryPath(environment["AIDES_HOME_OUTPUT"])
         let cache = try temporaryPath(environment["AIDES_MODEL_CACHE_DIR"])
         let fm = FileManager.default
+        let arm: HomeCompetition.Arm?
+        if let mode = environment["AIDES_HOME_COMPETITION"] {
+            guard let selected = HomeCompetition.Arm(rawValue: mode) else {
+                throw StorageError("Choose soloCold, cold, soloHot or hot.")
+            }
+            arm = selected
+        } else { arm = nil }
+        guard let id = environment["AIDES_HOME_MODEL"], let artifact = LocalModelCatalog.artifacts[id] else {
+            throw HomeInferenceError.unavailable
+        }
+        let foregroundID = arm == nil ? id : (environment["AIDES_HOME_FOREGROUND_MODEL"] ?? id)
+        let selected = Set([id, foregroundID])
+        let artifacts = LocalModelCatalog.artifacts.filter { selected.contains($0.key) }
         let properties = try input.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
         guard properties.isRegularFile == true, let bytes = properties.fileSize, bytes <= 8_388_608,
               !fm.fileExists(atPath: output.path), !output.path.hasPrefix(cache.path + "/"),
-              let id = environment["AIDES_HOME_MODEL"], let artifact = LocalModelCatalog.artifacts[id],
-              try fm.contentsOfDirectory(atPath: cache.path) == [id],
-              LocalModelDownload.isComplete(artifact, in: cache.appending(path: id)) else {
-            throw StorageError("Use synthetic JSONL, a new output path and a temporary cache containing one verified model.")
+              artifacts.count == selected.count,
+              try Set(fm.contentsOfDirectory(atPath: cache.path)) == selected,
+              artifacts.allSatisfy({ LocalModelDownload.isComplete($0.value, in: cache.appending(path: $0.key)) }) else {
+            throw StorageError("Use synthetic JSONL, a new output path and an isolated cache with only the selected models.")
         }
         let samples = try cases(Data(contentsOf: input))
         let directory = fm.temporaryDirectory.appending(path: "aides-home-evaluation-" + UUID().uuidString)
         try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: directory) }
         let store = try StateStore(directory: directory, defaultState: ServerState.newWorkspace())
-        let library = LocalModelLibrary(directory: cache, store: store, artifacts: [id: artifact],
+        let library = LocalModelLibrary(directory: cache, store: store, artifacts: artifacts,
                                         transfer: { _, _, _, _ in throw CancellationError() })
         try await library.restoreProfiles()
         let app = await store.snapshot().app
-        guard let profile = HomeInference.profile(app.models.first?.id, in: app) else { throw HomeInferenceError.unavailable }
-        let inference = HomeInference(library: library)
+        func profile(_ variant: String) throws -> ModelProfile {
+            let id = app.models.first { $0.model == variant }?.id
+            guard let selected = HomeInference.profile(id, in: app) else { throw HomeInferenceError.unavailable }
+            return selected
+        }
+        let model = try profile(id)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
+        if let arm {
+            guard samples.count == 1, let sample = samples.first else {
+                throw StorageError("Run one competition case per process.")
+            }
+            let result = try await HomeCompetition.run(arm: arm, sample: sample, library: library,
+                                                       model: model, foregroundModel: profile(foregroundID))
+            var data = try encoder.encode(result)
+            data.append(10)
+            try write(data, to: output)
+            return
+        }
+        let inference = HomeInference(library: library)
         var reports = Data()
         for sample in samples {
             try Task.checkCancellation()
@@ -95,7 +125,7 @@ enum HomeInferenceBenchmark {
             var result: HomeAssessment?
             var failure: String?
             do {
-                result = try await inference.benchmark(model: profile, evidence: sample.evidence, window: sample.window)
+                result = try await inference.benchmark(model: model, evidence: sample.evidence, window: sample.window)
             } catch is CancellationError { throw CancellationError() }
               catch let error as HomeInferenceError { failure = String(describing: error) }
               catch let error as MLXRuntimeError { failure = String(describing: error) }

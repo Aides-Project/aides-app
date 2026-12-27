@@ -2,7 +2,7 @@
 /// Opt-in process-local markers for the synthetic Home competition runner.
 /// No user content, identifiers or persistent global observer.
 package enum MLXCompetitionEvent: Sendable {
-    case queued
+    case queued(Int)
     case preempt
     case acquired
     case weights(Int64, Int64)

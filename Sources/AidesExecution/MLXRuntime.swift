@@ -197,7 +197,7 @@ public actor MLXRuntime {
         }
         let idleOnly = request.homePurpose == .observation
         #if DEBUG
-        MLXCompetitionEvent.report?(.queued)
+        MLXCompetitionEvent.report?(.queued(local.contextLength))
         #endif
         try await acquire(local.modelID, idleOnly: idleOnly)
         defer { finish(local.modelID) }
