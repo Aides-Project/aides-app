@@ -21,6 +21,14 @@ struct ChatGalleryImage: Sendable {
         }
     }
 
+    @MainActor static func load(_ context: ChatBlockContext, edge: Int) async throws -> Self {
+        let download = try await context.artifact(for: .display)
+        let decoded = try await decode(download.data, format: download.format, edge: edge)
+        try Task.checkCancellation()
+        guard context.isCurrent, decoded.digest == download.sha256 else { throw CancellationError() }
+        return decoded
+    }
+
     @concurrent static func decode(_ data: Data, format: ArtifactFormat, edge: Int) async throws -> Self {
         try Task.checkCancellation()
         let start = ContinuousClock.now

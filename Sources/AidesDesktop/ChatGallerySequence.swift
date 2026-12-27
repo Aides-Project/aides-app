@@ -76,3 +76,24 @@ extension ChatBlockContext {
         return isExpanded ? page.expanded : page
     }
 }
+
+extension ChatBlockContext {
+    /// One page must not shorten another page's lease or the row's lifetime.
+    /// The owner still gates rendering and invalidates its child on teardown.
+    func galleryContent(lifetime page: ChatBlockLifetime) -> ChatBlockContext? {
+        guard isCurrent, page.visible, ChatGallerySequence.isImage(block) else { return nil }
+        page.limit(to: lifetime.expiresAt)
+        guard page.visible else { return nil }
+        let content = ChatBlockContext(workspace: workspace, chat: chat, message: message, block: block,
+                                       scope: scope, lifetime: page)
+        return isExpanded ? content.expanded : content
+    }
+
+    var canChooseReportCover: Bool {
+        isCurrent && message.role == .assistant && ChatGallerySequence.isImage(block) &&
+            message.presentation?.blocks.contains {
+                $0.id == "weekly-report" && $0.kind == "file" && $0.artifact != nil &&
+                    $0.payload == nil && $0.text == nil
+            } == true
+    }
+}
