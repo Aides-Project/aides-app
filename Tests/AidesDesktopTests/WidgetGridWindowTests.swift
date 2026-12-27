@@ -21,6 +21,7 @@ struct WidgetGridWindowTests {
         }
         var writes = 0
         var appearances = [String: Int]()
+        var outlines = Set<String>()
         var clicks = 0
 
         func respond(_ fields: ComponentClient.Payload) throws -> ComponentJSON {
@@ -58,7 +59,8 @@ struct WidgetGridWindowTests {
         var body: some View {
             if let grid = layout.grid {
                 WidgetGridViewport(layout: layout, grid: grid, geometry: .init(width: 784),
-                                   title: { _ in "Agenda" }, canMove: { $0 != denied }) { item in
+                                   title: { id in host.outlines.insert(id); return "Agenda" },
+                                   canMove: { $0 != denied }) { item in
                     VStack(spacing: 0) {
                         Button { host.clicks += 1 } label: {
                             Text("Open").frame(width: 100, height: 40).contentShape(.rect)
@@ -152,13 +154,18 @@ struct WidgetGridWindowTests {
         try await Task.sleep(for: .milliseconds(250))
         #expect(host.writes == 2 && layout.grid == initial)
 
+        let beforeScroll = host.appearances
+        host.outlines.removeAll()
         try await send(.leftMouseDown, 92, 92)
         try await send(.leftMouseDragged, 292, 382)
         try await Task.sleep(for: .seconds(2))
         #expect(host.writes == 2)
-        #expect(host.appearances.count == 24)
-        #expect(host.appearances.values.allSatisfy { $0 == 1 })
+        #expect(host.appearances == beforeScroll)
+        let last = try #require(initial.visible.last?.id)
+        #expect(host.outlines.contains(last))
         try await send(.leftMouseUp, 292, 382)
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(host.appearances[last] == 1)
         #expect(host.writes == 3)
         #expect(layout.grid?[id]?.position == .init(row: 6, column: 1))
     }

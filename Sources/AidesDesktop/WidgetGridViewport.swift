@@ -31,7 +31,7 @@ struct WidgetGridViewport<Content: View>: View {
         let token = layout.token
         WidgetGridScroll(motion: motion, geometry: geometry) {
             WidgetGridCards(grid: grid, geometry: geometry, motion: motion, token: token,
-                            editable: editable, canMove: canMove, content: content)
+                            editable: editable, title: title, canMove: canMove, content: content)
                 .background { WidgetGridWindow(motion: motion).allowsHitTesting(false).accessibilityHidden(true) }
                 .contentShape(.rect)
                 .gesture(gesture(token: token), isEnabled: editable)
@@ -90,6 +90,7 @@ private struct WidgetGridCards<Content: View>: View {
     let motion: WidgetGridMotion
     let token: UUID
     let editable: Bool
+    let title: (String) -> String
     let canMove: (String) -> Bool
     let content: (WidgetGridItem) -> Content
     @Environment(\.desktopPalette) private var palette
@@ -99,24 +100,34 @@ private struct WidgetGridCards<Content: View>: View {
         let drag = motion.preview.flatMap { $0.token == token && editable ? $0 : nil }
         let projected = drag?.preview ?? grid
         let range = motion.rows
-        // Keep both sides of a swap alive while the candidate crosses a
-        // buffer boundary. A return to the previous cell must not reappear
-        // and restart the widget's service read.
-        let visible = grid.items.filter { item in
+        // Retain only the current buffer, even on long edge scrolls. Moving
+        // an item into it does not itself activate a live panel.
+        let visible = projected.items.filter { item in
             guard !item.hidden, let p = item.position else { return false }
-            if p.row < range.upperBound && p.row + item.size.rows > range.lowerBound { return true }
-            guard let drag, let q = drag.preview[item.id]?.position else { return false }
-            return q.row < range.upperBound && q.row + item.size.rows > range.lowerBound
+            return p.row < range.upperBound && p.row + item.size.rows > range.lowerBound
         }
         ZStack(alignment: .topLeading) {
             if let drag {
                 outline(drag.source, target: false)
                 outline(drag.destination, target: true)
             }
-            ForEach(visible) { item in
-                if let visibleItem = projected[item.id], let frame = geometry.frame(for: visibleItem) {
+            ForEach(visible) { visibleItem in
+                if let item = grid[visibleItem.id], let frame = geometry.frame(for: visibleItem) {
                     let lifted = item.id == drag?.item.id
-                    content(item)
+                    Group {
+                        if drag == nil || motion.residents.contains(item.id) {
+                            content(item)
+                        } else {
+                            Text(verbatim: title(item.id))
+                                .desktopUIFont(.headline).lineLimit(2)
+                                .foregroundStyle(palette.text.color)
+                                .padding(14)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                .background(palette.shade.color, in: .rect(cornerRadius: 14))
+                                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(palette.edge.color) }
+                                .accessibilityHidden(true)
+                        }
+                    }
                         .frame(width: frame.width, height: frame.height)
                         .clipped()
                         .modifier(WidgetMoveGrip(editable: editable && drag == nil, canMove: { canMove(item.id) }))
@@ -214,6 +225,7 @@ private final class WidgetGridMotion: NSObject {
     let space = UUID()
     var position = ScrollPosition(edge: .top)
     private(set) var preview: WidgetGridDrag?
+    private(set) var residents = WidgetDragResidents()
     private(set) var origin = CGPoint.zero
     private(set) var rows: Range<Int> = 0..<0
     @ObservationIgnored private(set) var viewport = CGRect.zero
@@ -229,7 +241,12 @@ private final class WidgetGridMotion: NSObject {
         viewport = rect
         let range = geometry.bufferedRows(in: rect)
         if range != rows { rows = range }
-        if let press, press.lifted { track(press.pointer) }
+        if let press, press.lifted {
+            // A departing panel may clear its own read lease immediately.
+            // Never let it restart the read by scrolling back during this drag.
+            pruneResidents(in: press.preview, geometry: geometry)
+            track(press.pointer)
+        }
     }
 
     func reveal(_ target: WidgetGridPosition, size: WidgetGridSize, geometry: WidgetGridGeometry) {
@@ -271,6 +288,10 @@ private final class WidgetGridMotion: NSObject {
         origin = session.origin
         if result == .preview {
             Self.signposts.emitEvent("Candidate")
+            if preview == nil {
+                residents = WidgetDragResidents(grid: session.initial, geometry: session.geometry, viewport: viewport)
+            }
+            pruneResidents(in: session.preview, geometry: session.geometry)
             preview = session
         }
         if session.nextScroll(viewport, elapsed: 1 / 60) == nil {
@@ -281,6 +302,11 @@ private final class WidgetGridMotion: NSObject {
             link.add(to: .main, forMode: .common)
             display = link
         }
+    }
+
+    private func pruneResidents(in grid: WidgetGrid, geometry: WidgetGridGeometry) {
+        let remaining = residents.retainingVisible(in: grid, geometry: geometry, viewport: viewport)
+        if remaining.count != residents.count { residents = remaining }
     }
 
     @objc private func tick(_ link: CADisplayLink) {
@@ -337,6 +363,7 @@ private final class WidgetGridMotion: NSObject {
         owner = nil
         armed = false
         preview = nil
+        if residents.count != 0 { residents = WidgetDragResidents() }
     }
 
     @objc private func focusLost(_ event: Notification) { cancel() }
