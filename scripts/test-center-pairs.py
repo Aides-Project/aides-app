@@ -65,6 +65,9 @@ class Link(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             return
         op = json.loads(body) if self.path == "/api/v1/components/manage" else {}
+        grid_probe = getattr(self.server, "grid_probe", None)
+        if grid_probe and op.get("action") in ("widgetLayout", "widgetLayoutReceipt"):
+            grid_probe.sending(op)
         if op.get("action") in ("areaEnabled", "componentEnabled"):
             self.server.retired_writes.append((op["action"], op.get("enabled")))
         if op.get("action") == "updates" and op.get("fresh"):
@@ -83,6 +86,10 @@ class Link(http.server.BaseHTTPRequestHandler):
             conn.request(self.command, self.path, body, headers)
             response = conn.getresponse()
             data = response.read()
+            if grid_probe and op.get("action") in ("widgetLayout", "widgetLayoutReceipt"):
+                if grid_probe.drop_reply(op, response.status):
+                    self.close_connection = True
+                    return
             if self.server.offline:
                 self.send_error(503)
                 return

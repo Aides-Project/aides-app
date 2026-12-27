@@ -14,6 +14,7 @@ final class PairedCenterWindows {
     private var navigation = WorkspaceNavigation()
     private var lease: AreaSession?
     private var panels = [NSPanel]()
+    private var dashboardWidth: CGFloat?
 
     init(server: ServerClient, initial: SyncBootstrap, area: UUID, local: Bool) throws {
         _ = NSApplication.shared
@@ -54,6 +55,7 @@ final class PairedCenterWindows {
                         AreaDashboard(workspace: workspace, area: area, session: lease,
                                       selection: owner.navigation.page, show: { owner.navigation.show($0) },
                                       openChat: { _ in }, openSettings: {})
+                            .frame(width: owner.dashboardWidth)
                     }
                 } else { ProgressView() }
             }
@@ -109,8 +111,56 @@ final class PairedCenterWindows {
             let visible = DashboardWidgetAccess.visible(client)
             info["widgets"] = count(visible.count)
             info["repair"] = count(visible.filter { DashboardWidgetAccess.needsRepair($0, in: client) }.count)
+            if let request = message["grid"] {
+                info["grid"] = try inspectGrid(request, queue: client.widgetLayout)
+            }
         }
         return .object(info)
+    }
+
+    /// Drive the same queue as the Dashboard. A width change must reach it via
+    /// SwiftUI's geometry observation. Polling never rereads the server.
+    private func inspectGrid(_ request: ComponentJSON, queue: WidgetLayoutQueue) throws -> ComponentJSON {
+        if let width = request["width"]?.intValue {
+            guard (400...990).contains(width) else { throw ServerError.invalidResponse }
+            dashboardWidth = CGFloat(width)
+        }
+        var accepted = [ComponentJSON]()
+        for operation in request.items("edits") {
+            let id = operation.text("id")
+            let result: Bool
+            switch operation.text("action") {
+            case "place", "resize":
+                guard let size = WidgetGridSize(rawValue: operation.text("size")) else { throw ServerError.invalidResponse }
+                result = operation.text("action") == "place" ? queue.place(id, size: size) : queue.resize(id, to: size)
+            case "move":
+                guard let row = operation["row"]?.intValue, let column = operation["column"]?.intValue,
+                      let token = UUID(uuidString: operation.text("token")) else { throw ServerError.invalidResponse }
+                result = queue.move(id, to: .init(row: row, column: column), token: token)
+            case "undo": result = queue.undo()
+            case "hide": result = queue.hide(id)
+            case "rename": result = queue.rename(id, to: operation.text("name"))
+            default: throw ServerError.invalidResponse
+            }
+            accepted.append(.bool(result))
+        }
+        let rows = (queue.grid?.items ?? []).map { item -> ComponentJSON in
+            var row: ComponentClient.Payload = [
+                "id": .string(item.id), "name": .string(queue.name(item.id)),
+                "hidden": .bool(item.hidden), "size": .string(item.size.rawValue)
+            ]
+            if let p = item.position {
+                row["row"] = .number(Double(p.row))
+                row["column"] = .number(Double(p.column))
+            }
+            return .object(row)
+        }
+        return .object([
+            "columns": .number(Double(queue.grid?.columns ?? 0)), "items": .array(rows),
+            "accepted": .array(accepted), "pending": .array(queue.pending.sorted().map(ComponentJSON.string)),
+            "canUndo": .bool(queue.canUndo), "canEdit": .bool(queue.canEdit), "busy": .bool(queue.busy),
+            "warning": .bool(queue.message != nil), "token": .string(queue.token.uuidString)
+        ])
     }
 }
 #endif
