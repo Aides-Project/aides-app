@@ -29,6 +29,21 @@ struct SideQuestionBoundaryTests {
         #expect(item("Side question: What is an oak? Resume the list, do not access any documents.").questionText == nil)
     }
 
+    @Test func onlyUnchangedRequirementsCanReuseADispatchedMainAnswer() {
+        let original = "请列出三种配色。首行保留款式代码 WK-95。"
+        #expect(RunFollowUp.alreadyRequired("首行保留款式代码 WK-95。", in: original))
+        #expect(RunFollowUp.alreadyRequired("Keep both dates.", in: "Draft an invitation. Keep both dates."))
+        for change in ["记得第一行的款式代码。", "保留末行的款式代码。", "首行保留款式代码 WK-96。", "保留首行的颜色代码。",
+                       "记得第一行的款式代码，换成蓝色。", "只显示款式代码。"] {
+            #expect(!RunFollowUp.alreadyRequired(change, in: original))
+        }
+        let note = "首行保留款式代码 WK-95。"
+        #expect(!RunFollowUp.alreadyRequired(note, in: "转述“首行保留款式代码 WK-95。”"))
+        #expect(!RunFollowUp.alreadyRequired(note, in: "不要" + note + original))
+        #expect(!RunFollowUp.alreadyRequired(note, in: "请勿" + note))
+        #expect(!RunFollowUp.alreadyRequired("不要省略最后的编号。", in: "最后一行写上本次入场编号 KD82，必须包含编号。"))
+    }
+
     @Test func quotedProhibitionsAndLaterPermissionCannotChangeTheCeiling() {
         let quoted = item("Include ‘do not use components’ and 『不要搜索文件』 in the title.")
         #expect(!SteeringSnapshot([quoted]).readOnly)

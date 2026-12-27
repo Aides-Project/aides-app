@@ -9,11 +9,13 @@ import Testing
 /// user's question nor the main delivery. Inspect what the next request was
 /// actually sent, not just the follow-up row in the synchronized transcript.
 struct FollowUpReplayTests {
-    @Test(arguments:["apples","tail","implicit","plain","combined"],[false,true])
+    @Test(arguments:["apples","tail","implicit","plain","combined","reminder","retain"],[false,true])
     func independentAnswerReachesOnlyTheLocalSuccessor(_ sample: String, _ restart: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let original = "请给展览写三条入场清单，末行保留编号 MU58。"
+        let reminder = sample == "reminder" || sample == "retain"
+        let original = "请给展览写三条入场清单，末行保留编号 MU58。" +
+            (sample == "reminder" ? "每步一句话。" : sample == "retain" ? "Use one sentence per step." : "")
         let question: String
         let supplement: String
         switch sample {
@@ -22,7 +24,14 @@ struct FollowUpReplayTests {
             supplement = "插问：" + question
         case "tail", "combined":
             question = "12 加 17 等于多少？"
-            supplement = "插问一个小问题：" + question + "请先答这一点，再继续原来的清单，不要省略最后的编号。"
+            supplement = "插问一个小问题：" + question + "请先答这一点，再继续原来的清单，不要省略最后的编号。" +
+                (sample == "combined" ? "另加标签 WY14。" : "")
+        case "reminder":
+            question = "先回答光年是距离单位吗？"
+            supplement = question + "再继续原清单，每步一句话。"
+        case "retain":
+            question = "What is a haiku?"
+            supplement = "Side question: " + question + " Then resume the checklist. Use one sentence per step."
         case "implicit":
             question = "12 加 17 等于多少？"
             supplement = question + "继续做你之前的清单。"
@@ -31,10 +40,10 @@ struct FollowUpReplayTests {
             supplement = "Side question: " + question
         }
         let combined = sample == "combined"
-        let afterDispatch = sample == "apples" || sample == "plain" || combined
+        let afterDispatch = sample == "apples" || sample == "plain" || combined || reminder
         let next = "复述刚才插问的答复，然后给出清单里的编号。"
         let marker = "Side answer " + String(UUID().uuidString.prefix(8))
-        let answer = "1. 取票。2. 排队。3. 出示编号 MU58。"
+        let answer = "1. 取票。2. 排队。3. 出示编号 MU58。" + (combined ? "WY14" : "")
         let delivery = combined ? marker + "\n\n" + answer : answer
         let refused = "插问：海水为什么是咸的？"
         let lateRevision = "插问一个小问题：18 加 5 是多少？请先答这一点，再继续原来的清单，不要省略最后的编号。"
@@ -129,6 +138,13 @@ struct FollowUpReplayTests {
         let accepted = state.chatState(for:f.owner).chatFollowUps
         let receipt = try #require(accepted.first)
         #expect(receipt.answer == (combined ? nil : marker) && receipt.continued == true && receipt.status == .applied)
+        if reminder {
+            let pin = try #require(state.context.requests[parent.run.id])
+            let item = try #require(pin.followUps?.first)
+            #expect(item.questionDelivery == .separate && item.repeatsOriginal == true)
+            #expect(pin.steering.entries.isEmpty && item.sideReplyID != nil)
+            #expect(item.display.text == supplement)
+        }
         if combined {
             let pin = try #require(state.context.requests[parent.run.id])
             let item = try #require(pin.followUps?.first)
