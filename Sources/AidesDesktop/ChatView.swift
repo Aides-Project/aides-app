@@ -197,6 +197,7 @@ struct ChatView: View {
     }
 
     private var timeline: some View {
+        let metrics = ChatReadingMetrics(typography)
         let menu = ChatMenuTarget(chat, in: workspace)
         let preview = workspace.replyPreview(for: chat.id)
         let messages = ChatReplyRows.inserting(preview, in: chat.messages)
@@ -208,9 +209,9 @@ struct ChatView: View {
         return ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    LazyVStack(alignment: .leading, spacing: 30) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(messages) { message in
-                            VStack(alignment: .leading, spacing: 4) {
+                            VStack(alignment: .leading, spacing: 0) {
                                 let streaming = hasPreview && message.id == preview?.id
                                 ChatTranscriptMessage(workspace: workspace, chat: chat, message: message,
                                                       streaming: streaming, target: menu,
@@ -227,25 +228,32 @@ struct ChatView: View {
                                         // The final message already owns the task UUID as a scroll target.
                                         .id(ReplyProgressView.Identity(taskID: task.id))
                                 }
-                            }.id(message.id)
+                            }
+                            .padding(.top, messages.first?.id == message.id ? 0 :
+                                (message.isUser ? metrics.turnGap : metrics.replyGap))
+                            .id(message.id)
                         }
                         if isWaiting {
-                            ThinkingIndicator()
+                            ThinkingIndicator().padding(.top, messages.isEmpty ? 0 : metrics.replyGap)
                         }
                         ForEach(replies.legacyErrors) { task in
                             if let error = task.error {
-                                Text(L10n.error(error)).foregroundStyle(DesktopSecondary())
-                                ReplyRecovery(workspace: workspace, task: task, event: nil,
-                                              archived: chat.archivedAt != nil, canReview: false, review: {})
+                                VStack(alignment: .leading, spacing: metrics.actionsGap) {
+                                    Text(L10n.error(error)).foregroundStyle(DesktopSecondary())
+                                    ReplyRecovery(workspace: workspace, task: task, event: nil,
+                                                  archived: chat.archivedAt != nil, canReview: false, review: {})
+                                }
+                                .padding(.top, metrics.replyGap)
                             }
                         }
                     }
                     .scrollTargetLayout()
                 }
-                .frame(maxWidth: chatWidth)
-                .padding(.horizontal, 28)
+                .frame(maxWidth: metrics.columnWidth)
+                .padding(.horizontal, 16)
                 .padding(.vertical, 34)
                 .frame(maxWidth: .infinity)
+                .coordinateSpace(name: ChatReadingSpace.transcript)
             }
             .modifier(ChatTimelineScrolling(
                 scroll: scroll, chat: chat.id, jump: chatJump, turns: turns, preview: hasPreview ? preview : nil,
@@ -703,6 +711,13 @@ private struct ChatTimelineScrolling: ViewModifier {
             }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .scrollPosition($scrollPosition)
+            .chatReadingAnchor(chat: chat, position: $scrollPosition,
+                               enabled: !followsLatestReply && !isScrollingManually && scrubHeight == nil,
+                               headerHeight: headerHeight)
+            .environment(\.chatMarkdownJump, { location in
+                followsLatestReply = false
+                scroll.scrollTo(location, anchor: .center)
+            })
             .task(id: jump?.id) {
                 guard let pending = jump, pending.link.chat == chat else { return }
                 followsLatestReply = false
@@ -786,7 +801,7 @@ private struct ChatTimelineScrolling: ViewModifier {
     }
 
     private static func isNearEnd(_ geometry: ScrollGeometry) -> Bool {
-        geometry.contentSize.height - geometry.visibleRect.maxY < 44
+        geometry.contentSize.height - geometry.visibleRect.maxY <= 2
     }
 }
 
@@ -823,6 +838,7 @@ private struct ChatTranscriptMessage: View {
     let canReview: Bool
     let reference: () -> Void
     let remember: (ChatMemoryReview) -> Void
+    @Environment(\.desktopTypography) private var typography
     @ViewState private var fields = NSHashTable<SelectionTextView>.weakObjects()
 
     private var memory: ChatMemoryEntry? {
@@ -835,35 +851,43 @@ private struct ChatTranscriptMessage: View {
     }
 
     var body: some View {
-        ChatMessageView(workspace: workspace, chat: chat, message: message, isPreview: streaming)
-            .environment(\.chatMemoryEntry, memory)
-            .contextMenu {
-                if let memory {
-                    Button(L10n.text("Remember…"), action: memory.reviewCurrent)
-                    if canReference {
-                        Button(L10n.text("Reference one message")) {
-                            guard target.current(in: workspace, message: message) else { return }
-                            reference()
-                        }.disabled(!canReview)
-                    }
+        let metrics = ChatReadingMetrics(typography)
+        ChatReadingStack(metrics: metrics) {
+            ChatMessageView(workspace: workspace, chat: chat, message: message, isPreview: streaming)
+        }
+        .environment(\.chatMemoryEntry, memory)
+        .chatSelectionGroup(message.id)
+        .accessibilityActions {
+            if message.isUser, let memory {
+                Button(L10n.text("Remember…"), action: memory.reviewCurrent)
+            }
+        }
+        .contextMenu {
+            if let memory {
+                Button(L10n.text("Remember…"), action: memory.reviewCurrent)
+                if canReference {
+                    Button(L10n.text("Reference one message")) {
+                        guard target.current(in: workspace, message: message) else { return }
+                        reference()
+                    }.disabled(!canReview)
                 }
             }
-        if !streaming && message.handoff == nil && message.role != .system {
+        }
+        if !streaming, message.handoff == nil, message.role == .assistant, message.privateReplyExpiry == nil {
             HStack(alignment: .top, spacing: 6) {
-                if message.isUser { Spacer(minLength: 0) }
-                if message.role == .assistant {
-                    ChatCopyButton(value: ChatReplyCopy.text(for: message), label: L10n.text("Copy reply"))
-                }
+                ChatCopyButton(value: ChatReplyCopy.text(for: message), label: L10n.text("Copy reply"),
+                               canCopy: { target.current(in: workspace, message: message) })
                 if let memory {
                     Button(L10n.text("Remember…"), action: memory.reviewCurrent)
                         .desktopLink().desktopUIFont(.callout).frame(minHeight: 28)
                         .accessibilityIdentifier("chat-remember")
                 }
-                if message.role == .assistant && ChatPresentationMode.enabled {
+                if ChatPresentationMode.enabled {
                     UsedContext(workspace: workspace, messageID: message.id).padding(.top, 5)
                     ChatProjectEditButton(workspace: workspace, chat: chat, message: message)
                 }
             }
+            .padding(.top, metrics.actionsGap)
         }
     }
 }
@@ -883,22 +907,25 @@ private struct ChatMessageView: View {
                 ChatHandoffRow(workspace: workspace, chat: chat, messageID: message.id, notice: handoff)
             } else if message.isUser {
                 let rows = ChatAttachmentRows(message: message, streaming: isPreview)
-                HStack(alignment: .top, spacing: 0) {
-                    Spacer(minLength: 38)
-                    VStack(alignment: .leading, spacing: 6) {
-                        SelectionText(message.text,style:.message,foreground:palette.bubble.foreground)
-                        ForEach(rows.labels) { attachment in
-                            Label(attachment.name, systemImage: attachment.icon)
-                                .desktopUIFont(.caption)
-                                .lineLimit(1)
+                let metrics = ChatReadingMetrics(typography)
+                if !message.text.isEmpty || !rows.labels.isEmpty {
+                    ChatQuestionLayout(metrics: metrics) {
+                        VStack(alignment: .leading, spacing: 6 * metrics.scale) {
+                            if !message.text.isEmpty {
+                                SelectionText(message.text, style: .bubble, foreground: palette.bubble.foreground)
+                            }
+                            ForEach(rows.labels) { attachment in
+                                Label(attachment.name, systemImage: attachment.icon)
+                                    .desktopUIFont(.caption)
+                                    .lineLimit(1)
+                            }
                         }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, metrics.bodySize)
+                        .padding(.vertical, metrics.bubbleVerticalInset)
+                        .foregroundStyle(palette.bubble.foreground)
+                        .background(palette.bubble.background, in: .rect(cornerRadius: metrics.bubbleRadius))
                     }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .foregroundStyle(palette.bubble.foreground)
-                    .background(palette.bubble.background, in: .rect(cornerRadius: 17))
-                    .frame(maxWidth: 514, alignment: .trailing)
                 }
                 if let snapshots = rows.snapshots {
                     ChatMessageBlocks(workspace: workspace, chat: chat, message: message, presentation: snapshots)

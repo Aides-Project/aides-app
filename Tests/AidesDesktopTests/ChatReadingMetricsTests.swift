@@ -73,6 +73,28 @@ struct ChatReadingMetricsTests {
     }
 
     @MainActor @Test
+    func nativeBubbleRespondsToTheProposedColumn() {
+        let m = ChatReadingMetrics(DesktopTypography())
+        for width: CGFloat in [320, 450, 704] {
+            // A square reports the width it was offered through its height.
+            let question = ChatQuestionLayout(metrics: m) {
+                Color.clear.aspectRatio(1, contentMode: .fit)
+            }
+            let host = NSHostingView(rootView: question.frame(width: width).fixedSize(horizontal: false, vertical: true))
+            #expect(abs(host.fittingSize.height - m.bubbleWidth(in: width)) <= 1)
+        }
+        let short = ChatQuestionLayout(metrics: m) {
+            Color.clear.frame(width: 16, height: 24).padding(.vertical, m.bubbleVerticalInset)
+        }
+        let host = NSHostingView(rootView: short.frame(width: 704).fixedSize(horizontal: false, vertical: true))
+        #expect(abs(host.fittingSize.height - (24 + 2 * m.bubbleVerticalInset)) <= 1)
+        #expect(m.columnWidth == 704)
+        #expect(m.replyGap == 22.4)
+        #expect(m.turnGap == 26)
+        #expect(m.actionsGap == 7)
+    }
+
+    @MainActor @Test
     func nativeLayoutSkipsCollapsedAndEmptyBlocks() {
         let m = ChatReadingMetrics(DesktopTypography())
         for hidden in [true, false] {
