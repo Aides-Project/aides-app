@@ -117,10 +117,10 @@ struct GroupWidgetLeaseTests {
 
     @Test func leaseReportsVerifiedReasonsWithoutStartingReads() async {
         let host = Host()
-        func blocker(device: UUID? = UUID()) -> ServiceWidgetLease.Blocker? {
+        func blocker(device: UUID? = UUID(), now: Date = .now) -> ServiceWidgetLease.Blocker? {
             do {
                 _ = try ServiceWidgetLease(validating:host.client,binding:host.widget,online:host.online,
-                    active:host.active,visible:host.visible,device:device,connection:host.connection)
+                    active:host.active,visible:host.visible,device:device,connection:host.connection,now:now)
                 return nil
             } catch { return error }
         }
@@ -131,9 +131,20 @@ struct GroupWidgetLeaseTests {
         host.online = false
         #expect(blocker() == .offline)
         host.online = true
+        // Exercise the inclusive expiry boundary while the catalog is still
+        // present. A grant already expired at refresh invalidates it instead.
+        let expiry = Int(Date.now.timeIntervalSince1970) + 3600
+        host.expires = expiry
+        await host.client.refresh(force:true)
+        let deadline = Date(timeIntervalSince1970:Double(expiry))
+        #expect(blocker(now:deadline.addingTimeInterval(-1)) == nil)
+        #expect(blocker(now:deadline) == .expired)
+        #expect(blocker(now:deadline.addingTimeInterval(1)) == .expired)
         host.expires = Int(Date.now.timeIntervalSince1970) - 5
         await host.client.refresh(force:true)
-        #expect(blocker() == .expired)
+        #expect(host.client.catalog == nil)
+        #expect(host.client.message == L10n.text("Access expired. Reload the page."))
+        #expect(blocker() == .verification)
         host.expires = nil
         host.status = "paused"
         await host.client.refresh(force:true)
