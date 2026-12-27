@@ -164,6 +164,7 @@ enum RecallPolicy: String, Codable, Sendable {
         let conversation = #"(?:上文|聊天记录|(?:以上|前面|之前|上次|先前|以前|过去)的?(?:(?:任何|所有|全部)的?)?(?:聊天|对话|消息)|\b(?:(?:prior|earlier|previous|past) (?:messages?|chats?|conversations?)|what (?:I|we) (?:said|wrote) (?:earlier|previously))\b)"#
         let negative = "(?:" + veto + #"|不参考|\bdisregard\b)"#
         let whole = negative + #"[^，。！？,;；.!?\n]{0,40}"# + conversation +
+            #"(?:(?:中|里)?的?(?:任何|所有|全部)的?(?:内容|信息|消息|记录))?"# +
             #"(?!\s*(?:中|里|关于|的|\b(?:about|regarding|on|containing|that|which)\b))|"# +
             conversation + #"(?:都|全部)?\s*"# + negative + #"(?:再)?(?:参考|使用|考虑|查看|结合|查阅?|搜索)?"#
         // Scope belongs to a direct positive clause. "Do not only use
