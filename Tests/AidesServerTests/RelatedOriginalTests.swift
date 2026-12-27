@@ -29,6 +29,46 @@ struct RelatedOriginalTests {
         #expect(!ids.contains(other.claim.origin))
     }
 
+    @Test(arguments: ["one","two","other","quote","gap","aside"])
+    func onlyAnExplicitRevisionCanBridgeARollback(_ sample: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture:f)
+        let one = try await chat.reply("南湖集市的主入口牌，先用 V2S。",answer:"好的。")
+        let two = try await chat.reply("主入口牌换成 J9K。",answer:"知道了。")
+        try await shift(chat,2)
+        let proposal = "Another revision to the gate sign at South Lake market. Use P4Z."
+        let next: String
+        switch sample {
+        case "other": next = "The rehearsal room is ready. Use P4Z."
+        case "quote": next = "A visitor wrote “\(proposal)”"
+        default: next = proposal
+        }
+        let three = try await chat.reply(next,answer:"Logged.")
+        if sample == "gap" { try await chat.reply("看下附件",file:.init(name:"once",text:"U6W"),answer:"好的。") }
+        let count = sample == "two" ? "两" : "一"
+        let change = sample == "aside" ? "南湖集市的主入口牌，今天还没印刷。" : "南湖集市的主入口牌，撤销最后\(count)次修改。"
+        let confirm = try await chat.reply(change,answer:"好的。")
+        try await shift(chat,6,10)
+        let claim = try await chat.submit("南湖集市的主入口牌现在用哪个设计？只答编号。",peer:true)
+        var plan = try await chat.plan(claim)
+        let positive = sample == "one" || sample == "two"
+        for length in [65536,4096] {
+            var model = f.model
+            model.contextLength = length
+            while !ContextBudget(model:model,purpose:.reply).accommodates(plan.input) {
+                try #require(try plan.trimOptional())
+            }
+            let ids = plan.trace.sources.map(\.location.id)
+            #expect(ids.contains(three.claim.origin) == positive)
+            if positive {
+                let originals = [one,two,three,confirm].map(\.claim.origin)
+                #expect(ids.filter(originals.contains) == originals)
+            }
+            #expect(!(try plan.input.reviewableText()).contains("U6W"))
+        }
+    }
+
     @Test(arguments: ["undo", "fragment", "candidate", "limited", "both", "gap", "unrelated"])
     func revisionsStayWithTheirOriginals(_ scenario: String) async throws {
         let f = try await OperationFixture()
