@@ -178,4 +178,21 @@ struct HomeOverviewTests {
         invalidIndex.context.homeRunOffsets[refs[0].taskID] = invalidIndex.runs.count
         #expect(invalidIndex.homeOverviewValid(refs, device: f.owner, now: .now))
     }
+
+    @Test func generalWritingRequestsDoNotResolveAQuotedTaskOrStatusWord() {
+        #expect(HomeOverviewQuery("Translate “Running Club” for me.").focus == .general)
+        #expect(HomeOverviewQuery("写一首关于排队的诗。").focus == .general)
+        #expect(HomeOverviewQuery("How is the work from Peer progressing?").matches(["Peer"], origin: "Host") == false)
+        #expect(HomeOverviewTask.label("API key = not-a-real-secret") == nil)
+        #expect(HomeOverviewTask.label("Title\u{202E}evil") == nil)
+    }
+
+    @Test func emptyStatusResultsNameTheActualFilter() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let running = try await ask("Which tasks are running?", f)
+        let completed = try await ask("刚刚完成的有哪些？", f, language: "zh")
+        #expect(running.answer.contains("running"))
+        #expect(completed.answer.contains("回复") && completed.answer.contains("24"))
+    }
 }
