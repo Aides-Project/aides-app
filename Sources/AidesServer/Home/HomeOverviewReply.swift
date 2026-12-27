@@ -1,0 +1,135 @@
+import AidesCore
+import Foundation
+
+extension HomeOverviewPage {
+    var canAskModel: Bool {
+        switch focus {
+        case .choose, .change, .more: false
+        case .general: true
+        case .review, .detail, .progress: !rows.isEmpty
+        }
+    }
+
+    func lines(chinese zh: Bool, forModel: Bool) -> [String] {
+        if focus == .general {
+            return forModel ? [] : [zh ? "本地模型当前不可用。我仍可以查找任务进度、最近的回复和待你处理的事项。"
+                : "The local model is unavailable. I can still check task progress, recent replies and decisions waiting for you."]
+        }
+        if focus == .choose {
+            return [zh ? "请先选择具体事项，或告诉我任务名称。要确认或更改操作，请打开原任务或审批。"
+                : "Choose an item or tell me its task name. To confirm or change anything, open the original task or approval."]
+        }
+        if rows.isEmpty {
+            if continuation { return [zh ? "没有更多可核实的匹配项。" : "There are no more verified matches."] }
+            if focus == .review {
+                return [zh ? "当前可核实的匹配事项中，有 0 项待你处理。" : "There are 0 matching items waiting for your input."]
+            }
+            return [zh ? "在当前可查看的任务中找不到匹配进度。可以提供任务名或发起设备名称。"
+                : "I found no matching status in the tasks I can check. Try a task title or the name of the originating device."]
+        }
+
+        var lines: [String] = []
+        if focus == .change {
+            lines.append(zh ? "我没有执行或批准任何操作。请在原任务中核对。" :
+                "I haven’t changed or approved anything. Review the original task first.")
+        } else if focus == .review {
+            lines.append(priority(chinese: zh))
+        } else if recent {
+            lines.append(zh ? "过去 24 小时内的任务更新" : "Task updates in the last 24 hours")
+        }
+        for (index, row) in rows.enumerated() {
+            let prefix = rows.count == 1 ? "" : "\(index + 1). "
+            var text = row.task?.label(chinese: zh) ?? ""
+            let details = row.item.map { explanation($0, chinese: zh, forModel: forModel) }
+                ?? row.task?.statusText(chinese: zh) ?? ""
+            if !text.isEmpty { text += " · " }
+            lines.append(prefix + text + details)
+        }
+        if hasMore {
+            lines.append(zh ? "还有其他匹配项，可以问“还有哪些？”" : "For more matches, ask “What else?”")
+        }
+        return lines
+    }
+
+    private func priority(chinese zh: Bool) -> String {
+        guard let top = rows.first?.item else { return "" }
+        if top.kind == .meeting {
+            return zh ? "先看提前的日程，留给决策的时间变少了。" : "Check the earlier event first. You have less time to decide."
+        }
+        if top.expiresAt != nil && top.kind == .approval {
+            return zh ? "先核对即将到期的审批。" : "Start with the approval that expires first."
+        }
+        if top.followUntil != nil {
+            return zh ? "先看你正在关注的这项。" : "Start with the item you’re following."
+        }
+        if top.blockedCount > 0 {
+            return zh ? "建议先看阻塞后续任务的这一项。" : "Start with the item holding up other tasks."
+        }
+        if top.count > 1 {
+            return zh ? "建议先检查影响多项自动化的连接。" : "Start with the connection affecting multiple automations."
+        }
+        if rows.count > 1 {
+            return zh ? "这几项都需要查看，暂时没有充分依据判断哪项更急。" :
+                "These items need review. I can’t verify that one is more urgent than the others."
+        }
+        return zh ? "当前有一项需要查看。" : "One item needs review."
+    }
+
+    private func explanation(_ item: HomeAgentItem, chinese zh: Bool, forModel: Bool) -> String {
+        // Connector and rule labels can be supplied by outside services.
+        let names = forModel ? [] : item.sourceNames.prefix(3).compactMap { HomeOverviewTask.label($0) }
+        let label = names.isEmpty ? "" : " (\(names.joined(separator: zh ? "、" : ", ")))"
+        let queue = item.blockedCount == 0 ? "" : (zh ? "另有 \(item.blockedCount) 项任务在后面排队。" :
+            " Another \(item.blockedCount) task(s) are queued behind it.")
+        switch item.kind {
+        case .meeting:
+            guard let date = item.eventDate else { break }
+            let time = ISO8601DateFormatter().string(from: date)
+            return (zh ? "关联日程已提前到 \(time)。请先打开原审批，核对待决定的内容。"
+                : "The linked event moved up to \(time). Open the original approval to review the pending decision.") + queue
+        case .approval:
+            return (zh ? "有一项操作等你确认。请打开原审批核对内容，确认前不会执行。"
+                : "An operation needs your decision. Open its approval to check what would change.") + queue
+        case .connection:
+            return zh ? "\(item.count) 项自动化\(label)共用的连接需要重新授权。先检查连接，再核对各项是否恢复。"
+                : "\(item.count) automations\(label) need the same connection authorized again. Check the connection, then verify each automation."
+        case .automation:
+            return zh ? "自动化\(label)需要你介入，请查看原活动的执行记录。"
+                : "An automation\(label) needs attention. Open its activity to check the execution record."
+        case .dependency:
+            return zh ? "负责该自动化\(label)的区域已确认暂停，执行回执与当前状态一致。可以回到原任务安排后续。"
+                : "The responsible Area paused the automation\(label). Its approved receipt matches the current state. Return to the original task to plan what comes next."
+        case .waiting: break
+        }
+        return (zh ? "任务正在等待处理。请打开原任务核对下一步。"
+            : "A task is waiting for input. Open the original task to check its next step.") + queue
+    }
+}
+
+private extension HomeOverviewTask {
+    func label(chinese zh: Bool) -> String {
+        var parts = [title, project, area].compactMap { $0 }
+        if let origin { parts.append(zh ? "由 \(origin) 发起" : "from \(origin)") }
+        if let target, target != origin { parts.append(zh ? "目标设备 \(target)" : "target device \(target)") }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: zh ? "zh_CN" : "en_US")
+        formatter.timeZone = .current
+        formatter.setLocalizedDateFormatFromTemplate("MMMdHHmmss")
+        parts.append(formatter.string(from: updated))
+        return parts.joined(separator: " · ")
+    }
+
+    func statusText(chinese zh: Bool) -> String {
+        switch status {
+        case .running: return zh ? "正在运行。" : "Running."
+        case .queued: return zh ? "仍在排队，尚未开始。" : "Queued. Work hasn’t started."
+        case .scheduled: return zh ? "已安排，尚未开始。" : "Scheduled. Work hasn’t started."
+        case .waiting, .waitingApproval: return zh ? "等待你核对原任务。" : "Waiting for your review."
+        case .failed: return zh ? "任务失败，请打开原任务核对原因。" : "Failed. Check the original task for details."
+        case .cancelled: return zh ? "任务已取消。" : "Canceled."
+        case .completed:
+            return zh ? "已生成回复。外部操作是否完成，请核对原任务回执。"
+                : "A reply is ready. Check the original receipt to verify any external action."
+        }
+    }
+}

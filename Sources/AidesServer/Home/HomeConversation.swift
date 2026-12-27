@@ -3,15 +3,14 @@ import AidesExecution
 import Foundation
 import Vapor
 
-/// A user turn can see one exact item or the highest ranked, still visible
-/// overview. It cannot address a chat, steer a task or authorize an operation.
+/// A turn can see one bound item or a revalidated page of matching task
+/// metadata. It cannot steer a task or authorize an operation.
 private struct HomeReplyPlan: Sendable {
     let action: HomeAgentAction
     let device: UUID
     let question: String
     let conversation: HomeAgentConversation
-    let facts: [HomeAgentItem]
-    let total: Int
+    let page: HomeOverviewPage
     let settingsVersion: Int
     let model: ModelProfile?
     let chinese: Bool
@@ -40,58 +39,25 @@ private struct HomeReplyPlan: Sendable {
             conversation = draft
         }
         if let itemID = action.itemID {
-            guard let source = snapshot.items.first(where: { $0.id == itemID && $0.version == action.version }) else {
+            guard snapshot.items.contains(where: { $0.id == itemID && $0.version == action.version }) else {
                 throw Abort(.conflict)
             }
-            facts = [source]
-            total = 1
-        } else {
-            facts = Array(snapshot.items.prefix(3))
-            total = snapshot.items.count
         }
+        page = state.homeOverviewPage(question: question, snapshot: snapshot, conversation: conversation,
+                                      device: device, now: now)
     }
+
+    var items: [String] { page.rows.map { $0.item?.version ?? "" } }
+    var tasks: [HomeAgentTaskReference] { page.rows.compactMap { $0.task?.reference } }
 
     func check(_ state: ServerState, now: Date) throws {
         let current = try Self(action, in: state, device: device, now: now)
         guard current.settingsVersion == settingsVersion, current.conversation == conversation,
               current.model?.id == model?.id, current.model?.model == model?.model,
-              current.total == total, current.facts.map(\.version) == facts.map(\.version) else {
+              current.page.focus == page.focus, current.page.hasMore == page.hasMore,
+              current.items == items, current.tasks == tasks else {
             throw Abort(.conflict, reason: "The workspace changed. Check Home before continuing.")
         }
-    }
-
-    func explanation(_ item: HomeAgentItem, labelsAllowed: Bool) -> String {
-        let labels = item.sourceNames.prefix(3).joined(separator: chinese ? "、" : ", ")
-        let names = !labelsAllowed || labels.isEmpty ? "" : " (\(labels))"
-        switch item.kind {
-        case .meeting:
-            guard let date = item.eventDate else { break }
-            let time = ISO8601DateFormatter().string(from: date)
-            return chinese ? "关联日程已提前到 \(time)。任务仍在等你决定，请先打开原审批。"
-                : "The linked event moved up to \(time). Open the original approval to review the pending decision."
-        case .approval:
-            return chinese ? "有一项操作等你确认。请打开原审批核对内容，确认前不会执行。"
-                : "An operation needs your decision. Open its approval to check what would change."
-        case .connection:
-            return chinese ? "\(item.count) 项自动化\(names)共用的连接需要重新授权。先检查连接，再核对各项是否恢复。"
-                : "\(item.count) automations\(names) need the same connection authorized again. Check that connection, then verify each automation."
-        case .automation:
-            return chinese ? "自动化需要你介入，请查看原活动的执行记录。"
-                : "An automation needs attention. Open the original activity to check its execution record."
-        case .waiting: break
-        }
-        return chinese ? "任务正在等待处理。请打开原任务核对下一步。"
-            : "A task is waiting for input. Open the original task to check its next step."
-    }
-
-    func summary(labelsAllowed: Bool) -> String {
-        if action.itemID != nil, let item = facts.first { return explanation(item, labelsAllowed: labelsAllowed) }
-        if total == 0 {
-            return chinese ? "当前有 0 项待你处理。" : "There are 0 items waiting for your input."
-        }
-        let intro = chinese ? "当前有 \(total) 项待处理。建议按以下顺序查看。" :
-            "There are \(total) items to review. Start with the first one below."
-        return ([intro] + facts.enumerated().map { "\($0.offset + 1). " + explanation($0.element, labelsAllowed: labelsAllowed) }).joined(separator: "\n")
     }
 
     func save(_ answer: String, in state: inout ServerState, now: Date) throws {
@@ -101,8 +67,19 @@ private struct HomeReplyPlan: Sendable {
         if let index = ledger.conversations.firstIndex(where: { $0.value.id == conversation.id }) {
             record = ledger.conversations.remove(at: index)
         }
-        record.value.turns.append(.init(question: question, answer: answer))
-        record.sources.formUnion(facts.map(\.version))
+        var turn = HomeAgentConversation.Turn(question: question, answer: answer)
+        if !tasks.isEmpty {
+            turn.tasks = tasks
+            for row in page.rows {
+                if let task = row.task { state.context.homeRunOffsets[task.reference.taskID] = task.offset }
+            }
+        }
+        let versions = items.filter { !$0.isEmpty }
+        if !versions.isEmpty {
+            turn.itemVersions = items
+            record.sources.formUnion(versions)
+        }
+        record.value.turns.append(turn)
         ledger.conversations.insert(record, at: 0)
         if let version = action.version { ledger.entries[version]?.read = true }
         state.homeAgent = ledger
@@ -113,13 +90,23 @@ private struct HomeReplyPlan: Sendable {
 extension AidesService {
     func homeReply(_ action: HomeAgentAction, device: UUID, now: Date) async throws -> HomeAgentSnapshot {
         let plan = try await HomeReplyPlan(action, in: store.snapshot(), device: device, now: now)
-        var answer = plan.summary(labelsAllowed: true)
-        if let model = plan.model {
+        var answer = plan.page.lines(chinese: plan.chinese, forModel: false).joined(separator: "\n")
+        if let model = plan.model, plan.page.canAskModel {
             await homeCoordinator.interrupt()
-            let history = plan.conversation.turns.suffix(6).map { (question: $0.question, answer: $0.answer) }
+            // Workspace facts never come from an older answer. Only free-form
+            // conversation can reuse prior free-form dialogue.
+            var history: [(question: String, answer: String)] = []
+            if plan.page.focus == .general {
+                for turn in plan.conversation.turns.suffix(6).reversed() {
+                    guard turn.tasks == nil, turn.itemVersions == nil,
+                          HomeOverviewQuery(turn.question).focus == .general else { break }
+                    history.insert((turn.question, turn.answer), at: 0)
+                }
+            }
             do {
                 let response = try await homeInference.reply(model: model, question: plan.question,
-                    evidence: [plan.summary(labelsAllowed: false)], history: history, language: action.language ?? "en") {
+                    evidence: plan.page.lines(chinese: plan.chinese, forModel: true),
+                    history: history, language: action.language ?? "en") {
                     try await plan.check(store.snapshot(), now: .now)
                 }
                 answer = response.text

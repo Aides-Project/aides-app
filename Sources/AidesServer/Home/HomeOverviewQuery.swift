@@ -1,0 +1,219 @@
+import AidesCore
+import Foundation
+
+/// Queries operate on typed facts. No question, prior answer or matched
+/// string can make a source eligible or change a task.
+struct HomeOverviewQuery {
+    enum Focus: Equatable, Sendable {
+        case general, review, progress, detail, choose, change, more
+    }
+
+    let focus: Focus
+    var statuses = Set<WorkStatus>()
+    var terms: [String] = []
+    var position: Int?
+    var recent = false
+
+    init(_ question: String) {
+        let text = question.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        func has(_ phrases: String...) -> Bool { phrases.contains { text.contains($0) } }
+        if ["ok", "okay", "yes", "sure", "go ahead", "do it", "approve", "approve it",
+            "好", "可以", "好的", "同意", "确认", "通过", "执行", "批准", "就这样", "继续吧"].contains(text)
+            || has("帮我批准", "替我", "帮我执行", "全部批准", "approve all", "send it", "cancel the task") {
+            focus = .change
+            return
+        }
+        if ["还有哪些", "还有什么", "还有吗", "其他呢", "其他的呢", "下一页", "更多", "what else", "more",
+            "any others", "show more", "which others", "what about the others", "next page"].contains(text) {
+            focus = .more
+            return
+        }
+        let ordinals = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
+        let numbers = ["一", "二", "三", "四", "五", "六", "七", "八"]
+        for index in ordinals.indices {
+            let word = ordinals[index]
+            if has("第\(numbers[index])", "第\(index + 1)", "the \(word) one", "the \(word) task", "the \(word) item")
+                || text == word || text == "the \(word)" || text == "\(word) one" {
+                position = index
+                focus = .detail
+                return
+            }
+        }
+        if has("running", "in progress", "underway", "active tasks", "运行", "进行中", "在跑", "正在执行") {
+            statuses.insert(.running)
+        }
+        if has("finished", "completed", "done", "wrapped up", "完成", "结束", "做完") { statuses.insert(.completed) }
+        if has("queue", "排队", "队列", "等待运行") { statuses.insert(.queued) }
+        if has("scheduled", "已安排", "已计划") { statuses.insert(.scheduled) }
+        if has("failed", "failure", "失败", "出错") { statuses.insert(.failed) }
+        if has("canceled", "cancelled", "取消了", "已取消") { statuses.insert(.cancelled) }
+        let attention = has("attention", "waiting for me", "waiting on", "pending", "approval", "blocked",
+                            "intervene", "needs me", "need me", "my input", "first", "priority", "prioriti",
+                            "do next", "待办", "待处理", "等我", "等待我", "需要我", "介入", "审批", "阻塞",
+                            "卡住", "先做", "先看", "先处理", "优先", "该做什么")
+        if attention, !statuses.isEmpty { statuses.insert(.waiting) }
+        recent = has("just ", "recent", "last 24 hours", "刚", "最近", "过去24小时", "过去 24 小时")
+        let progress = !statuses.isEmpty || has("task", "status", "progress", "device", "work from", "what changed",
+            "working on", "how is", "how's", "what about", "任务", "进度", "进展", "状态", "设备", "怎么样", "变化")
+        if !statuses.isEmpty { focus = .progress }
+        else if attention { focus = .review }
+        else if progress { focus = .progress }
+        else if has("why", "next step", "that one", "what now", "tell me more", "为什么", "原因", "怎么办", "这项", "那个", "接下来", "下一步") {
+            focus = .detail
+            return
+        } else {
+            focus = .general
+            return
+        }
+        // Quoted names remain exact, including names that contain status
+        // words. Otherwise match only the non-grammatical terms in labels.
+        for (start, end) in [("“", "”"), ("\"", "\""), ("「", "」"), ("《", "》")] {
+            guard let a = question.range(of: start), let b = question[a.upperBound...].range(of: end) else { continue }
+            let name = String(question[a.upperBound..<b.lowerBound]).trimmingCharacters(in: .whitespaces)
+            if !name.isEmpty { terms = [name] }
+            return
+        }
+        let english = """
+        a about active all am an and any anything are attention blocked by canceled cancelled can changes changed
+        check comes completed currently device devices do does done else failed failures failure finished first for
+        from has have how hours i in input intervene is it items just last latest list me my need needs next now of
+        on one ones or pending please prioritize priority progress progressing queue queued recent recently review
+        running scheduled should show so status still task tasks tell the their there these they this to underway
+        up waiting what which why work working workspace wrapped you approval approvals
+        """
+        let ignored = Set(english.split(whereSeparator: \.isWhitespace).map(String.init))
+        var rest = text
+        for phrase in ["要我", "正在", "等待", "处理过", "任何", "过去 24 小时", "过去24小时", "有哪些", "有哪", "有没有", "哪些", "哪个", "哪一个", "什么", "怎么",
+                       "为什么", "怎么样", "下一步", "等我", "等待我", "需要我", "该做什么", "先处理", "先做", "先看",
+                       "优先", "介入", "处理", "待办", "待", "审批", "确认", "阻塞", "卡住", "进度", "进展", "状态", "情况",
+                       "如何", "现在", "当前", "正在执行", "运行中", "进行中", "排队", "队列", "已安排", "已计划", "运行",
+                       "在跑", "完成", "做完", "结束", "失败", "出错", "已取消", "刚刚", "最近", "变化", "任务", "设备",
+                       "发起", "来自", "请问", "帮我", "看看", "这个", "还有", "目前", "正在", "刚", "在", "上", "有",
+                       "的", "了", "呢", "吗", "和", "还", "都", "从", "请", "着"].sorted(by: { $0.count > $1.count }) {
+            rest = rest.replacingOccurrences(of: phrase, with: " ")
+        }
+        terms = rest.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { !ignored.contains($0) }
+    }
+
+    func matches(_ names: [String]) -> Bool {
+        terms.allSatisfy { term in names.contains { $0.localizedCaseInsensitiveContains(term) } }
+    }
+}
+
+struct HomeOverviewRow: Sendable {
+    let item: HomeAgentItem?
+    let task: HomeOverviewTask?
+}
+
+struct HomeOverviewPage: Sendable {
+    typealias Focus = HomeOverviewQuery.Focus
+    static let limit = 8
+    let focus: Focus
+    var rows: [HomeOverviewRow] = []
+    var hasMore = false
+    var recent = false
+    var continuation = false
+
+    init(_ focus: Focus, rows: [HomeOverviewRow] = []) {
+        self.focus = focus
+        self.rows = rows
+    }
+}
+
+extension ServerState {
+    /// Resolve ranking from this snapshot each time. A follow-up can reuse
+    /// source identities and query scope, never prose from an earlier reply.
+    func homeOverviewPage(question: String, snapshot: HomeAgentSnapshot, conversation: HomeAgentConversation,
+                          device: UUID, now: Date) -> HomeOverviewPage {
+        var query = HomeOverviewQuery(question)
+        let items = snapshot.items
+        func row(_ item: HomeAgentItem) -> HomeOverviewRow {
+            let task = item.taskID.flatMap { homeRunOffset($0) }.flatMap {
+                homeOverviewTask(at: $0, device: device, now: now)
+            }
+            return HomeOverviewRow(item: item, task: task)
+        }
+        if let bound = conversation.itemVersion, let source = items.first(where: { $0.version == bound }) {
+            return .init(query.focus == .change ? .change : .detail, rows: [row(source)])
+        }
+        if query.focus == .general { return .init(.general) }
+        if query.focus == .change {
+            return items.count == 1 ? .init(.change, rows: [row(items[0])]) : .init(.choose)
+        }
+
+        if query.focus == .detail {
+            guard let turn = conversation.turns.last else {
+                if query.position == nil, items.count == 1 { return .init(.detail, rows: [row(items[0])]) }
+                return .init(.choose)
+            }
+            let versions = turn.itemVersions ?? []
+            let tasks = turn.tasks ?? []
+            let count = max(versions.count, tasks.count)
+            guard let index = query.position ?? (count == 1 ? 0 : nil), index < count else { return .init(.choose) }
+            if versions.indices.contains(index), !versions[index].isEmpty {
+                guard let item = items.first(where: { $0.version == versions[index] }) else { return .init(.choose) }
+                return .init(.detail, rows: [row(item)])
+            }
+            guard tasks.indices.contains(index),
+                  let offset = homeRunOffset(tasks[index].taskID),
+                  let task = homeOverviewTask(at: offset, device: device, now: now),
+                  task.reference == tasks[index] else { return .init(.choose) }
+            return .init(.detail, rows: [.init(item: nil, task: task)])
+        }
+
+        let continuation = query.focus == .more
+        var seenItems = Set<String>()
+        var seenTasks = Set<UUID>()
+        if continuation {
+            for turn in conversation.turns.reversed() {
+                seenItems.formUnion(turn.itemVersions ?? [])
+                seenTasks.formUnion((turn.tasks ?? []).map(\.taskID))
+                let earlier = HomeOverviewQuery(turn.question)
+                if earlier.focus == .review || earlier.focus == .progress {
+                    query = earlier
+                    break
+                }
+                if earlier.focus == .general { break }
+            }
+            guard query.focus != .more else { return .init(.choose) }
+        }
+
+        var page = HomeOverviewPage(query.focus)
+        page.recent = query.recent
+        page.continuation = continuation
+        func include(_ candidate: HomeOverviewRow) -> Bool {
+            let names = (candidate.task?.names ?? []) + (candidate.item?.sourceNames ?? [])
+            guard query.matches(names) else { return true }
+            guard page.rows.count < HomeOverviewPage.limit else { page.hasMore = true; return false }
+            page.rows.append(candidate)
+            return true
+        }
+        if query.focus == .review {
+            for item in items where !seenItems.contains(item.version) {
+                if !include(row(item)) { break }
+            }
+            return page
+        }
+
+        // Filter inexpensive status and time fields before resolving a
+        // message. A run waiting for input must also have a visible Home
+        // source, never resurrect muted, dismissed, or snoozed reviews.
+        let earliest = now.addingTimeInterval(-86_400)
+        let offsets = runs.indices.filter { offset in
+            let run = runs[offset]
+            return (query.statuses.isEmpty || query.statuses.contains(run.status))
+                && (!query.recent || (earliest...now).contains(run.updatedAt))
+                && !seenTasks.contains(run.id)
+        }.sorted { a, b in
+            runs[a].updatedAt == runs[b].updatedAt ? a > b : runs[a].updatedAt > runs[b].updatedAt
+        }
+        for offset in offsets {
+            let run = runs[offset]
+            let item = run.status == .waiting ? items.first(where: { $0.taskID == run.id }) : nil
+            guard (run.status != .waiting || item != nil),
+                  let task = homeOverviewTask(at: offset, device: device, now: now) else { continue }
+            if !include(.init(item: item, task: task)) { break }
+        }
+        return page
+    }
+}
