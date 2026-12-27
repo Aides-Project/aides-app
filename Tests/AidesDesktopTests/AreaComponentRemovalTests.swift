@@ -213,6 +213,32 @@ private final class RemovalFixture {
         #expect(request.verifiedRemoval(in: client))
     }
 
+    @Test func reviewWarnsOnlyAboutDraftsInTheSelectedInstallAndArea() async throws {
+        let f = RemovalFixture()
+        let package: ComponentJSON = .object([
+            "id": .string(f.installation), "manifest": .object(["id": .string("mastodon"), "name": .string("Social")]),
+            "memberAreas": .array([.string(f.area.id.uuidString)])
+        ])
+        let view: ComponentJSON = .object([
+            "kind": .string("view"), "entry": .string("mastodon"), "installation": .string(f.installation),
+            "area": .string(f.area.id.uuidString)
+        ])
+        let client = ComponentClient(area: f.area.id) { _ in
+            .object(["workspaceID": .string(f.workspace.uuidString), "revision": .number(9),
+                     "memberships": .bool(true), "areaEnabled": .bool(true),
+                     "installations": .array([package, package.updating("id", .string(f.other.uuidString))]),
+                     "bindings": .array([view])])
+        }
+        await client.refresh()
+        let request = try f.review(client)
+        #expect(request.summary.contains(ccText("local Mastodon drafts", "本地 Mastodon 草稿")))
+        #expect(request.summary.contains(f.installation))
+        #expect(!request.summary.contains(f.other.uuidString))
+        let second = try #require(client.members.last)
+        let other = AreaComponentRemoval.summary(item: second, area: f.area, hostName: nil, client: client)
+        #expect(!other.contains(ccText("local Mastodon drafts", "本地 Mastodon 草稿")))
+    }
+
     @Test func impactChangedWithoutNewRevisionRequiresAnotherConfirmation() async throws {
         let f = RemovalFixture()
         let client = await f.directory()

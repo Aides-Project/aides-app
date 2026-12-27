@@ -33,7 +33,8 @@ struct AreaComponentRemoval {
     }
 
     init?(client: ComponentClient, area: Area, item: ComponentJSON, host: ComponentUpdateHost?, hostName: String?) {
-        guard client.project == nil, client.area == area.id, client.supportsMembership, !client.busy,
+        guard client.project == nil, client.area == area.id, client.membershipProjectionComplete, !client.busy,
+              client.catalog?["bindings"]?.arrayValue != nil,
               let revision = client.revision, client.isMember(item),
               CenterAreaStatus.current(item, in: client) == item,
               let id = UUID(uuidString: client.catalog?.text("workspaceID") ?? ""),
@@ -141,7 +142,8 @@ struct AreaComponentRemoval {
 
     func perform(client: ComponentClient, area: Area?, host: ComponentUpdateHost?) async throws {
         guard self.host == host, let area, area.id == areaID, area.name == areaName,
-              client.area == areaID, client.project == nil, client.supportsMembership,
+              client.area == areaID, client.project == nil, client.membershipProjectionComplete,
+              client.catalog?["bindings"]?.arrayValue != nil,
               !client.busy, UUID(uuidString: client.catalog?.text("workspaceID") ?? "") == workspaceID,
               client.epoch == epoch, client.revision == revision, client.isMember(item),
               CenterAreaStatus.current(item, in: client) == item,
@@ -155,17 +157,12 @@ struct AreaComponentRemoval {
     // A missing membership projection or a replaced installation is not
     // proof of removal. A lost reply can still have a complete readback.
     func verifiedRemoval(in client: ComponentClient) -> Bool {
-        guard client.area == areaID, client.project == nil, client.supportsMembership,
+        guard client.area == areaID, client.project == nil, client.membershipProjectionComplete,
               UUID(uuidString: client.catalog?.text("workspaceID") ?? "") == workspaceID,
               let next = client.revision, next > revision,
-              let row = CenterAreaStatus.current(item, in: client),
-              let members = row["memberAreas"]?.arrayValue,
-              client.catalog?["bindings"]?.arrayValue != nil,
-              !client.bindings.contains(where: { $0.text("installation") == item.fieldID }) else { return false }
-        return members.allSatisfy {
-            guard let id = UUID(uuidString: $0.stringValue ?? "") else { return false }
-            return id != areaID
-        }
+              let row = CenterAreaStatus.current(item, in: client), !client.isMember(row),
+              client.catalog?["bindings"]?.arrayValue != nil else { return false }
+        return !client.bindings.contains { $0.text("installation") == item.fieldID }
     }
 }
 
@@ -175,32 +172,30 @@ struct AreaComponentRemovalControl<Content: View>: View {
     let client: ComponentClient
     let area: Area
     let item: ComponentJSON
-    let workspace: Workspace?
-    let onRemoved: (() -> Void)?
+    let workspace: Workspace
+    let onRemoved: () -> Void
     @ViewBuilder let content: (@escaping () -> Void, Bool) -> Content
     @Environment(\.areaComponentRemoved) private var removed
     @ViewState private var request: AreaComponentRemoval?
     @ViewState private var failure: String?
     @ViewState private var performing = false
 
-    private var host: ComponentUpdateHost? { workspace.flatMap(ComponentUpdateHost.current) }
-    private var hostName: String? { workspace?.componentHostName }
+    private var host: ComponentUpdateHost? { ComponentUpdateHost.current(workspace) }
     private var currentArea: Area? {
-        guard let workspace else { return area }
-        return workspace.state.areas.first { $0.id == area.id }
+        workspace.state.areas.first { $0.id == area.id }
     }
 
     private var enabled: Bool {
-        !performing && request == nil && !client.busy && client.supportsMembership &&
-            client.project == nil && client.area == area.id && (workspace == nil || host != nil)
+        !performing && !client.busy && client.supportsMembership &&
+            client.project == nil && client.area == area.id && host != nil
     }
 
     private func ask() {
-        guard enabled else { return }
+        guard enabled, request == nil else { return }
         failure = nil
         guard currentArea?.name == area.name,
               let review = AreaComponentRemoval(client: client, area: area, item: item,
-                                                host: host, hostName: hostName) else {
+                                                host: host, hostName: workspace.componentHostName) else {
             failure = L10n.text("Reload before saving.")
             return
         }
@@ -244,29 +239,8 @@ struct AreaComponentRemovalControl<Content: View>: View {
                 }
             }
             guard host == review.host, currentArea?.id == review.areaID else { return }
-            onRemoved?()
+            onRemoved()
             removed?(review.areaID, review.item.fieldID)
-        }
-    }
-}
-
-struct AreaComponentRemovalButton: View {
-    let client: ComponentClient
-    let area: Area
-    let item: ComponentJSON
-    let workspace: Workspace?
-    var onRemoved: (() -> Void)?
-
-    var body: some View {
-        AreaComponentRemovalControl(client: client, area: area, item: item,
-                                    workspace: workspace, onRemoved: onRemoved) { remove, enabled in
-            Button(role: .destructive, action: remove) {
-                Text(verbatim: AreaComponentRemoval.label(area: area.name)).fixedSize(horizontal: false, vertical: true)
-            }
-            .buttonStyle(.desktopFlat)
-            .disabled(!enabled)
-            .accessibilityLabel(ccText("Remove \(item.componentName) from \(area.name)", "从「\(area.name)」移除「\(item.componentName)」"))
-            .accessibilityIdentifier("context-remove-" + item.fieldID)
         }
     }
 }
