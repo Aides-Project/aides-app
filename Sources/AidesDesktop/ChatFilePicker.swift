@@ -52,7 +52,7 @@ enum ChatFilePicker {
             var displayed: Set<UUID>?
             if history.choice == .snapshotsAndImage, photos.count > 1 {
                 guard parent.attachedSheet == nil,
-                      let chosen = await chooseReplyPhotos(photos, in: parent),
+                      let chosen = await chooseReplyPhotos(photos, in: parent, current: current),
                       current(), parent.isVisible, !Task.isCancelled else { return nil }
                 displayed = chosen
             }
@@ -112,7 +112,17 @@ enum ChatFilePicker {
         return await confirm(alert, in: parent, action: L10n.text("Attach text"))
     }
 
-    private static func chooseReplyPhotos(_ photos: [ChatFileAttachment], in parent: NSWindow) async -> Set<UUID>? {
+    // Snapshot bytes are normalized JPEGs. Keep their previews local to this
+    // selection and use the same bounded decoder as the chat gallery.
+    static func replyThumbnail(_ photo: ChatFileAttachment, current: @MainActor () -> Bool) async -> CGImage? {
+        guard current(), !Task.isCancelled, let bytes = photo.image,
+              let decoded = try? await ChatGalleryImage.decode(bytes, format: .jpeg, edge: 112),
+              current(), !Task.isCancelled else { return nil }
+        return decoded.bitmap
+    }
+
+    private static func chooseReplyPhotos(_ photos: [ChatFileAttachment], in parent: NSWindow,
+                                          current: @MainActor () -> Bool) async -> Set<UUID>? {
         let alert = NSAlert()
         alert.messageText = L10n.text("Which images should appear in the reply?")
         alert.informativeText = L10n.text("All selected images go to the local model and stay in this chat. Only checked images appear in the reply.")
@@ -121,7 +131,9 @@ enum ChatFilePicker {
         stack.alignment = .leading
         var choices: [(UUID, NSButton)] = []
         for (position, photo) in photos.enumerated() {
-            guard let bytes = photo.image, let image = NSImage(data: bytes) else { return nil }
+            guard let bitmap = await replyThumbnail(photo, current: current),
+                  parent.isVisible, parent.attachedSheet == nil else { return nil }
+            let image = NSImage(cgImage: bitmap, size: .zero)
             let preview = NSImageView(image: image)
             preview.imageScaling = .scaleProportionallyUpOrDown
             preview.widthAnchor.constraint(equalToConstant: 56).isActive = true

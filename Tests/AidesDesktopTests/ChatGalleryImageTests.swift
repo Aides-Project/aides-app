@@ -20,6 +20,23 @@ private func testGalleryBytes(_ type: UTType, width: Int = 200, height: Int = 10
     return bytes as Data
 }
 
+@MainActor @Test func replyPickerUsesBoundedSnapshotsAndRejectsStaleSelection() async throws {
+    let photo = ChatFileAttachment(name: "cover.jpg", image: try testGalleryBytes(.jpeg, orientation: 6))
+    let preview = await ChatFilePicker.replyThumbnail(photo, current: { true })
+    #expect(preview?.width == 56)
+    #expect(preview?.height == 112)
+    var checks = 0
+    let stale = await ChatFilePicker.replyThumbnail(photo) {
+        checks += 1
+        return checks == 1
+    }
+    #expect(checks == 2)
+    #expect(stale == nil)
+    let damaged = ChatFileAttachment(name: "cover.jpg", image: Data([0, 1]))
+    let invalid = await ChatFilePicker.replyThumbnail(damaged, current: { true })
+    #expect(invalid == nil)
+}
+
 @Test func galleryRespectsOrientationAlphaAndThumbnailBounds() async throws {
     let png = try testGalleryBytes(.png)
     let reduced = try await ChatGalleryImage.decode(png, format: .png, edge: 64)
