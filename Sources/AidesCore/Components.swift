@@ -129,6 +129,10 @@ public struct LocalImport: Codable, Sendable {
             guard depth <= 6 else { throw StorageError("Folder nesting limit exceeded.") }
             let names = try ChatAttachmentFiles.list(in: root)
             let raw = try FileManager.default.contentsOfDirectory(atPath: root.path)
+            // An empty second root does not survive conversion to a file map.
+            if !documents, depth == 0, raw.contains("connector"), raw.contains("connectors") {
+                throw StorageError("path: connector/ and connectors/ cannot coexist")
+            }
             let omitted = raw.filter { !names.contains($0) && !names.contains($0 + "/") && $0 != ".DS_Store" }
             if !documents && !omitted.isEmpty { throw StorageError("Unsafe component entry.") }
             excluded += omitted.count

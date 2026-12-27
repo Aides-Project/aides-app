@@ -93,6 +93,8 @@ struct PackageContract {
             for entry in try manifest.entries(group,root) { aliases.insert(String(group.dropLast()) + ":" + (try entry.field("id"))) }
         }
         guard !aliases.isEmpty else { throw StorageError("empty: \(root)") }
+        let connectors = try ComponentConnectorPaths(manifest: manifest, files: files)
+        allowed.formUnion(connectors.scripts)
         var definitions = [String:CJ]()
         var localizedPages = [CJ]()
         var locales = [String:CJ]()
@@ -118,9 +120,11 @@ struct PackageContract {
                     guard (item[key]?.list ?? []).allSatisfy({ aliases.contains($0.text) }) else { throw StorageError("dependency: \(at)/\(key)") }
                 }
                 let path = item["entry"]?.text ?? "", id = try item.field("id")
-                let prefix = group == "connectors" ? "connector" : group
-                guard path.hasPrefix(prefix+"/"), !path.contains(".."),
-                      group == "skills" ? path == "skills/\(id)/SKILL.md" : path.hasSuffix(".json") else { throw StorageError("path: \(at)/entry") }
+                if group != "connectors" {
+                    guard path.hasPrefix(group+"/"), !path.contains(".."),
+                          group == "skills" ? path == "skills/\(id)/SKILL.md" : path.hasSuffix(".json")
+                    else { throw StorageError("path: \(at)/entry") }
+                }
                 guard allowed.insert(path).inserted else { throw StorageError("duplicate: \(at)/entry") }
                 let data = try read(path,at+"/entry")
                 if group == "skills" {
@@ -135,7 +139,7 @@ struct PackageContract {
                     values[i] = .object(fields)
                     allowed.formUnion(files.keys.filter { $0.hasPrefix("skills/\(id)/references/") && $0.hasSuffix(".md") })
                 } else {
-                    let body = try PackageJSON.decode(data,path:path)
+                    let body = try connectors.definitions[path] ?? PackageJSON.decode(data,path:path)
                     if let config = body["configuration"] { try PackageSchema.validate(config,path:path+"#/configuration") }
                     if group == "connectors" {
                         try body.fields("configuration connections resources datasets operations events automations notices",path+"#")
@@ -161,14 +165,6 @@ struct PackageContract {
                             else { throw StorageError("adapter: \(loc)/execution/adapter") }
                             try ComponentExecutionContract.validate(op, in:body, path:loc, minimum:manifest.field("minAidesVersion"))
                             try OperationEligibility.validate(op,connector:body,modern:modern,path:loc)
-                            if adapter == "javascript" {
-                                let script = try execution.field("script")
-                                guard script.hasPrefix("connector/scripts/"), script.hasSuffix(".js") else { throw StorageError("path: \(loc)/execution/script") }
-                                let bytes = try read(script,loc+"/execution/script")
-                                guard !String(decoding:bytes,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
-                                else { throw StorageError("string: " + script) }
-                                allowed.insert(script)
-                            }
                         }
                     } else {
                         let localized = NativePresentation.localized(body)

@@ -49,10 +49,7 @@ enum ComponentArchive {
     }
 
     static func valid(_ path: String) -> Bool {
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-        return path.utf8.count <= 240 && parts.count <= 7 && parts.allSatisfy {
-            !$0.hasSuffix(".") && $0.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9_.-]*/) != nil
-        }
+        ComponentPackagePath.valid(path)
     }
 
     private static let table = (0...255).map { index -> UInt32 in

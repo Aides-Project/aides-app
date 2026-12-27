@@ -93,11 +93,13 @@ package struct ComponentMessages: Sendable {
             guard parts.count >= 3, let major = Int(parts[0]), let minor = Int(parts[1]),
                   major > 0 || (interactive ? (minor >= 8 && !version.hasPrefix("0.8.0-")) : (minor >= 7 && !version.hasPrefix("0.7.0-"))) else { throw invalid("minAidesVersion") }
         }
+        let connectors = try ComponentConnectorPaths(manifest: manifest, files: files)
+        if connectors.root == .current {
+            guard let minimum = manifest["minAidesVersion"]?.stringValue,
+                  try ComponentVersion.supports(minimum) else { throw invalid("minAidesVersion") }
+        }
         if !pages.isEmpty {
-            for item in manifest["connectors"]?.arrayValue ?? [] {
-                guard let path = item["entry"]?.stringValue, let bytes = files[path] else { continue }
-                definitions[path] = try ComponentJSONDocument.decode(bytes,path:path)
-            }
+            for (path, body) in connectors.definitions { definitions[path] = body }
         }
         for caller in ["view","widget"] {
             for item in manifest[caller + "s"]?.arrayValue ?? [] {

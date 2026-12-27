@@ -6,11 +6,14 @@ package enum HostCapability: String, CaseIterable, Sendable {
     private static let floor = [0, 8, 0]
     package static let minimum = floor.map(String.init).joined(separator: ".")
     package static let version = 1
+    private static let widgetsAndConnectorsFloor = [0, 8, 6]
+    package static let widgetsAndConnectorsMinimum = widgetsAndConnectorsFloor.map(String.init).joined(separator: ".")
     // A debug checkout can exercise the next ABI before packaging catches up.
     // A shipped client and its server must both use the actual product release.
     package static let componentVersion: String = {
         #if DEBUG
-        let preview = chatFloor.lexicographicallyPrecedes(ecosystemFloor) ? ecosystemFloor : chatFloor
+        let preview = [chatFloor, ecosystemFloor, widgetsAndConnectorsFloor]
+            .reduce(floor) { $0.lexicographicallyPrecedes($1) ? $1 : $0 }
         if !supportsHost(AidesVersion.current, minimum: preview) {
             return preview.map(String.init).joined(separator: ".")
         }
