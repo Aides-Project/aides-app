@@ -31,7 +31,7 @@ struct DecisionDevices: Equatable {
         guard reviewing || origin != nil || executor != nil || approver != nil ||
                 serviceApprover != nil || cancelledBy != nil else { return [] }
         func role(_ title: LocalizedText, _ id: UUID?) -> String {
-            L10n.text(title) + " · " + workspace.deviceLabel(id, includeHost: false)
+            L10n.text(title) + "　" + workspace.deviceLabel(id, includeHost: false)
         }
         var lines = [role("Initiator", origin), workspace.workspaceHostLabel, role("Executor", executor)]
         if let approver { lines.append(role("Decision by", approver)) }

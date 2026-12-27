@@ -6,8 +6,8 @@ extension Workspace {
     /// different Mac, and the active server mode says nothing about its route.
     var workspaceHostLabel: String {
         let mode = isLocalMode ? L10n.text("Local workspace") : L10n.text("Paired workspace")
-        return [L10n.text("Workspace host"), deviceLabel(files.board.host, includeHost: false), mode]
-            .joined(separator: " · ")
+        let host = deviceLabel(files.board.host, includeHost: false)
+        return L10n.text("Workspace host") + " (" + mode + ")　" + host
     }
 
     func deviceLabel(_ id: UUID?) -> String {
@@ -31,21 +31,22 @@ extension Workspace {
             names[record.id] = record.value
         }
         let name = names[id] ?? unknown
-        var parts = [name]
-        if deviceID == id { parts.append(L10n.text("This Mac")) }
-        if includeHost, files.board.host == id { parts.append(L10n.text("Workspace host")) }
+        var label = name
         let peers = names.filter { $0.key != id && $0.value.caseInsensitiveCompare(name) == .orderedSame }
         if !peers.isEmpty {
             let short = String(id.uuidString.prefix(6))
             let matches = peers.keys.filter { $0.uuidString.hasPrefix(short) }
             if matches.isEmpty {
-                parts.append(short)
+                label += " [" + short + "]"
             } else {
                 let rank = matches.filter { $0.uuidString < id.uuidString }.count + 1
-                parts.append(short + "-" + String(rank))
+                label += " [" + short + "-" + String(rank) + "]"
             }
         }
-        return parts.joined(separator:" · ")
+        var roles = [String]()
+        if deviceID == id { roles.append(L10n.text("This Mac")) }
+        if includeHost, files.board.host == id { roles.append(L10n.text("Workspace host")) }
+        return roles.isEmpty ? label : label + " (" + roles.joined(separator: ccText(", ", "、")) + ")"
     }
 }
 
@@ -285,7 +286,7 @@ struct TargetPicker: View {
         VStack(alignment: .leading, spacing: 6) {
             if let target = workspace.files.targets[chat.id] {
                 DecisionLabels(lines: [workspace.workspaceHostLabel,
-                    L10n.text("Target device") + " · " + workspace.deviceLabel(target, includeHost: false)])
+                    L10n.text("Target device") + "　" + workspace.deviceLabel(target, includeHost: false)])
             } else {
                 DecisionLabels(lines: [workspace.workspaceHostLabel])
             }

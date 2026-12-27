@@ -35,6 +35,15 @@ struct DeviceAliasPresentationTests {
         #expect(draft.request(workspace: workspace, board: board)?.name == "")
     }
 
+    @Test func userPunctuationSurvivesInTheVisibleName() {
+        let workspace = Workspace(preview: true)
+        let remote = PairedDevice(name: "Desk · Office")
+        workspace.state.devices = [remote]
+        #expect(workspace.deviceLabel(remote.id) == remote.name)
+        workspace.files.board.aliases = [.init(remote.id, value: "桌面 · 东")]
+        #expect(workspace.deviceLabel(remote.id) == "桌面 · 东")
+    }
+
     @Test func sameLabelsBeforeAndAfterRegistrationStayDistinct() {
         let workspace = Workspace(preview: true)
         let a = PairedDevice(name: "Studio"), b = PairedDevice(name: "Studio"), c = PairedDevice(name: "Desk")
@@ -42,7 +51,7 @@ struct DeviceAliasPresentationTests {
         workspace.deviceID = a.id
         workspace.files.board.aliases = [.init(a.id, value: ""), .init(b.id, value: "desk"), .init(c.id, value: "")]
         let remote = workspace.deviceLabel(b.id)
-        #expect(remote.hasPrefix("desk · ") && remote.contains(b.id.uuidString.prefix(6)))
+        #expect(remote.hasPrefix("desk [") && remote.contains(b.id.uuidString.prefix(6)))
         #expect(workspace.deviceLabel(c.id).contains(c.id.uuidString.prefix(6)))
         workspace.files.board.profiles = [.init(b.id, alias: "desk", enabled: false)]
         #expect(workspace.deviceLabel(b.id) == remote)
