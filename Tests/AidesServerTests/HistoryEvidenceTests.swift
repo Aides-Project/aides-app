@@ -279,6 +279,33 @@ extension HistoryEvidenceTests {
         try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
     }
 
+    @Test func suffixOverridesGeneralDefaultAfterRepeatedInstructions() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let rule = "航标例外。南岸航标不能用 AB2，只能用 EF3。"
+        let body = "样品总单。默认 AB2。\n" + String(repeating: "先把装箱清单按日期整理。", count: 39) + "\n" + rule
+        let seed = try await chat.reply(body, answer: "收到。")
+        for i in 0..<6 {
+            try await chat.reply("中间记录 \(i)", answer: String(repeating: "sample ", count: 740) + String(i))
+        }
+        let ask = "南岸航标应该用哪个？只给代号，没有充分依据就给 NONE。"
+        let claim = try await chat.submit(ask, peer: true)
+        let state = await chat.service.store.snapshot()
+        let base = try await chat.plan(claim)
+        var small = f.model
+        small.contextLength = 4096
+        let budget = ContextBudget(model: small, purpose: .reply)
+        var fitted = base
+        while !budget.accommodates(fitted.input) { try #require(try fitted.trimOptional()) }
+        for plan in [base, fitted] {
+            let text = try plan.input.reviewableText()
+            #expect(text.contains(rule))
+            #expect(plan.trace.sources.contains { $0.location.id == seed.claim.origin })
+            try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
+        }
+    }
+
     @Test(arguments: [false, true])
     func unlabelledEndExceptionOnAnEligibleLocalTurn(_ linked: Bool) async throws {
         let f = try await OperationFixture()
