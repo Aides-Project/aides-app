@@ -145,6 +145,19 @@ struct FollowUpReplayTests {
         if restart { try await submit(live,text:next) }
         let successor = try #require(try await live.store.claimQueuedReply())
         if !restart { #expect(successor.run.id == accepted.last?.queuedTaskID) }
+        if combined {
+            let ready = await live.store.snapshot()
+            let chat = try #require(ready.app.chats.first { $0.id == f.chat.id })
+            let before = try #require(chat.messages.firstIndex { $0.id == successor.origin })
+            let history = ChatHistory(ready, chat: chat, before: before, work: successor.run, local: true)
+            #expect(history.planningTurns.isEmpty && history.search(marker).isEmpty)
+            #expect(!MemoryWorkspaceAdapter.canReference(parent.run.id, in: ready))
+            #expect(ChatHistory(ready, chat: chat, before: before, work: successor.run, local: false).recent.isEmpty)
+            var withdrawn = ready
+            withdrawn.context.forgotten[receipt.id] = true
+            let rebuilt = try ChatContextPreparation.prepare(work: successor.run, model: model, snapshot: withdrawn)
+            #expect(rebuilt.history.isEmpty)
+        }
         #expect(await run(live,models,successor) == .completed)
         #expect(steps.withLock { $0 } == order + ["successor"])
         let final = await live.store.snapshot()

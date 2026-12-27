@@ -131,6 +131,13 @@ struct ChatHistory {
                 }) else { return nil }
                 let applied = changes.filter { $0.display.status == .applied }
                 let index = applied.firstIndex { $0.independentQuestion == true }
+                if let combined = applied.first(where: { $0.questionDelivery == .combined }) {
+                    guard index == nil, call.allowsCombinedQuestion == true,
+                          pin.needsNewApproval != true, request.needsNewApproval != true,
+                          combined.display.answer == nil, state.context.forgotten[combined.display.id] == nil,
+                          state.includesOriginal(combined.display.id, through: request.cutoff)
+                    else { return nil }
+                }
                 if let index {
                     // User and assistant stay separate. Keep this part of
                     // the pair indivisible, including its authorization.
