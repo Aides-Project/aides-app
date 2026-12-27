@@ -42,8 +42,9 @@ extension HomeAgentDesktopTests {
 
     private enum Sample: String, CaseIterable {
         case overview, englishDark, compact, compactEnglish, quiet, noModel, paused, off, details, later, conversation, settings
-        var english: Bool { [.englishDark, .compactEnglish, .noModel, .off, .later].contains(self) }
-        var dark: Bool { [.englishDark, .compactEnglish, .quiet, .details, .later].contains(self) }
+        case offline, withdrawn, cited, dependency, queue, editing, history, many
+        var english: Bool { [.englishDark, .compactEnglish, .noModel, .off, .later, .editing, .history, .dependency].contains(self) }
+        var dark: Bool { [.englishDark, .compactEnglish, .quiet, .details, .later, .withdrawn, .history, .queue].contains(self) }
         var compact: Bool { self == .compact || self == .compactEnglish }
         var theme: DesktopTheme {
             switch self {
@@ -105,6 +106,47 @@ extension HomeAgentDesktopTests {
             snapshot.items = [grouped, waiting]
             snapshot.snoozed = [linked]
             reading.managing = true
+        case .offline:
+            reading.draft = "等主机恢复后，我想再核对一下。"
+        case .withdrawn:
+            reading.reply(to: linked, in: snapshot)
+        case .editing:
+            snapshot.items = []
+        case .queue:
+            waiting.blockedCount = 2
+            snapshot.items = [waiting]
+        case .dependency:
+            var change = HomeAgentItem(id: "transfer", version: "paused", kind: .dependency)
+            change.chatID = home.id
+            change.sourceNames = ["Weekly summary"]
+            snapshot.items = [change]
+            reading.expanded = .init(change)
+        case .many:
+            var approval = HomeAgentItem(id: "approval", version: "pending", kind: .approval)
+            approval.areaID = area.id
+            var automation = HomeAgentItem(id: "automation", version: "failed", kind: .automation)
+            automation.areaID = area.id
+            snapshot.items += [approval, automation]
+        case .history:
+            reading.reply(to: linked, in: snapshot)
+            reading.draft = "Is there time to update the presentation?"
+            reading.overview()
+            reading.history = true
+            var prior = HomeAgentConversation()
+            prior.turns = [.init(question: "What’s still waiting for me?", answer: "One approval.")]
+            snapshot.conversations = [prior]
+            snapshot.items = []
+        case .cited:
+            let message = Message("准备演示材料", role: .user)
+            workspace.state.chats[1].messages = [message]
+            let task = RunSummary(title: "制作演示稿", chatID: chat.id, inputMessageID: message.id)
+            workspace.state.tasks = [task]
+            var thread = HomeAgentConversation()
+            var turn = HomeAgentConversation.Turn(question: "还有哪些任务？", answer: "演示稿导出还在等你确认。")
+            turn.tasks = [.init(chatID: chat.id, taskID: task.id, messageID: message.id, version: "queued")]
+            thread.turns = [turn]
+            snapshot.conversations = [thread]
+            reading.select(thread)
         case .conversation:
             var thread = HomeAgentConversation()
             thread.itemID = linked.id
@@ -115,6 +157,7 @@ extension HomeAgentDesktopTests {
         default: break
         }
         workspace.home.preview(snapshot)
+        if sample == .offline { workspace.connectionError = "Offline" }
         let size = sample.compact ? CGSize(width: 820, height: 522) : CGSize(width: 1230, height: 800)
         let scene = WorkspaceView(canvasWorkspace: workspace, updates: DesktopUpdates(), location: .home,
                                   page: .homeAgent, settings: sample == .settings ? .homeAgent : nil,
@@ -130,11 +173,38 @@ extension HomeAgentDesktopTests {
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(45))
         }
+        if sample == .editing || sample == .withdrawn {
+            let editor = try #require(composer(in: host))
+            try #require(window.makeFirstResponder(editor))
+            let draft = sample == .editing ? "What changed while I was away?" : "这个事项还能等一会儿吗？"
+            editor.insertText(draft, replacementRange: .init(location: 0, length: 0))
+            let selection = NSRange(location: 2, length: 3)
+            editor.setSelectedRange(selection)
+            try await Task.sleep(for: .milliseconds(80))
+            snapshot.items = sample == .editing ? [linked, grouped] : []
+            workspace.home.preview(snapshot)
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(composer(in: host) === editor)
+            #expect(window.firstResponder === editor)
+            #expect(editor.selectedRange() == selection)
+            #expect(editor.string == draft)
+            #expect(reading.draft == draft)
+            if sample == .withdrawn { #expect(reading.question(in: snapshot) == nil) }
+        }
         try #require(!window.isVisible && host.bounds.size == size)
         let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: rep)
         let data = try #require(rep.representation(using: .png, properties: [:]))
         try data.write(to: directory.appending(path: sample.rawValue + ".png"), options: .atomic)
+    }
+
+    @MainActor private func composer(in view: NSView) -> ComposerTextView? {
+        if let field = view as? ComposerTextView { return field }
+        for child in view.subviews {
+            if let found = composer(in: child) { return found }
+        }
+        return nil
     }
 }
 #endif
