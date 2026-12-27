@@ -94,7 +94,7 @@ final class Workspace {
     var projectSelections: [UUID: ProjectSelection] = [:]
     var turnSelections: [UUID: TurnSelection] = [:]
     var chatRoutesSeen: [UUID: ChatModelRoute] = [:]
-    @ObservationIgnored private var pendingSends: [UUID: ChatSubmissionAttempt] = [:]
+    private var pendingSends: [UUID: ChatSubmissionAttempt] = [:]
     private(set) var pendingFollowUps: [UUID: ChatFollowUpDelivery] = [:]
     var cloudError: String?
     var error: String?
@@ -1249,6 +1249,23 @@ final class Workspace {
         }
     }
 
+    // A sync update can reveal the initial message after both the POST
+    // acknowledgement and the immediate readback failed. Only the exact
+    // same-device receipt establishes delivery, even for identical text.
+    func pendingSubmission(in chat: UUID) -> (request: UUID, receipt: Message?)? {
+        guard let attempt = pendingSends[chat], attempt.workspace == currentWorkspaceID,
+              attempt.device == deviceID else { return nil }
+        let id = ChatSubmission.messageID(device: attempt.device, chat: chat, request: attempt.requestID)
+        let receipt = state.chats.first { $0.id == chat }?.messages.last { $0.role == .user && $0.id == id }
+        return (attempt.requestID, receipt)
+    }
+
+    func dismissSubmission(in chat: UUID, request: UUID) -> Bool {
+        guard !isWorking, pendingSubmission(in: chat)?.request == request else { return false }
+        pendingSends[chat] = nil
+        return true
+    }
+
     private func readFollowUp(_ delivery: ChatFollowUpDelivery, session: ServerClient) async throws -> Bool {
         let latest: AppState = try await session.get(["state"])
         try requireCurrentSession(session)
@@ -1305,7 +1322,8 @@ final class Workspace {
             let id = target.chatID
             let message = text.trimmed
             let changed = ServerError.response(status:409, message:L10n.text("Review the active task and send again."))
-            guard pendingFollowUps[id]?.id == retryID, !message.isEmpty, let device = session.credential?.deviceID,
+            guard pendingSubmission(in: id) == nil, pendingFollowUps[id]?.id == retryID,
+                  !message.isEmpty, let device = session.credential?.deviceID,
                   let chat = state.chats.first(where: { $0.id == id }),
                   turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
                   target.current(in:state,workspace:currentWorkspaceID) else { throw changed }

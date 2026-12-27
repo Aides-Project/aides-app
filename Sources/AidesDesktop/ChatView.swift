@@ -455,6 +455,8 @@ struct ChatView: View {
             }
             if let delivery = workspace.pendingFollowUps[chat.id], !sendingFollowUp {
                 recovery(for: delivery, target: target)
+            } else if let initial = interruptedSubmission {
+                initialMessageNotice(request: initial.request, receipt: initial.receipt)
             } else {
                 if let rejectedFollowUp {
                     let offer = rejectedFollowUp.target == target ? rejectedFollowUp.offer : nil
@@ -536,6 +538,33 @@ struct ChatView: View {
         guard let model else { return L10n.text("Send") }
         return model.kind.isLocal ? L10n.text("Send to local model \(model.localPickerName)") :
             L10n.text("Send this message and approved context to \(model.name) in the cloud once")
+    }
+
+    // With no active task or known receipt, keep the ordinary retry path:
+    // it rechecks the original request ID before issuing any new POST.
+    private var interruptedSubmission: (request: UUID, receipt: Message?)? {
+        guard !workspace.isWorking, let send = workspace.pendingSubmission(in: chat.id),
+              pendingReply != nil || send.receipt != nil else { return nil }
+        return send
+    }
+
+    private func initialMessageNotice(request: UUID, receipt: Message?) -> some View {
+        let sent = receipt?.text == draft.trimmed && (receipt?.attachments ?? []).isEmpty && draftAttachments.isEmpty
+        return HStack {
+            Text(verbatim: receipt == nil
+                ? ccText("Check whether your previous message arrived before sending again.",
+                         "上条消息送达情况不明，请先核对聊天记录。")
+                : ccText("Your previous message was received.", "主机已收到上条消息。"))
+            Button(sent ? ccText("Clear sent draft", "清除已发送的草稿") : L10n.text("Dismiss check")) {
+                guard workspace.dismissSubmission(in: chat.id, request: request) else { return }
+                if sent, receipt?.text == draft.trimmed, draftAttachments.isEmpty { draft = "" }
+            }
+            .desktopLink()
+            .help(L10n.text("This does not cancel a message the host already received."))
+            .accessibilityIdentifier("chat-submission-resolve")
+        }
+        .desktopUIFont(.callout)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func recovery(for delivery: ChatFollowUpDelivery, target: ChatFollowUpTarget?) -> some View {
@@ -776,13 +805,13 @@ struct ChatView: View {
 
     private var canSendDraft: Bool {
         workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil &&
-            workspace.pendingFollowUps[chat.id] == nil &&
+            workspace.pendingFollowUps[chat.id] == nil && interruptedSubmission == nil &&
             !workspace.isWorking && pendingReply == nil && !sendingFollowUp && !isPickingFiles && !draft.trimmed.isEmpty &&
             modelPrompt == .ready && contextReady && attachmentWarning == nil && !staleProjectCheck
     }
 
     private func canSendFollowUp(retryID: UUID?) -> Bool {
-        workspace.pendingFollowUps[chat.id]?.id == retryID &&
+        workspace.pendingFollowUps[chat.id]?.id == retryID && interruptedSubmission == nil &&
             !sendingFollowUp && !workspace.isWorking && ChatSession(workspace) != nil &&
             plainTextOnly && !draft.trimmed.isEmpty
     }

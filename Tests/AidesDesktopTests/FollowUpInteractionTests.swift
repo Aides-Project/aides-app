@@ -170,8 +170,18 @@ struct FollowUpInteractionTests {
             workspace.state = peer.state
             try await view.settle { view.find(SelectionTextView.self).contains { $0.string == draft } }
             let restored = try #require(view.find(ComposerTextView.self).first)
+            let pending = try #require(workspace.pendingSubmission(in: peer.chat.id))
+            #expect(pending.request == peer.initialSubmissions.first)
+            #expect(pending.receipt?.id == peer.task.inputMessageID)
+            let active = try #require(ChatFollowUpTarget(task: peer.task, chat: peer.chat, state: workspace.state,
+                workspaceID: peer.cursor.workspaceID, route: workspace.chatRoutesSeen[peer.chat.id]))
+            #expect(await !workspace.sendFollowUp(draft, to: active, mode: .queue))
+            workspace.error = nil
             try pressReturn(restored)
             try await view.settle { !workspace.isWorking }
+            #expect(restored.string == draft)
+            try await view.press("chat-submission-resolve")
+            try await view.settle { restored.string.isEmpty && workspace.pendingSubmission(in: peer.chat.id) == nil }
             #expect(peer.initialSubmissions.count == 1)
             #expect(peer.attempts.isEmpty)
             #expect(peer.state.chatFollowUps.isEmpty)
