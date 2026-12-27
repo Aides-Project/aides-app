@@ -110,8 +110,8 @@ struct ChatPlanTests {
         #expect(stage(.dispatched, .running) == .dispatched)
         #expect(stage(.unknown, .cancelled) == .unknown)
         #expect(stage(.verified, .failed) == .verified)
-        for key in ["Planned", "Task plan", "Task plan and results", "Attempt [[1]]", "Verified · [[1]]",
-                    "Plan adjusted · Tried a different search", "Recorded steps"] {
+        for key in ["Planned", "Task plan", "Task plan and results", "Attempt [[1]]", "Verified",
+                    "Tried a different search", "Recorded steps"] {
             #expect(L10n.lookup(key, language: .english) == key)
             #expect(L10n.lookup(key, language: .simplifiedChinese) != key)
         }

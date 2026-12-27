@@ -88,14 +88,32 @@ struct ReplyProgressTests {
         #expect(history.truncated && history.events == [final])
     }
 
+    #if DEBUG
+    @MainActor @Test func evidenceCountsUseTheActiveLanguageAndKeepTheMissingCountDistinct() throws {
+        let name = "reply-progress-localization-" + UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: name))
+        defer { preferences.removePersistentDomain(forName: name) }
+        let localization = DesktopLocalization(preferences: preferences)
+        let checked = step(1, .verified)
+        let partial = step(2, .gap)
+        DesktopLocalization.$shared.withValue(localization) {
+            localization.language = .english
+            #expect(ReplyProgressView.coverage(checked) == "1 checked, 0 missing")
+            #expect(ReplyProgressView.coverage(partial) == "1 checked, 1 missing")
+            localization.language = .simplifiedChinese
+            #expect(ReplyProgressView.coverage(checked) == "已核对 1 项，缺少 0 项")
+            #expect(ReplyProgressView.coverage(partial) == "已核对 1 项，缺少 1 项")
+        }
+    }
+    #endif
+
     @Test func allProgressTextIsAvailableInBothLanguages() {
         let phases: [TaskPhase] = [.queued, .started, .searching, .verified, .gap, .adjusted, .ready,
                                    .waiting, .resumed, .completed, .failed, .cancelled]
         var keys = phases.map { step(2, $0).headline.key }
         keys += ["Continue reply", "Review sources", "Show steps", "Hide steps",
                  "The last request may already count toward usage. Continuing may use another request.",
-                 "Some evidence was missing. Check your sources or add the missing material.",
-                 "Checked: [[1]] · Missing: [[2]]"]
+                 "Some evidence was missing. Check your sources or add the missing material."]
         for key in keys {
             #expect(L10n.lookup(key, language: .english) == key)
             #expect(L10n.lookup(key, language: .simplifiedChinese) != key)

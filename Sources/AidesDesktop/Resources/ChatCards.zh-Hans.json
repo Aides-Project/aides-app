@@ -1,10 +1,8 @@
 {
-  "Marked complete · verified": "已标为完成并核验",
   "Result unknown. Check Activity before trying again.": "结果未知。请先到「活动」核对回执，再决定是否重试。",
   "Component access changed or expired. Reopen the original view to check.": "组件访问权限已变更或过期。请重新打开原页面核对。",
   "This item changed. Check the original view and Activity.": "此项目已变更。请在原页面和「活动」中核对。",
   "Visible on this device until [[1]]": "仅在此设备上显示至 [[1]]",
-  "Read-only result · no linked view available": "只读结果 · 无可用的关联页面",
   "Open default view": "打开默认页面",
   "Open in component": "在组件中打开",
   "Sampled plot": "采样图",

@@ -80,7 +80,7 @@ struct DesktopLocalizationTests {
         }
     }
 
-    @Test func richChatLanguageChangesPreserveLiteralFilenamesAndAgentCounts() throws {
+    @MainActor @Test func richChatLanguageChangesPreserveLiteralFilenamesAndAgentCounts() throws {
         let name = "rich-chat-localization-" + UUID().uuidString
         let preferences = try #require(UserDefaults(suiteName: name))
         defer { preferences.removePersistentDomain(forName: name) }
@@ -89,10 +89,10 @@ struct DesktopLocalizationTests {
             let filename = "分析 · [[2]].swift"
             localization.language = .simplifiedChinese
             #expect(L10n.text("View diff for \(filename)") == "查看 分析 · [[2]].swift 的差异")
-            #expect(L10n.text("Document agents · \(1) of 2 completed") == "文档分析助手 · 已完成 1 / 2")
+            #expect(ChatAgentProgress.summary(1) == "已完成 1 / 2 项文档分析")
             localization.language = .english
             #expect(L10n.text("View diff for \(filename)") == "View diff for 分析 · [[2]].swift")
-            #expect(L10n.text("Document agents · \(1) of 2 completed") == "Document agents · 1 of 2 completed")
+            #expect(ChatAgentProgress.summary(1) == "1 of 2 document analyses completed")
         }
     }
     #endif
