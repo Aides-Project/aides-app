@@ -2,7 +2,7 @@ import Foundation
 import PDFKit
 
 public enum ChatFileSnapshot {
-    public static func read(_ url: URL) throws -> ChatFileAttachment {
+    static func checked(_ url: URL) throws -> URLResourceValues {
         let path = url.path
         let components = url.pathComponents
         let comparablePath = path.precomposedStringWithCanonicalMapping.lowercased()
@@ -18,7 +18,16 @@ public enum ChatFileSnapshot {
         }
         let attributes = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .isAliasFileKey])
         guard attributes.isSymbolicLink != true, attributes.isAliasFile != true else { throw ChatAttachmentError.invalid }
+        return attributes
+    }
 
+    static func data(_ url: URL, limit: Int) throws -> Data {
+        guard try checked(url).isRegularFile == true else { throw ChatAttachmentError.invalid }
+        return try ChatAttachmentFiles.read(url.lastPathComponent, in: url.deletingLastPathComponent(), maximumBytes: limit)
+    }
+
+    public static func read(_ url: URL) throws -> ChatFileAttachment {
+        let attributes = try checked(url)
         let name = url.lastPathComponent
         let attachment: ChatFileAttachment
         if attributes.isDirectory == true {
@@ -38,10 +47,11 @@ public enum ChatFileSnapshot {
             if isImage {
                 attachment = ChatFileAttachment(name: name, image: try ChatImageSnapshot.make(from: bytes))
             } else if url.pathExtension.lowercased() == "pdf" {
-                guard let pdf = PDFDocument(data: bytes), !pdf.isLocked, (1...100).contains(pdf.pageCount) else {
+                guard let pdf = PDFDocument(data: bytes), !pdf.isEncrypted, !pdf.isLocked, pdf.allowsCopying,
+                      (1...100).contains(pdf.pageCount) else {
                     throw StorageError("Unreadable or oversized PDF.")
                 }
-                var extracted = ""
+                var extracted = "PDF text layer only. Figures and scanned content have not been read.\n"
                 for page in 0..<pdf.pageCount {
                     guard let text = pdf.page(at: page)?.string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                         throw StorageError("No readable text. Scanned pages need text recognition.")

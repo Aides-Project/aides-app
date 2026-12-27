@@ -1,0 +1,147 @@
+import Foundation
+import PDFKit
+
+/// One immutable local PDF per read. Page numbers are one-based throughout.
+package final class DocumentPages {
+    private let document: PDFDocument
+    private let deadline = ContinuousClock.now + .seconds(18)
+    private var timing = [String:Int]()
+    private var characters = 0
+    private var renders = 0
+
+    private init(_ bytes: Data) throws {
+        guard !bytes.isEmpty, bytes.count <= 32 << 20, let pdf = PDFDocument(data: bytes),
+              !pdf.isEncrypted, !pdf.isLocked, pdf.allowsCopying, (1...300).contains(pdf.pageCount)
+        else { throw StorageError("Unreadable or oversized PDF.") }
+        document = pdf
+    }
+
+    private func checked(_ number: Int) throws -> PDFPage {
+        try Task.checkCancellation()
+        guard ContinuousClock.now < deadline, let page = document.page(at: number - 1) else {
+            throw SelectedMaterial.narrow
+        }
+        return page
+    }
+
+    private func native(_ number: Int) throws -> String {
+        let start = Date()
+        defer { timing["native",default:0] += SelectedMaterial.ms(start) }
+        let page = try checked(number)
+        guard page.numberOfCharacters <= 150_000 else { throw SelectedMaterial.narrow }
+        let value = page.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        characters += value.utf8.count
+        guard characters <= 4 << 20 else { throw SelectedMaterial.narrow }
+        return value
+    }
+
+    private func render(_ number: Int) throws -> CGImage {
+        let start = Date()
+        defer { timing["render",default:0] += SelectedMaterial.ms(start) }
+        renders += 1
+        guard renders <= 12, let ref = try checked(number).pageRef else { throw SelectedMaterial.narrow }
+        let box = ref.getBoxRect(.cropBox)
+        let rotated = ref.rotationAngle % 180 != 0
+        let size = rotated ? CGSize(width: box.height, height: box.width) : box.size
+        guard box.origin.x.isFinite, box.origin.y.isFinite, min(size.width,size.height) >= 1,
+              max(size.width,size.height) <= 14_400 else { throw StorageError("Unreadable or oversized PDF.") }
+        let factor = min(3, 2100 / max(size.width,size.height))
+        let width = Int(size.width * factor), height = Int(size.height * factor)
+        return try MaterialVision.bitmap(width, height) { context in
+            context.concatenate(ref.getDrawingTransform(.cropBox,
+                rect: CGRect(x: 0, y: 0, width: width, height: height), rotate: 0, preserveAspectRatio: true))
+            context.drawPDFPage(ref)
+        }
+    }
+
+    private func recognize(_ image: CGImage, beside original: String) throws -> String {
+        let start = Date()
+        defer { timing["ocr",default:0] += SelectedMaterial.ms(start) }
+        let lines = try MaterialVision.recognize(image)
+        guard ContinuousClock.now < deadline else { throw SelectedMaterial.narrow }
+        if original.isEmpty { return MaterialVision.rows(lines).joined(separator: "\n") }
+        // Keep OCR supplementary. Do not replace a native value with an OCR guess.
+        func compact(_ value: String) -> String { value.filter { !$0.isWhitespace } }
+        let native = compact(original)
+        let extra = lines.filter { !native.contains(compact($0.value)) }
+        return MaterialVision.rows(extra).joined(separator: "\n")
+    }
+
+    /// Library imports recover missing and header-only pages. Do not run
+    /// recognition over every illustration during ordinary text searches.
+    package static func library(_ bytes: Data) throws -> [(native: String, recognized: String)] {
+        let reader = try DocumentPages(bytes)
+        let pages = try (1...reader.document.pageCount).map { try reader.native($0) }
+        let blanks = pages.indices.filter { pages[$0].isEmpty }
+        guard blanks.count <= 12 else {
+            throw StorageError("Too many scanned pages. Attach a page range in chat.")
+        }
+        var optional = 12 - blanks.count
+        return try pages.enumerated().map { index, value in
+            guard value.isEmpty || (value.utf8.count < 100 && optional > 0) else { return (value, "") }
+            if !value.isEmpty { optional -= 1 }
+            return try autoreleasepool {
+                let picture = try reader.render(index+1)
+                let added = try reader.recognize(picture, beside: value)
+                return (value,added)
+            }
+        }
+    }
+
+    static func excerpt(_ data: Data, _ options: MaterialOptions) throws -> MaterialDraft {
+        let reader = try DocumentPages(data)
+        let count = reader.document.pageCount
+        let explicit = try options.positions(maximum: count, limit: 12)
+        var pages = explicit, native = [Int:String](), recognized = [Int:String]()
+        var draft = MaterialDraft()
+        if pages.isEmpty {
+            for i in 1...count { native[i] = try reader.native(i) }
+            let blanks = (1...count).filter { native[$0]?.isEmpty == true }
+            guard blanks.count <= 8 else {
+                throw StorageError("Many pages are scans. Select specific PDF pages for recognition.")
+            }
+            for i in blanks {
+                recognized[i] = try autoreleasepool { try reader.recognize(reader.render(i), beside: "") }
+            }
+            let start = Date()
+            let hits = try MaterialRanking.hits(options.query, in: (1...count).map { recognized[$0] ?? native[$0] ?? "" })
+            reader.timing["search"] = SelectedMaterial.ms(start)
+            if count <= 3 { pages = Array(1...count) }
+            else if !hits.isEmpty {
+                let top = hits[0]+1
+                var selected = Set(hits.prefix(3).map { $0+1 })
+                for near in [top-1,top+1] where selected.count < 3 && (1...count).contains(near) { selected.insert(near) }
+                pages = selected.sorted()
+            } else {
+                throw StorageError("No matching text. Enter a PDF page number or a more specific search.")
+            }
+        }
+        guard !options.pixels || pages.count <= ChatImageSnapshot.maximumImageCount else {
+            throw StorageError("Choose up to three pages to include images.")
+        }
+        let list = pages.map(String.init).joined(separator: ",")
+        let selection = explicit.isEmpty ? "Search preview" : "Selected pages"
+        draft.coverage = ["\(selection) · p. \(list) / \(count). Only listed pages included. OCR can miss or misread values.",
+            options.pixels ? "Images included for listed pages." :
+            "Text only. No pixels. Chart heights, colours and spatial relationships are unverified."]
+        for i in pages {
+            try autoreleasepool {
+                let original = try native[i] ?? reader.native(i)
+                let image = try options.pixels || recognized[i] == nil ? reader.render(i) : nil
+                let addition: String
+                if let existing = recognized[i] { addition = existing }
+                else if let image { addition = try reader.recognize(image, beside: original) }
+                else { addition = "" }
+                if !original.isEmpty { draft.text.append("Page \(i) · PDF text layer\n" + original) }
+                if !addition.isEmpty { draft.text.append("Page \(i) · OCR, unverified\n" + addition) }
+                if original.isEmpty && addition.isEmpty { draft.coverage.append("Page \(i) · No text recognized.") }
+                if options.pixels, let image {
+                    let budget = ChatImageSnapshot.maximumGroupBytes / pages.count
+                    draft.images.append(("page \(i)",try MaterialVision.jpeg(image,budget:budget)))
+                }
+            }
+        }
+        draft.timing = reader.timing
+        return draft
+    }
+}
