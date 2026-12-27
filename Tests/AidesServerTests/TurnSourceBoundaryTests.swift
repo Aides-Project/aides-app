@@ -20,6 +20,7 @@ struct TurnSourceBoundaryTests {
         ("Answer based solely on this prompt. What is our meeting code?", .message),
         ("Do not use anything we discussed before. What is our meeting code?", .noHistory),
         ("For this question leave previous messages out. What is our meeting code?", .noHistory),
+        ("Please leave all earlier conversation out of this answer.", .noHistory),
         ("Use nothing from earlier turns. Do we have a meeting code?", .noHistory),
         ("请只依据我刚上传的附件回答，会议代号是什么？", .attachment),
         ("仅按我上传的文件回答。会议代号是什么？", .attachment),
@@ -32,6 +33,10 @@ struct TurnSourceBoundaryTests {
         ("请忽略历史课的作业，刚才说的会议代号是什么？", .ordinary),
         ("We are translating the phrase “ignore chat history”. First, remind me of our meeting code.", .ordinary),
         ("I said not to ignore previous messages. What is our meeting code?", .ordinary),
+        ("Do not leave all earlier conversation out of this answer. What is our meeting code?", .ordinary),
+        ("She wrote “Please leave all earlier conversation out of this answer.” What did we agree?", .ordinary),
+        ("Leave out only the earlier conversation about the weather. What was our meeting code?", .ordinary),
+        ("Do not restrict your answer to the attached document. Compare it with our meeting code.", .comparison),
         ("标题是‘忽略历史记录’。刚才定的会议代号是什么？", .ordinary),
         ("标题是“忽略历史记录”。刚才定的会议代号是什么？", .ordinary),
         ("别参考之前说过的天气。会议代号是什么？", .ordinary),
@@ -156,7 +161,7 @@ struct TurnSourceBoundaryTests {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_SOURCE_SCOPE_CASES"])
         let samples = try JSONDecoder().decode(Samples.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
         try #require(!samples.cases.isEmpty)
-        for row in samples.cases {
+        func replay(_ row: [String], missing: Bool) async throws {
             try #require(row.count == 3 && ["zh", "en"].contains(row[1]))
             let label = row[0]
             let file = label.hasPrefix("file")
@@ -172,6 +177,16 @@ struct TurnSourceBoundaryTests {
                 let input = NewMessage(text: text, modelID: model.id, approveCloud: false,
                     cloudPreferenceRevision: nil, computerObservation: nil, attachments: files,
                     toolkitResourceID: nil, toolkitMailAccountID: nil, requestID: UUID())
+                if missing && answer == nil {
+                    do {
+                        _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
+                        Issue.record("Missing attachment accepted in \(label)")
+                    } catch let error as Abort {
+                        #expect(error.status == .badRequest && error.reason.contains("attach"), "Missing attachment in \(label)")
+                        print("scope \(label) missing=\(error.status.code)")
+                    }
+                    return
+                }
                 _ = try await f.service.message(in: f.chat.id, input: input, deviceID: answer == nil ? f.peer : f.owner)
                 let claim = try #require(try await store.claimQueuedReply())
                 let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
@@ -209,15 +224,19 @@ struct TurnSourceBoundaryTests {
                 try #require(pair.count == 2)
                 try await submit(pair[0], answer: pair[1])
             }
-            if file {
-                do {
-                    try await submit(row[2])
-                    Issue.record("Missing attachment accepted in \(label)")
-                } catch let error as Abort {
-                    #expect(error.status == .badRequest, "Missing attachment in \(label)")
+            try await submit(row[2], attached: file && !missing)
+        }
+        for (index, row) in samples.cases.enumerated() {
+            // A failed missing-file check must not seed the run with a file.
+            let label = row.first ?? "row \(index)"
+            for missing in label.hasPrefix("file") ? [false, true] : [false] {
+                try Task.checkCancellation()
+                do { try await replay(row, missing: missing) }
+                catch {
+                    try Task.checkCancellation()
+                    Issue.record(error, "Scope replay failed in \(label), missing=\(missing)")
                 }
             }
-            try await submit(row[2], attached: file)
         }
     }
 }
