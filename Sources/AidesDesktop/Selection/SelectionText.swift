@@ -14,6 +14,7 @@ struct SelectionText: View {
     let foreground: Color?
     let emphasis: String?
     var formulas: [Int: ChatInlineFormula] = [:]
+    @Environment(\.chatMemoryEntry) private var memory
     @Environment(\.selectionContext) private var context
     @Environment(\.selectionSource) private var source
     @Environment(\.desktopTypography) private var typography
@@ -54,10 +55,10 @@ struct SelectionText: View {
         SelectionTextField(text:text,rich:rich,codeSize:typography.codeSize,font:font,spacing:style == .message ? size * 0.30 : 0,
             color:NSColor(foreground ?? palette.text.color), emphasis:emphasis, codeColors:style == .code,
             highlight:NSColor(palette.selection.background), formulas:formulas,
-            actions:SelectionMenu(context:context,source:source,present:{ request = $0 }))
+            actions:SelectionMenu(context:context,source:source,present:{ request = $0 },memory:memory))
             .alignmentGuide(.firstTextBaseline) { _ in baseline }
             .managementFocusRestore(coveredBy: request != nil)
-            .sheet(item: $request) { SelectionSheet(request: $0) }
+            .sheet(item: $request) { SelectionSheet(request: $0).environment(\.chatMemoryEntry, nil) }
             .onChange(of: source) { request = nil }
             .onChange(of:text) { request = nil }
             .onDisappear { request = nil }
@@ -117,6 +118,10 @@ private struct SelectionTextField: NSViewRepresentable {
     }
 
     func updateNSView(_ view: SelectionTextView, context: Context) {
+        if view.actions?.memory?.fields !== actions.memory?.fields {
+            view.actions?.memory?.fields.remove(view)
+            actions.memory?.fields.add(view)
+        }
         view.actions = actions
         let palette = context.environment.desktopPalette
         view.linkTextAttributes = [.foregroundColor: NSColor(palette.link),

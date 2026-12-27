@@ -58,7 +58,7 @@ struct ChatView: View {
     private let headerHeight: CGFloat = 50
 
     @ViewState private var textRequest: SelectionRequest?
-    @ViewState private var remember: Message?
+    @ViewState private var remember: ChatMemoryReview?
     @ViewState private var showsFilesMenu = false
     @ViewState private var devicePanel = false
     @ViewState private var importingJUnit = false
@@ -135,8 +135,8 @@ struct ChatView: View {
                 modelDialog = nil
             }.environment(\.desktopTypography, typography)
         }
-        .sheet(item: $remember, onDismiss: editor.restore) { message in
-            MemorySettingsView(workspace: workspace, initial: .chat(chat.id), message: message)
+        .sheet(item: $remember, onDismiss: editor.restore) { review in
+            MemorySettingsView(workspace: workspace, initial: .chat(chat.id), message: review.message, excerpt: review.excerpt)
         }
         .sheet(item: $contextRequest, onDismiss: editor.restore) { request in
             if let selectedModel, request.target == turnTarget, chat.archivedAt == nil {
@@ -212,38 +212,20 @@ struct ChatView: View {
                         ForEach(messages) { message in
                             VStack(alignment: .leading, spacing: 4) {
                                 let streaming = hasPreview && message.id == preview?.id
-                                ChatMessageView(workspace: workspace, chat: chat, message: message, isPreview: streaming)
-                                    .contextMenu {
-                                        if !streaming && message.role != .system && message.privateReplyExpiry == nil && message.handoff == nil {
-                                            Button(L10n.text("Remember…")) {
-                                                guard menu.current(in: workspace, message: message) else { return }
-                                                editor.save()
-                                                remember = message
-                                            }.disabled(menu.session == nil)
-                                            if selectedModel?.kind.isLocal == true && chat.archivedAt == nil {
-                                                Button(L10n.text("Reference one message")) {
-                                                    guard menu.current(in: workspace, message: message) else { return }
-                                                    reviewContext(reference: message)
-                                                }.disabled(turnTarget == nil || workspace.isWorking)
-                                            }
-                                        }
-                                    }
+                                ChatTranscriptMessage(workspace: workspace, chat: chat, message: message,
+                                                      streaming: streaming, target: menu,
+                                                      canReference: selectedModel?.kind.isLocal == true && chat.archivedAt == nil,
+                                                      canReview: turnTarget != nil && !workspace.isWorking,
+                                                      reference: { reviewContext(reference: message) }) { review in
+                                    editor.save()
+                                    remember = review
+                                }
                                 if let task = replies.byOrigin[message.id], message.handoff?.showsTask ?? true {
                                     ReplyProgressView(workspace: workspace, task: task, origin: message.id,
                                                       streaming: preview?.id == task.id, archived: chat.archivedAt != nil,
                                                       canReview: turnTarget != nil && !workspace.isWorking, review: { reviewContext() })
                                         // The final message already owns the task UUID as a scroll target.
                                         .id(ReplyProgressView.Identity(taskID: task.id))
-                                }
-                                if message.role == .assistant && !streaming && message.handoff == nil {
-                                    HStack(alignment: .top, spacing: 6) {
-                                        ChatCopyButton(value: ChatReplyCopy.text(for: message), label: L10n.text("Copy reply"))
-                                        if ChatPresentationMode.enabled {
-                                            UsedContext(workspace: workspace, messageID: message.id)
-                                                .padding(.top, 5)
-                                            ChatProjectEditButton(workspace: workspace, chat: chat, message: message)
-                                        }
-                                    }
                                 }
                             }.id(message.id)
                         }
@@ -771,6 +753,84 @@ private struct ChatTimelineScrolling: ViewModifier {
 
     private static func isNearEnd(_ geometry: ScrollGeometry) -> Bool {
         geometry.contentSize.height - geometry.visibleRect.maxY < 44
+    }
+}
+
+struct ChatMemoryReview: Identifiable {
+    let id = UUID()
+    let message: Message
+    let excerpt: String?
+}
+
+/// Keep selection ownership within a single message. A malformed selection
+/// opens a blank review, never a proposal for the whole message.
+@MainActor
+struct ChatMemoryEntry {
+    let fields: NSHashTable<SelectionTextView>
+    let review: (String?) -> Void
+
+    func reviewCurrent() {
+        let selected = fields.allObjects.filter { field in
+            field.window != nil && field.selectedRanges.contains { $0.rangeValue.length > 0 }
+        }
+        guard let field = selected.first else { review(nil); return }
+        guard selected.count == 1, field.actions?.source == nil else { review(""); return }
+        review(SelectionMenu.excerpt(field)?.text ?? "")
+    }
+}
+
+private struct ChatTranscriptMessage: View {
+    let workspace: Workspace
+    let chat: Chat
+    let message: Message
+    let streaming: Bool
+    let target: ChatMenuTarget
+    let canReference: Bool
+    let canReview: Bool
+    let reference: () -> Void
+    let remember: (ChatMemoryReview) -> Void
+    @ViewState private var fields = NSHashTable<SelectionTextView>.weakObjects()
+
+    private var memory: ChatMemoryEntry? {
+        guard !streaming, message.role != .system, message.privateReplyExpiry == nil,
+              message.handoff == nil, target.session != nil else { return nil }
+        return ChatMemoryEntry(fields: fields) { excerpt in
+            guard target.current(in: workspace, message: message) else { return }
+            remember(ChatMemoryReview(message: message, excerpt: excerpt))
+        }
+    }
+
+    var body: some View {
+        ChatMessageView(workspace: workspace, chat: chat, message: message, isPreview: streaming)
+            .environment(\.chatMemoryEntry, memory)
+            .contextMenu {
+                if let memory {
+                    Button(L10n.text("Remember…"), action: memory.reviewCurrent)
+                    if canReference {
+                        Button(L10n.text("Reference one message")) {
+                            guard target.current(in: workspace, message: message) else { return }
+                            reference()
+                        }.disabled(!canReview)
+                    }
+                }
+            }
+        if !streaming && message.handoff == nil && message.role != .system {
+            HStack(alignment: .top, spacing: 6) {
+                if message.isUser { Spacer(minLength: 0) }
+                if message.role == .assistant {
+                    ChatCopyButton(value: ChatReplyCopy.text(for: message), label: L10n.text("Copy reply"))
+                }
+                if let memory {
+                    Button(L10n.text("Remember…"), action: memory.reviewCurrent)
+                        .desktopLink().desktopUIFont(.callout).frame(minHeight: 28)
+                        .accessibilityIdentifier("chat-remember")
+                }
+                if message.role == .assistant && ChatPresentationMode.enabled {
+                    UsedContext(workspace: workspace, messageID: message.id).padding(.top, 5)
+                    ChatProjectEditButton(workspace: workspace, chat: chat, message: message)
+                }
+            }
+        }
     }
 }
 
