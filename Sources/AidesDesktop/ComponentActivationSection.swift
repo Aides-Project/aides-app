@@ -65,8 +65,8 @@ struct ComponentActivationSection: View {
         fields.contains { key, value in value != (intent["configurations"]?[key] ?? .object([:])) }
     }
     private var valid: Bool {
-        target.valid(in: workspace) && client.areaEnabled && client.supportsActivation &&
-            client.installations.contains(item) && target.matches(item) && !client.isPaused(item)
+        target.valid(in: workspace) && client.canUseComponents(for: item) && client.supportsActivation &&
+            client.installations.contains(item) && target.matches(item)
     }
     private var allowsSwitching: Bool {
         client.supportsFeatureSwitches && review?.supported(by: client) == true

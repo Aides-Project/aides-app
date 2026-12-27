@@ -81,7 +81,7 @@ struct ComponentSettings: View {
               let item = selection?.resolve(client.installations), setup?.valid(in: workspace) != false else { return nil }
         let target = setup ?? ComponentSetupTarget(item, device: workspace.deviceID, reset: workspace.workspaceResetRevision, alternatives: client.installations)
         return Detail(revision: revision, item: item, target: target, activation: client.supportsActivation && ComponentDetailSelection.canActivate(item),
-                      enabled: client.areaEnabled, joined: client.isMember(item))
+                      enabled: client.canUseComponents(for: item), joined: client.isMember(item))
     }
 
     var body: some View {
@@ -184,10 +184,11 @@ struct ComponentSettings: View {
             }
             if let visible {
                 areaDetail(visible)
+                    .preference(key: ActivationMembershipKey.self, value: visible.joined)
             } else if let revision = client.revision {
                 otherContents(revision)
             }
-            if visible == nil || error != nil || client.message != nil || visible?.activation == false {
+            if visible == nil || error != nil || client.message != nil || visible?.activation == false || visible?.enabled == false {
                 Button(L10n.text("Reload")) {
                     error = nil
                     Task { await client.refresh(force: true); client.activityChanged() }
@@ -227,28 +228,17 @@ struct ComponentSettings: View {
         let item = detail.item
         let services = currentAccess?.services ?? ComponentCapabilityServices()
         let pending = currentAccess?.pending
-        let paused = client.isPaused(item)
-        let active = detail.enabled && !paused
-        let area = workspace.state.areas.first { $0.id == client.area }
-        Section {
-            if detail.joined, let area {
-                SettingsPairLayout {
-                    ComponentPauseControl(client: client, package: item, workspace: workspace)
-                    AreaComponentRemovalButton(client: client, area: area, item: item, workspace: workspace)
-                }
-                .disabled(dirty)
-            } else if !detail.joined {
-                Text(verbatim: item.componentSummary)
-                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if !detail.enabled {
-                Text(L10n.text("Components are paused in this Area."))
-            } else if !detail.activation && !paused {
-                Text(CenterAreaStatus.verified(item, client: client, pending: pending).label)
-            }
+        let active = detail.enabled
+        if !detail.joined {
+            Text(verbatim: item.componentSummary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .preference(key: ActivationMembershipKey.self, value: detail.joined)
+        if !active {
+            Text(verbatim: ComponentClient.hostUpdateHint).foregroundStyle(DesktopSecondary())
+        } else if !detail.activation {
+            Text(CenterAreaStatus.verified(item, client: client, pending: pending).label)
+        }
         if active, detail.activation, let target = detail.target {
             ComponentActivationSection(workspace: workspace, client: client, item: item, target: target, open: open,
                                        services: services, pending: pending)
