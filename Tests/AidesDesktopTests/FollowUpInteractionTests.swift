@@ -456,12 +456,20 @@ struct FollowUpInteractionTests {
     private func verifyRejection(_ message:String, in view:ChatTimelineFixture) async throws {
         let expected = L10n.lookup(message)
         let uncertain = L10n.lookup("Delivery unconfirmed. Check the conversation before sending again.")
-        try await view.waitForElement {
-            $0.accessibilityIdentifier?() == "chat-follow-up-rejected" &&
-                ($0.accessibilityLabel?() ?? $0.accessibilityTitle?() ?? "").contains(expected)
+        // Static SwiftUI text may expose its contents as AXValue with no AXLabel.
+        func labels(_ node:AnyObject) -> [String] {
+            [node.accessibilityLabel?(),node.accessibilityTitle?(),
+             (node.accessibilityValue?() as Any?) as? String].compactMap { $0 }
         }
+        var visible = [String]()
+        try await view.waitForElement { item in
+            guard item.accessibilityIdentifier?() == "chat-follow-up-rejected" else { return false }
+            visible = labels(item)
+            return true
+        }
+        #expect(visible.contains(expected))
         #expect(!hasElement("chat-follow-up-check",in:view))
-        #expect(!element(in:view.host) { $0.accessibilityLabel?() == uncertain })
+        #expect(!element(in:view.host) { labels($0).contains(uncertain) })
     }
 
     @Test(arguments:[
@@ -489,11 +497,11 @@ struct FollowUpInteractionTests {
         peer.rejectOnce = true
         try pressReturn(editor)
         try await view.settle { peer.attempts.count == 2 && !peer.workspace.isWorking }
+        if reason.hasPrefix("Queue") { try capture(view,"second-question-rejected") }
         try await verifyRejection(reason,in:view)
         #expect(peer.workspace.pendingFollowUps[peer.chat.id] == nil)
         #expect(editor.string == draft && peer.state.chatFollowUps == [original])
         #expect(peer.task.status == .running && peer.state.tasks.count == 1)
-        if reason.hasPrefix("Queue") { try capture(view,"second-question-rejected") }
         #expect(peer.workspace.error == nil)
         try pressReturn(editor,flags:.command)
         try await view.settle { peer.attempts.count == 3 && editor.string.isEmpty && !peer.workspace.isWorking }
