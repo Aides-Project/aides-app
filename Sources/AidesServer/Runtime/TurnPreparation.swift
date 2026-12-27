@@ -25,20 +25,22 @@ struct TurnPreparation: Sendable {
             guard let proposal = try await operations.proposeHandoff(claim: claim, in: state, host: gateway.host,
                                                                      store: gateway.store) else { return false }
             guard useLoop else { throw AreaHandoffIntent.Issue.unavailable }
-            _ = try await operations.deliverHandoff(proposal, claim: claim, store: gateway.store)
+            try await deliver(proposal, through: operations, state: state, model: model)
             return true
         } catch is CancellationError { throw CancellationError() }
         catch is ObsoleteAttempt { throw ObsoleteAttempt() }
+        catch let error as ApprovalExpired { throw error }
         catch let problem as AreaHandoffIntent.Issue { issue = problem }
         catch { issue = .unavailable }
 
         try Task.checkCancellation()
-        try await gateway.store.update { current in
+        @Sendable func clarify(_ current: inout ServerState) throws {
             try claim.validate(in: current, model: model)
             guard let chat = current.app.chats.first(where: { $0.id == claim.chatID }),
                   let pin = current.context.requests[claim.run.id], pin.handoffDigest == nil else {
                 throw ObsoleteAttempt()
             }
+            guard pin.pendingQuestion == nil else { throw SideQuestionPending() }
             let message = try claim.run.acceptedInput(in: chat, request: pin).message
             let chinese = message.text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
             let steering = pin.steering
@@ -58,9 +60,52 @@ struct TurnPreparation: Sendable {
                         : "Your update arrived before the change was sent. Confirm the item and revised action in one new message."
                 }
             }
+            let revision = current.app.revision
             try current.completeAreaClarification(claim, model: model, question: response)
+            try current.confirmMainContinuation(claim.run.id, since: revision)
+        }
+        do { try await gateway.store.update(clarify) }
+        catch is SideQuestionPending {
+            guard let question = await gateway.store.snapshot().context.requests[claim.run.id]?.pendingQuestion
+            else { throw ObsoleteAttempt() }
+            try await gateway.answerQuestion(question, claim: claim, model: model, registry: registry)
+            try await gateway.store.update(clarify)
         }
         return true
+    }
+
+    /// A new observation may invalidate the search revision without changing
+    /// the instruction. Repeat discovery only for a new receipt or the one
+    /// pending question, and never substitute another candidate.
+    private func deliver(_ proposal: AreaHandoffProposal, through operations: OperationGateway,
+                         state: ServerState, model: ModelProfile) async throws {
+        let id = claim.run.id
+        var seen = state.context.requests[id]?.followUps?.count ?? 0
+        var candidate = proposal
+        while true {
+            do {
+                _ = try await operations.deliverHandoff(candidate, claim: claim, store: gateway.store)
+                return
+            } catch is OperationGateway.HandoffNeedsReview {
+                var latest = await gateway.store.snapshot()
+                guard let request = latest.context.requests[id], request.permitsOriginalHandoff,
+                      let updates = request.followUps, updates.count > seen || request.pendingQuestion != nil
+                else { throw AreaHandoffIntent.Issue.unavailable }
+                if let question = request.pendingQuestion {
+                    try await gateway.answerQuestion(question, claim: claim, model: model, registry: registry)
+                    latest = await gateway.store.snapshot()
+                }
+                seen = latest.context.requests[id]?.followUps?.count ?? updates.count
+                guard let fresh = try await operations.proposeHandoff(claim: claim, in: latest, host: gateway.host,
+                                                                    store: gateway.store) else {
+                    throw AreaHandoffIntent.Issue.unavailable
+                }
+                var expected = proposal
+                expected.searchRevision = fresh.searchRevision
+                guard fresh == expected else { throw AreaHandoffIntent.Issue.unavailable }
+                candidate = fresh
+            }
+        }
     }
 
     func prepare(_ model: ModelProfile, state: ServerState) async throws -> ContextPlan {
@@ -72,9 +117,6 @@ struct TurnPreparation: Sendable {
                 direct.selectPresentation(for: model)
             }
             return direct
-        }
-        if let question = pin.pendingQuestion {
-            try await gateway.answerQuestion(question, claim: claim, model: model, registry: registry)
         }
         if pin.selection?.analysisDocuments != nil {
             // Reject incompatible device actions before any project side

@@ -3,6 +3,8 @@ import Foundation
 import Vapor
 
 extension OperationGateway {
+    struct HandoffNeedsReview: Error {}
+
     /// One commit owns destination selection, both messages, and the optional
     /// new task. The caller is already the worker holding the serial queue.
     func deliverHandoff(_ proposal: AreaHandoffProposal, claim: ClaimedReply,
@@ -34,6 +36,8 @@ extension OperationGateway {
                   !state.app.chats[source].messages.contains(where: { $0.id == claim.run.id }),
                   state.runs[sourceRun].handoffID == nil else { throw ObsoleteAttempt() }
             try claim.validate(in: state, model: model)
+            let revision = state.app.revision
+            guard proposal.searchRevision == revision, pin.pendingQuestion == nil else { throw HandoffNeedsReview() }
             try proposal.validate(claim: claim, in: state, gateway: self)
             let input = try claim.run.acceptedInput(in: state.app.chats[source], request: pin)
             let chinese = pin.componentLocale?.lowercased().hasPrefix("zh") ??
@@ -67,6 +71,7 @@ extension OperationGateway {
             state.context.replyRevision = nil
             try Task.checkCancellation()
             state.revise()
+            try state.confirmMainContinuation(claim.run.id, since: revision)
             return record.id
         }
     }

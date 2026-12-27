@@ -36,7 +36,7 @@ actor AgentRuntime {
         let outcome: WorkStatus
         do {
             try Task.checkCancellation()
-            let state = await gateway.store.snapshot()
+            var state = await gateway.store.snapshot()
             guard let model = state.app.models.first(where: { $0.id == claim.run.modelID }),
                   state.app.canUse(model, interactively: true) else { throw ModelExecutionError.unavailable }
             do { try claim.validate(in: state, model: model) }
@@ -60,6 +60,12 @@ actor AgentRuntime {
                 }
                 outcome = .completed
             } else {
+                // A handoff can finish the source without entering prepare.
+                // Settle its isolated question before looking for an owner.
+                if let question = request?.pendingQuestion {
+                    try await gateway.answerQuestion(question, claim: claim, model: model, registry: registry)
+                    state = await gateway.store.snapshot()
+                }
                 if try await !preparation.routeAreaHandoff(model, state: state) {
                     #if DEBUG
                     if model.kind == .mock { ContextFixtureTiming.prepare.record(model.model) }
