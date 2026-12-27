@@ -12,7 +12,7 @@ struct ReadingReplay: Sendable {
     let folder: URL?
 
     init(scenario: String) throws {
-        guard scenario != "failedCheck", let path = ProcessInfo.processInfo.environment["AIDES_READING_REPLAY"] else {
+        guard ["zh", "en"].contains(scenario), let path = ProcessInfo.processInfo.environment["AIDES_READING_REPLAY"] else {
             folder = nil
             return
         }
@@ -38,8 +38,8 @@ struct ReadingReplay: Sendable {
 }
 
 extension ReadingIntegratedTests {
-    static func verifyReceipts(_ f: OperationFixture, turn: ChatTurnIdentity, viewer: UUID, failing: Bool,
-                               output: ReadingReplay) async throws {
+    static func verifyReceipts(_ f: OperationFixture, turn: ChatTurnIdentity, viewer: UUID, changes: [Change],
+                               added: Int, failures: Int, output: ReadingReplay) async throws {
         let service = f.service, task = turn.taskID
         let progress = try await service.taskProgress(task, after: 0, deviceID: viewer)
         let event = try #require(progress.summary)
@@ -54,7 +54,7 @@ extension ReadingIntegratedTests {
         #expect(plan.steps.map(\.action) == [.inspect, .validate])
         #expect(plan.steps.allSatisfy { $0.status == .verified })
         let command = try #require(operations.entries.first { $0.action == .validate })
-        #expect(command.exitCode == (failing ? 1 : 0))
+        #expect(command.exitCode == (failures > 0 ? 1 : 0))
         try output.write(progress, "progress")
         try output.write(operations, "operations")
         try output.write(summary, "summary")
@@ -68,8 +68,8 @@ extension ReadingIntegratedTests {
             let row = try #require(rows.first)
             #expect(rows.count == 1 && row.id == command.id && row.exitCode == command.exitCode)
             let report = try #require(row.junit)
-            #expect(report.status == .complete && report.passed == (failing ? 2 : 3))
-            #expect(report.failed == (failing ? 1 : 0) && report.skipped == 0)
+            #expect(report.status == .complete && report.passed == (3 - failures))
+            #expect(report.failed == failures && report.skipped == 0)
             if purpose == .testCases {
                 #expect(report.cases?.compactMap(\.name) == ["total", "average", "weekend"])
             } else { #expect(report.cases == nil) }
@@ -78,9 +78,9 @@ extension ReadingIntegratedTests {
             try output.write(rows, "commands-" + purpose.rawValue)
         }
         let edits = try await service.store.routedEditResult(task, device: viewer).summary
-        #expect(edits.files.count == 7 && edits.reviews.isEmpty)
+        #expect(edits.files.map(\.name).sorted() == changes.map(\.path).sorted() && edits.reviews.isEmpty)
         #expect(edits.files.allSatisfy { $0.status == .verified && $0.canUndo && !$0.undone })
-        #expect(edits.files.compactMap(\.added).reduce(0, +) == 29)
+        #expect(edits.files.compactMap(\.added).reduce(0, +) == added)
         #expect(edits.files.compactMap(\.removed).reduce(0, +) == 4)
         try output.write(edits, "edits")
         for file in edits.files {

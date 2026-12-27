@@ -35,15 +35,17 @@ struct ReadingIntegratedTests {
         }
     }
 
-    private static func library(_ f: OperationFixture, registry: ComponentRegistry) async throws -> [LibraryDocument] {
+    private static func library(_ f: OperationFixture, registry: ComponentRegistry,
+                                variant: ReadingVariant?) async throws -> [LibraryDocument] {
         try await f.service.store.update { state in
             try registry.install(LocalImport(at: ComponentTests.library), state: &state)
             let connector = ComponentBinding(area: try #require(f.project.areaID),
                 component: try #require(state.installed?.keys.first), kind: .connector, entry: "documents")
             try state.bind(connector)
             let documents = try ["week.csv", "notes.md", "unselected.md"].map { name in
-                let data = try name == "unselected.md" ? Data("UNSELECTED-CONTENT".utf8)
+                var data = try name == "unselected.md" ? Data("UNSELECTED-CONTENT".utf8)
                     : Data(contentsOf: samples.appending(path: name))
+                if let variant, name == "week.csv" { data = try variant.records(data) }
                 let doc = LibraryDocument(binding: connector.id, name: name, digest: LocalImport.digest(data), version: 3)
                 try LocalImport.makeDirectory(registry.file(doc.id).deletingLastPathComponent())
                 try data.write(to: registry.file(doc.id), options: .withoutOverwriting)
@@ -56,7 +58,7 @@ struct ReadingIntegratedTests {
     }
 
     private static func project(_ f: OperationFixture, changes: [Change], sender: UUID,
-                                failing: Bool) async throws -> ProjectIntent {
+                                failing: Bool, variant: ReadingVariant?) async throws -> ProjectIntent {
         try await f.registerResourceHost()
         let service = f.service
         for change in changes {
@@ -68,7 +70,7 @@ struct ReadingIntegratedTests {
         let previous = try #require(await service.store.snapshot().checkFolders?[f.project.id]?.binding.id)
         let script = try String(contentsOf: samples.appending(path: "check.sh"), encoding: .utf8)
         let selected = failing ? script.replacingOccurrences(of: "expected_weekend=110", with: "expected_weekend=109") : script
-        try Data(selected.utf8).write(to: f.folder.appending(path: "check.sh"))
+        try Data((variant?.script(selected) ?? selected).utf8).write(to: f.folder.appending(path: "check.sh"))
         let choice = ProjectFolderChoice(project: f.project.id, area: area, device: f.owner, folder: f.folder,
                                          platform: .trustedMac, canReport: false, previous: previous)
         let ticket = try choice.stage(in: service.host.directory)
@@ -139,15 +141,16 @@ struct ReadingIntegratedTests {
         if input.applicationInstructions.hasPrefix("You are a read-only document analyst.") {
             #expect(figures != note)
             #expect(input.attachments.isEmpty && !wire.contains("Verified project operations"))
-            return figures ? "The CSV includes seven dates." : "The passage mentions a light."
+            if !figures { return "The passage mentions a light." }
+            return wire.contains("2026-12-27") ? "The CSV includes seven dates." : "The CSV includes six dates."
         }
         #expect(figures && note && input.attachments.count == 3)
-        #expect(wire.contains("Verified project operations") && wire.contains("verified=7"))
-        #expect(wire.contains("seven dates") && wire.contains("a light"))
+        #expect(wire.contains("Verified project operations") && wire.contains("verified=\(changes.count)"))
+        #expect(wire.contains("dates.") && wire.contains("a light"))
         return "Reading summary from the selected documents."
     }
 
-    @Test(.timeLimit(.minutes(2)), arguments: ["zh", "en", "failedCheck"])
+    @Test(.timeLimit(.minutes(2)), arguments: ["zh", "en", "failedCheck", "zero", "missing"])
     func singleNaturalRequest(_ scenario: String) async throws {
         try await ChatProjection.$enabled.withValue(true) {
             try await ChatProjection.$turnEnabled.withValue(true) {
@@ -162,16 +165,18 @@ struct ReadingIntegratedTests {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let failing = scenario == "failedCheck"
+        let variant = ReadingVariant(rawValue: scenario)
         let sender = scenario == "zh" ? f.peer : f.owner
         let service = f.service
         let reader = try await service.pair(code: service.host.createInvite(), name: "Reader")
         let viewer = reader.deviceID
         let prompts: [String: String] = try read("requests")
-        let changes: [Change] = try read("edits")
-        let project = try await project(f, changes: changes, sender: sender, failing: failing)
+        let all: [Change] = try read("edits")
+        let changes = all.filter { variant == nil || !$0.path.hasSuffix("cover.md") }
+        let project = try await project(f, changes: changes, sender: sender, failing: failing, variant: variant)
         let local = try await provider(f)
         let registry = ComponentRegistry(workspace: service.host.directory)
-        let docs = try await library(f, registry: registry)
+        let docs = try await library(f, registry: registry, variant: variant)
         let books = try await ChatReadingWidgetTests.install(f)
         let state = await service.store.snapshot()
         let model = try #require(state.app.models.first { $0.kind == .mlx && $0.acceptsLocalImages })
@@ -190,7 +195,7 @@ struct ReadingIntegratedTests {
         invalid.approved.append(shelf.id)
         #expect(throws: (any Error).self) { try state.validateSelection(invalid, chat: f.chat, model: model) }
         let photos = try images(in: f.root)
-        let question = try #require(prompts[failing ? "en" : scenario])
+        let question = try #require(prompts[scenario == "zh" ? "zh" : "en"])
         let input = NewMessage(text: question, modelID: model.id, approveCloud: false, cloudPreferenceRevision: nil,
             computerObservation: nil, attachments: photos, toolkitResourceID: nil, toolkitMailAccountID: nil,
             selection: selection, operation: project, componentLocale: scenario == "zh" ? "zh-Hans" : "en", requestID: UUID())
@@ -218,6 +223,13 @@ struct ReadingIntegratedTests {
         let reply = try #require(chat.messages.last)
         let turn = try #require(reply.turnIdentity)
         #expect(turn.taskID == task && turn.attemptID == claim.owner.attemptID && turn.originMessageID == claim.origin)
+        let output = try ReadingReplay(scenario: scenario)
+        try await verifyReceipts(f, turn: turn, viewer: viewer, changes: changes, added: variant == nil ? 29 : 26,
+                                 failures: variant != nil ? 3 : (failing ? 1 : 0), output: output)
+        if let variant {
+            try await variant.verify(f, turn: turn, reply: reply, reader: viewer, changes: changes)
+            return
+        }
         let blocks = try #require(reply.presentation?.blocks)
         let kinds = Set(blocks.map(\.kind))
         let expected = Set(["markdown", "code", "math", "gallery", "table", "mermaid", "file", "citation",
@@ -225,13 +237,11 @@ struct ReadingIntegratedTests {
         try #require(kinds == expected)
         #expect(reply.text.contains("280") && reply.text.contains("110") && reply.text.contains("40"))
         #expect(blocks.filter { $0.kind == "gallery" }.count == 3)
-        let output = try ReadingReplay(scenario: scenario)
         try output.write(bootstrap, "bootstrap")
         try output.write(bootstrap.state, "state")
         try output.write(viewer, "viewer")
         try output.write(task, "task")
         try output.write(turn.workspaceID, "workspace")
-        try await verifyReceipts(f, turn: turn, viewer: viewer, failing: failing, output: output)
         try await verifySources(f, turn: turn, viewer: viewer, chat: chat, photos: photos, output: output)
         let export = try await verifyPreview(f, turn: turn, reply: reply, reader: reader, output: output)
         _ = try await service.message(in: f.chat.id, input: input, deviceID: sender)
@@ -249,8 +259,8 @@ struct ReadingIntegratedTests {
         for file in changes {
             #expect(try Data(contentsOf: f.folder.appending(path: file.path)) == Data(file.after.utf8), "\(file.path)")
         }
-        try await verifyReversals(reopened, f: f, edits: edits, changes: changes)
         try await verifyRevocation(reopened, turn: turn, sender: sender, viewer: viewer, document: docs[0].id, revision: export)
+        try await verifyReversals(reopened, f: f, edits: edits, changes: changes)
     }
 }
 #endif
