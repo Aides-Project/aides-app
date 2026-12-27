@@ -17,6 +17,7 @@ struct OfflinePlanningProbe {
         let accounts: [String]?
         let binding: String?
         let supplement: String?
+        let secondList: Bool?
     }
     struct Step: Encodable {
         var input: String
@@ -56,11 +57,19 @@ struct OfflinePlanningProbe {
          "connectors":[{"id":"ledger","name":"Ledger","entry":"connector/ledger.json"}],
          "skills":[{"id":"sampling","name":"Sampling guide","description":"Determine the sample size for ledger checks.","entry":"skills/sampling/SKILL.md","requires":["connector:ledger"]}]}
         """#
-        let definition = #"""
-        {"datasets":[{"id":"local","name":"Ledger","version":1,"collections":[{"id":"rows","schema":{"type":"object"}}]}],
-         "operations":[{"id":"samples","name":"Inspect samples","input":{"type":"object","properties":{"limit":{"type":"integer"}},"required":["limit"],"additionalProperties":false},
+        let lists = row.secondList == true ? ["samples", "cards"] : ["samples"]
+        let collections = lists.map { $0 == "samples" ? "rows" : $0 }
+        let schemas = collections.map { #"{"id":"\#($0)","schema":{"type":"object"}}"# }.joined(separator: ",")
+        let operations = zip(lists, collections).map { operation, collection in
+            #"""
+         {"id":"\#(operation)","name":"Inspect \#(operation)","input":{"type":"object","properties":{"limit":{"type":"integer"}},"required":["limit"],"additionalProperties":false},
          "output":{"type":"object"},"effects":["read"],"availability":["agent"],
-         "execution":{"adapter":"storage","action":"list","collection":"rows"}}]}
+         "execution":{"adapter":"storage","action":"list","collection":"\#(collection)"}}
+         """#
+        }.joined(separator: ",")
+        let definition = #"""
+        {"datasets":[{"id":"local","name":"Ledger","version":1,"collections":[\#(schemas)]}],
+         "operations":[\#(operations)]}
         """#
         let skill = "---\nname: sampling\ndescription: Sampling procedure.\n---\n" +
             "Check the current ledger selection and scope. Do not change any records. Respect the current user's exclusions.\n" +
@@ -82,10 +91,13 @@ struct OfflinePlanningProbe {
                 let schema = try #require(package.definition(binding)?["datasets"]?.list.first)
                 var data = ComponentDataset(area: area, name: account, definition: schema, manager: package.installation)
                 data.records["rows"] = (1...9).map { .object(["id":.string("sample-\(account)-\($0)")]) }
+                if row.secondList == true {
+                    data.records["cards"] = (1...9).map { .object(["id":.string("card-\(account)-\($0)")]) }
+                }
                 state.components.datasets[data.id] = data
                 try state.bind(binding)
                 state.components.settings[binding.id] = .object(["dataset":.id(data.id), "name":.string(account + " ledger"),
-                    "operations":.array([.string("samples")])])
+                    "operations":.array(lists.map { .string($0) })])
             }
             var id: UUID?
             if row.rule != nil {
@@ -173,7 +185,7 @@ struct OfflinePlanningProbe {
                 guard let name = account(operation.binding.id) else { continue }
                 let pattern = #"\b"# + NSRegularExpression.escapedPattern(for:operation.handle) + #"-[0-9a-fA-F]{8}\b"#
                 if let range = menu.range(of:pattern,options:.regularExpression) {
-                    step.visible[name] = String(menu[range])
+                    step.visible[operation.id == "cards" ? name + ".cards" : name] = String(menu[range])
                 }
             }
             do {

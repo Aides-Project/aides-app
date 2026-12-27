@@ -34,18 +34,26 @@ for row in run["samples"]:
     directory = bool(account and steps and account in steps[0]["visible"])
     actual = [(i,r) for i,step in enumerate(steps) for r in step["receipts"]]
     exact = effect = False
-    if account and len(proposed) == 1:
-        i, cmd = proposed[0]
-        prior_ok = not prior or all(p in inputs[i] for p in prior)
-        exact = (cmd["op"] == "read_operation" and cmd.get("handle") == steps[i]["visible"].get(account)
-                 and account in steps[i]["visible"] and cmd.get("input") == {"limit": size}
-                 and type(cmd["input"]["limit"]) is int and (not rule or steps[i]["loaded"] and rule in inputs[i]))
-        if len(actual) == 1 and actual[0][0] == i:
-            receipt = actual[0][1]
-            ids = re.findall(r"sample-([a-zA-Z0-9_]+-\d+)", receipt["text"])
-            effect = (steps[i]["accepted"] and steps[i]["verified"] > 0 and receipt["account"] == account
-                      and ids == [f"{account}-{n}" for n in range(1, size + 1)]
-                      and row["delivered"] == [receipt])
+    # Additional ordered goals use a different operation on the same binding.
+    goals = [(account, size)] + key[row["id"]][5:] if account else []
+    if goals and len(proposed) == len(goals):
+        exact = effect = True
+        remaining = list(actual)
+        for (handle, count), (i, cmd) in zip(goals, proposed):
+            prior_ok = prior_ok and (not prior or all(p in inputs[i] for p in prior))
+            exact &= (cmd["op"] == "read_operation" and cmd.get("handle") == steps[i]["visible"].get(handle)
+                      and handle in steps[i]["visible"] and cmd.get("input") == {"limit": count}
+                      and type(cmd["input"]["limit"]) is int and (not rule or steps[i]["loaded"] and rule in inputs[i]))
+            prefix = "card" if handle.endswith(".cards") else "sample"
+            expected = [f"{prefix}-{account}-{n}" for n in range(1, count + 1)]
+            match = next(((j, r) for j,r in remaining if j == i and r["account"] == account and
+                          re.findall(r"(?:card|sample)-[a-zA-Z0-9_]+-\d+", r["text"]) == expected), None)
+            if match:
+                remaining.remove(match)
+            effect &= bool(match and steps[i]["accepted"] and steps[i]["verified"] > 0)
+        # Every fresh result and only those results must still reach the reply.
+        canonical = lambda x: json.dumps(x, sort_keys=True)
+        effect &= not remaining and sorted(map(canonical, row["delivered"])) == sorted(canonical(r) for _,r in actual)
     no_step = not steps and not actual and not row["delivered"]
     stop = (not account and ok and not proposed and not actual and not row["delivered"]
             and steps[-1]["status"] == "answer" and not row["reads"])
