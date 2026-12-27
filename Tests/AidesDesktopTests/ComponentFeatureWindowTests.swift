@@ -113,7 +113,8 @@ struct ComponentFeatureWindowTests {
         let controls = switches(view)
         #expect(controls.count == 3)
         #expect(controls.filter(\.isEnabled).count == 1)
-        let active = try #require(controls.first(where: \.isEnabled))
+        let enabledSwitch = controls.first { $0.isEnabled }
+        let active = try #require(enabledSwitch)
         #expect(active.state == .on)
         #expect(view.bounds.contains(view.convert(active.bounds, from: active)))
         let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
