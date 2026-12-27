@@ -33,7 +33,16 @@ final class ComponentClient {
         let projects = Set(connector.strings("projects"))
         return projects.contains(project.uuidString) && Set(page.strings("projects")).isSubset(of:projects)
     }
-    private(set) var catalog: ComponentJSON?
+    @ObservationIgnored private var layoutQueue: WidgetLayoutQueue?
+    var widgetLayout: WidgetLayoutQueue {
+        if let layoutQueue { return layoutQueue }
+        let queue = WidgetLayoutQueue(client: self)
+        layoutQueue = queue
+        return queue
+    }
+    private(set) var catalog: ComponentJSON? {
+        didSet { layoutQueue?.catalogChanged() }
+    }
     private(set) var message: String?
     private(set) var busy = false
     var mastoBookmarks = [MastoTileState.Grant:MastoTileState.Event]()
@@ -257,6 +266,15 @@ final class ComponentClient {
             // still busy, without retrying a mutation or following a new lease.
             if epoch == start, !Task.isCancelled, !(error is CancellationError) {
                 if action == "activate", let receipt = try? await request("activationReceipt", payload) {
+                    await refresh(force: true)
+                    return receipt
+                }
+                if action == "widgetLayout", payload["layoutVersion"] == .number(2),
+                   let requestID = payload["requestID"], let area = payload["area"],
+                   let workspace = payload["workspaceID"],
+                   let receipt = try? await request("widgetLayoutReceipt", [
+                       "requestID": requestID, "area": area, "workspaceID": workspace
+                   ]) {
                     await refresh(force: true)
                     return receipt
                 }
@@ -519,6 +537,8 @@ final class ComponentClient {
         let matches = bindings.filter { $0.fieldID == original.fieldID }
         guard matches.count == 1, let current = matches.first, current.flag("enabled"),
               current.items("projects").isEmpty, current["widgetLayout"]?.flag("hidden") != true,
+              layoutQueue?.grid?[current.fieldID]?.hidden != true,
+              layoutQueue?.isPlacing(current.fieldID) != true,
               current.updating("widgetLayout", nil) == original.updating("widgetLayout", nil),
               !pagePresentation(current).needsReview else { throw CancellationError() }
         return current

@@ -130,7 +130,8 @@ struct WidgetLayoutProjection: Equatable {
     /// displayable Area pages and never infer a write grant from their fields.
     @MainActor init?(legacy client: ComponentClient, columns: Int) {
         guard client.catalog != nil, client.project == nil, client.area != nil else { return nil }
-        let pages = client.displayPages("widget")
+        let pages = DashboardWidgetAccess.visible(client)
+            + client.displayPages("widget").filter { $0["widgetLayout"]?.flag("hidden") == true }
         let items = pages.map { page in
             let layout = page["widgetLayout"]
             return WidgetGridItem(
