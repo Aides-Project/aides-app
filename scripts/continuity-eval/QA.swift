@@ -13,9 +13,15 @@ struct OfflineQAProbe {
         let variant: String?
         let system: String
         let questions: [String]
-        let maxOutput: Int
+        let maxOutput: Int?
+        let histories: [History]?
         let thinking: String
         let greedy: Bool?
+    }
+
+    private struct History: Decodable {
+        let turns: [[String]]
+        let peer: Bool
     }
 
     private struct Observation: Encodable {
@@ -24,13 +30,24 @@ struct OfflineQAProbe {
         var result: String?
         var inputTokens: Int?
         var outputTokens: Int?
-        var ms = 0.0
+        var ms: Double?
         var ttft: Double?
         var peakBytes = 0
         var error: String?
+        var stage: String?
+        var seeded: Int?
+        var fitted: Bool?
+        var refits: Int?
+        var inputBytes: Int?
+        var maxOutput: Int?
+        var atLimit: Bool?
+        var direct: Bool?
+        var assemblyMS: Double?
     }
 
     private actor FirstText {
+        var fitted = false
+        func fit() { fitted = true }
         var time: ContinuousClock.Instant?
         func note(_ instant: ContinuousClock.Instant) {
             if time == nil { time = instant }
@@ -43,33 +60,18 @@ struct OfflineQAProbe {
     }
 
     private func ask(_ index: Int, batch: Batch, model: MLXModelLocation) async throws -> Observation {
+        guard batch.histories == nil, let limit = batch.maxOutput else { throw ModelExecutionError.invalidConfiguration }
         let context = ModelContext(applicationInstructions: batch.system,
                                    currentMessage: .init(role: .user, text: batch.questions[index]))
         let request = ModelRequest(provider: .mlx, endpoint: model.directory, model: model.modelID,
-                                   context: context, maxOutputTokens: batch.maxOutput, localModel: model,
+                                   context: context, maxOutputTokens: limit, localModel: model,
                                    greedyLocalDecoding: batch.greedy ?? false,
                                    prefersDirectLocalResponse: batch.thinking == "off")
         let first = FirstText()
         var row = Observation(index: index, greedy: request.greedyLocalDecoding)
         let start = ContinuousClock.now
         do {
-            try request.validate()
-            let output = try await MLXRuntime.shared.generate(request, local: model, onText: { chunk in
-                let observed = ContinuousClock.now
-                if chunk.contains(where: { !$0.isWhitespace }) { await first.note(observed) }
-            })
-            row.ms = milliseconds(start.duration(to: .now))
-            row.inputTokens = output.inputTokens
-            row.outputTokens = output.outputTokens
-            // The runtime drops reasoning events. Do not export a response
-            // containing literal reasoning delimiters from an unknown template.
-            if output.text.range(of: #"(?i)</?(?:think|analysis|reasoning)>|<\|channel\|>analysis"#,
-                                 options: .regularExpression) != nil {
-                row.error = "reasoningDelimiter"
-            } else {
-                row.result = output.text
-                if let instant = await first.time { row.ttft = milliseconds(start.duration(to: instant)) }
-            }
+            try await generate(request, model: model, first: first, start: start, row: &row)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -81,9 +83,37 @@ struct OfflineQAProbe {
         return row
     }
 
+    private func generate(_ request: ModelRequest, model: MLXModelLocation, first: FirstText,
+                          start: ContinuousClock.Instant, row: inout Observation,
+                          beforeInference: @escaping @Sendable () async throws -> Void = {}) async throws {
+        try request.validate()
+        let output = try await MLXRuntime.shared.generate(request, local: model, beforeInference: beforeInference, onText: { chunk in
+            let observed = ContinuousClock.now
+            if chunk.contains(where: { !$0.isWhitespace }) { await first.note(observed) }
+        })
+        row.ms = milliseconds(start.duration(to: .now))
+        row.inputTokens = output.inputTokens
+        row.outputTokens = output.outputTokens
+        // The runtime drops reasoning events. Do not export a response
+        // containing literal reasoning delimiters from an unknown template.
+        if output.text.range(of: #"(?i)</?(?:think|analysis|reasoning)>|<\|channel\|>analysis"#,
+                             options: .regularExpression) != nil {
+            row.error = "reasoningDelimiter"
+        } else {
+            row.result = output.text
+            if let instant = await first.time { row.ttft = milliseconds(start.duration(to: instant)) }
+        }
+    }
+
     @Test func independentQuestions() async throws {
+        try await run("OfflineQAProbe") { index, batch, _, model in
+            try await ask(index, batch: batch, model: model)
+        }
+    }
+
+    private func run(_ probe: String, evaluate: (Int, Batch, MLXExperiment, MLXModelLocation) async throws -> Observation) async throws {
         let root = URL(fileURLWithPath: __SYNTHETIC_DIRECTORY__).resolvingSymlinksInPath()
-        if try MLXExperiment.relaunchIfNeeded(in: root, probe: "OfflineQAProbe", denyNetwork: true) { return }
+        if try MLXExperiment.relaunchIfNeeded(in: root, probe: probe, denyNetwork: true) { return }
         let options = try JSONDecoder().decode(MLXExperiment.Options.self, from: Data(contentsOf: root.appending(path: "mlx.json")))
         let batch = try JSONDecoder().decode(Batch.self, from: Data(contentsOf: root.appending(path: "input.json")))
         if let id = batch.variant, LocalModelCatalog.artifacts[id]?.revision != options.revision {
@@ -98,7 +128,7 @@ struct OfflineQAProbe {
         let start = ContinuousClock.now
         try await MLXRuntime.shared.warm(model)
         let warmMS = milliseconds(start.duration(to: .now))
-        print("MLX QA \(variant.id) warmMS=\(warmMS) context=\(snapshot.window) maxOutput=\(batch.maxOutput) thinking=\(batch.thinking)")
+        print("MLX QA \(variant.id) warmMS=\(warmMS) context=\(snapshot.window) maxOutput=\(batch.maxOutput.map { String($0) } ?? "product") thinking=\(batch.thinking)")
         try Data(variant.id.utf8).write(to: root.appending(path: "variant"), options: .withoutOverwriting)
         let results = root.appending(path: "observations.jsonl")
         try Data().write(to: results, options: .withoutOverwriting)
@@ -106,11 +136,11 @@ struct OfflineQAProbe {
         defer { try? file.close() }
         for index in batch.questions.indices {
             try Task.checkCancellation()
-            let row = try await ask(index, batch: batch, model: model)
+            let row = try await evaluate(index, batch, snapshot, model)
             var encoded = try JSONEncoder().encode(row)
             encoded.append(0x0a)
             try file.write(contentsOf: encoded)
-            print("QA \(index + 1)/\(batch.questions.count) \(row.error ?? "ok") ms=\(row.ms)")
+            print("QA \(index + 1)/\(batch.questions.count) \(row.error ?? "ok") ms=\(row.ms ?? 0)")
         }
         try await MLXRuntime.shared.unload(modelID: variant.id)
     }

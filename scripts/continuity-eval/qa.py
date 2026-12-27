@@ -6,20 +6,37 @@ import os
 from pathlib import Path
 import tempfile
 
-from run import HERE, isolated_repo, load, mlx_options, run_probe, save
+from run import HERE, expand, isolated_repo, load, mlx_options, run_probe, save
 
 
-def inputs(path):
+def inputs(path, final=False, limit=None):
     rows = load(path)
     if not isinstance(rows, list) or not rows:
         raise SystemExit("Expected a non-empty array of synthetic questions.")
+    rows = rows[:limit]
     seen = set()
     for row in rows:
-        if (not isinstance(row, dict) or set(row) != {"id", "ask"}
-                or type(row["id"]) not in (str, int) or row["id"] == "" or row["id"] in seen
-                or not isinstance(row["ask"], str) or not row["ask"].strip()):
-            raise SystemExit("Each question needs only a unique string or integer id and a nonempty ask.")
+        if (not isinstance(row, dict)
+                or type(row.get("id")) not in (str, int) or row["id"] == "" or row["id"] in seen
+                or not isinstance(row.get("ask"), str) or not row["ask"].strip()):
+            raise SystemExit("Each question needs a unique string or integer id and a nonempty ask.")
         seen.add(row["id"])
+        if not final:
+            if set(row) != {"id", "ask"}:
+                raise SystemExit("Independent QA takes only id and ask.")
+            continue
+        if (set(row) - {"id", "ask", "turns", "peer"} or not isinstance(row.get("turns"), list)
+                or type(row.get("peer", False)) is not bool):
+            raise SystemExit("--final needs only id, ask, turns and optional peer. Do not pass answer keys.")
+        for turn in row["turns"]:
+            if isinstance(turn, list) and len(turn) in (2, 3) and all(isinstance(x, str) and x for x in turn):
+                continue
+            if isinstance(turn, dict):
+                if set(turn) == {"fill"} and type(turn["fill"]) is int and turn["fill"] >= 0:
+                    continue
+                if set(turn) == {"tail"} and isinstance(turn["tail"], str):
+                    continue
+            raise SystemExit("Expected [user, assistant, optional text attachment] or fill/tail.")
     return rows
 
 
@@ -33,8 +50,11 @@ def main():
     parser.add_argument("--mlx-dir", type=Path, required=True)
     parser.add_argument("--mlx-metal", type=Path, required=True)
     parser.add_argument("--variant", help="Expected Aides model ID, otherwise use the verified revision")
-    parser.add_argument("--context-length", "--mlx-window", dest="mlx_window", type=int, default=512)
-    parser.add_argument("--max-output", type=int, default=48)
+    parser.add_argument("--final", action="store_true", help="Replay synthetic Export turns and generate only the final reply")
+    parser.add_argument("--respect-peer", action="store_true", help="With --final, follow each peer flag instead of always using the peer")
+    parser.add_argument("--limit", type=int, help="With --final, use only the first N cases")
+    parser.add_argument("--context-length", "--mlx-window", dest="mlx_window", type=int, help="Default 512, or 4096 with --final")
+    parser.add_argument("--max-output", type=int, help="Default 48, or cap the normal reply limit with --final")
     parser.add_argument("--system", default="", help="Fixed application instructions for every question")
     parser.add_argument("--thinking", choices=("production", "off"), default="production")
     parser.add_argument("--greedy", action="store_true",
@@ -42,20 +62,36 @@ def main():
                              "Default uses normal model sampling (greedy=false), independent of --thinking.")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    if not 1 <= args.max_output <= 131072:
+    if args.mlx_window is None:
+        args.mlx_window = 4096 if args.final else 512
+    if args.final:
+        if args.system or args.mlx_window not in (4096, 8192) or args.limit is not None and args.limit < 1:
+            parser.error("--final requires 4096 or 8192, no --system, and a positive --limit if given.")
+    else:
+        if args.limit is not None or args.respect_peer:
+            parser.error("--limit and --respect-peer require --final.")
+        if args.max_output is None:
+            args.max_output = 48
+    if args.max_output is not None and not 1 <= args.max_output <= 131072:
         parser.error("--max-output must be between 1 and 131072")
     if args.out.exists() or args.out.is_symlink() or not args.out.parent.is_dir():
         parser.error("Choose a new output file in an existing directory.")
     repo, revision = isolated_repo(args)
     mlx = mlx_options(args, repo)
-    rows = inputs(args.cases)
+    rows = inputs(args.cases, args.final, args.limit)
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         # IDs and answer keys cannot enter the test runner or the model.
-        save(directory / "input.json", dict(variant=args.variant, system=args.system, thinking=args.thinking,
-                                          greedy=args.greedy,
-                                          maxOutput=args.max_output, questions=[row["ask"] for row in rows]))
-        run_probe(args, repo, directory, "OfflineQAProbe", (HERE / "QA.swift").read_text(), mlx)
+        batch = dict(variant=args.variant, system=args.system, thinking=args.thinking, greedy=args.greedy,
+                     maxOutput=args.max_output, questions=[row["ask"] for row in rows])
+        probe, src = "OfflineQAProbe", (HERE / "QA.swift").read_text()
+        if args.final:
+            batch["histories"] = [dict(turns=expand(row)["turns"], peer=not args.respect_peer or row.get("peer", False))
+                                  for row in rows]
+            probe = "OfflineFinalProbe"
+            src += "\n" + (HERE / "Final.swift").read_text()
+        save(directory / "input.json", batch)
+        run_probe(args, repo, directory, probe, src, mlx)
         variant = (directory / "variant").read_text()
         if not variant or args.variant is not None and variant != args.variant:
             raise SystemExit("Unexpected model variant.")
@@ -66,6 +102,8 @@ def main():
         if any(item.get("greedy", False) is not args.greedy for item in observations):
             raise SystemExit("Unexpected MLX decoding mode in QA observations.")
         fields = ("result", "inputTokens", "outputTokens", "ms", "ttft", "peakBytes", "error")
+        if args.final:
+            fields += ("stage", "seeded", "fitted", "refits", "inputBytes", "atLimit", "direct", "assemblyMS")
         with args.out.open("x") as out:
             for question, observation in zip(rows, observations):
                 sample = {key: observation.get(key) for key in fields}
@@ -73,6 +111,10 @@ def main():
                               maxOutput=args.max_output, thinking=args.thinking,
                               greedy=args.greedy,
                               modelRevision=mlx["revision"], revision=revision)
+                if args.final:
+                    history = batch["histories"][observation["index"]]
+                    sample.update(turns=len(history["turns"]), peer=history["peer"],
+                                  requestedMaxOutput=args.max_output, maxOutput=observation.get("maxOutput"))
                 print(json.dumps(sample, ensure_ascii=False), file=out)
 
 
