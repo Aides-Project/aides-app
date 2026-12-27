@@ -3,9 +3,29 @@ import AidesExecution
 import Foundation
 
 struct ProjectToolResult: Sendable {
-    let observation: String
+    var observation: String
     var calls = 0
     var tokens = 0
+    var reads = 0
+    var nextStep = 0
+    var versions = [String: String]()
+
+    mutating func record(_ plan: ProjectEditPlan, local: Bool) {
+        let line = Self.receipt(plan, local: local)
+        if !local || nextStep == 0 {
+            observation = line
+        } else if !plan.items.isEmpty {
+            observation += "\nEdit step \(nextStep + 1): " + line
+        }
+        nextStep += 1
+        guard local, !plan.items.isEmpty, plan.items.allSatisfy({
+            $0.status == .verified && $0.kind == .modify && $0.afterDigest != nil
+        }) else {
+            versions.removeAll()
+            return
+        }
+        for item in plan.items { versions[item.name] = item.afterDigest }
+    }
 
     static func receipt(_ plan: ProjectEditPlan, local: Bool) -> String {
         // A cloud reply may not receive project details or even a list of
@@ -40,20 +60,40 @@ extension TurnPreparation {
         }
         try Task.checkCancellation()
         let operations = OperationGateway(registry: registry)
-        let operation = try ProjectToolEdit.operation(run: claim.run.id)
-        if let prior = try await operations.runProjectEdits(claim: claim, model: model, store: gateway.store,
-                                                            operation: operation, commands: nil) {
-            return ProjectToolResult(observation: ProjectToolResult.receipt(prior, local: local))
+        var existing = ProjectToolResult(observation: "")
+        while existing.nextStep < ProjectToolEdit.maxSteps {
+            let step = existing.nextStep
+            let operation = try ProjectToolEdit.operation(run: claim.run.id, step: step)
+            guard let prior = try await operations.runProjectEdits(claim: claim, model: model, store: gateway.store,
+                operation: operation, commands: nil, step: step) else { break }
+            existing.record(prior, local: local)
+            if existing.versions.isEmpty { break }
         }
+        if existing.nextStep > 0 {
+            if local { existing.observation += " Report only recorded edits. Unrecorded steps were not resumed." }
+            return existing
+        }
+        return try await planProjectEdits(pin, intent: intent, model: model, message: message,
+                                          deadline: deadline, result: existing)
+    }
+
+    func planProjectEdits(_ pin: ContextRequest, intent: ProjectEditIntent, model: ModelProfile, message: ModelMessage,
+                          deadline: ContinuousClock.Instant, result initial: ProjectToolResult,
+                          checkExit: Int32? = nil) async throws -> ProjectToolResult {
+        var result = initial
+        let local = model.kind.isLocal
+        let operations = OperationGateway(registry: registry)
+        let operation = try ProjectToolEdit.operation(run: claim.run.id, step: result.nextStep)
         let loop = AgentLoop()
         let spent = await gateway.store.snapshot().consumedLookups(for: pin.taskID)
         guard LookupLimits.permitsProjectLookup(after: spent, for: pin),
-              case .lookup = loop.next(eligible: true, consumed: spent, reads: 0, now: clock.now(), deadline: deadline) else {
+              case .lookup = loop.next(eligible: true, consumed: spent, reads: result.reads, now: clock.now(), deadline: deadline) else {
             throw StorageError(ProjectEditPlanningIssue.limit.rawValue)
         }
         let offer: ProjectToolOffer
         do {
-            offer = try await operations.projectToolOffer(claim: claim, model: model, store: gateway.store)
+            offer = try await operations.projectToolOffer(claim: claim, model: model, store: gateway.store,
+                                                         continuing: checkExit == nil ? nil : result.versions)
         } catch is CancellationError { throw CancellationError() }
         catch is ObsoleteAttempt { throw ObsoleteAttempt() }
         catch ComponentAdapterError.limit {
@@ -74,19 +114,19 @@ extension TurnPreparation {
             return ProjectToolResult(observation: ProjectToolResult.receipt(plan, local: local))
         }
         var offsets = [String: Int]()
-        var calls = 0, tokens = 0, reads = 0
-        let commands: [ProjectToolEdit]
+        let proposal: ProjectToolSteps
         do {
             while true {
                 try Task.checkCancellation()
                 let current = await gateway.store.snapshot()
                 let consumed = current.consumedLookups(for: pin.taskID)
                 guard LookupLimits.permitsProjectLookup(after: consumed, for: pin),
-                      case .lookup(let until) = loop.next(eligible: true, consumed: consumed, reads: reads,
+                      case .lookup(let until) = loop.next(eligible: true, consumed: consumed, reads: result.reads,
                                                           now: clock.now(), deadline: deadline) else {
                     throw StorageError(ProjectEditPlanningIssue.limit.rawValue)
                 }
-                let planning = try offer.planning(message, pin: pin, model: model, state: current, offsets: offsets)
+                let planning = try offer.planning(message, pin: pin, model: model, state: current, offsets: offsets,
+                                                  checkExit: checkExit)
                 guard let dispatch = planning.dependencies.projectTool else { throw UnconfirmedEffect() }
                 var policy = DispatchPolicy(claim: claim, model: model, plan: planning, registry: registry)
                 policy.clock = clock
@@ -94,47 +134,76 @@ extension TurnPreparation {
                 try policy.checkDeadline()
                 let response = try await lookup(policy, deadline: until)
                 try await gateway.account(response, owner: claim.owner)
-                calls += 1
-                tokens += response.output.inputTokens ?? 0
+                result.calls += 1
+                result.tokens += response.output.inputTokens ?? 0
                 let state = await gateway.store.snapshot()
                 try policy.validate(state)
                 try policy.checkDeadline()
                 let output = response.output.text
                 if let requested = try dispatch.window?.request(output, offer: offer) {
-                    reads += requested.count
+                    result.reads += requested.count
                     let next = offsets.merging(requested) { _, center in center }
-                    guard local, offsets != next, reads <= LookupLimits.readsPerAttempt else {
+                    guard local, offsets != next, result.reads <= LookupLimits.readsPerAttempt else {
                         throw ProjectToolProposal.Invalid()
                     }
                     offsets = next
                     continue
                 }
                 let grant = try intent.validate(request: pin, run: claim.run, state: state, workspace: registry.workspace)
-                commands = try offer.commands(from: output, run: pin.taskID, intent: intent, grant: grant,
-                                              limitedTo: dispatch.includeContents ? nil : message.text,
-                                              window: dispatch.window)
+                proposal = try ProjectToolSteps(output, dispatch: dispatch, intent: intent, grant: grant,
+                                                message: message.text, step: result.nextStep)
                 try policy.checkDeadline()
                 break
             }
         } catch ComponentAdapterError.limit {
             throw ApprovalExpired(StorageError(ProjectEditPlanningIssue.size.rawValue))
         } catch is ProjectToolProposal.Invalid {
+            if checkExit != nil {
+                result.observation += " No valid correction was proposed. No check was repeated."
+                return result
+            }
             // Do not fall through into a different operation, check or component
             // to compensate for an incomplete edit proposal.
             throw StorageError(ProjectEditPlanningIssue.proposal.rawValue)
         }
-        try Task.checkCancellation()
-        let ready = loop.next(eligible: false, consumed: spent + calls, reads: reads, now: clock.now(), deadline: deadline,
-                              steps: [.init(id: operation, requires: [])])
-        guard case .perform(let id) = ready, id == operation else { throw UnconfirmedEffect() }
-        // A review request throws ApprovalWait after its journal entry and wait
-        // state are durable. AgentRuntime releases the worker and resumes by ID.
-        guard let plan = try await operations.runProjectEdits(claim: claim, model: model, store: gateway.store,
-                                                              operation: id, commands: commands) else {
-            throw UnconfirmedEffect()
+        let start = result.nextStep
+        let ids = try (0...start + proposal.later.count).map { try ProjectToolEdit.operation(run: claim.run.id, step: $0) }
+        let steps = ids.enumerated().map { index, id in AgentLoop.Step(id: id, requires: Set(ids.prefix(index))) }
+        while result.nextStep < steps.count {
+            try Task.checkCancellation()
+            let index = result.nextStep
+            let ready = loop.next(eligible: false, consumed: spent, reads: result.reads,
+                now: clock.now(), deadline: deadline, steps: steps, completed: Set(ids.prefix(index)))
+            guard clock.now() < deadline, case .perform(let id) = ready, id == ids[index] else {
+                throw UnconfirmedEffect()
+            }
+            let commands: [ProjectToolEdit]
+            if index == start {
+                commands = proposal.first
+            } else {
+                let batch = proposal.later[index - start - 1]
+                var expected = [String: String]()
+                for item in batch {
+                    guard let digest = item.beforeDigest, digest == result.versions[item.name] else { throw ProjectIO.changed }
+                    expected[item.name] = digest
+                }
+                let current = try await operations.projectToolOffer(claim: claim, model: model, store: gateway.store,
+                                                                    continuing: expected)
+                commands = try ProjectToolSteps.commands(batch, from: current)
+            }
+            try Task.checkCancellation()
+            guard clock.now() < deadline else { throw CancellationError() }
+            // A review request throws ApprovalWait after its journal entry and
+            // wait state are durable. A new attempt only reads recorded steps.
+            guard let plan = try await operations.runProjectEdits(claim: claim, model: model, store: gateway.store,
+                operation: id, commands: commands, step: index) else { throw UnconfirmedEffect() }
+            result.record(plan, local: local)
+            if result.versions.isEmpty && result.nextStep < steps.count {
+                result.observation += " Further dependent edits were not performed."
+                break
+            }
         }
         try Task.checkCancellation()
-        return ProjectToolResult(observation: ProjectToolResult.receipt(plan, local: local),
-                                 calls: calls, tokens: tokens)
+        return result
     }
 }

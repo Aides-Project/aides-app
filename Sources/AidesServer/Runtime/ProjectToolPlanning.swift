@@ -8,6 +8,19 @@ extension ProjectToolOffer {
         let local: Bool
         let includeContents: Bool
         var window: ProjectToolWindow?
+        var checkExit: Int32?
+
+        private var sequenceGuide: String {
+            if let checkExit {
+                return """
+                Project check failed, exit \(checkExit). The originals now reflect the verified edits. Make only a justified correction to these files. No second check will run. If the failure cannot be diagnosed, return an empty edits array.
+                """
+            }
+            guard local && includeContents && window == nil else { return "" }
+            return """
+            For multiple distinct requested substitutions on the same file, only when all rows are modify, you may append "then":[[{"ref":"F1","op":"modify","old":"text after the first edit","new":"replacement"}]] to the object. At most \(ProjectToolEdit.maxSteps - 1) further nonempty groups, at most one row per ref per group. Match the preceding result. Do not anticipate check outcomes.
+            """
+        }
 
         private struct Reference: Encodable {
             let ref: String
@@ -37,6 +50,7 @@ extension ProjectToolOffer {
             Allowed rows: {"ref":"F1","op":"modify","old":"unique exact text","new":"replacement"}, {"ref":"F2","op":"create","new":"content"}, {"ref":"F3","op":"move","to":"F4"}, {"ref":"F5","op":"delete"}.
             Modify with one exact, minimal, unambiguous substitution per file. Preserve unrelated edits. Use old="" only if the whole original is empty.
             \(contentGuide)
+            \(sequenceGuide)
             If unclear, return {"offer":"\(offer.nonce)","edits":[]}.
             """
         }
@@ -45,6 +59,10 @@ extension ProjectToolOffer {
             guard let intent = pin.editIntent, window == nil || (local && includeContents),
                   local || (!includeContents && !intent.needsDiscovery &&
                 pin.selection?.lookup == true && pin.basis?.approvedCloud == true) else { throw OperationGateway.Denied() }
+            if let checkExit {
+                guard checkExit != 0, local, includeContents, pin.projectWork?.intent.runCheck == true,
+                      ProjectEditDirective.requestsRepair(message.text) else { throw OperationGateway.Denied() }
+            }
             let references = try offer.files.map { file in
                 let path = file.target.path.value
                 guard intent.includes(path), local || message.text.range(of: path, options: .literal) != nil else {
@@ -99,7 +117,7 @@ extension ProjectToolOffer {
     /// Except for an explicitly continued user request, no history, preferences, attachments, workspace search results or prior
     /// model output in the editing step. A fragment is never presented as a full file.
     func planning(_ message: ModelMessage, pin: ContextRequest, model: ModelProfile, state: ServerState,
-                  offsets: [String: Int] = [:]) throws -> ContextPlan {
+                  offsets: [String: Int] = [:], checkExit: Int32? = nil) throws -> ContextPlan {
         let local = model.kind.isLocal
         var options = [Dispatch]()
         if local {
@@ -114,8 +132,9 @@ extension ProjectToolOffer {
                                      window: .init(width: width, offsets: offsets)))
             }
         }
-        if offsets.isEmpty { options.append(.init(offer: self, local: local, includeContents: false)) }
-        for dispatch in options {
+        if offsets.isEmpty && checkExit == nil { options.append(.init(offer: self, local: local, includeContents: false)) }
+        for var dispatch in options {
+            dispatch.checkExit = checkExit
             let input = try dispatch.input(for: pin, message: message, state: state)
             guard ContextBudget(model: model, purpose: .reply).accommodates(input) else { continue }
             var dependencies = PlanDependencies(local: local, scopeRevision: pin.scope.revision,
