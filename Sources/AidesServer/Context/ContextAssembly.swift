@@ -78,16 +78,20 @@ extension TurnSession {
             }
             let direct = calls == 0 && consulted.isEmpty && (request.lookupCount ?? 0) == 0
             let hits = Set(candidates.filter { $0.kind == .history }.map { $0.source.id })
-            let task = TaskContext.select(question, turns: direct ? history.taskTurns : [],
-                recent: Set(recent.compactMap(\.sourceMessageID)), hits: hits, gap: gap)
+            let recentIDs = Set(recent.compactMap(\.sourceMessageID))
+            var task = TaskContext.select(question, turns: direct ? history.taskTurns : [],
+                recent: recentIDs, hits: hits, gap: gap)
             plainLocal = direct
-            retained = task.retained
+            if direct {
+                task.recoverLocalHit(question, in: history, recent: recentIDs)
+                retained = task.retained.union(TaskContext.compactPairs(history.recent).intersection(recentIDs))
+            }
             candidates.removeAll { $0.kind == .history && task.suppressed.contains($0.source.id) }
             if task.clarify { candidates.removeAll { $0.kind == .memory && !$0.required } }
             for quote in task.quotes {
                 let message = quote.original
                 guard let pair = history.localPairs[message.id] else { continue }
-                let source = SourceLocation(message.id, version: pair.revision, position: "task")
+                let source = SourceLocation(message.id, version: pair.revision, position: quote.position)
                 guard let checked = history.taskSource(source) else { continue }
                 quotes[source] = .taskQuote(source, message.role, message.text, checked.choice)
                 var label = message.role == .user ? "Earlier user excerpts" : "Earlier assistant proposal (unverified)"
@@ -117,6 +121,9 @@ extension TurnSession {
         }
         var blocks = [ContextBlock]()
         var optional = [(String, Int)]()
+        // Reserve a bounded share for high-ranked direct matches. The rest
+        // may borrow space but should leave before an intact task group.
+        var historyBytes = 1600
         var references = 0
         for item in selected {
             let isDevice = item.kind == .progress && item.source.id == request.taskID && item.source.position == "device"
@@ -138,7 +145,13 @@ extension TurnSession {
             }
             if !item.required {
                 optional.append((key, item.score))
-                if plainLocal && item.kind == .history && item.score >= 6 { priority.insert(key) }
+                if plainLocal && item.kind == .history {
+                    if quotes[item.source] != nil { priority.insert(key) }
+                    else if item.text.utf8.count <= historyBytes {
+                        historyBytes -= item.text.utf8.count
+                        priority.insert(key)
+                    }
+                }
             }
         }
         var instructions = lookup ? Lookup.rules : base.applicationInstructions

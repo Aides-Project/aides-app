@@ -10,6 +10,7 @@ struct TaskContext {
         let original: Message
         let text: String
         let score: Int
+        var position = "task"
     }
     var quotes = [Quote]()
     var retained = Set<UUID>()
@@ -205,5 +206,53 @@ struct TaskContext {
         if focused && !anchored { result.quotes.removeAll(); result.retained.removeAll() }
         result.quotes.reverse()
         return result
+    }
+}
+
+extension TaskContext {
+    /// The recent window may contain several very large progress pairs
+    /// and one compact exchange with the actual decision. Keep roles and
+    /// caveats together even when the query paraphrases the decision.
+    static func compactPairs(_ recent: [Message]) -> Set<UUID> {
+        guard recent.count > 2, recent.contains(where: { $0.text.utf8.count > 2048 }) else { return [] }
+        var space = 2400
+        var ids = Set<UUID>()
+        for i in stride(from: recent.count - 2, through: 0, by: -2) {
+            let size = recent[i].text.utf8.count + recent[i + 1].text.utf8.count
+            if size <= min(space, 1200) {
+                ids.insert(recent[i].id)
+                space -= size
+            }
+        }
+        return ids
+    }
+
+    /// The general search catalog excludes derived turns. For a specific
+    /// same-chat question, inspect only checked *user* originals in the
+    /// contiguous local suffix. This produces no handle or capability.
+    mutating func recoverLocalHit(_ question: String, in history: ChatHistory, recent: Set<UUID>) {
+        guard quotes.isEmpty, suppressed.isEmpty, !clarify, question.utf8.count <= 1024,
+              history.taskTurns.count * 2 > recent.count, !Self.continues(question),
+              !Self.endsScope(question), !Self.hasChoice(question) else { return }
+        let match = HistoryQuery(question)
+        var best = 5
+        var selected: Message?
+        var bytes = 24_000
+        for pair in history.taskTurns.suffix(24).reversed() {
+            let user = pair[0]
+            if Self.endsScope(user.text) { break }
+            guard !recent.contains(user.id), history.localPairs[user.id]?.derived == true else { continue }
+            bytes -= user.text.utf8.count
+            guard bytes >= 0 else { break }
+            let score = match.score(user.text)
+            if score > best {
+                best = score
+                selected = user
+            }
+        }
+        guard let user = selected else { return }
+        let hit = HistoryExcerpt(user, version: history.version(of: user), query: match)
+        guard hit.text.utf8.count <= Self.budget else { return }
+        quotes.append(Quote(original: user, text: hit.text, score: 8, position: "task/" + hit.location.position))
     }
 }

@@ -13,10 +13,16 @@ struct ChatHistory {
     /// Older derived user corrections stay private to the final local reply.
     /// The history tools continue to see only their original catalog.
     func taskSource(_ location: SourceLocation) -> (message: Message, choice: UUID?)? {
-        guard location.position == "task", let pair = localPairs[location.id],
+        guard let pair = localPairs[location.id],
               pair.revision == location.version,
               let index = taskTurns.firstIndex(where: { $0.last?.id == pair.reply }),
               let original = taskTurns[index].first(where: { $0.id == location.id }) else { return nil }
+        if location.position != "task" {
+            let locator = SourceLocation(location.id, version: location.version,
+                                         position: String(location.position.dropFirst(5)))
+            guard location.position.hasPrefix("task/"), original.role == .user, pair.derived,
+                  HistoryExcerpt(restoring: original, version: pair.revision, at: locator) != nil else { return nil }
+        }
         if original.role == .assistant {
             guard index + 1 < taskTurns.endIndex,
                   TaskContext.hasChoice(taskTurns[index + 1][0].text) else { return nil }

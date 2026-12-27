@@ -356,7 +356,7 @@ extension ServerState {
                 guard ChatHistory.LocalPair.links(Set(links.keys), to: task, in: history.localPairs,
                                                   cutoff: pin.cutoff) == links else { throw invalid }
             }
-            if location.position == "task" {
+            if location.position == "task" || location.position.hasPrefix("task/") {
                 guard let checked = history.taskSource(location) else { throw invalid }
                 return .text(checked.message.text)
             }
