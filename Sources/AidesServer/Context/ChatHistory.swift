@@ -193,10 +193,12 @@ struct ChatHistory {
         for i in earlier.indices {
             let message = earlier[i]
             let exact = id == message.id || (dated && query == message.createdAt.ISO8601Format().prefix(10))
-            if !exact, message.role == .assistant, i > 0, earlier[i - 1].role == .user,
-               earlier[i - 1].text == message.text { continue }
             let score = exact ? Int.max : match.score(message.text)
-            if score > 0 { hits.append((i, score)) }
+            guard score > 0 else { continue }
+            if !exact, message.role == .assistant, i > 0, earlier[i - 1].role == .user,
+               earlier[i - 1].text.trimmingCharacters(in: .whitespacesAndNewlines) ==
+                message.text.trimmingCharacters(in: .whitespacesAndNewlines) { continue }
+            hits.append((i, score))
         }
         return hits.sorted { a, b in
             if a.score != b.score { return a.score > b.score }

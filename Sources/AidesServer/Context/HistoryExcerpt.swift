@@ -68,6 +68,7 @@ struct HistoryExcerpt: Sendable {
     }
 
     private static func locate(_ chars: [Character], query: HistoryQuery) -> (ranges: [Range<Int>], focus: Int) {
+        if chars.count <= 96 { return ([0..<chars.count], chars.count / 2) }
         var pieces = [Range<Int>]()
         var start = 0
         for i in chars.indices {

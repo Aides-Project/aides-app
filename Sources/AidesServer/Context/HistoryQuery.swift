@@ -28,7 +28,9 @@ struct HistoryQuery {
         var previous: Character?
         func flush() {
             if !token.isEmpty && token.utf8.count <= 128 {
-                visit(token.trimmingCharacters(in: CharacterSet(charactersIn: "-")))
+                if token.first == "-" || token.last == "-" {
+                    visit(token.trimmingCharacters(in: CharacterSet(charactersIn: "-")))
+                } else { visit(token) }
             }
             token = ""
         }
