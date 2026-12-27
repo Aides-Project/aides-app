@@ -308,3 +308,31 @@ extension HistoryRepetitionTests {
         #expect(sent.suffix(4) == [first.claim.origin, first.claim.run.id, second.claim.origin, second.claim.run.id])
     }
 }
+
+extension HistoryRepetitionTests {
+    @Test func excludingTheRepresentativeDoesNotMakeAnOlderReplyTheLastOne() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let prompt = "Did the gate respond?"
+        let answer = "No response from latch VK83."
+        let first = try await chat.reply(prompt, answer: answer)
+        let last = try await chat.reply(prompt, answer: answer)
+        let claim = try await chat.submit("What was the last reply?", peer: true)
+        let plan = try await chat.plan(claim)
+        let sent = plan.input.history.compactMap(\.sourceMessageID)
+        #expect(sent.contains(last.claim.run.id) && !sent.contains(first.claim.run.id))
+        var state = await chat.service.store.snapshot()
+        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+        try policy.validate(state)
+        try state.editMemory(.init(state.contextRevision ?? 0, .exclude(last.claim.origin, true)), device: f.peer)
+        #expect(throws: ApprovalExpired.self) { try policy.validate(state) }
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
+                                            registry: chat.registry, base: base)
+        let refreshed = try session.plan(.reply, model: f.model)
+        #expect(!refreshed.trace.omissions.isEmpty)
+        #expect(try !refreshed.input.reviewableText().contains("VK83"))
+    }
+}
