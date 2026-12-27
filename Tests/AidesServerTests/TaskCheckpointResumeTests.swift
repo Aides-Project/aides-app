@@ -63,7 +63,7 @@ struct TaskCheckpointResumeTests {
                 let ledger = TaskLedger(tx)
                 var book = try ledger.operations(owner.run, in: state)
                 if change == .replaceReceipt {
-                    book.entries[0].payloadDigest = String(repeating: "a", count: 64)
+                    book.entries[0].outputDigest = String(repeating: "a", count: 64)
                 } else {
                     // A stale, but individually valid, earlier version of this row.
                     book.entries.removeAll()
