@@ -299,6 +299,8 @@ extension AgentScaleTests {
 extension AgentScaleTests {
     @Test(arguments: [
         "Do not use any tools. Can you explain the schedule?",
+        "Which schedule operations are available? Please do not run them.",
+        "查看课表，数量按照刚才的约定，找不到那个约定就问我，别直接取。",
         "请不要调用工具，解释一下课表是什么？",
         "Follow the sampling guide to choose the number of rows. If it is missing ask first. Check the schedule?",
         "请按取样指南查看课表，没有指南先问我。",
@@ -334,13 +336,18 @@ extension AgentScaleTests {
         #expect(reply.input.applicationInstructions.contains("prerequisite"))
     }
 
-    @Test func independentCountAfterGapIsStillReadable() async throws {
+    @Test(arguments: [
+        "Check the first 3 rows of the schedule. Do not modify anything.",
+        "不修改，只查课表前3行，可以吗？",
+        "What schedule operations are available? Please run the read tool to check the first 3 rows."
+    ])
+    func independentCountAfterGapIsStillReadable(_ question: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         try await install(1, enabled: 1, perPackage: 1, on: f)
         let chat = ContinuityConversation(fixture: f)
         try await chat.reply("Old question", file: .init(name: "once.txt", text: "one-time"), answer: "Restricted")
-        let claim = try await chat.submit("Check the first 3 rows of the schedule. Do not modify anything.")
+        let claim = try await chat.submit(question)
         let state = await f.service.store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
@@ -352,6 +359,35 @@ extension AgentScaleTests {
         _ = try await turn.evaluate(command, latest: fixedState(state))
         #expect(turn.reads == 1)
         #expect(try turn.plan(.reply, model: f.model).input.reviewableText().contains("total"))
+    }
+
+    @Test(arguments: ["只读 Catalog 0，不读 Catalog 1。可以吗？",
+                      "Check Catalog 0 only. Do not read Catalog 1."])
+    func onlyTheNamedReadMayProceed(_ question: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(2, enabled: 2, perPackage: 1, on: f)
+        let chat = ContinuityConversation(fixture: f)
+        let claim = try await chat.submit(question)
+        let state = await f.service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: f.service.store, componentHost: f.service.host)
+        let prompt = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        for id in [1, 0] {
+            let match = try #require(prompt.range(of: #"o[0-9]+-[0-9A-Fa-f]{8} Catalog "# + String(id),
+                                                 options: .regularExpression))
+            let handle = try #require(prompt[match].split(separator: " ").first)
+            let command = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{}}]}"#
+            if id == 1 {
+                await #expect(throws: LookupFailure.self) { try await turn.evaluate(command, latest: fixedState(state)) }
+                #expect(turn.reads == 0)
+            } else {
+                _ = try await turn.evaluate(command, latest: fixedState(state))
+                #expect(turn.reads == 1 && turn.verifiedCount == 1)
+            }
+        }
     }
 }
 
