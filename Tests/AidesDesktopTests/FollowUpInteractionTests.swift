@@ -737,6 +737,7 @@ struct FollowUpInteractionTests {
     var state = AppState()
     var attempts = [ChatFollowUpRequest]()
     var initialSubmissions = [UUID]()
+    var initialBodies = [Data]()
     var cancellations = [UUID]()
     var withdrawals = [UUID]()
     var rejectOnce = false
@@ -905,8 +906,10 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
         switch (request.httpMethod,url.lastPathComponent) {
         case ("POST","messages") where url.deletingLastPathComponent().lastPathComponent == peer.chat.id.uuidString:
             struct Submission: Decodable { let text: String; let requestID: UUID }
-            let input = try decoder.decode(Submission.self, from:body())
+            let data = try body()
+            let input = try decoder.decode(Submission.self, from:data)
             peer.initialSubmissions.append(input.requestID)
+            peer.initialBodies.append(data)
             let message = ChatSubmission.messageID(device: peer.device, chat: peer.chat.id, request: input.requestID)
             peer.beginNext(input.text, messageID: message)
             peer.state.revision += 1
