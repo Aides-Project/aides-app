@@ -129,5 +129,6 @@ struct AreaJoinReview: View {
             self.access = Access(key: stamp, services: services, pending: pending)
         }
         .managementSheetSize()
+        .modalBackdropDismiss(disabled: blocked || client.busy || completed || discard != nil) { leave() }
     }
 }

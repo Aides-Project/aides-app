@@ -225,7 +225,7 @@ private struct JoinReviewWindow: View {
                 XCTFail("Join review closed without confirmation")
             }
         } else {
-            AreaAddSheet(area: area, session: session)
+            AreaAddSheet(workspace: workspace, area: area, session: session)
         }
     }
 }
