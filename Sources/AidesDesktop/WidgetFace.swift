@@ -3,19 +3,69 @@ import SwiftUI
 
 /// The gallery, developer preview and live dashboard all propose the outer
 /// dimensions from WidgetGridGeometry. Only their containers own interaction.
-struct WidgetFace: View {
+struct WidgetFace<Controls: View>: View {
     let model: WidgetFaceModel
     @Environment(\.desktopPalette) private var palette
 
+    private let controls: Controls?
+    private let open: (() -> Void)?
+
+    /// Both previews use this initializer, with no actions or child controls.
+    init(model: WidgetFaceModel) where Controls == EmptyView {
+        self.model = model
+        controls = nil
+        open = nil
+    }
+
+    /// Access and navigation remain in the live panel. Controls are siblings
+    /// of the static data label so assistive technologies can reach each one.
+    init(model: WidgetFaceModel, open: (() -> Void)? = nil, @ViewBuilder controls: () -> Controls) {
+        self.model = model
+        self.open = open
+        self.controls = controls()
+    }
+
     var body: some View {
+        if controls == nil {
+            face
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: model.accessibilityLabel))
+                .accessibilityAddTraits(.isStaticText)
+                .accessibilityValue(Text(verbatim: ""))
+        } else {
+            face.accessibilityElement(children: .contain)
+        }
+    }
+
+    private var heading: some View {
+        Text(verbatim: model.title)
+            .desktopUIFont(.headline)
+            .lineLimit(model.size == .large ? 2 : 1).truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var face: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: model.title)
-                .desktopUIFont(.headline)
-                .lineLimit(model.size == .large ? 2 : 1).truncationMode(.tail)
-                // Keep the same heading width whether a control is visible or not.
-                .padding(.trailing, 28)
-                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
-                .layoutPriority(1)
+            HStack(spacing: 6) {
+                if let open {
+                    Button(action: open) { heading.contentShape(.rect) }
+                        .buttonStyle(.plain)
+                        .help(L10n.text("Open view"))
+                        .accessibilityHint(L10n.text("Open view"))
+                } else {
+                    heading.accessibilityHidden(true)
+                }
+                if let controls {
+                    controls
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                }
+            }
+            // Keep the same heading width whether the corner menu is visible or not.
+            .padding(.trailing, 28)
+            .frame(minHeight: 24)
+            .layoutPriority(1)
             WidgetFaceContent(model: model)
         }
         .multilineTextAlignment(.leading)
@@ -28,10 +78,6 @@ struct WidgetFace: View {
             RoundedRectangle(cornerRadius: 14).strokeBorder(palette.edge.color)
                 .allowsHitTesting(false)
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: model.accessibilityLabel))
-        .accessibilityAddTraits(.isStaticText)
-        .accessibilityValue(Text(verbatim: ""))
     }
 }
 

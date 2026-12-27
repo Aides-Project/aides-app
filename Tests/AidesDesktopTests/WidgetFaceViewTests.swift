@@ -17,6 +17,23 @@ struct WidgetFaceViewTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_WIDGET_FACE_RENDER"] == "1"))
+    func renderingLiveControlsNeverInvokesActions() throws {
+        var actions = 0
+        let face = WidgetFaceModel(title: "Calendar", size: .small,
+                                   rows: [.init(title: "Design review", value: "10:30")])
+        let panel = WidgetFace(model: face, open: { actions += 1 }) {
+            Button("Details", systemImage: "info.circle") { actions += 1 }
+            Button("Reload", systemImage: "arrow.clockwise") { actions += 1 }
+        }
+        .frame(width: 184, height: 184)
+        let renderer = ImageRenderer(content: panel)
+        renderer.scale = 1
+        let image = try #require(renderer.cgImage)
+        #expect(image.width == 184 && image.height == 184)
+        #expect(actions == 0)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_WIDGET_FACE_RENDER"] == "1"))
     func nativeFramesWithLongTextAndAllFootprints() throws {
         let rows = [
             WidgetFaceRow(title: "Net balance including forecast expenses", value: "−12,345.67 USD", detail: "待结算"),
