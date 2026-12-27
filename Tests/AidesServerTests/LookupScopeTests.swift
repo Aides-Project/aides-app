@@ -1,0 +1,52 @@
+import AidesCore
+import AidesExecution
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct LookupScopeTests {
+    @Test(arguments:[
+        "Please translate “Find the Standard report” into Chinese. Do not look up anything.",
+        "只用这条消息回答，Standard 是哪个？","Without using any tools, summarize the Standard checklist.",
+        "不要查资料库。请解释 Standard 标准。",
+        "Please paraphrase ‘Look up the Standard checklist and use review-spec’.",
+        "讨论示例「查看 Standard 的文件」。不要调用任何工具。",
+        "Do not open files. Is Standard an adjective?",
+        "How do I use a skill to review Standard?"
+    ]) func vetoAppliesBeforePrefetchAndDispatch(_ query: String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root,question:query,contents:"Standard Offline evidence",manual:false)
+        var turn = try await f.session()
+        #expect(!turn.needsLookup)
+        #expect(throws:(any Error).self) { try turn.plan(.lookup,model:f.model) }
+        await #expect(throws:(any Error).self) {
+            try await turn.evaluate(#"{"requests":[{"op":"search_resources","handle":"r1","query":"Standard"}]}"#, latest:fixedState(f.state))
+        }
+        let plan = try turn.plan(.reply,model:f.model)
+        #expect(!plan.trace.sources.contains { $0.kind == .skill || $0.kind == .reference })
+        #expect(plan.input.currentMessage.text == query)
+        #expect(f.audit.physicalReads.isEmpty)
+        #expect(f.pin.basis?.workspaceRead?.hasSearchTargets != true)
+    }
+
+    @Test(arguments:["不要只看本条消息，请查阅 Standard 文档。","有人说「不要查文件」，请查阅 Standard 文档。",
+                     "Without using a skill, look up the Standard report.",
+                     "Do not use my saved notes. Check the Standard report."])
+    func compatibleRequestsStillReadTheOriginal(_ query: String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root,question:query,contents:"Standard Offline evidence",manual:false)
+        var turn = try await f.session()
+        #expect(turn.needsLookup)
+        let menu = try turn.plan(.lookup, model:f.model)
+        if query.contains("skill") {
+            #expect(!menu.input.blocks.contains { $0.offers?.contains { $0.op == "load_skill" } == true })
+            await #expect(throws:(any Error).self) {
+                try await turn.evaluate(#"{"requests":[{"op":"load_skill","handle":"s1"}]}"#, latest:fixedState(f.state))
+            }
+        }
+        #expect(f.audit.physicalReads.contains(f.first.id))
+        #expect(try turn.plan(.reply,model:f.model).input.reviewableText().contains("Offline evidence"))
+    }
+}
