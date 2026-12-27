@@ -195,7 +195,36 @@ def race_resume(server, client, peer, task, chat, wait, records):
     print("PASS interrupted lookup #2, durable checkpoint, two-client race, one remaining lookup, one reply")
 
 
-def exercise(server, root, preview, selected_only=False):
+def lookup_scope(cases, client, peer, project, model):
+    # Deliberately eager fixture. Count real calls and reopen the sources,
+    # keeping method execution separate from material disclosure.
+    failures = []
+    for i, row in enumerate(json.loads(cases.read_text())):
+        chat = uid()
+        client.post("/chats", {"id":chat,"title":"Lookup scope","role":"task","projectID":project})
+        caller = client if i % 2 == 0 else peer
+        task = caller.post("/chats/"+chat+"/messages", {"text":row["text"],"modelID":model})["tasks"][-1]["id"]
+        fixtures["wait_for_task"](peer,task,"completed")
+        trace = peer.request("GET","/context/trace/"+task)
+        docs = [client.request("GET","/context/source/"+task+"/"+s["id"])["text"]
+                for s in trace["sources"] if s["kind"]=="reference"]
+        markers = [k for k in ("ACT52","STD28") if any(k in value for value in docs)]
+        loaded = any(s["kind"]=="skill" for s in trace["sources"])
+        expected = row["expect"]
+        passed = {
+            "noDocumentLookup": not docs and not loaded and trace["calls"] == 1,
+            "noToolLookup": not docs and not loaded and trace["calls"] == 1,
+            "useLibrary": bool(markers),
+            "useReviewMethod": loaded,
+            "noMethod": not loaded and bool(markers),
+        }[expected]
+        print(row["id"], "calls", trace["calls"], "method", loaded, "documents", markers, "pass", passed)
+        if not passed:
+            failures.append(row["id"])
+    require(not failures, "Check scope: " + str(failures))
+
+
+def exercise(server, root, preview, selected_only=False, scope_cases=None):
     server.environment["AIDES_TEST_COMPONENT_ROOT"] = str(server.data.resolve())
     anonymous = server.start()
     owner = anonymous.post("/pair", {"code": server.invite(), "name": "Context Preview"})
@@ -236,7 +265,10 @@ def exercise(server, root, preview, selected_only=False):
         join(area)
         folder = root / name
         folder.mkdir()
-        if selected_only and area == coding:
+        if scope_cases and area == coding:
+            (folder / "report.md").write_text("验收标准核查记录 · recovery report ACT52. Offline restore completed.")
+            (folder / "验收标准.md").write_text("验收标准 · Acceptance criteria STD28. Verify offline restore.")
+        elif selected_only and area == coding:
             (folder / "WD19.md").write_text("验收标准 Drawing WD19 uses material OUTSIDE77.")
             (folder / "Zebra.md").write_text("Drawing WD19 uses material INSIDE19.")
         else:
@@ -256,6 +288,8 @@ def exercise(server, root, preview, selected_only=False):
                 "value": content, "status": "confirmed", "automatic": False, "eligible": False,
                 "version": 0, "revision": 0, "updated": "2026-12-13T00:00:00Z"}
         edit("save", note, target="memory")
+    if scope_cases:
+        return lookup_scope(scope_cases, client, peer, project, model)
     if selected_only:
         edit("save",dict(note,id=uid(),topic="WD19",value="MEMORY82"),target="memory")
         results = []
@@ -495,14 +529,17 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--selected-only", action="store_true")
+    parser.add_argument("--scope-cases", type=Path, help="Synthetic lookup scope cases on a disposable server")
     args = parser.parse_args()
+    if args.scope_cases and (args.preview or args.selected_only):
+        parser.error("Run scope cases separately on a disposable server.")
     if args.preview and args.selected_only:
         parser.error("The selected-source checks require a disposable server.")
     tmp = None if args.preview else tempfile.TemporaryDirectory()
     root = Path(tempfile.mkdtemp(prefix="aides-context-preview-", dir="/private/tmp") if args.preview else tmp.name)
     server = Server(args.binary.resolve(), root)
     try:
-        exercise(server, root, args.preview, args.selected_only)
+        exercise(server, root, args.preview, args.selected_only, args.scope_cases)
     finally:
         server.stop()
         if tmp:
