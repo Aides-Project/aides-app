@@ -15,11 +15,13 @@ struct WorkspaceSync {
         let events: [TaskProgress]
     }
 
+    let supportsHomeAgent: Bool
     private(set) var cursor: SyncCursor
     private(set) var progress: [UUID: TaskProgress]
     private(set) var origins: [UUID: UUID]
 
     init(_ bootstrap: SyncBootstrap) {
+        supportsHomeAgent = bootstrap.homeAgentVersion == 1
         cursor = bootstrap.cursor
         progress = [:]
         origins = bootstrap.archivedProgress ?? [:]
