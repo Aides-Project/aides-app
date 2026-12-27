@@ -96,7 +96,14 @@ def comparison(server, client, peer, workspace, project, model, docs, mode):
         peer.post(path, dict(payload, text="A mutated retry"), status=409)
         require(receipt(client.state(), task, text)["sequence"] == 1, "Receipt not visible to the other peer")
         if not child:
-            wait(lambda: receipt(client.state(), task, text)["status"] == "applied", "Steer never applied")
+            def was_applied():
+                state = client.state()
+                row = receipt(state, task, text)
+                run = find(state["tasks"], id=task)
+                require(row["status"] == "applied" or run["status"] in ("running", "queued"),
+                        f"{mode} {row['status']} at {run['status']} ({run.get('error')})")
+                return row["status"] == "applied"
+            wait(was_applied, "Steer never applied")
             applied = round((time.monotonic() - start) * 1000)
     result = terminal(peer, task, "completed")
     trace = client.request("GET", "/context/trace/" + task)
@@ -184,16 +191,19 @@ def interrupted(server, client, peer, workspace, project, *_):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    cases = ["control", "queue", "steer", "interject", "restart"]
+    parser.add_argument("--cases", nargs="+", choices=cases, default=cases)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="aides-followup-") as temp:
         root = Path(temp)
         server = Server(args.binary.resolve(strict=True), root)
         try:
             inputs = setup(server, root)
-            counts = {mode: comparison(server, *inputs, mode)
-                      for mode in ["control", "queue", "steer", "interject"]}
-            require(counts["control"] == counts["queue"], "Queue changed the parent model call count")
-            interrupted(server, *inputs)
+            counts = {mode: comparison(server, *inputs, mode) for mode in args.cases if mode != "restart"}
+            if "control" in counts and "queue" in counts:
+                require(counts["control"] == counts["queue"], "Queue changed the parent model call count")
+            if "restart" in args.cases:
+                interrupted(server, *inputs)
         finally:
             server.stop()
 

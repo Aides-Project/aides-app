@@ -271,7 +271,7 @@ extension ProjectToolMultipleStepsTests {
         try await turn.replay()
     }
 
-    @Test(arguments: ["queue", "beforeApproval", "approvedBeforeDispatch"])
+    @Test(arguments: ["queue", "beforeApproval", "afterDispatch"])
     func followUpAtProjectReview(_ scenario: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -283,8 +283,11 @@ extension ProjectToolMultipleStepsTests {
         let review = try #require(pending.reviews.first)
         let decision = ProjectEditReviewRequest(revision: pending.revision, id: review.id,
             fingerprint: review.fingerprint, sequence: review.sequence, selected: review.selected)
-        if scenario == "approvedBeforeDispatch" {
+        // Project edits are applied by the approving call itself. Steering
+        // afterwards must retain its verified result, without another write.
+        if scenario == "afterDispatch" {
             _ = try await store.routedEditResult(turn.task, device:f.owner, command:.decide(decision))
+            try #require(try Data(contentsOf:turn.file) == Self.bytes("1 2 3"))
         }
         let note = "改为只读。只向我说明现状，不要再写文件。"
         let queued = scenario == "queue"
@@ -299,7 +302,8 @@ extension ProjectToolMultipleStepsTests {
                 try await store.routedEditResult(turn.task, device:f.owner, command:.decide(decision))
             }
         }
-        #expect(try Data(contentsOf:turn.file) == Self.bytes("one two three"))
+        let applied = scenario != "beforeApproval"
+        #expect(try Data(contentsOf:turn.file) == Self.bytes(applied ? "1 2 3" : "one two three"))
         let next = try #require(try await store.claimQueuedReply())
         try #require(next.run.id == turn.task)
         let finished = await turn.run(next, reply:{ request in
@@ -311,9 +315,9 @@ extension ProjectToolMultipleStepsTests {
             throw CancellationError()
         }
         #expect(finished == .completed)
-        #expect(try Data(contentsOf:turn.file) == Self.bytes(queued ? "1 2 3" : "one two three"))
+        #expect(try Data(contentsOf:turn.file) == Self.bytes(applied ? "1 2 3" : "one two three"))
         let verified = try turn.batches().flatMap { $0.receipts.values }.filter { $0.status == .verified }
-        #expect(verified.count == (queued ? 1 : 0))
+        #expect(verified.count == (applied ? 1 : 0))
         let after = await store.snapshot()
         let updates = after.chatState(for:f.peer).chatFollowUps
         #expect(updates.first { $0.id == receipt.id }?.status == (queued ? .queued : .applied))
