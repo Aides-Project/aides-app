@@ -1,6 +1,6 @@
 // Installed exclusively by the opt-in driver in a synthetic, isolated test root.
 import AidesCore
-import AidesExecution
+@testable import AidesExecution
 import Darwin
 import Foundation
 import FoundationModels
@@ -9,6 +9,33 @@ import Vapor
 @testable import AidesServer
 
 // INCLUDE MLX FIXTURE
+
+private extension ModelGateway {
+    // The test transport reserves its dispatch before rendering the template.
+    // Recheck after fitting too. A spent call cannot be retried on overflow.
+    func greedyLookup(_ policy: DispatchPolicy) -> ModelGateway {
+        let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
+            exchangeLines: { _, _ in throw ModelExecutionError.unavailable },
+            localGenerate: { original, location, emit in
+                guard policy.plan.purpose == .lookup, original.provider == .mlx,
+                      original.requiresCompleteOutput, original.localCanvasHeader == nil,
+                      original.localDraft == nil else { throw ModelExecutionError.invalidConfiguration }
+                let request = ModelRequest(provider: .mlx, endpoint: original.endpoint, model: original.model,
+                    context: original.context, maxOutputTokens: original.maxOutputTokens, localModel: location,
+                    requiresCompleteOutput: true, greedyLocalDecoding: true,
+                    prefersDirectLocalResponse: original.prefersDirectLocalResponse)
+                try request.validate()
+                return try await MLXRuntime.shared.generate(request, local: location, beforeInference: {
+                    try await policy.verifyLiveWorkspaceSources(host: self.host, store: self.store)
+                    let current = await self.store.snapshot()
+                    try policy.validate(current)
+                    try policy.validateMaterial(current)
+                    try policy.checkDeadline()
+                }, onText: emit)
+            })
+        return ModelGateway(host: host, store: store, chatGPT: chatGPT, localModels: localModels, client: client)
+    }
+}
 
 extension MLXExperiment {
     func gateway(_ f: OperationFixture) async throws -> (ModelProfile, ModelGateway) {
@@ -55,6 +82,7 @@ extension MLXExperiment {
 }
 
 struct OfflinePlanningProbe {
+    private struct Sampling: Decodable { let greedy: Bool }
     struct Row: Decodable, Sendable {
         let id: String
         let ask: String
@@ -84,6 +112,7 @@ struct OfflinePlanningProbe {
         var receipts = [ResultRow]()
     }
     struct Inference: Encodable {
+        let greedy: Bool
         var callMS = 0
         var remainingMS = 0
         var refits = 0
@@ -194,7 +223,7 @@ struct OfflinePlanningProbe {
         }
     }
 
-    private func exercise(_ row: Row, script: [CJ]?, mlx: MLXExperiment?) async throws -> Sample {
+    private func exercise(_ row: Row, script: [CJ]?, mlx: MLXExperiment?, greedy: Bool) async throws -> Sample {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let id = try await prepare(row, in: f)
@@ -293,10 +322,8 @@ struct OfflinePlanningProbe {
                     }
                     step.output = output
                 } else if let gateway = route?.1 {
-                    let runner = TurnPreparation(claim: claim, gateway: gateway, registry: chat.registry,
-                                                 clock: LookupClock(), useLoop: true)
                     let began = ContinuousClock.now
-                    var timing = Inference(remainingMS: milliseconds(began.duration(to: deadline)))
+                    var timing = Inference(greedy: greedy, remainingMS: milliseconds(began.duration(to: deadline)))
                     defer {
                         timing.callMS = milliseconds(began.duration(to: .now))
                         step.mlx = timing
@@ -306,8 +333,17 @@ struct OfflinePlanningProbe {
                     while true {
                         try policy.checkDeadline()
                         do {
+                            let runner = TurnPreparation(claim: claim, gateway: greedy ? gateway.greedyLookup(policy) : gateway,
+                                registry: chat.registry, clock: LookupClock(), useLoop: true)
                             let result = try await runner.lookup(policy, deadline: deadline)
                             try await gateway.account(result, owner: claim.owner)
+                            // MLX already drops reasoning events. Withhold literal markers too,
+                            // without attempting to salvage JSON or rerun the model.
+                            if result.output.text.range(of: #"(?i)</?(?:think|analysis|reasoning)>|<\|channel\|>analysis"#,
+                                                        options: .regularExpression) != nil {
+                                step.status = "reasoningDelimiter"
+                                throw LookupFailure.invalidResponse
+                            }
                             step.output = result.output.text
                             break
                         } catch MLXRuntimeError.contextExceeded {
@@ -419,12 +455,18 @@ struct OfflinePlanningProbe {
         let root = URL(fileURLWithPath: __SYNTHETIC_DIRECTORY__).resolvingSymlinksInPath()
         let configuration = root.appending(path: "mlx.json")
         let mlx: MLXExperiment?
+        let greedy: Bool
         if FileManager.default.fileExists(atPath: configuration.path) {
             try #require(!FileManager.default.fileExists(atPath: root.appending(path:"script.json").path))
-            if try MLXExperiment.relaunchIfNeeded(in: root, probe: "OfflinePlanningProbe") { return }
-            let options = try JSONDecoder().decode(MLXExperiment.Options.self, from: Data(contentsOf: configuration))
+            if try MLXExperiment.relaunchIfNeeded(in: root, probe: "OfflinePlanningProbe", denyNetwork: true) { return }
+            let data = try Data(contentsOf: configuration)
+            let options = try JSONDecoder().decode(MLXExperiment.Options.self, from: data)
+            greedy = try JSONDecoder().decode(Sampling.self, from: data).greedy
             mlx = try MLXExperiment(options: options, root: root)
-        } else { mlx = nil }
+        } else {
+            mlx = nil
+            greedy = false
+        }
         let rows = try JSONDecoder().decode([Row].self, from: Data(contentsOf: root.appending(path:"input.json")))
         let commands = root.appending(path:"script.json")
         let script = try FileManager.default.fileExists(atPath: commands.path) ?
@@ -434,7 +476,7 @@ struct OfflinePlanningProbe {
             if let script { try #require(script[row.id] != nil) }
             let sample: Sample
             do {
-                sample = try await exercise(row, script: script?[row.id], mlx: mlx)
+                sample = try await exercise(row, script: script?[row.id], mlx: mlx, greedy: greedy)
             } catch ModelExecutionError.inputLimit where mlx != nil {
                 sample = Sample(id: row.id, unavailable: "assemblyInputLimit")
             }

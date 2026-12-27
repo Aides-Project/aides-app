@@ -125,6 +125,8 @@ def run_probe(args, repo, directory, probe, src, mlx=None):
 
 def export(args):
     planning = args.mode == "plan"
+    if planning and args.greedy and not args.mlx_dir:
+        raise SystemExit("--greedy requires plan --mlx-dir and cannot be used with --script.")
     probe = "OfflinePlanningProbe" if planning else "OfflineContinuityExport"
     src = (HERE / ("Planning.swift" if planning else "Export.swift")).read_text()
     materials = args.mode == "materials"
@@ -138,6 +140,8 @@ def export(args):
         src = src.replace("__PREVIEW_WINDOW__", str(args.preview_window or "nil"))
     repo, revision = isolated_repo(args)
     mlx = mlx_options(args, repo) if planning else None
+    if mlx:
+        mlx["greedy"] = args.greedy
     cases = load(args.cases)
     if materials:
         fixtures = args.synthetic_dir.resolve(strict=True)
@@ -167,7 +171,10 @@ def export(args):
         extra = {} if not planning else {"mode": "script" if args.script else "device",
                 "date": time.strftime("%Y-%m-%d %H:%M:%S %Z"), "os": platform.mac_ver()[0]}
         if mlx:
-            extra.update(mode="mlx", modelRevision=mlx["revision"], contextLength=mlx["window"])
+            if any(step.get("mlx", {}).get("greedy") is not args.greedy
+                   for row in samples for step in row["steps"]):
+                raise SystemExit("Unexpected MLX decoding mode in planning observations.")
+            extra.update(mode="mlx", modelRevision=mlx["revision"], contextLength=mlx["window"], greedy=args.greedy)
         if materials and not args.classic:
             extra["previewWindow"] = args.preview_window
         save(args.out, {**extra, "cases": hashlib.sha256((directory / "input.json").read_bytes()).hexdigest(),
@@ -283,6 +290,8 @@ def main():
             route.add_argument("--mlx-dir", type=Path, help="Explicit installed Aides model directory for local MLX")
             x.add_argument("--mlx-metal", type=Path, help="Existing mlx.metallib from the matching Aides build")
             x.add_argument("--mlx-window", type=int, help="MLX context length, default 8192, capped by model")
+            x.add_argument("--greedy", action="store_true",
+                           help="MLX planning only. Set temperature to zero instead of normal sampling.")
         x.add_argument("--out", type=Path, required=True)
         x.set_defaults(run=export)
     for mode, action in (("observe", observe), ("score", score)):
