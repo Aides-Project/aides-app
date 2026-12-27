@@ -81,6 +81,13 @@ final class ComponentLifecycleWindowTests: XCTestCase {
                     let text = content.compactMap { ($0 as? NSTextField)?.stringValue }.joined(separator: "\n")
                     XCTAssertTrue(text.contains("Coding"))
                     XCTAssertEqual(text.contains("Design"), uninstall)
+                    if uninstall {
+                        XCTAssertTrue(text.contains("来源  本地导入"))
+                        XCTAssertFalse(text.contains("邮件草稿"))
+                        XCTAssertFalse(text.contains("第三方授权"))
+                        XCTAssertTrue(text.contains("自动化"))
+                        XCTAssertTrue(text.contains("保留数据集"))
+                    }
                     let buttons = content.compactMap { $0 as? NSButton }.filter { $0.isEnabled }
                     let safe = try XCTUnwrap(buttons.first { $0.title == L10n.text("Cancel") })
                     let title = uninstall ? L10n.text("Uninstall") : AreaComponentRemoval.label

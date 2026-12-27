@@ -41,8 +41,9 @@ struct CenterUninstallReview {
         let display = name == package.componentName ? name : package.componentName + " (" + name + ")"
         let version = manifest?.text("version") ?? ""
         let source = package.isOfficial ? L10n.text("Official") :
-            (package.text("source") == "local" ? L10n.text("Local") : L10n.text("Community"))
-        var lines = [display + " " + version, L10n.text("Workspace host") + "  " + model.hostName, source]
+            (package.text("source") == "local" ? ccText("Local import", "本地导入") : L10n.text("Community"))
+        var lines = [display + " " + version, L10n.text("Workspace host") + "  " + model.hostName,
+                     ccText("Source  ", "来源  ") + source]
         if !package.isOfficial, package.text("source") == "github" { lines.append(package.text("repository")) }
         let others = model.client.installations.filter { $0.fieldID != package.fieldID }
         if others.contains(where: { $0["manifest"]?.fieldName == name || $0.componentName == package.componentName }) {
@@ -64,14 +65,38 @@ struct CenterUninstallReview {
         if let count = package["bindingCount"]?.intValue, count > 0 {
             lines.append(ccText("Configurations to remove  ", "将移除的配置数  ") + String(count))
         }
-        let connections = model.client.connections.filter { $0.text("installation") == package.fieldID }.count
-        if connections > 0 {
-            lines.append(ccText("Connections to remove  ", "将移除的连接数  ") + String(connections))
+        let connections = model.client.connections.filter { $0.text("installation") == package.fieldID }
+        if !connections.isEmpty {
+            lines.append(ccText("Connections to remove  ", "将移除的连接数  ") + String(connections.count))
         }
-        lines.append(ccText("All Areas lose this component, its connections, permissions and automations. Linked caches and any associated local mail drafts will be deleted.",
-                            "所有领域都将移除此组件及其连接、权限和自动化，并删除关联缓存及相关的本地邮件草稿。"))
-        lines.append(ccText("Datasets, imported copies and original files stay. Set up access again after reinstalling. Revoke third-party access separately with the provider.",
-                            "保留数据集、导入副本和原始文件。重新安装后需重新配置访问权限。第三方授权需另行前往服务商处撤销。"))
+        // Use the installed generation, never the website or a replacement offer.
+        // Detached account records can still own drafts even after a disconnect.
+        let entries = Set(manifest?.items("connectors").map(\.fieldID) ?? [])
+        let definitions = package["connectors"]?.objectValue
+        let declared = manifest?["connectors"]
+        let manifestKnown = manifest?.objectValue != nil && (declared == nil || declared?.arrayValue != nil)
+        let complete = !package.flag("invalid") && manifestKnown && !entries.contains("") &&
+            definitions?.count == entries.count && model.client.catalog?["connections"]?.arrayValue != nil &&
+            entries.allSatisfy { key in
+                guard let fields = definitions?[key]?.objectValue else { return false }
+                return fields["connections"] == nil || fields["connections"]?.arrayValue != nil
+            }
+        let external = !connections.isEmpty || definitions?.values.contains { !$0.items("connections").isEmpty } == true
+        let mail = entries.union(connections.map { $0.text("entry") }).contains {
+            MailConsent(rawValue: $0) != nil || ComponentMailProfile(rawValue: $0) != nil
+        }
+        lines.append(ccText("All Areas lose this component, its permissions and automations. Associated caches are deleted.",
+                            "所有领域都将移除此组件及其权限和自动化，并删除关联缓存。"))
+        if mail || !complete || connections.contains(where: { $0.text("entry").isEmpty }) {
+            lines.append(ccText("Any local mail drafts linked to this installation will be deleted.",
+                                "如有与此组件关联的本地邮件草稿，也将一并删除。"))
+        }
+        if external || !complete || mail {
+            lines.append(ccText("Any linked connections are removed. If you granted third-party access, revoke it separately with the provider.",
+                                "相关连接将一并移除。如需撤销第三方授权，请另行前往服务商处操作。"))
+        }
+        lines.append(ccText("Datasets, imported copies and original files stay. Set up access again after reinstalling.",
+                            "保留数据集、导入副本和原始文件。重新安装后需重新配置访问权限。"))
         return lines.joined(separator: "\n")
     }
 

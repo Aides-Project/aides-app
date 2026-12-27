@@ -14,16 +14,26 @@ private final class UninstallHost {
     var installed = true
     var loseReceipt = false
     var reject = false
+    var connector: String?
+    var external = false
+    var accounts: [ComponentJSON]?
     var writes: [ComponentClient.Payload] = []
 
     var package: ComponentJSON {
-        .object([
+        var manifest: ComponentJSON = .object(["id": .string("example"), "name": .string("Example"), "version": .string("4.2.1")])
+        var definitions: ComponentJSON?
+        if let connector {
+            manifest = manifest.updating("connectors", .array([.object(["id": .string(connector)])]))
+            let declarations: [ComponentJSON] = external ? [.object(["id": .string("login")])] : []
+            definitions = .object([connector: .object(["connections": .array(declarations)])])
+        }
+        return ComponentJSON.object([
             "id": .string(installation.uuidString), "generation": .string(generation.uuidString),
-            "manifest": .object(["id": .string("example"), "name": .string("Example"), "version": .string("4.2.1")]),
+            "manifest": manifest,
             "memberAreas": .array([.string(member.id.uuidString)]),
             "areas": .array([.string(manager.id.uuidString), .string(member.id.uuidString)]),
             "bindingCount": .number(3), "source": .string("local")
-        ])
+        ]).updating("connectors", definitions)
     }
 
     func open() async -> CenterModel {
@@ -38,7 +48,7 @@ private final class UninstallHost {
             case "catalog":
                 reply["installations"] = .array(installed ? [package] : [])
                 reply["memberships"] = .bool(true)
-                reply["connections"] = .array([.object(["installation": .string(installation.uuidString),
+                reply["connections"] = .array(accounts ?? [.object(["installation": .string(installation.uuidString),
                                                         "name": .string("private-account")])])
             case "updates": reply["updates"] = .array([])
             case "index":
@@ -86,6 +96,39 @@ struct CenterUninstallTests {
         #expect(host.writes.count == 1 && model.installed.isEmpty)
         #expect(model.current == nil && model.searchText == "example")
         #expect(model.uninstallIssue == nil)
+    }
+
+    @Test func warningsFollowInstalledCapabilitiesAndOnlyThisInstallationsConnections() async throws {
+        let host = UninstallHost()
+        host.connector = "records"
+        host.accounts = [.object(["installation": .string(UUID().uuidString), "entry": .string("gmail")])]
+        let model = await host.open()
+        func summary() async throws -> String {
+            await model.client.refresh(force: true)
+            let item = try #require(model.installed.first)
+            return try #require(CenterUninstallReview(item, from: .installed, in: model)).summary
+        }
+        let drafts = ccText("mail drafts", "邮件草稿")
+        let provider = ccText("third-party access", "第三方授权")
+        let local = try await summary()
+        #expect(local.contains(ccText("Source  Local import", "来源  本地导入")))
+        #expect(!local.contains(drafts) && !local.contains(provider))
+        #expect(local.contains("Room A") && local.contains("Archive B"))
+        host.external = true
+        let login = try await summary()
+        #expect(!login.contains(drafts) && login.contains(provider))
+        host.external = false
+        host.accounts = [.object(["installation": .string(host.installation.uuidString), "entry": .string("imap")])]
+        let linked = try await summary()
+        #expect(linked.contains(drafts) && linked.contains(provider))
+        host.accounts = []
+        host.connector = "gmail"
+        let disconnected = try await summary()
+        #expect(disconnected.contains(drafts) && disconnected.contains(provider))
+        host.connector = nil
+        let unknown = try await summary()
+        #expect(unknown.contains(drafts) && unknown.contains(provider))
+        #expect(host.writes.isEmpty)
     }
 
     @Test func lostReceiptReconcilesWithoutASecondUninstall() async throws {
