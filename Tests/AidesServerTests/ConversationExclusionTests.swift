@@ -8,6 +8,7 @@ struct ConversationExclusionTests {
     @Test(arguments: [
         "请忽略上文。现在的代号是什么？",
         "不要使用上文中的任何内容。代号是什么？",
+        "请忽略上文提到的全部内容。现在只给一个新代号。",
         "不参考之前对话的全部消息。重新给个代号。",
         "请忽略以上对话，重新确定代号。",
         "前面的聊天都不要参考。这次的代号是什么？",
@@ -72,6 +73,8 @@ struct ConversationExclusionTests {
         "Do not ignore our earlier conversation. Keep the code.",
         "Ignore our previous conversations about lunch. Keep the hotel code.",
         "Ignore earlier messages about catering. Keep the agreed room code.",
+        "请忽略上文所述的名单，继续使用之前的场馆地址。",
+        "忽略上文提及的报价。我们约好的时间不变，几点？",
         "请忽略上文中关于餐饮的讨论，继续使用刚才的会议室代号。"
     ])
     func aQuoteOrOneTopicDoesNotOptOutOfEveryTurn(_ text: String) {
