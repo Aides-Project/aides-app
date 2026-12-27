@@ -494,7 +494,7 @@ struct FollowUpInteractionTests {
         #expect(editor.string == draft && peer.state.chatFollowUps == [original])
         #expect(peer.task.status == .running && peer.state.tasks.count == 1)
         if reason.hasPrefix("Queue") { try capture(view,"second-question-rejected") }
-        peer.workspace.error = nil
+        #expect(peer.workspace.error == nil)
         try pressReturn(editor,flags:.command)
         try await view.settle { peer.attempts.count == 3 && editor.string.isEmpty && !peer.workspace.isWorking }
         #expect(peer.attempts.map(\.mode) == [.steer,.steer,.queue])
@@ -522,6 +522,7 @@ struct FollowUpInteractionTests {
         try await view.settle { peer.attempts.count == 1 && !peer.workspace.isWorking }
         try await verifyRejection("Message not sent. Your draft was kept.",in:view)
         #expect(peer.workspace.pendingFollowUps[peer.chat.id] == nil)
+        #expect(peer.workspace.error != nil)
         #expect(editor.string == draft && peer.state.chatFollowUps.isEmpty)
         peer.workspace.error = nil
         peer.workspace.connectionError = "Disconnected"
