@@ -43,7 +43,7 @@ private struct JUnitSummary: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if localLabels == nil {
-                Label(L10n.text("This command’s output · JUnit"), systemImage: "checklist")
+                Label(ccText("JUnit results from this command", "本次命令的 JUnit 结果"), systemImage: "checklist")
                     .desktopUIFont(.headline)
             }
             if let warning {
@@ -52,10 +52,14 @@ private struct JUnitSummary: View {
                     .foregroundStyle(.secondary)
             }
             if report.status == .complete || report.status == .exitMismatch {
-                let counts = L10n.text("Passed \(report.passed) · Failed \(report.failed) · Skipped \(report.skipped)")
-                Text(verbatim: counts)
-                    .desktopUIFont(.body, weight: .medium, monospacedDigit: true)
-                    .accessibilityIdentifier("junit-counts")
+                SettingsActions {
+                    Text(ccText("Passed \(report.passed)", "通过 \(report.passed)"))
+                    Text(ccText("Failed \(report.failed)", "失败 \(report.failed)"))
+                    Text(ccText("Skipped \(report.skipped)", "跳过 \(report.skipped)"))
+                }
+                .desktopUIFont(.body, weight: .medium, monospacedDigit: true)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("junit-counts")
                 if !report.failures.isEmpty {
                     DisclosureGroup(L10n.text("Failed cases"), isExpanded: $expanded) {
                         VStack(alignment: .leading, spacing: 7) {
@@ -92,12 +96,14 @@ private struct JUnitSummary: View {
     private var shownCount: Int { report.failures.count }
 
     private func description(_ failure: JUnitReport.Failure) -> String {
-        failure.isError ? L10n.text("Case #\(failure.id) · Error") : L10n.text("Case #\(failure.id) · Failure")
+        failure.isError ? ccText("Error in case #\(failure.id)", "用例 \(failure.id) 出错") :
+            ccText("Case #\(failure.id) failed", "用例 \(failure.id) 失败")
     }
 
     private func location(_ failure: JUnitReport.Failure) -> String {
         if let line = failure.sourceLine {
-            return L10n.text("XML line \(failure.xmlLine) · Reported source line \(line)")
+            return ccText("Reported source line \(line) (XML line \(failure.xmlLine))",
+                          "报告中的源代码第 \(line) 行（XML 第 \(failure.xmlLine) 行）")
         }
         return L10n.text("XML line \(failure.xmlLine)")
     }
@@ -142,7 +148,7 @@ struct ChatJUnitImportSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.text("Local import · JUnit")).desktopUIFont(.title3, weight: .semibold)
+            Text(ccText("Local JUnit report", "本机 JUnit 报告")).desktopUIFont(.title3, weight: .semibold)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {

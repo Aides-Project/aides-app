@@ -40,6 +40,8 @@ private struct CommandResults: View {
     @ViewState private var displays: [CommandDisplay] = []
     @ViewState private var loaded: Scope?
     @ViewState private var copying: UUID?
+    @ViewState private var unavailable = false
+    @ViewState private var retry = 0
 
     private struct Scope: Equatable {
         let session: ChatSession
@@ -47,12 +49,13 @@ private struct CommandResults: View {
         let chat: UUID
         let operation: UUID?
         let revision: Int
+        let attempt: Int
     }
 
     private var scope: Scope? {
         guard let session = ChatSession(workspace), let chat = task.chatID,
               workspace.state.chats.contains(where: { $0.id == chat && $0.archivedAt == nil }) else { return nil }
-        return Scope(session: session, task: task.id, chat: chat, operation: operation, revision: workspace.state.revision)
+        return Scope(session: session, task: task.id, chat: chat, operation: operation, revision: workspace.state.revision, attempt: retry)
     }
 
     var body: some View {
@@ -61,7 +64,12 @@ private struct CommandResults: View {
                 Text(commandText("Exit code \(knownExit)", "退出码 \(knownExit)"))
             }
             if let scope, loaded == scope {
-                if operation != nil && displays.isEmpty {
+                if unavailable {
+                    Text(commandText("Couldn’t verify the output. It may have expired. Check access and the connection.",
+                                     "无法核验输出，可能已过期。请检查权限与连接。"))
+                    Button(commandText("Check output again", "重新核验输出")) { retry += 1 }
+                        .desktopLink()
+                } else if operation != nil && displays.isEmpty {
                     Text(commandText("Output unavailable or expired.", "输出不可用或已过期。"))
                         .foregroundStyle(.secondary)
                 }
@@ -92,6 +100,7 @@ private struct CommandResults: View {
             } catch {
                 guard !Task.isCancelled, expected == scope else { return }
                 clear()
+                unavailable = operation != nil
                 loaded = expected
             }
         }
@@ -99,6 +108,7 @@ private struct CommandResults: View {
 
     private func clear() {
         copying = nil
+        unavailable = false
         displays.removeAll()
         loaded = nil
     }
@@ -119,6 +129,7 @@ private struct CommandResults: View {
             guard let row = latest?.first, row.id == id, row.expiresAt > .now,
                   displays.contains(where: { $0.id == id && $0.expiresAt > .now }) else {
                 displays.removeAll { $0.id == id }
+                unavailable = true
                 return
             }
             let value = errorStream ? row.standardError ?? "" : row.output
@@ -137,8 +148,8 @@ private struct CommandTranscript: View {
 
     private var program: String {
         switch result.program {
-        case .macCheck: "/bin/sh -eu · check.sh"
-        case .linuxCheck: "check.sh · Linux VM"
+        case .macCheck: "check.sh (/bin/sh -eu)"
+        case .linuxCheck: "check.sh"
         case .entries: "/bin/ls -1"
         case .location: "/bin/pwd"
         case .physicalLocation: "/bin/pwd -P"
@@ -148,9 +159,14 @@ private struct CommandTranscript: View {
     private var purpose: String {
         switch result.program {
         case .macCheck, .linuxCheck: commandText("Isolated project check", "隔离项目检查")
-        case .entries: commandText("List visible entries · macOS sandbox", "列出可见项目 · macOS 沙盒")
-        case .location, .physicalLocation: commandText("Check working folder · macOS sandbox", "检查工作目录 · macOS 沙盒")
+        case .entries: commandText("List visible entries", "列出可见项目")
+        case .location, .physicalLocation: commandText("Check working folder", "检查工作目录")
         }
+    }
+
+    private var environment: String {
+        result.program == .linuxCheck ? commandText("Linux VM", "Linux 虚拟机") :
+            commandText("macOS sandbox", "macOS 沙盒")
     }
 
     private var status: String {
@@ -170,39 +186,54 @@ private struct CommandTranscript: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: purpose).desktopUIFont(.headline)
-            Text(verbatim: program).desktopCodeFont()
-            Text(verbatim: "\(status) · \(result.milliseconds) ms").foregroundStyle(.secondary)
+            Text(verbatim: status).desktopUIFont(.body, weight: .medium)
+            if result.redacted {
+                Label(commandText("Sensitive or unsafe lines hidden.", "敏感或不安全的行已隐藏。"),
+                      systemImage: "eye.slash")
+            }
+            if result.truncated {
+                Label(commandText("Output truncated.", "输出已截断。"), systemImage: "exclamationmark.triangle")
+            }
             if result.outcome == .exited {
-                DisclosureGroup(commandText("Command output", "命令输出")) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "magnifyingglass").accessibilityHidden(true)
-                            TextField(commandText("Filter lines", "筛选输出行"), text: $query)
-                                .focused($filtering)
-                            DesktopClearSearch(text: $query) { filtering = true }
-                        }
-                        .desktopInput(.search)
-                        if result.redacted {
-                            Text(commandText("Sensitive or unsafe lines hidden.", "敏感或不安全的行已隐藏。"))
-                        }
-                        if result.truncated {
-                            Text(commandText("Output truncated.", "输出已截断。"))
-                        }
-                        if let errors = result.standardError {
-                            stream(result.output, label: commandText("Standard output", "标准输出"), error: false)
-                            stream(errors, label: commandText("Standard error", "标准错误"), error: true)
-                        } else {
-                            stream(result.output, label: commandText("Combined stdout and stderr", "标准输出和错误已合并"), error: false)
-                        }
-                    }
-                    .padding(.vertical, 6)
-                }
                 if result.program == .macCheck || result.program == .linuxCheck {
                     ChatTestResults(report: result.junit, operationID: result.id)
                 }
+                if result.output.isEmpty && (result.standardError ?? "").isEmpty {
+                    Text(commandText("No visible output", "无可见输出")).foregroundStyle(.secondary)
+                } else {
+                    output
+                }
+            }
+            DisclosureGroup(commandText("Command details", "命令详情")) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: environment)
+                    Text(verbatim: program).desktopCodeFont()
+                    Text(verbatim: "\(result.milliseconds) ms").monospacedDigit()
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var output: some View {
+        DisclosureGroup(commandText("Command output", "命令输出")) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                    TextField(commandText("Filter lines", "筛选输出行"), text: $query)
+                        .focused($filtering)
+                    DesktopClearSearch(text: $query) { filtering = true }
+                }
+                .desktopInput(.search)
+                if let errors = result.standardError {
+                    stream(result.output, label: commandText("Standard output", "标准输出"), error: false)
+                    stream(errors, label: commandText("Standard error", "标准错误"), error: true)
+                } else {
+                    stream(result.output, label: commandText("Combined stdout and stderr", "标准输出和错误已合并"), error: false)
+                }
+            }
+            .padding(.vertical, 6)
+        }
     }
 
     private func stream(_ body: String, label: String, error: Bool) -> some View {
@@ -217,6 +248,7 @@ private struct CommandTranscript: View {
                 } label: {
                     Image(systemName: "doc.on.doc")
                 }
+                .buttonStyle(DesktopIconButtonStyle())
                 .disabled(body.isEmpty)
                 .help(commandText("Copy full visible excerpt", "复制完整可见片段"))
                 .accessibilityLabel(commandText("Copy \(label)", "复制\(label)"))

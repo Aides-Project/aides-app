@@ -29,7 +29,7 @@ struct ChatAgentProgress: View {
                 }
                 .padding(.vertical, 3)
             } label: {
-                Label(L10n.text("Document agents · \(succeeded) of 2 completed"), systemImage: "person.2")
+                Label(ccText("\(succeeded) of 2 document agents finished", "已完成 \(succeeded) / 2 项文档分析"), systemImage: "person.2")
                     .fixedSize(horizontal: false, vertical: true)
             }
             .desktopUIFont(.callout)
@@ -60,7 +60,7 @@ private struct AgentAnalysisRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(L10n.text("Agent \(worker.ordinal) · Document \(worker.ordinal)"))
+            Text(ccText("Agent \(worker.ordinal) for document \(worker.ordinal)", "文档 \(worker.ordinal) 的助手 \(worker.ordinal)"))
                 .desktopUIFont(.callout, weight: .medium)
             HStack(alignment: .firstTextBaseline) {
                 Text(L10n.text(status)).fixedSize(horizontal: false, vertical: true)
