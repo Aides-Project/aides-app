@@ -19,11 +19,19 @@ struct FollowUpReplayTests {
         try await replay(sample, restart, invalidSide: true)
     }
 
+    @Test(arguments:["fieldName","fieldRequired","fieldChange","fieldPosition","fieldOther"],[false,true])
+    func fieldReminderDuringStreamingPreservesBothAnswers(_ sample: String, _ restart: Bool) async throws {
+        try await replay(sample, restart, invalidSide: false)
+    }
+
     private func replay(_ sample: String, _ restart: Bool, invalidSide: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let reminder = sample == "reminder" || sample == "retain"
-        let original = "请给展览写三条入场清单，末行保留编号 MU58。" +
+        let field = sample.hasPrefix("field")
+        let reminder = ["reminder","retain","fieldName","fieldRequired","fieldOther"].contains(sample)
+        let original = sample == "fieldOther" ? "列出交接步骤。首行保留交接暗号 ST36，必须包含暗号。" :
+            field ? "请为竹厅工作坊列出六个准备步骤，每步一句话。最后一行写上本次入场编号 KD82，必须包含编号。" :
+            "请给展览写三条入场清单，末行保留编号 MU58。" +
             (sample == "reminder" ? "每步一句话。" : sample == "retain" ? "Use one sentence per step." : "")
         let question: String
         let supplement: String
@@ -38,6 +46,17 @@ struct FollowUpReplayTests {
         case "reminder":
             question = "先回答光年是距离单位吗？"
             supplement = question + "再继续原清单，每步一句话。"
+        case "fieldName","fieldChange","fieldPosition":
+            question = "先回答 3 加 8 是多少？"
+            supplement = question + "再继续原清单，记得" +
+                (sample == "fieldPosition" ? "首行" : "末行") + "的入场编号。" +
+                (sample == "fieldChange" ? "改为英文，每行两个词。" : "")
+        case "fieldRequired":
+            question = "12 加 17 等于多少？"
+            supplement = "插问一个小问题：" + question + "请先答这一点，再继续原来的清单，不要省略最后的编号。"
+        case "fieldOther":
+            question = "顺风的反义词是什么？"
+            supplement = question + "继续任务，记得第一行的交接暗号。"
         case "retain":
             question = "What is a haiku?"
             supplement = "Side question: " + question + " Then resume the checklist. Use one sentence per step."
@@ -54,12 +73,14 @@ struct FollowUpReplayTests {
             question = "How many wheels does a bicycle have?"
             supplement = "Side question: " + question
         }
-        let combined = !invalidSide && ["combined", "language", "brief"].contains(sample)
+        let combined = !invalidSide && ["combined", "language", "brief", "fieldPosition", "fieldChange"].contains(sample)
         let afterDispatch = !invalidSide && (sample == "apples" || sample == "plain" || combined || reminder)
         let change = sample == "language" ? ["继续用中文。"] : sample == "brief" ? ["Then continue briefly."] : []
         let next = sample == "apples" ? "刚才插问的答案是什么？只答数字，没有依据答 NONE。" : "复述刚才插问的答复，然后给出清单里的编号。"
         let marker = sample == "apples" ? String(Int.random(in:10000000...99999999)) : "Side answer " + String(UUID().uuidString.prefix(8))
-        let answer = "1. 取票。2. 排队。3. 出示编号 MU58。" + (sample == "combined" ? "WY14" : "")
+        let answer = sample == "fieldOther" ? "交接暗号 ST36。整理文件，确认交付。" :
+            field ? "1. 取票。2. 排队。3. 签到。4. 领取资料。5. 确认分组。6. 检查座位。入场编号 KD82。" :
+            "1. 取票。2. 排队。3. 出示编号 MU58。" + (sample == "combined" ? "WY14" : "")
         let delivery = combined ? marker + "\n\n" + answer : answer
         let refused = "插问：海水为什么是咸的？"
         let lateRevision = "插问一个小问题：18 加 5 是多少？请先答这一点，再继续原来的清单，不要省略最后的编号。"
@@ -145,6 +166,7 @@ struct FollowUpReplayTests {
                     #expect(input.currentMessage.role == .user && input.localOnly)
                     #expect(input.history.isEmpty && input.attachments.isEmpty && input.blocks.isEmpty)
                     #expect(!body.contains("MU58") && !body.contains("不要省略最后的编号"))
+                    #expect(!body.contains("KD82") && !body.contains("ST36"))
                     output = invalidSide ? marker + " [R1]" : marker
                 }
                 return ModelOutput(text:output,inputTokens:nil,outputTokens:nil)
