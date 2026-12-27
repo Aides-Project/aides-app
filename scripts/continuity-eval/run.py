@@ -123,9 +123,10 @@ def export(args):
                 target.unlink()
 
 
-def call(binary, text):
+def call(binary, text, *, materials=False):
     try:
-        p = subprocess.run([binary], input=text.encode(), capture_output=True, timeout=TIMEOUT)
+        p = subprocess.run([binary] + (["--materials"] if materials else []),
+                           input=text.encode(), capture_output=True, timeout=TIMEOUT)
         if p.returncode:
             return {"status": "systemError", "value": "exit " + str(p.returncode)}
         return json.loads(p.stdout)
@@ -145,6 +146,8 @@ def observe(args):
     rng.shuffle(order)
     result = dict(seed=SEED, date=time.strftime("%Y-%m-%d %H:%M:%S %Z"), os=platform.mac_ver()[0],
                   revisions=[x["revision"] for x in exports], corpus=exports[0]["cases"], rows=[])
+    if args.materials:
+        result["observation"] = "assembled text, no added instructions, 144 tokens"
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(tmp) / "observe"
         subprocess.run(["swiftc", "-parse-as-library", "-target", platform.machine() + "-apple-macosx27.0",
@@ -157,7 +160,7 @@ def observe(args):
             for index in variants:
                 row = indexed[index][key]
                 now = time.monotonic()
-                response = (call(binary, row["text"]) if row["text"] and not row.get("images")
+                response = (call(binary, row["text"], materials=args.materials) if row["text"] and not row.get("images")
                             else {"status": "unavailable"})
                 result["rows"].append(dict(variant=index, id=key[0], window=key[1],
                                            ms=round((time.monotonic() - now) * 1000), result=response))
@@ -227,6 +230,8 @@ def main():
         y = sub.add_parser(mode)
         y.add_argument("exports", type=Path, nargs="+")
         y.set_defaults(run=action)
+        if mode == "observe":
+            y.add_argument("--materials", action="store_true", help="Stream the assembled text without an identifier-only prompt")
         if mode == "score":
             y.add_argument("--key", type=Path, default=HERE / "key.json")
             y.add_argument("--responses", type=Path, required=True)
