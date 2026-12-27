@@ -93,7 +93,45 @@ def run(server):
     changed = ask(a,question)[2]
     updated = any(x["location"]["id"]==paper["id"] and x["location"]["version"]==2 for x in changed["sources"])
     print("Immediate corrected fact", updated, flush=True)
+    def memories(trace):
+        return [x["location"]["id"] for x in trace["sources"] if x["kind"] == "memory"]
+
+    actual = fixtures["find"](snapshot(a)["notes"],id=paper["id"])
+    edit(b,"save",dict(actual,value="本项目的纸张代号更正为 TR52。"))
+    budget = memories(ask(a,"本项目的预算是多少？")[2])
+    chat = uid()
+    a.post("/chats", {"id":chat,"title":"Unrelated","role":"task","projectID":project})
+    fresh = memories(ask(a,"本项目的预算是多少？")[2])
+    print("Unrelated replays after a gap and in a fresh chat", len(budget), len(fresh), flush=True)
     edit(b,"forget",paper["id"])
+
+    code = dict(note,id=uid(),type="decision",topic="Paper code",value="Paper code is HY14.")
+    edit(a,"save",code)
+    prompt = "What is the project paper code?"
+    initial = memories(ask(a,prompt)[2])
+    edit(b,"save",dict(fixtures["find"](snapshot(b)["notes"],id=code["id"]),value="Paper code is WX18."))
+    for n in range(20):
+        edit(b,"save",dict(code,id=uid(),topic="Schedule "+str(n),value="The project is due "+str(n)))
+    same = memories(ask(a,prompt)[2])
+    chat = uid()
+    a.post("/chats", {"id":chat,"title":"First query","role":"task","projectID":project})
+    other = memories(ask(b,prompt)[2])
+    short = memories(ask(a,"Paper code?")[2])
+    print("Relevant/total", [(int(code["id"] in r),len(r)) for r in (initial,same,other,short)],flush=True)
+
+    extra = dict(code,id=uid(),topic="WD19",value="FV73")
+    edit(a,"save",extra)
+    chat = uid()
+    a.post("/chats", {"id":chat,"title":"Document","role":"task","projectID":project})
+    def document(query):
+        data = a.post("/chats/"+chat+"/attachment-messages", {"text":query,"modelID":model,
+            "attachments":[{"id":uid(),"kind":"file","name":"page.txt","text":"Invoice WD19."}]})
+        task = data["tasks"][-1]["id"]
+        fixtures["wait_for_task"](a,task,"completed")
+        return memories(a.request("GET","/context/trace/"+task))
+    auto = document("请概括所选资料。")
+    direct = document("请结合 WD19 的项目记忆核对所选资料。")
+    print("External material alone / explicitly named",len(auto),len(direct),flush=True)
 
     chat = uid()
     a.post("/chats", {"id":chat, "title":"Board test", "role":"task", "projectID":project})
@@ -110,15 +148,21 @@ def run(server):
     selected = next(x["source"] for x in page["hits"] if x["source"]["id"]==key)
     selection = {"revision":snapshot(b)["revision"], "workspaceSources":[selected],
                  "modelID":model,"documents":[],"approved":[],"lookup":False}
-    accepted = b.post("/chats/"+chat+"/messages",{"text":"Use this saved fact.", "modelID":model,"selection":selection})
+    accepted = b.post("/chats/"+chat+"/messages",{"text":"Use this saved fact QY73.", "modelID":model,"selection":selection})
     task = accepted["tasks"][-1]["id"]
     fixtures["wait_for_task"](a,task,"completed")
+    uses = [x["kind"] for x in b.request("GET","/context/trace/"+task)["sources"] if x["location"]["id"]==key]
+    print("Manual fact appeared as",uses,flush=True)
     require(origin in snapshot(b)["excluded"],"Manual selection restored an exchange")
     chat = uid()
     a.post("/chats", {"id":chat,"title":"New reminder","role":"task","projectID":project})
     _, english, _ = ask(a,"Remember this project currently uses proofing board V47.")
     require(fixtures["find"](snapshot(b)["notes"], id=english) is not None,"English reminder performed an empty lookup")
     require(updated,"Re-asking after correction did not carry the current version")
+    require(not fresh and not budget,"Unrelated saved fact selected")
+    require(all(r==[code["id"]] for r in (initial,same,other,short)),"Lost or crowded out a current fact")
+    require(not auto and direct == [extra["id"]],"Document expanded the user's scope or explicit request lost")
+    require(uses == ["reference"],"A manual reference must not duplicate a memory")
     print("PASS independent selected fact after exclusion and immediate direct question after correction")
 
 
