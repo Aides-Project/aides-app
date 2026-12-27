@@ -642,7 +642,11 @@ final class Workspace {
         turnSelections = turnSelections.filter {
             sameHost && $0.value.messageOnly == true && $0.value.compatibleWithMessageOnly
         }
-        chatRoutesSeen.removeAll()
+        // A still-visible composer won't fire its route-change observer if
+        // the model and credentials are identical across the restart.
+        chatRoutesSeen = chatRoutesSeen.filter {
+            turnSelections[$0.key] != nil && $0.value.available(in: initial.state)
+        }
         newInvite = nil
         drafts = ReplyDrafts()
         taskProgress = initial.sync?.progress
