@@ -57,9 +57,11 @@ struct SentryNativePanel: View {
             }
         }
         .frame(maxWidth:.infinity,alignment:.leading)
+        .buttonStyle(.desktopFlat)
         .privacySensitive()
         .task(id:ChatSession(workspace)) { await load() }
         .id(reload)
+        .onChange(of:client.epoch) { reload = UUID() }
         .onChange(of:session?.current) { if $1 == false { session?.close() } }
         .onDisappear { session?.close(); session = nil }
     }
@@ -107,9 +109,11 @@ struct SentryNativeContent: View {
             let parts = query.resource.components(separatedBy:"/")
             Text(verbatim:session.access.label)
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).help(session.access.account)
-            Text(verbatim:t("Organization \(parts[0]) · Project \(parts[1]) · \(parts[2])",
-                            "组织 \(parts[0]) · 项目 \(parts[1]) · \(parts[2])"))
-                .desktopUIFont(.headline)
+            NativeReportLine {
+                Text(verbatim:t("Organization \(parts[0])","组织 \(parts[0])"))
+                Text(verbatim:t("Project \(parts[1])","项目 \(parts[1])"))
+                Text(verbatim:t("Environment \(parts[2])","环境 \(parts[2])"))
+            }.desktopUIFont(.headline)
             filters
             if session.busy { ProgressView().controlSize(.small) }
             if !session.notice.isEmpty {
@@ -172,6 +176,8 @@ struct SentryNativeContent: View {
         case "offline": t("Sentry is offline. Check your connection.","无法连接 Sentry，请检查网络。")
         case "forbidden": t("Check project access and reconnect in Area settings.","请核对项目权限并在领域设置中重新连接。")
         case "denied": t("Request declined.","请求已拒绝。")
+        case "empty" where session.result?.operation == "trend":
+            t("No comparison for this window. Try a wider window.", "此区间没有可比较的数据，请扩大时间范围。")
         case "empty": t("No matching errors. Try a wider window or clear the release filter.","没有匹配的错误，请扩大时间范围或清空版本筛选。")
         case "partial": t("Incomplete results. Try a shorter window. Missing values are unknown.","结果不完整，请缩短时间范围。缺失的值无法确定。")
         case "rateLimited": t("Sentry has limited requests. Wait before retrying.","Sentry 已限制请求频率，请稍后重试。")
@@ -188,23 +194,27 @@ struct SentryNativeContent: View {
         Text(verbatim:date(result.start) + " – " + date(result.end) + " UTC")
         if result.operation == "trend" {
             if let row = result.rows.first, let a = row["current"]?.intValue, let b = row["previous"]?.intValue {
-                Text(t("Current \(number(a)) · Previous \(number(b)) · Change \(number(a-b))",
-                       "本期 \(number(a)) · 上期 \(number(b)) · 变化 \(number(a-b))"))
-                    .desktopUIFont(.headline)
+                NativeReportLine {
+                    Text(t("Current \(number(a))","本期 \(number(a))"))
+                    Text(t("Previous \(number(b))","上期 \(number(b))"))
+                    Text(t("Change \(number(a-b))","变化 \(number(a-b))"))
+                }.desktopUIFont(.headline).monospacedDigit()
                 let previous = result.start.addingTimeInterval(-Double(query.days * 86400))
                 Text(t("Previous window from \(date(previous)) UTC. Each issue counts once per window. Past resolution status is unknown.",
                        "上期从 \(date(previous)) UTC 开始，每期分别去重，无法还原当时的解决状态。"))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
         } else {
-            if result.operation == "issues" {
+            if result.operation == "issues", !result.rows.isEmpty {
                 if !session.access.allowed.contains("detail") {
                     Text(t("Enable issue details in Area settings to inspect a result.",
                            "要查看问题详情，请先在领域设置中启用相应权限。"))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
-                Text(t("Unresolved errors by frequency · Page \(query.page)","按频次排列的未解决错误 · 第 \(query.page) 页"))
-                    .desktopUIFont(.headline)
+                NativeReportLine {
+                    Text(t("Unresolved errors by frequency","按频次排列的未解决错误")).desktopUIFont(.headline)
+                    Text(t("Page \(query.page)","第 \(query.page) 页")).desktopUIFont(.caption)
+                }
             }
             ForEach(result.rows.indices,id:\.self) { index in
                 let row = result.rows[index]
@@ -227,7 +237,7 @@ struct SentryNativeContent: View {
             Button(t("Reload page \(query.page)","重新查询第 \(query.page) 页")) { session.read("issues") }
                 .disabled(session.retry != nil)
         } else {
-            HStack {
+            NativeReportLine {
                 if query.page > 1 {
                     Button(t("Previous page","上一页")) { session.turn(query.page - 1) }
                 }
@@ -248,10 +258,13 @@ struct SentryNativeContent: View {
     }
 
     @ViewBuilder private func issue(_ row: ComponentJSON, detail: Bool) -> some View {
-        Text(verbatim:"#" + row.fieldID + " · " + kind(row.text("kind"))).desktopUIFont(.headline)
+        NativeReportLine {
+            Text(verbatim:"#" + row.fieldID).desktopUIFont(.headline)
+            Text(kind(row.text("kind"))).desktopUIFont(.callout)
+        }
         if let count = row["count"]?.intValue, let first = SentryNativeResult.date(row["firstSeen"]),
            let last = SentryNativeResult.date(row["lastSeen"]) {
-            Text(t("Occurrences reported by Sentry · \(number(count))","Sentry 记录的发生次数 · \(number(count))"))
+            Text(t("Sentry reported \(number(count)) occurrences","Sentry 记录了 \(number(count)) 次"))
             Text(t("First seen \(date(first)) UTC\nLast seen \(date(last)) UTC",
                    "首次发生 \(date(first)) UTC\n最近发生 \(date(last)) UTC"))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
@@ -268,13 +281,10 @@ struct SentryNativeContent: View {
         let unavailable = t("Unavailable","不可用")
         let first = row["firstRelease"]?.stringValue ?? unavailable
         let latest = row["release"]?.stringValue ?? unavailable
-        Text(verbatim:t("First release · \(first)\nLatest matching release · \(latest)",
-                        "首次版本 · \(first)\n最新匹配版本 · \(latest)"))
+        Text(verbatim:t("First release \(first)","首次版本 \(first)"))
+        Text(verbatim:t("Latest matching release \(latest)","最新匹配版本 \(latest)"))
         if let event = SentryNativeResult.date(row["eventDate"]) {
             Text(t("Latest event \(date(event)) UTC","最近事件 \(date(event)) UTC"))
-        }
-        if let commit = row["commit"]?.stringValue {
-            Text(verbatim:"SHA · " + commit).desktopUIFont(.callout)
         }
         switch row.text("association") {
         case "deployment": Text(t("Mapped GitHub commit and Vercel deployment","已匹配 GitHub 提交与 Vercel 部署"))
@@ -284,15 +294,29 @@ struct SentryNativeContent: View {
         Text(t("A match cannot establish the cause. Browser access is checked separately.",
                "关联不能证明故障原因。浏览器访问权限另行核验。"))
             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-        Text(t("Redacted stack positions","已脱敏的栈帧位置")).desktopUIFont(.headline)
+        if let commit = row["commit"]?.stringValue {
+            DisclosureGroup(t("Commit SHA","提交 SHA")) {
+                Text(verbatim:commit).desktopCodeFont().textSelection(.enabled)
+            }
+        }
+        DisclosureGroup(t("Redacted stack positions","已脱敏的栈帧位置")) {
+            frames(row, unavailable: unavailable)
+        }
+    }
+
+    @ViewBuilder private func frames(_ row: ComponentJSON, unavailable: String) -> some View {
         if row.items("frames").isEmpty { Text(unavailable) }
         ForEach(row.items("frames").indices,id:\.self) { index in
             let frame = row.items("frames")[index]
             let line = frame["line"]?.intValue.map(String.init) ?? "—"
             let col = frame["column"]?.intValue.map(String.init) ?? "—"
             let app = frame["inApp"]?.boolValue.map { $0 ? t("Yes","是") : t("No","否") } ?? "—"
-            Text(t("#\(index+1) · Line \(line) · Column \(col) · In app \(app)",
-                   "#\(index+1) · 行 \(line) · 列 \(col) · 应用内 \(app)"))
+            NativeReportLine {
+                Text(verbatim:"#\(index+1)")
+                Text(t("Line \(line)","行 \(line)"))
+                Text(t("Column \(col)","列 \(col)"))
+                Text(t("In app \(app)","应用内 \(app)"))
+            }.desktopUIFont(.callout)
         }
     }
 }

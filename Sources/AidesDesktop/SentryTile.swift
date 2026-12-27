@@ -71,6 +71,12 @@ struct SentryTile: View {
             if !online {
                 Text(verbatim:chinese ? "工作区已离线，请重新连接。" : "Workspace offline. Reconnect to check the trend.")
             } else if let grant {
+                let scope = grant.access.resource.components(separatedBy: "/")
+                NativeReportLine {
+                    Text(verbatim:chinese ? "组织 \(scope[0])" : "Organization \(scope[0])")
+                    Text(verbatim:chinese ? "项目 \(scope[1])" : "Project \(scope[1])")
+                    Text(verbatim:chinese ? "环境 \(scope[2])" : "Environment \(scope[2])")
+                }.desktopUIFont(.callout)
                 Text(verbatim:grant.access.label).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 Text(verbatim:chinese ? "按 UTC 比较最近及此前各 7 天。每段时间统计当时出现且至今仍未解决的不同问题。" :
                     "Last 7 days vs. prior 7 in UTC. Each counts distinct issues seen then that remain unresolved now.")
@@ -100,6 +106,7 @@ struct SentryTile: View {
         }
         .fixedSize(horizontal:false,vertical:true)
         .frame(maxWidth:.infinity,alignment:.leading)
+        .buttonStyle(.desktopFlat)
         .privacySensitive()
         .onScrollVisibilityChange(threshold:0.01) { shown in
             if !shown { clear() }
@@ -131,8 +138,10 @@ struct SentryTileSummary: View {
                 Text(verbatim:String(current)).desktopUIFont(.largeTitle,weight:.semibold).monospacedDigit()
                     .accessibilityLabel(Text(verbatim:chinese ? "本期 \(current)" : "Current \(current)"))
                 let change = (delta > 0 ? "+" : "") + String(delta)
-                Text(verbatim:chinese ? "上期 \(previous) · 变化 \(change)" : "Previous \(previous) · Change \(change)")
-                    .desktopUIFont(.callout).monospacedDigit()
+                NativeReportLine {
+                    Text(verbatim:chinese ? "上期 \(previous)" : "Previous \(previous)")
+                    Text(verbatim:chinese ? "变化 \(change)" : "Change \(change)")
+                }.desktopUIFont(.callout).monospacedDigit()
             case .partial:
                 Text(verbatim:chinese ? "结果不完整，问题数未知。请在页面中缩短查询时段。" :
                     "Incomplete scan. Counts unknown. Try a shorter period in the view.")
