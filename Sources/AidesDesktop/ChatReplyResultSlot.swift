@@ -21,6 +21,7 @@ struct ChatReplyResultSlot: View {
             if let progress {
                 progress.id(turn)
             }
+            ChatProjectEditSummary(workspace: workspace, chat: chat, message: message)
         }
     }
 }

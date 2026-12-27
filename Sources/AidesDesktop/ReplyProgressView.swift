@@ -43,7 +43,8 @@ struct ReplyProgressView: View {
         let current = verified(workspace.taskProgress?[task.id])
         let resolved = current ?? (task.status.isTerminal ? verified(archiveSummary ?? history.events.last) : nil)
         let active = task.isPendingReply
-        let project = task.hasOperations == true || resolved?.operation != nil
+        let edits = task.projectEditReview != nil && ChatPresentationMode.enabled
+        let project = (!edits && task.hasOperations == true) || resolved?.operation != nil
         let hasHistory = workspace.replyOrigins?[task.id] == origin
         // A restored workspace carries a compact origin index. Only a visible
         // result needs its terminal summary. Do not page through the journal
@@ -97,12 +98,16 @@ struct ReplyProgressView: View {
                         ProgressView().controlSize(.small).accessibilityLabel(L10n.text("Loading steps"))
                     }
                 } else {
-                    if project {
-                        if turn != nil || expanded || !hasHistory || task.status == .waiting {
+                    if turn == nil, edits, task.status != .completed {
+                        ChatProjectEditSummary(workspace: workspace, task: task)
+                    }
+                    if project, task.projectEditReview != true {
+                        if turn != nil || expanded || !hasHistory || task.status == .waiting ||
+                           (task.status == .running && resolved?.operation == .validate) {
                             ProjectOperationRow(workspace: workspace, task: task, origin: origin,
                                                 event: resolved, archived: archived, turn: turn)
                         }
-                    } else if !active {
+                    } else if !active && !edits {
                         ReplyRecovery(workspace: workspace, task: task, event: resolved,
                                       archived: archived, canReview: canReview, review: review)
                     }
@@ -159,7 +164,9 @@ struct ReplyProgressView: View {
 
     private func disclosure(_ event: TaskProgress?) -> some View {
         let title: String
-        if turn != nil, task.hasOperations == true || event?.operation != nil || event?.workers?.isEmpty == false {
+        if task.projectEditReview == true {
+            title = ccText("File changes awaiting review", "文件更改待确认")
+        } else if turn != nil, task.hasOperations == true || event?.operation != nil || event?.workers?.isEmpty == false {
             title = L10n.text("Recorded steps")
         } else if task.status == .completed, task.hasOperations == true || event?.operation != nil {
             title = L10n.text("Task plan and results")

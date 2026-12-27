@@ -496,7 +496,14 @@ struct ComponentReceipts: View {
                         if !items.isEmpty || !runs.isEmpty {
                             Text(section.title).desktopUIFont(.headline).accessibilityAddTraits(.isHeader)
                             ForEach(items) { receipt($0) }
-                            ForEach(runs) { chat($0, section: section) }
+                            ForEach(runs) { row in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    chat(row, section: section)
+                                    if row.summary.projectEditReview != nil {
+                                        ChatProjectEditSummary(workspace: workspace, task: row.summary)
+                                    }
+                                }
+                            }
                         }
                     }
                     if !rules.isEmpty {
