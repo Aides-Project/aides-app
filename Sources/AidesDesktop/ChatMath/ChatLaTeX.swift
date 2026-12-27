@@ -10,7 +10,12 @@ indirect enum ChatLaTeX: Equatable {
     case radical(ChatLaTeX)
     case scripts(ChatLaTeX, lower: ChatLaTeX?, upper: ChatLaTeX?)
     case grid(String, [[ChatLaTeX]])
+    case accent(Accent, ChatLaTeX)
+    case delimited(String, ChatLaTeX, String)
+    case styled(display: Bool, ChatLaTeX)
+    case limits(Bool, ChatLaTeX)
 
+    enum Accent: String { case bar, overline, hat, vec }
     enum Face { case variable, text, large, binary }
     static let byteLimit = 4096
 
@@ -38,12 +43,81 @@ indirect enum ChatLaTeX: Equatable {
         case .space: " "
         case .fraction(let numerator, let denominator): "(\(numerator.alternative)) / (\(denominator.alternative))"
         case .radical(let value): "√(\(value.alternative))"
+        case .accent(let kind, let value): "\(kind.rawValue)(\(value.alternative))"
+        case .delimited(let left, let value, let right): left + value.alternative + right
+        case .styled(_, let value), .limits(_, let value): value.alternative
         case .scripts(let base, let lower, let upper):
             base.alternative + (lower.map { "_(\($0.alternative))" } ?? "") + (upper.map { "^(\($0.alternative))" } ?? "")
         case .grid(let kind, let rows):
             rows.map { row in
                 row.map(\.alternative).joined(separator: kind.hasPrefix("align") ? "" : ", ")
             }.joined(separator: "\n")
+        }
+    }
+
+    private var isOperator: Bool {
+        switch self {
+        case .token(let name, let face): face == .large || ["lim", "max", "min"].contains(name)
+        case .limits: true
+        default: false
+        }
+    }
+
+    private static let spokenNames: [String: (String, String)] = [
+        "∑": ("求和", "sum"), "∏": ("连乘", "product"), "lim": ("极限", "limit"),
+        "∫": ("积分", "integral"), "∮": ("环路积分", "contour integral"),
+        "∬": ("二重积分", "double integral"), "∭": ("三重积分", "triple integral"),
+        "=": ("等于", "equals"), "≈": ("约等于", "approximately equals"),
+        "→": ("趋于", "approaches"), "+": ("加", "plus"), "−": ("减", "minus")
+    ]
+
+    /// Describe the mathematical structure independently of the visual placement
+    /// of scripts. Copying and searching always use the original TeX instead.
+    func spoken(chinese: Bool) -> String {
+        func read(_ value: ChatLaTeX) -> String { value.spoken(chinese: chinese) }
+        switch self {
+        case .row(let nodes):
+            return nodes.map(read).joined().trimmingCharacters(in: .whitespaces)
+        case .space:
+            return " "
+        case .token(let symbol, let face):
+            if symbol == "−", face == .text { return chinese ? " 负 " : " negative " }
+            if let name = Self.spokenNames[symbol] { return " " + (chinese ? name.0 : name.1) + " " }
+            return face == .binary ? " \(symbol) " : symbol
+        case .limits(_, let value), .styled(_, let value):
+            return read(value)
+        case .accent(let kind, let value):
+            let expression = read(value)
+            switch kind {
+            case .bar: return chinese ? " \(expression) 的均值 " : " mean of \(expression) "
+            case .overline: return chinese ? " \(expression) 的上划线 " : " overline \(expression) "
+            case .hat: return chinese ? " \(expression) 上方加帽 " : " \(expression) hat "
+            case .vec: return chinese ? " 向量 \(expression) " : " vector \(expression) "
+            }
+        case .delimited(let left, let value, let right):
+            let expression = read(value)
+            if left == "‖" && right == "‖" { return chinese ? " \(expression) 的范数 " : " norm of \(expression) " }
+            if left == "|" && right == "|" { return chinese ? " \(expression) 的绝对值 " : " absolute value of \(expression) " }
+            return left + expression + right
+        case .fraction(let top, let bottom):
+            return chinese ? " 分式，分子 \(read(top))，分母 \(read(bottom))，分式结束 "
+                : " fraction, numerator \(read(top)), denominator \(read(bottom)), end fraction "
+        case .radical(let value):
+            return chinese ? " 根号 \(read(value))，根号结束 " : " square root of \(read(value)), end root "
+        case .scripts(let base, let lower, let upper):
+            let sub = base.isOperator ? (chinese ? "下限" : "lower limit") : (chinese ? "下标" : "subscript")
+            let sup = base.isOperator ? (chinese ? "上限" : "upper limit") : (chinese ? "上标" : "superscript")
+            var result = read(base)
+            if let lower { result += " \(sub) \(read(lower))," }
+            if let upper { result += " \(sup) \(read(upper))," }
+            return result + " "
+        case .grid(let name, let rows):
+            let heading: String
+            if name == "cases" { heading = chinese ? "分段函数" : "cases" }
+            else if name.hasPrefix("align") { heading = chinese ? "多行公式" : "aligned equations" }
+            else { heading = chinese ? "矩阵" : "matrix" }
+            let lines = rows.map { $0.map(read).joined(separator: ", ") }
+            return heading + " " + lines.joined(separator: chinese ? "；下一行 " : ", next row ")
         }
     }
 
@@ -65,14 +139,55 @@ indirect enum ChatLaTeX: Equatable {
             while next?.isWhitespace == true { index += 1 }
         }
 
-        mutating func row(depth: Int) throws -> ChatLaTeX {
+        mutating func consumeCommand(_ spelling: String) -> Bool {
+            guard chars[index...].starts(with: spelling) else { return false }
+            let end = index + spelling.count
+            if spelling.last?.isLetter == true, end < chars.count, chars[end].isASCII && chars[end].isLetter {
+                return false
+            }
+            index = end
+            return true
+        }
+
+        mutating func row(depth: Int, until closing: String? = nil) throws -> ChatLaTeX {
             var nodes: [ChatLaTeX] = []
+            var expectsOperand = true
             while true {
                 skipSpaces()
                 guard let c = next, c != "}", c != "&" else { break }
                 if c == "\\", chars[index...].starts(with: "\\\\") || chars[index...].starts(with: "\\end{") { break }
+                if let closing, consumeCommand(closing) { return .row(nodes) }
+
+                // A style declaration applies to the remainder of this group,
+                // never to the next cell, denominator, or outer expression.
+                let display = c == "\\" && consumeCommand(#"\displaystyle"#)
+                if display || (c == "\\" && consumeCommand(#"\textstyle"#)) {
+                    guard depth < 18, remaining > 0 else { throw Invalid.expression }
+                    remaining -= 1
+                    let body = try row(depth: depth + 1, until: closing)
+                    guard body != .row([]) else { throw Invalid.expression }
+                    nodes.append(.styled(display: display, body))
+                    return .row(nodes)
+                }
                 var base = try atom(depth: depth)
+                if case .token(let sign, .binary) = base, expectsOperand, ["−", "+", "±"].contains(sign) {
+                    base = .token(sign, .text)
+                }
+                switch base {
+                case .space: break
+                case .token(let text, let face):
+                    expectsOperand = face == .binary || base.isOperator || [",", ";", ":", "−", "+", "±"].contains(text)
+                default: expectsOperand = false
+                }
                 skipSpaces()
+                let forceLimits = consumeCommand(#"\limits"#)
+                let explicitLimits = forceLimits || consumeCommand(#"\nolimits"#)
+                if explicitLimits {
+                    guard base.isOperator, remaining > 0 else { throw Invalid.expression }
+                    remaining -= 1
+                    base = .limits(forceLimits, base)
+                    skipSpaces()
+                }
                 var lower, upper: ChatLaTeX?
                 while next == "^" || next == "_" {
                     if consume("^") {
@@ -84,9 +199,16 @@ indirect enum ChatLaTeX: Equatable {
                     }
                     skipSpaces()
                 }
-                if lower != nil || upper != nil { base = .scripts(base, lower: lower, upper: upper) }
+                if lower != nil || upper != nil {
+                    guard base != .space, remaining > 0 else { throw Invalid.expression }
+                    remaining -= 1
+                    base = .scripts(base, lower: lower, upper: upper)
+                } else if explicitLimits {
+                    throw Invalid.expression
+                }
                 nodes.append(base)
             }
+            guard closing == nil else { throw Invalid.expression }
             return .row(nodes)
         }
 
@@ -97,12 +219,15 @@ indirect enum ChatLaTeX: Equatable {
             index += 1
             if c == "{" {
                 let contents = try row(depth: depth + 1)
-                guard consume("}") else { throw Invalid.expression }
+                guard consume("}"), contents != .row([]) else { throw Invalid.expression }
                 return contents
             }
-            guard !"^_}&#$%".contains(c) else { throw Invalid.expression }
+            guard !"^_}&#$%)]⟩".contains(c) else { throw Invalid.expression }
             if c != "\\" {
-                if "=+-*/<>≤≥≠≈±×÷→".contains(c) { return .token(c == "-" ? "−" : String(c), .binary) }
+                if let end = Self.pairs[String(c)] {
+                    return try enclosed(String(c), end, closing: end, depth: depth)
+                }
+                if "=+-−*/<>≤≥≠≈±×÷→".contains(c) { return .token(c == "-" ? "−" : String(c), .binary) }
                 return .token(String(c), c.isLetter && c.isASCII ? .variable : .text)
             }
 
@@ -112,20 +237,40 @@ indirect enum ChatLaTeX: Equatable {
                 guard let escaped = next else { throw Invalid.expression }
                 index += 1
                 if ",;:! ".contains(escaped) { return .space }
-                guard "{}#$%&_".contains(escaped) else { throw Invalid.expression }
+                if escaped == "|" { return try enclosed("‖", "‖", closing: #"\|"#, depth: depth) }
+                if escaped == "{" { return try enclosed("{", "}", closing: #"\}"#, depth: depth) }
+                guard "#$%&_".contains(escaped) else { throw Invalid.expression }
                 return .token(String(escaped), .text)
             }
             let command = String(chars[start..<index])
+            if let accent = Accent(rawValue: command) {
+                return try .accent(accent, atom(depth: depth + 1))
+            }
             switch command {
-            case "frac", "dfrac", "tfrac": return try .fraction(atom(depth: depth + 1), atom(depth: depth + 1))
-            case "sqrt": return try .radical(atom(depth: depth + 1))
+            case "frac", "dfrac", "tfrac":
+                let fraction = try ChatLaTeX.fraction(atom(depth: depth + 1), atom(depth: depth + 1))
+                if command == "frac" { return fraction }
+                guard remaining > 0 else { throw Invalid.expression }
+                remaining -= 1
+                return .styled(display: command == "dfrac", fraction)
+            case "sqrt":
+                skipSpaces()
+                guard next != "[" else { throw Invalid.expression } // indexed radicals are outside the grammar
+                return try .radical(atom(depth: depth + 1))
             case "begin": return try grid(depth: depth + 1)
             case "text", "mathrm", "operatorname": return .token(try literal(), .text)
-            case "left", "right":
-                skipSpaces()
-                guard let delimiter = next, "()[]|".contains(delimiter) else { throw Invalid.expression }
-                index += 1
-                return .token(String(delimiter), .text)
+            case "left":
+                let left = try delimiter(left: true)
+                let body = try row(depth: depth + 1, until: #"\right"#)
+                let right = try delimiter(left: false)
+                guard body != .row([]), left.isEmpty || right.isEmpty || Self.pairs[left] == right else {
+                    throw Invalid.expression
+                }
+                return .delimited(left, body, right)
+            case "lVert", "Vert", "lvert", "vert", "langle", "lbrace":
+                guard let left = Self.openings[command], let right = Self.pairs[left] else { throw Invalid.expression }
+                let close = command.hasPrefix("l") ? "r" + command.dropFirst() : command
+                return try enclosed(left, right, closing: "\\" + close, depth: depth)
             case "quad", "qquad": return .space
             case "sin", "cos", "tan", "arcsin", "arccos", "arctan", "log", "ln", "exp", "max", "min", "lim", "det":
                 return .token(command, .text)
@@ -134,6 +279,32 @@ indirect enum ChatLaTeX: Equatable {
                 if ["∑", "∏", "∫", "∮", "∬", "∭"].contains(symbol) { return .token(symbol, .large) }
                 return .token(symbol, "≤≥≠≈±×÷·→←⇒⇔∈∉∪∩≡".contains(symbol) ? .binary : .text)
             }
+        }
+
+        static let pairs = ["(": ")", "[": "]", "{": "}", "|": "|", "‖": "‖", "⟨": "⟩"]
+        static let openings = ["lVert": "‖", "Vert": "‖", "lvert": "|", "vert": "|",
+                               "langle": "⟨", "lbrace": "{", "{": "{", "|": "‖"]
+        static let closings = ["rVert": "‖", "Vert": "‖", "rvert": "|", "vert": "|",
+                               "rangle": "⟩", "rbrace": "}", "}": "}", "|": "‖"]
+
+        mutating func enclosed(_ left: String, _ right: String, closing: String, depth: Int) throws -> ChatLaTeX {
+            let body = try row(depth: depth + 1, until: closing)
+            guard body != .row([]) else { throw Invalid.expression }
+            return .delimited(left, body, right)
+        }
+
+        mutating func delimiter(left: Bool) throws -> String {
+            skipSpaces()
+            if consume(".") { return "" }
+            if next == "\\" {
+                for (command, symbol) in (left ? Self.openings : Self.closings) {
+                    if consumeCommand("\\" + command) { return symbol }
+                }
+                throw Invalid.expression
+            }
+            guard let c = next, (left ? "(|[‖⟨" : ")|]‖⟩").contains(c) else { throw Invalid.expression }
+            index += 1
+            return String(c)
         }
 
         mutating func literal() throws -> String {

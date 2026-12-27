@@ -3,6 +3,103 @@ import Testing
 @testable import AidesDesktop
 
 struct ChatLaTeXTests {
+    @Test func readingSampleViaBothEntrypoints() throws {
+        for source in [
+            #"\bar{x} = \frac{1}{7}\,\sum_{i=1}^{7} x_i = \frac{280}{7} = 40"#,
+            #"\sigma = \sqrt{\frac{1}{7}\,\sum\limits_{i=1}^{7}(x_i-\bar{x})^2} \approx 15.12"#,
+            #"\hat{v} = \frac{\vec{v}}{\lVert\vec{v}\rVert}"#,
+            #"\int_0^1 x^2\,\mathrm{d}x = \frac{1}{3}"#,
+            #"\lim_{x\to 0}\frac{\sin x}{x}=1"#,
+            #"I_2 = \begin{pmatrix}1&0\\0&1\end{pmatrix}"#,
+            #"|x| = \begin{cases}x,&x\ge 0\\-x,&x<0\end{cases}"#,
+            #"\overline{x} = \frac{\displaystyle\sum\limits_{i=1}^{7}x_i}{7}"#,
+            #"\sqrt{\sqrt{\frac{a}{b}}}"#
+        ] {
+            let expression = try #require(ChatLaTeX(source))
+            for original in ["$$\(source)$$", "\\[\(source)\\]"] {
+                let math = ChatMathMarkdown(original)
+                let restored = math.restore(try AttributedString(markdown: math.markdown))
+                let span = try #require(restored.runs.first)
+                #expect(span[ChatMathSpan.self]?.display == true)
+                #expect(String(restored.characters) == original)
+                #expect(ChatLaTeX(String(restored[span.range].characters)) == expression)
+            }
+        }
+        let minutes = [25, 40, 55, 20, 30, 65, 45]
+        let total = minutes.reduce(0, +)
+        let mean = total / minutes.count
+        let squares = minutes.map { ($0 - mean) * ($0 - mean) }.reduce(0, +)
+        #expect(total == 280 && mean == 40 && squares == 1600)
+        #expect((sqrt(Double(squares) / Double(minutes.count)) * 100).rounded() == 1512)
+    }
+
+    @Test func accentsAndPairedDelimiters() throws {
+        let x = ChatLaTeX.token("x", .variable)
+        #expect(ChatLaTeX(#"\bar x"#) == .row([.accent(.bar, x)]))
+        #expect(ChatLaTeX(#"\bar{x}_i^2"#) == .row([
+            .scripts(.accent(.bar, .row([x])), lower: .token("i", .variable), upper: .token("2", .text))
+        ]))
+        #expect(ChatLaTeX(#"\overline{AB}"#) == .row([
+            .accent(.overline, .row([.token("A", .variable), .token("B", .variable)]))
+        ]))
+        let norm = try #require(ChatLaTeX(#"\lVert\vec{v}\rVert"#))
+        #expect(norm == .row([.delimited("‖", .row([.accent(.vec, .row([.token("v", .variable)]))]), "‖")]))
+        for syntax in [#"\|\vec{v}\|"#, #"\left\|\vec{v}\right\|"#, #"\left\lVert\vec{v}\right\rVert"#] {
+            #expect(ChatLaTeX(syntax) == norm)
+        }
+        #expect(ChatLaTeX(#"|x|"#) == .row([.delimited("|", .row([x]), "|")]))
+        #expect(ChatLaTeX(#"\left.|x|\right)"#)?.alternative == "|x|)")
+        #expect(ChatLaTeX("-x-x") == .row([.token("−", .text), x, .token("−", .binary), x]))
+        #expect(ChatLaTeX(#"\sin x\,\mathrm{d}x"#) == .row([.token("sin", .text), x, .space, .token("d", .text), x]))
+    }
+
+    @Test func localizedStylesAndLimits() {
+        let one = ChatLaTeX.token("1", .text)
+        let n = ChatLaTeX.token("n", .variable)
+        let sum = ChatLaTeX.token("∑", .large)
+        let fraction = ChatLaTeX.fraction(.row([one]), .row([n]))
+        #expect(ChatLaTeX(#"\dfrac{1}{n}\tfrac{1}{n}\frac{1}{n}"#) == .row([
+            .styled(display: true, fraction), .styled(display: false, fraction), fraction
+        ]))
+        let forced = ChatLaTeX.scripts(.limits(true, sum), lower: one, upper: n)
+        #expect(ChatLaTeX(#"\frac{\displaystyle\sum\limits_1^n n}{\sum_1^n}"#) == .row([
+            .fraction(.row([.styled(display: true, .row([forced, n]))]),
+                      .row([.scripts(sum, lower: one, upper: n)]))
+        ]))
+        #expect(ChatLaTeX(#"\sum\nolimits_1^n"#) == .row([.scripts(.limits(false, sum), lower: one, upper: n)]))
+        for op in [#"\prod"#, #"\lim"#, #"\int"#] {
+            #expect(ChatLaTeX(op + #"\limits_0^1"#) != nil)
+        }
+    }
+
+    @Test func semanticSpeech() throws {
+        let expression = try #require(ChatLaTeX(#"\bar x=\frac{\sum\limits_1^n\|\vec{v}\|}{|x|}"#))
+        let en = expression.spoken(chinese: false)
+        let zh = expression.spoken(chinese: true)
+        for word in ["mean", "numerator", "lower limit", "upper limit", "norm", "vector", "denominator", "absolute value"] {
+            #expect(en.contains(word))
+        }
+        for word in ["均值", "分子", "下限", "上限", "范数", "向量", "分母", "绝对值"] {
+            #expect(zh.contains(word))
+        }
+    }
+
+    @Test func rejectsMalformedAndOverBudgetExpressions() {
+        for source in [
+            #"\bar"#, #"\vec{}"#, #"\overline{\input{file}}"#, #"\hat\unknown"#, #"\displaystyle"#,
+            #"\sum\limits"#, #"\sum\nolimits\limits_i"#, #"x\limits_i"#, #"\sqrt[3]{8}"#,
+            #"\left(x\right]"#, #"\left(x)"#, #"(x\right)"#, #"\left\|x\right|"#, #"\lVert x\rvert"#,
+            #"|x"#, #"([x)]"#, #"x)"#, #"\|x|"#, #"\left(\frac12\rightward)"#,
+            String(repeating: #"\displaystyle "#, count: 20) + "x",
+            String(repeating: #"\bar "#, count: 20) + "x",
+            String(repeating: "(", count: 20) + "x" + String(repeating: ")", count: 20),
+            #"\begin{matrix}"# + String(repeating: "a&", count: 16) + #"b\end{matrix}"#,
+            #"\begin{matrix}"# + String(repeating: #"a\\"#, count: 24) + #"b\end{matrix}"#
+        ] {
+            #expect(ChatLaTeX(source) == nil)
+        }
+    }
+
     @Test func closedGrammar() {
         for value in [#"\input{secret}"#, #"\includegraphics{file}"#, #"\href{http://example.org}{click}"#,
                       #"\newcommand{\x}{\x\x}"#, #"\def\a{\a}"#, #"\write18{ls}"#, #"\url{file:///}"#,
