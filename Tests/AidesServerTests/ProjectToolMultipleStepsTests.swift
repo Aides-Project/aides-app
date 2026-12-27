@@ -1,0 +1,323 @@
+import AidesCore
+@testable import AidesExecution
+@testable import AidesServer
+import Foundation
+import Testing
+
+/// Only inference is scripted. Requests go through admission, the task queue,
+/// model dispatch, the project tool and the durable results / reversal APIs.
+struct ProjectToolMultipleStepsTests {
+    private static let question = "Edit a.md to replace one with 1, two with 2 and three with 3."
+    private static let edits = [("one", "1"), ("two", "2"), ("three", "3")]
+
+    private static func bytes(_ line: String) -> Data {
+        Data("\u{feff}Reading notes\r\nPreserve this header.\r\n\(line)\r\n保留手工改动和末行".utf8)
+    }
+
+    private struct Turn: Sendable {
+        let f: OperationFixture
+        let library: LocalModelLibrary
+        let input: NewMessage
+        let claim: ClaimedReply
+
+        init(_ f: OperationFixture, question: String, names: [String] = ["a.md"],
+             mode: ProjectEditMode = .direct, checkExit: Int? = nil) async throws {
+            self.f = f
+            try await f.registerResourceHost()
+            for name in names {
+                try bytes("one two three").write(to: f.folder.appending(path: name), options: .withoutOverwriting)
+            }
+            let service = f.service
+            var operation: ProjectIntent?
+            if let checkExit {
+                // The check only runs the authorized isolated script copy.
+                let previous = try #require(await service.store.snapshot().checkFolders?[f.project.id]?.binding.id)
+                let script = "printf 'expected the second numeral\\n'\nexit \(checkExit)\n"
+                try Data(script.utf8).write(to: f.folder.appending(path: "check.sh"))
+                let choice = ProjectFolderChoice(project: f.project.id, area: try #require(f.project.areaID),
+                    device: f.owner, folder: f.folder, platform: .trustedMac, canReport: false, previous: previous)
+                let ticket = try choice.stage(in: service.host.directory)
+                _ = try await service.setFolder(f.project.id, change: .init(ticket: ticket), device: f.owner)
+                let app = try await service.setApproval(f.chat.id,
+                    change: .init(mode: .full, previous: nil, confirmed: true), device: f.owner)
+                let check = try #require(app.projects.first?.checkBinding)
+                operation = .init(binding: check.id, policy: app.chats.first?.approval?.version, runCheck: true)
+            }
+            let root = try ComponentFilePin.choose(f.folder, directory: true)
+            try await service.store.update { state in
+                try state.setProjectEditAccess(project: f.project.id, device: f.peer, target: f.owner,
+                    previous: nil, root: root, access: .init(mode: mode, recursive: true), workspace: service.host.directory)
+                state.revise()
+            }
+            library = try await ReviewTestLibrary(root: f.root, store: service.store).library
+            let model = try #require(await service.store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
+            let message = NewMessage(text: question, modelID: model.id, approveCloud: false, cloudPreferenceRevision: nil,
+                computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil,
+                operation: operation, requestID: UUID())
+            input = message
+            _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
+                try await service.message(in: f.chat.id, input: message, deviceID: f.peer)
+            }
+            let current = try #require(try await service.store.claimQueuedReply())
+            claim = current
+            let pin = try #require(await service.store.snapshot().context.requests[current.run.id])
+            try #require(pin.editIntent?.paths.sorted() == names.sorted(), "Unrecognized request: \(question)")
+            #expect((pin.projectWork != nil) == (checkExit != nil))
+        }
+
+        var task: UUID { claim.run.id }
+        var file: URL { f.folder.appending(path: "a.md") }
+
+        func run(_ resumed: ClaimedReply? = nil,
+                 propose: @escaping @Sendable (ModelRequest) async throws -> String) async -> WorkStatus {
+            let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
+                exchangeLines: { _, _ in throw ModelExecutionError.unavailable },
+                localGenerate: { request, _, _ in
+                    let planning = request.context.applicationInstructions.hasPrefix("AIDES-PROJECT-EDITS/1 ")
+                    let text = planning ? try await propose(request) : "See the recorded project results."
+                    return ModelOutput(text: text, inputTokens: 170, outputTokens: 80)
+                })
+            let service = f.service
+            let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                                       localModels: library, client: client)
+            return await AgentRuntime(resumed ?? claim, gateway: gateway, notifications: ReplyNotifications(),
+                                      registry: .init(workspace: service.host.directory), useLoop: true).run()
+        }
+
+        func batches() throws -> [ProjectEditBatch] {
+            let result = try ProjectEditJournal.access(directory: f.service.host.directory,
+                workspace: claim.owner.workspaceID, create: false) { journal in
+                try journal.batches(project: f.project.id).filter { $0.plan.run == task }
+            }
+            return (result ?? []).sorted { $0.revision < $1.revision }
+        }
+
+        func replay() async throws {
+            let before = try batches()
+            let pin = try ComponentFilePin.choose(file, directory: false)
+            _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
+                try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
+            }
+            #expect(try await f.service.store.claimQueuedReply() == nil)
+            #expect(try batches().map(\.revision) == before.map(\.revision))
+            #expect(try ComponentFilePin.choose(file, directory: false) == pin)
+        }
+    }
+
+    private static func proposal(_ request: ModelRequest, from line: String = "one two three",
+                                 edits: [(String, String)], paths: [String] = ["a.md"]) throws -> String {
+        let context = request.context
+        try #require(context.localOnly && context.attachments.isEmpty)
+        let nonce = try #require(context.applicationInstructions.split(separator: "\n").first?.split(separator: " ").last)
+        let block = try #require(context.blocks.first { $0.citation == "ProjectTargets" })
+        let rows = try JSONDecoder().decode([[String: String]].self, from: Data(block.text.utf8))
+        try #require(rows.compactMap { $0["path"] }.sorted() == paths.sorted())
+        let refs = try rows.map { row in
+            let original = try #require(row["original"])
+            try #require(Data(original.utf8) == bytes(line))
+            return try #require(row["ref"])
+        }
+        let steps = edits.map { old, new in
+            refs.map { ["ref": $0, "op": "modify", "old": old, "new": new] }
+        }
+        var body: [String: Any] = ["offer": String(nonce), "edits": try #require(steps.first)]
+        if steps.count > 1 { body["then"] = Array(steps.dropFirst()) }
+        return String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self)
+    }
+
+    @Test func threeChangesToOneLineSurviveReplayAndReverseAsOneFile() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let turn = try await Turn(f, question: Self.question)
+        func inode() throws -> UInt64 {
+            let attributes = try FileManager.default.attributesOfItem(atPath: turn.file.path)
+            return try #require(attributes[.systemFileNumber] as? NSNumber).uint64Value
+        }
+        let original = try inode()
+        let status = await turn.run { try Self.proposal($0, edits: Self.edits) }
+        try #require(status == .completed)
+        let versions = ["one two three", "1 two three", "1 2 three", "1 2 3"]
+        let batches = try turn.batches()
+        try #require(batches.count == 3)
+        var lastOrder = 0
+        for (step, batch) in batches.enumerated() {
+            let item = try #require(batch.plan.items.first)
+            let receipt = try #require(batch.receipts[item.id])
+            #expect(batch.automatic && batch.action == .apply && batch.plan.items.count == 1)
+            #expect(item.status == .verified && receipt.status == .verified)
+            #expect(receipt.order > lastOrder)
+            lastOrder = receipt.order
+            let before = try #require(item.before)
+            let after = try #require(item.after)
+            #expect(Data(before.utf8) == Self.bytes(versions[step]))
+            #expect(Data(after.utf8) == Self.bytes(versions[step + 1]))
+            if step > 0 {
+                let prior = try #require(batches[step - 1].receipts.values.first)
+                #expect(batch.targets[item.id]?.pin == prior.pin)
+            }
+        }
+        #expect(try Data(contentsOf: turn.file) == Self.bytes("1 2 3"))
+        let final = try inode()
+        #expect(original != final)
+        try await turn.replay()
+        let reopened = try await AidesService(host: f.service.host)
+        let result = try await reopened.store.routedEditResult(turn.task, device: f.owner).summary
+        try #require(result.files.count == 1 && result.reviews.isEmpty)
+        let row = try #require(result.files.first)
+        #expect(row.added == 1 && row.removed == 1 && row.canUndo && !row.undone)
+        let detail = try await reopened.store.routedEditResult(turn.task, device: f.peer,
+            page: (result.revision, row.id, 0)).detail
+        let lines = try #require(detail?.rows.map(\.text))
+        #expect(lines.contains("one two three") && lines.contains("1 2 3"))
+        #expect(!lines.contains("1 two three") && !lines.contains("1 2 three"))
+        var revision = result.revision
+        for direction: ProjectEditDirection in [.undo, .redo, .undo] {
+            let undo = direction == .undo
+            let request = ProjectEditReverseRequest(id: UUID(), revision: revision, action: direction, selected: [row.id])
+            let device = undo ? f.owner : f.peer
+            let response = try await reopened.store.routedEditResult(turn.task, device: device,
+                command: .reverse(request)).summary
+            let replay = try await reopened.store.routedEditResult(turn.task, device: device,
+                command: .reverse(request)).summary
+            #expect(response.revision > revision && replay == response)
+            revision = response.revision
+            #expect(response.files.count == 1 && response.files.first?.undone == undo)
+            #expect(try Data(contentsOf: turn.file) == Self.bytes(undo ? "one two three" : "1 2 3"))
+            let actual = try inode()
+            #expect(actual == (undo ? original : final))
+        }
+        #expect(try turn.batches().map(\.action) == [.apply, .apply, .apply, .undo, .redo, .undo])
+    }
+
+    @Test(arguments: ["netZero", "badLastBaseline"])
+    func noPartialWritesDuringPreflight(_ scenario: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let turn = try await Turn(f, question: Self.question)
+        let original = try ComponentFilePin.choose(turn.file, directory: false)
+        let zero = scenario == "netZero"
+        let status = await turn.run {
+            try Self.proposal($0, edits: [("one", "1"), (zero ? "1" : "missing", "one")])
+        }
+        #expect(await f.service.store.snapshot().consumedLookups(for: turn.task) == 1)
+        if zero { #expect(status == .completed) }
+        #expect(try Data(contentsOf: turn.file) == Self.bytes("one two three"))
+        #expect(try ComponentFilePin.choose(turn.file, directory: false) == original)
+        #expect(try turn.batches().flatMap { $0.receipts.values }.isEmpty)
+    }
+}
+
+extension ProjectToolMultipleStepsTests {
+    @Test(arguments: ["ask", "budget", "revoked"])
+    func exactReviewPrecedesAnyWrites(_ scenario: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let budget = scenario == "budget"
+        let names = budget ? ["a.md", "b.md", "c.md"] : ["a.md"]
+        let prompt = budget ? "Edit a.md, b.md and c.md to format the numbers as digits." : Self.question
+        let turn = try await Turn(f, question: prompt, names: names, mode: budget ? .direct : .ask)
+        // Six consecutive writes to three files exceed the 16-item direct
+        // allowance. Their final differences alone would fit without review.
+        let edits = budget ? [("one", "ONE"), ("two", "TWO"), ("three", "THREE"),
+                              ("ONE", "1"), ("TWO", "2"), ("THREE", "3")] : Self.edits
+        if budget { #expect(edits.count * names.count > ProjectEditBudget.directItems) }
+        let status = await turn.run { try Self.proposal($0, edits: edits, paths: names) }
+        try #require(status == .waiting)
+        let store = f.service.store
+        let pending = try await store.routedEditResult(turn.task, device: f.owner).summary
+        try #require(pending.reviews.count == 1 && pending.files.count == names.count)
+        let review = try #require(pending.reviews.first)
+        #expect(Set(review.selected) == Set(pending.files.map(\.id)))
+        #expect(try turn.batches().flatMap { $0.receipts.values }.isEmpty)
+        for row in pending.files {
+            let path = f.folder.appending(path: row.name)
+            #expect(try Data(contentsOf: path) == Self.bytes("one two three"))
+            let page = try await store.routedEditResult(turn.task, device: f.peer,
+                page: (pending.revision, row.id, 0)).detail
+            let lines = try #require(page?.rows.map(\.text))
+            #expect(lines.contains("one two three") && lines.contains("1 2 3"))
+            #expect(!lines.contains("1 two three") && !lines.contains("ONE TWO THREE"))
+        }
+        #expect(await store.snapshot().runs.first?.status == .waiting)
+        let request = ProjectEditReviewRequest(revision: pending.revision, id: review.id,
+            fingerprint: review.fingerprint, sequence: review.sequence, selected: review.selected)
+        if scenario == "revoked" {
+            try await Self.revoke(f)
+            await #expect(throws: (any Error).self) {
+                try await store.routedEditResult(turn.task, device: f.owner, command: .decide(request))
+            }
+            #expect(try Data(contentsOf: turn.file) == Self.bytes("one two three"))
+            #expect(try turn.batches().flatMap { $0.receipts.values }.isEmpty)
+            return
+        }
+        let applied = try await store.routedEditResult(turn.task, device: f.owner, command: .decide(request)).summary
+        let duplicate = try await store.routedEditResult(turn.task, device: f.owner, command: .decide(request)).summary
+        #expect(duplicate == applied && applied.reviews.isEmpty)
+        let next = try #require(try await store.claimQueuedReply())
+        #expect(next.run.id == turn.task && next.owner.attemptID != turn.claim.owner.attemptID)
+        let resumed = await turn.run(next) { _ in
+            Issue.record("Review resumed by generating another proposal")
+            throw CancellationError()
+        }
+        #expect(resumed == .completed)
+        #expect(try turn.batches().flatMap { $0.receipts.values }.count == names.count)
+        for name in names {
+            #expect(try Data(contentsOf: f.folder.appending(path: name)) == Self.bytes("1 2 3"))
+        }
+        try await turn.replay()
+    }
+
+    private static func revoke(_ f: OperationFixture) async throws {
+        let grant = try #require(await f.service.store.snapshot().editFolders?[f.project.id])
+        _ = try await f.service.setProjectEditFolder(f.project.id, change: .init(
+            area: grant.area, target: grant.grantor, previous: grant.binding.revision,
+            ticket: nil, access: nil, remove: true), device: f.owner)
+    }
+
+    @Test(arguments: ["en", "zh", "passed", "noRepairRequest", "revoked"])
+    func onlyActualFailedChecksWithRepairIntentPermitOneFollowUp(_ scenario: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let code = scenario == "passed" ? 0 : 1
+        let repair = code != 0 && scenario != "noRepairRequest"
+        let prompt: String = switch scenario {
+        case "zh": "修改 a.md，运行已授权的项目检查并纠正失败项。"
+        case "noRepairRequest": "Edit a.md to change one to 1. Run the authorized check.sh."
+        default: "Edit a.md to change one to 1. Run the authorized check.sh and correct any failures."
+        }
+        let turn = try await Turn(f, question: prompt, checkExit: code)
+        let status = await turn.run { request in
+            let instructions = request.context.applicationInstructions
+            if !instructions.contains("Project check failed") {
+                return try Self.proposal(request, edits: [("one", "1")])
+            }
+            try #require(repair)
+            #expect(try Data(contentsOf: turn.file) == Self.bytes("1 two three"))
+            let prior = try turn.batches()
+            try #require(prior.count == 1 && prior.first?.plan.items.first?.status == .verified)
+            let commands = try await f.service.operationDetails(turn.task, device: f.owner)
+            try #require(commands.entries.first { $0.action == .validate }?.exitCode == 1)
+            if scenario == "revoked" { try await Self.revoke(f) }
+            return try Self.proposal(request, from: "1 two three", edits: [("two", "2")])
+        }
+        let state = await f.service.store.snapshot()
+        if scenario != "revoked" {
+            try #require(status == .completed, "\(state.runs.first?.error ?? "nil")")
+        }
+        let operations = try await f.service.operationDetails(turn.task, device: f.owner)
+        #expect(operations.entries.filter { $0.action == .validate }.compactMap(\.exitCode) == [code])
+        #expect(state.consumedLookups(for: turn.task) == (repair ? 2 : 1))
+        let fixed = repair && scenario != "revoked"
+        #expect(try Data(contentsOf: turn.file) == Self.bytes(fixed ? "1 2 three" : "1 two three"))
+        #expect(try turn.batches().flatMap { $0.receipts.values }.count == (fixed ? 2 : 1))
+        if scenario == "revoked" {
+            #expect(state.editFolders?[f.project.id] == nil)
+            return
+        }
+        try await turn.replay()
+        let summary = try await f.service.store.routedEditResult(turn.task, device: f.peer).summary
+        try #require(summary.files.count == 1)
+        #expect(summary.files.first?.added == 1 && summary.files.first?.removed == 1)
+        #expect(summary.files.first?.canUndo == true)
+    }
+}
