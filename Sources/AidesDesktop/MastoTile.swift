@@ -11,6 +11,7 @@ struct MastoTile: View {
     let navigate: (String) -> Bool
     @Environment(\.appearsActive) private var active
     @Environment(\.scenePhase) private var phase
+    @ViewState private var couldNotOpen = false
 
     private var online: Bool {
         !workspace.isPreview && ChatSession(workspace) != nil &&
@@ -43,17 +44,21 @@ struct MastoTile: View {
                         .foregroundStyle(DesktopSecondary())
                 }
                 Button(L10n.text("Open view")) {
-                    guard online, client.mastoTileAccess(binding) != nil else { return }
-                    _ = navigate("mastodon")
+                    couldNotOpen = !online || client.mastoTileAccess(binding) == nil || !navigate("mastodon")
                 }
                 .buttonStyle(.desktopFlat)
                 .accessibilityIdentifier("mastodon-widget-open")
+                if couldNotOpen {
+                    Text(ccText("Couldn’t open the view. Check its connection in Area Settings.", "无法打开页面，请在领域设置中检查连接。"))
+                        .foregroundStyle(DesktopWarning())
+                }
             } else {
                 Text(ccText("Check the Mastodon connection and enable its matching view in Area Settings.",
                             "请在领域设置中检查 Mastodon 连接，启用与此小组件匹配的页面。"))
                     .foregroundStyle(DesktopSecondary())
             }
         }
+        .onChange(of: client.epoch) { couldNotOpen = false }
         .privacySensitive()
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -101,7 +106,7 @@ private extension MastoTileState.Refresh {
         switch self {
         case .updated: ccText("Bookmarks refreshed on this Mac", "本机收藏已刷新")
         case .partial: ccText("Bookmarks partially refreshed", "收藏已部分刷新")
-        case .offline: ccText("Offline · Bookmarks not refreshed", "离线，收藏未刷新")
+        case .offline: ccText("Offline. Bookmarks not refreshed.", "离线，收藏未刷新")
         case .limited: ccText("Too many requests. Check bookmarks later.", "收藏刷新已限流")
         case .stale: ccText("Bookmarks may have changed", "收藏可能已变化")
         case .failed: ccText("Couldn’t refresh bookmarks", "收藏刷新失败")

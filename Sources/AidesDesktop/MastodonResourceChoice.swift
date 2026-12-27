@@ -51,6 +51,12 @@ struct MastodonResourcePicker: View {
     @ViewState private var failed = false
     @ViewState private var retry = UUID()
 
+    private struct Request: Equatable {
+        let account: ComponentJSON
+        let revision: Int
+        let epoch, retry: UUID
+    }
+
     var body: some View {
         VStack(alignment:.leading,spacing:6) {
             if let resource = choice?.current(client:client,selected:account) {
@@ -62,22 +68,25 @@ struct MastodonResourcePicker: View {
                                  .updating("eligible",.bool(false))
                 })).toggleStyle(.switch)
                     .accessibilityIdentifier("mastodon-confirm-resource")
-                Text(verbatim:resource).desktopUIFont(.caption).textSelection(.enabled)
-                    .fixedSize(horizontal:false,vertical:true)
+                Text(verbatim: client.accountLabel(account))
+                DisclosureGroup(ccText("Verified account identifier", "已核实的账号标识")) {
+                    Text(verbatim:resource).desktopUIFont(.caption).textSelection(.enabled)
+                        .fixedSize(horizontal:false,vertical:true)
+                }
             } else if failed {
                 Text(ccText("Could not verify the selected Mastodon account. Reload its permissions before saving.",
                             "无法验证所选 Mastodon 账户，请重新载入权限后再保存。"))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-                Button(L10n.text("Retry")) { retry = UUID() }
+                Button(L10n.text("Retry")) { retry = UUID() }.buttonStyle(.desktopFlat)
             } else { ProgressView().controlSize(.small) }
         }
-        .task(id:retry) {
+        .task(id:Request(account: account, revision: revision, epoch: client.epoch, retry: retry)) {
             choice = nil
             failed = false
             do {
                 let result = try await MastodonResourceChoice.fetch(client:client,revision:revision,service:service,account:account)
                 try Task.checkCancellation()
-                guard draft.text("connection") == account.fieldID else { return }
+                guard draft.text("connection") == account.fieldID else { failed = true; return }
                 choice = result
             } catch {
                 if !Task.isCancelled { failed = true }

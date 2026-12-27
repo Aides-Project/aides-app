@@ -14,6 +14,10 @@ struct MastoNativeTimeline: View {
                 Text(words("Filter the loaded page","筛选已加载的一页")).desktopUIFont(.headline)
                 TextField(words("Author","作者"),text:$author).desktopInput()
                 TextField(words("Visible text","可见正文"),text:$query).desktopInput()
+                if author.utf8.count > 320 || query.utf8.count > 512 {
+                    Text(words("Use up to 320 bytes for the author and 512 for text.", "作者最多 320 字节，正文筛选词最多 512 字节。"))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                }
                 ViewThatFits(in:.horizontal) {
                     HStack { actions }.fixedSize(horizontal:true,vertical:false)
                     VStack(alignment:.leading) { actions }
@@ -54,7 +58,10 @@ struct MastoNativeTimeline: View {
         let name = session.operation == "home" ? words("Home","首页动态") : words("Bookmarks","收藏")
         let changed = session.filters != ["author":author,"query":query]
         return VStack(alignment:.leading,spacing:6) {
-            Text(verbatim:name + words(" · Page \(number)"," · 第 \(number) 页")).desktopUIFont(.headline)
+            HStack {
+                Text(verbatim: name).desktopUIFont(.headline)
+                Text(words("Page \(number)", "第 \(number) 页")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            }
             if changed {
                 Text(words("Filters changed. Reload Home or Bookmarks to apply.","筛选条件已变更，请重新读取首页动态或收藏。"))
             } else {
@@ -74,15 +81,18 @@ struct MastoNativeTimeline: View {
         let warned = item.flag("sensitive") || !item.text("warning").isEmpty
         return VStack(alignment:.leading,spacing:6) {
             Divider()
-            Text(verbatim:item.text("author") + " · #" + item.fieldID).desktopUIFont(.headline)
-            Text(verbatim:[words.audience(item.text("visibility")),item.text("language"),item.text("updated")]
-                .filter { !$0.isEmpty }.joined(separator:" · ")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            Text(verbatim:item.text("author")).desktopUIFont(.headline)
+            ServiceFacts([words.audience(item.text("visibility")), item.text("language"), item.text("updated")])
+            if session.operation == "detail" {
+                Text(verbatim: words("Post #", "帖文 #") + item.fieldID)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).textSelection(.enabled)
+            }
             if item.flag("bookmarked") { Label(words("Bookmarked","已收藏"),systemImage:"bookmark.fill") }
             if warned {
                 Label(words("Content warning","内容警告"),systemImage:"exclamationmark.triangle")
                 Text(verbatim:item.text("warning"))
             }
-            if !warned || session.operation == "detail" { Text(verbatim:item.text("body")) }
+            if !warned || session.operation == "detail" { Text(verbatim:item.text("body")).desktopContentFont() }
             if let links = session.links, let target = links.destination(column:"link",item:item,index:index) {
                 ServiceLinkButton(context:links,target:target)
             } else { Text(verbatim:item.text("link")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary()) }

@@ -40,21 +40,22 @@ struct MastoNativeComposer: View {
                               options: ["","private","direct","unlisted","public"].map {
                     DesktopOption($0, words.audience($0))
                 })
-                if !session.draft.visibility.isEmpty { Text(words.audience(session.draft.visibility)) }
-                TextField(words("Language · two-letter code, e.g. en","语言 · 两位小写代码，如 zh"),text:edit(\.language))
+                TextField(words("Language (two lowercase letters, e.g. en)","语言（两位小写代码，如 zh）"),text:edit(\.language))
                     .desktopInput()
+                if !session.draft.language.isEmpty && !validLanguage {
+                    Text(words("Use a valid two-letter language code such as en.", "请输入有效的两位小写语言代码，例如 zh。"))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                }
                 DesktopPicker(words("Writing","创作方式"), selection: edit(\.authorship), options: [
                     .init("", words("Choose…","请选择…")),
                     .init("self", words("Written by me","本人撰写")),
                     .init("assisted", words("AI-assisted","AI 辅助"))
                 ])
-                Text(words("For AI-assisted writing, include #AI separated by spaces. Do not use email addresses or @ in warnings. Direct posts need an explicit mention.",
-                           "AI 辅助文字须用空格隔开 #AI。请勿使用邮箱地址或在内容警告中写 @。仅发给被提及账号时必须明确写出提及对象。"))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                Text(verbatim:words("Post","正文") + " \(session.draft.body.utf8.count)/16384 · " +
-                    words("Warning","警告") + " \(session.draft.warning.utf8.count)/4096 " + words("bytes","字节"))
-                    .desktopUIFont(.caption)
+                draftGuidance
                 localDraft
+                Text(words("Preview checks the rules on \(session.access.instance) without posting.",
+                           "预览将核对 \(session.access.instance) 的规则，不会发帖。"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 Button(words("Preview with instance rules","按实例规则预览")) {
                     draftMessage = nil
                     session.requestPreview()
@@ -69,9 +70,42 @@ struct MastoNativeComposer: View {
             case .restore: words("Replace this editor’s text with the saved draft?","用已存草稿替换当前编辑内容？")
             case .discard: words("Delete the saved draft from this Mac?","删除本机已存草稿？")
             }
-            return Alert(title:Text(question),primaryButton:.destructive(Text(words("Continue","继续"))) { update(change) },
+            let action = switch change {
+            case .replace: words("Replace saved draft", "替换已存草稿")
+            case .restore: words("Replace editor text", "替换当前编辑内容")
+            case .discard: words("Delete saved draft", "删除已存草稿")
+            }
+            return Alert(title:Text(question),message: Text(verbatim: session.access.account),
+                         primaryButton:.destructive(Text(action)) { update(change) },
                          secondaryButton:.cancel())
         }
+    }
+
+    private var validLanguage: Bool {
+        let code = session.draft.language
+        return code.wholeMatch(of: /[a-z]{2}/) != nil &&
+            Locale.LanguageCode.isoLanguageCodes.contains(Locale.LanguageCode(code))
+    }
+
+    @ViewBuilder private var draftGuidance: some View {
+        let draft = session.draft
+        if draft.authorship == "assisted" {
+            Text(words("Include #AI separated by spaces.", "请用空格隔开 #AI，标明 AI 辅助创作。"))
+        }
+        if draft.visibility == "direct" {
+            Text(words("Mention the intended recipients in the post.", "请在正文中明确提及收件账号。"))
+        }
+        if !draft.body.isEmpty, MastoNativePreview.recipients(draft.body) == nil {
+            Text(words("Check mentions and remove email addresses.", "请核对提及对象，并移除邮箱地址。"))
+                .foregroundStyle(DesktopWarning())
+        }
+        if !draft.warning.isEmpty {
+            Text(words("Use one line without @ or leading and trailing spaces in warnings.",
+                       "内容警告须为单行，不能包含 @ 或首尾空格。"))
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+        }
+        ServiceFacts([words("Post","正文") + " \(draft.body.utf8.count)/16384 B",
+                      words("Warning","警告") + " \(draft.warning.utf8.count)/4096 B"])
     }
 
     @ViewBuilder private var localDraft: some View {
@@ -122,12 +156,22 @@ struct MastoNativeComposer: View {
         VStack(alignment:.leading,spacing:8) {
             Divider()
             Text(words("Review before publishing now","立即发布前核对")).desktopUIFont(.headline)
-            Text(verbatim:preview.author + " · " + session.access.account)
-            Text(verbatim:words.audience(session.draft.visibility) + " · " + session.draft.language)
-            Text(session.draft.authorship == "assisted" ? words("AI-assisted · #AI","AI 辅助 · #AI") : words("Written by me","本人撰写"))
-            Text(verbatim:words("May notify · ","可能通知 · ") + (preview.mentions == "none" ? words("No mentions","无提及") : preview.mentions))
-            Text(verbatim:words("Content warning · ","内容警告 · ") + (session.draft.warning.isEmpty ? words("None","无") : session.draft.warning))
-            Text(verbatim:session.draft.body)
+            Text(verbatim: preview.author)
+            Text(verbatim: session.access.account).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            Text(verbatim: words.audience(session.draft.visibility))
+            ServiceFacts([session.draft.language, session.draft.authorship == "assisted" ?
+                            words("AI-assisted (#AI)","AI 辅助（#AI）") : words("Written by me","本人撰写")])
+            if preview.mentions == "none" {
+                Text(words("No mentions","无提及"))
+            } else {
+                Text(words("May notify","可能通知")).desktopUIFont(.headline)
+                Text(verbatim: preview.mentions)
+            }
+            if !session.draft.warning.isEmpty {
+                Text(words("Content warning","内容警告")).desktopUIFont(.headline)
+                Text(verbatim: session.draft.warning)
+            }
+            Text(verbatim:session.draft.body).desktopContentFont()
             Text(verbatim:words("Estimated length","预计字数") + " \(preview.count) / \(preview.limit)")
             Text(words("Instance rules","实例规则")).desktopUIFont(.headline)
             Text(verbatim:preview.rules.isEmpty ? words("No rules returned. Check the instance before posting.","未返回规则。请先核对原实例。") : preview.rules)

@@ -7,10 +7,10 @@ struct MastoNativeWords {
 
     func audience(_ key: String) -> String {
         switch key {
-        case "public": self("Public · includes public feeds","公开 · 含公共时间线")
-        case "unlisted": self("Unlisted · public on profile and by link","不列入公共时间线 · 主页和链接仍公开")
+        case "public": self("Public (including public feeds)", "公开（含公共时间线）")
+        case "unlisted": self("Unlisted (public on profile and by link)", "不列入公共时间线（主页和链接仍公开）")
         case "private": self("Followers and mentioned accounts","关注者和被提及的账号")
-        case "direct": self("Mentioned accounts only · no end-to-end encryption","仅被提及的账号 · 无端到端加密")
+        case "direct": self("Mentioned accounts only (no end-to-end encryption)", "仅被提及的账号（无端到端加密）")
         default: self("Choose an audience","请选择受众")
         }
     }
@@ -69,8 +69,12 @@ struct MastoNativePanel: View {
                         if !Task.isCancelled { session.close() }
                     }
             } else if failed || session != nil {
-                Text(words("Choose one verified Mastodon account and enable its display permissions in Area settings.",
-                           "请在领域设置中选定一个已验证的 Mastodon 账号并启用展示权限。"))
+                if let session, session.deadline <= .now {
+                    Text(words("This session expired. Reload to check access again.", "本次会话已过期，请重新载入以核实访问权限。"))
+                } else {
+                    Text(words("Couldn’t verify access. Reload or check this Mastodon account in Area Settings.",
+                               "无法核实访问权限。请重新载入，或在领域设置中检查此 Mastodon 账号。"))
+                }
                 Button(L10n.text("Reload")) { reload = UUID() }
             } else {
                 ProgressView().controlSize(.small)
@@ -78,7 +82,8 @@ struct MastoNativePanel: View {
         }
         .frame(maxWidth:.infinity,alignment:.leading)
         .privacySensitive()
-        .task(id:ChatSession(workspace)) { await load() }
+        .buttonStyle(.desktopFlat)
+        .task(id: ChatSession(workspace)) { await load() }
         .id(reload)
         .onChange(of:session?.current) { if $1 == false { session?.close() } }
         .onDisappear { session?.close(); session = nil }
@@ -96,7 +101,8 @@ struct MastoNativePanel: View {
             let item = client.installations.first { $0["id"] == binding["installation"] }
             let page = try ComponentPage(response["page"] ?? .null,tables:item?["locales"]?.objectValue ?? [:],
                                          preferences:client.componentPreferences)
-            guard !Task.isCancelled, client.epoch == epoch, context == ChatSession(workspace) else { return }
+            try Task.checkCancellation()
+            guard client.epoch == epoch, context == ChatSession(workspace) else { failed = true; return }
             session = MastoNativeSession(client:client,binding:binding,page:page,
                 connected:{ [workspace,client] in
                     context == ChatSession(workspace) &&
@@ -121,7 +127,10 @@ struct MastoNativePanel: View {
 
     private func content(_ session: MastoNativeSession) -> some View {
         VStack(alignment:.leading,spacing:12) {
-            Text(verbatim:client.pagePresentation(binding).label).desktopUIFont(.headline)
+            if let grant = client.bindings.first(where: { $0["id"] == binding["connector"] }),
+               let identity = client.connections.first(where: { $0["id"] == grant["connection"] }) {
+                Text(verbatim: client.accountLabel(identity)).desktopUIFont(.headline)
+            }
             Text(verbatim:session.access.account).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if session.busy { ProgressView().controlSize(.small) }
             if session.unknown {
@@ -140,8 +149,10 @@ struct MastoNativePanel: View {
             if session.operation == "post", let receipt = session.rows.first {
                 VStack(alignment:.leading,spacing:6) {
                     Label(words("Published","已发布"),systemImage:"checkmark.circle").desktopUIFont(.headline)
-                    Text(verbatim:receipt.text("title") + " · #" + receipt.fieldID)
-                    Text(verbatim:receipt.text("link"))
+                    Text(verbatim: receipt.text("title"))
+                    DisclosureGroup(words("Post link and ID","帖文链接和编号")) {
+                        ServiceFacts([receipt.text("link"), "#" + receipt.fieldID]).textSelection(.enabled)
+                    }
                     Text(words.audience(receipt.text("visibility")))
                     switch receipt.text("readback") {
                     case "verified": Text(words("Verified by reading back the post.","已回读并核对帖文。"))
