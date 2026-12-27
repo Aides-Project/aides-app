@@ -5,7 +5,7 @@ import SwiftUI
 /// widget, a disabled feature and a grant awaiting repair are distinct.
 @MainActor
 enum DashboardEmptyState: Equatable {
-    case install, join, legacyRestriction, hidden, layoutUnavailable, setup, unavailable, unverified
+    case install, join, legacyRestriction, hidden, layoutUnavailable, setup, unavailable, unverified, noWidgets
     case disabled(String?), review(String?), open(String, String)
 
     static func resolve(_ client: ComponentClient) -> Self {
@@ -41,11 +41,42 @@ enum DashboardEmptyState: Equatable {
         if !broken.isEmpty { return .review(broken.count == 1 ? broken.first : nil) }
         let disabled = Set(widgets.filter { $0["configuredEnabled"] == .bool(false) }.map { $0.text("installation") })
         if !disabled.isEmpty { return .disabled(disabled.count == 1 ? disabled.first : nil) }
+        if active.allSatisfy({ $0["manifest"]?.objectValue != nil }),
+           active.allSatisfy({ $0["manifest"]?.items("widgets").isEmpty == true }) { return .noWidgets }
         let pages = Set(client.pages("view").map(\.fieldID))
         if let page = client.destinations().first(where: { pages.contains($0.id) }) {
             return .open(page.id, page.name)
         }
         return .setup
+    }
+}
+
+/// Unlike the previous layout draft, browsing does not require an instance,
+/// a layout revision, or write access. An ordinary catalog refresh can leave
+/// the current snapshot temporarily nil while keeping the same client.
+@MainActor
+struct DashboardGalleryTarget: Identifiable {
+    let id = UUID()
+    private let areaID: UUID
+    private let workspaceID: UUID?
+    private weak var owner: ComponentClient?
+
+    init?(client: ComponentClient, area: UUID, workspace: UUID?) {
+        guard client.area == area, client.project == nil else { return nil }
+        areaID = area
+        workspaceID = workspace ?? client.catalog?["workspaceID"]?.stringValue.flatMap(UUID.init(uuidString:))
+        owner = client
+        guard matches(client: client, area: area, workspace: workspace) else { return nil }
+    }
+
+    func matches(client: ComponentClient, area: UUID, workspace: UUID?) -> Bool {
+        guard owner === client, areaID == area, client.area == area, client.project == nil else { return false }
+        if let workspaceID, let workspace, workspaceID != workspace { return false }
+        if let value = client.catalog?["workspaceID"] {
+            guard let id = value.stringValue.flatMap(UUID.init(uuidString:)) else { return false }
+            return workspaceID == id
+        }
+        return true
     }
 }
 
@@ -66,9 +97,8 @@ struct AreaDashboard: View {
     @ViewState private var shopFocus = ShopTileFocus()
     @ViewState private var hubSpotFocus = HubSpotTileFocus()
     @ViewState private var daySelection: WidgetDaySelection?
-    @ViewState private var editor: WidgetLayoutDraft?
+    @ViewState private var editor: DashboardGalleryTarget?
     @ViewState private var setup: Setup?
-    @ViewState private var nextSetup: Setup?
     private struct Setup: Identifiable {
         let id = UUID()
         let installation: String?
@@ -177,14 +207,15 @@ struct AreaDashboard: View {
             shopFocus.keepOnly(nil)
             hubSpotFocus.keepOnly(nil)
         }
-        .managementFocusRestore(coveredBy: editor != nil || nextSetup != nil || setup != nil)
+        .managementFocusRestore(coveredBy: editor != nil || setup != nil)
         .onChange(of:client.epoch) { xeroFocus.keepOnly(nil) }
-        .onChange(of: workspace.workspaceResetRevision) { editor = nil; setup = nil; nextSetup = nil }
-        .sheet(item: $editor, onDismiss: {
-            if let nextSetup { setup = nextSetup; self.nextSetup = nil }
-        }) { draft in
-            WidgetLayoutEditor(client: client, draft: draft) { target in
-                nextSetup = Setup(installation: target?.id, generation: target?.generation)
+        .onChange(of: workspace.workspaceResetRevision) { editor = nil; setup = nil }
+        .onChange(of: editor.map(galleryIsCurrent)) { _, valid in
+            if valid == false { editor = nil }
+        }
+        .sheet(item: $editor) { target in
+            if galleryIsCurrent(target) {
+                WidgetGallery(workspace: workspace, area: area, client: client, initialInstallationID: nil)
             }
         }
         .sheet(item: $setup, onDismiss: {
@@ -195,17 +226,29 @@ struct AreaDashboard: View {
         }
     }
 
+    private func galleryIsCurrent(_ target: DashboardGalleryTarget) -> Bool {
+        target.matches(client: client, area: area.id, workspace: workspace.currentWorkspaceID)
+            && workspace.state.areas.contains { $0.id == area.id }
+    }
+
+    private var editWidgets: some View {
+        Button {
+            guard let target = DashboardGalleryTarget(client: client, area: area.id, workspace: workspace.currentWorkspaceID),
+                  galleryIsCurrent(target) else { return }
+            editor = target
+        } label: {
+            Label(ccText("Edit widgets", "编辑小组件"), systemImage: "slider.horizontal.3")
+        }
+        .accessibilityIdentifier("edit-dashboard")
+    }
+
     private var dashboard: some View {
         let visible = DashboardWidgetAccess.visible(client)
         let restricted = client.members.contains { client.isPaused($0) }
         return VStack(alignment: .leading, spacing: 20) {
             SettingsActions {
                 PageHeading(L10n.text("Dashboard"))
-                if !visible.isEmpty && !client.displayPages("widget").isEmpty && client.widgetRevision != nil {
-                    Button { editor = WidgetLayoutDraft(client) } label: {
-                        Label(L10n.text("Edit Dashboard"), systemImage: "slider.horizontal.3")
-                    }.accessibilityIdentifier("edit-dashboard")
-                }
+                if !visible.isEmpty { editWidgets }
             }
             if visible.isEmpty {
                 let state = DashboardEmptyState.resolve(client)
@@ -274,42 +317,28 @@ struct AreaDashboard: View {
                 hostNotice
             case .install:
                 Text(L10n.text("Install components to add widgets."))
-                Button(L10n.text("Browse components"), action: openSettings)
             case .join:
                 Text(ccText("No components have been added to this Area.", "此领域还没有加入组件。"))
-                Button(ccText("Open Area components", "打开领域组件设置")) { configure(nil) }
             case .hidden:
                 Text(L10n.text("All widgets are hidden."))
-                Button(L10n.text("Add widgets")) { editor = WidgetLayoutDraft(client) }
             case .layoutUnavailable:
                 Text(ccText("The workspace host did not provide an editable dashboard layout.",
                             "工作区主机未提供可编辑的仪表板布局。"))
-                Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }
             case .unverified:
                 Text(ccText("Could not verify widget settings for this Area.", "暂时无法核实此领域的小组件设置。"))
                 Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }
-            case .review(let id):
-                if let package = client.members.first(where: { $0.fieldID == id }) {
-                    Text(verbatim: package.componentName).desktopUIFont(.headline)
-                }
+            case .review:
                 Text(ccText("Check widget sources and access in this Area.", "请检查此领域的小组件来源和访问权限。"))
-                Button(L10n.text("Review access")) { configure(id) }
-            case .disabled(let id):
-                if let package = client.members.first(where: { $0.fieldID == id }) {
-                    Text(verbatim: package.componentName).desktopUIFont(.headline)
-                }
+            case .disabled:
                 Text(ccText("Widgets are turned off in this Area.", "此领域的小组件已关闭。"))
-                Button(ccText("Manage features", "管理功能")) { configure(id) }
-            case .open(let id, let name):
-                Text(ccText("No widgets yet.", "尚无小组件。"))
-                Button(L10n.text("Open \(name)")) { show(.component(id)) }
+            case .noWidgets:
+                Text(ccText("The components in this Area have no widgets.", "此领域的组件没有提供小组件。"))
             case .unavailable:
                 Text(L10n.text("Check this package in Components → Installed."))
-                Button(L10n.text("Browse components"), action: openSettings)
-            case .setup:
+            case .setup, .open:
                 Text(ccText("No widgets have been set up in this Area.", "此领域尚未设置小组件。"))
-                Button(L10n.text("Manage components")) { setup = Setup(installation: nil) }
             }
+            if state != .unverified { editWidgets }
         }
         .desktopUIFont(.body)
         .buttonStyle(.desktopFlatProminent)
