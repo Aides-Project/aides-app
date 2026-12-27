@@ -68,7 +68,7 @@ struct AccountReviewSheet: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(verbatim: request.account.managementLabel).desktopUIFont(.body)
+                    Text(verbatim: request.account.managementLabel(in: request.directory.accounts)).desktopUIFont(.body)
                         .fixedSize(horizontal: false, vertical: true)
                     if let devices {
                         Text(verbatim: devices).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
@@ -79,7 +79,7 @@ struct AccountReviewSheet: View {
                             Toggle(isOn: Binding(get: { selection.contains(row.id) }, set: { enabled in
                                 if enabled { selection.insert(row.id) } else { selection.remove(row.id) }
                             })) {
-                                Text(verbatim: row.reviewLabel + " · " + row.accessLabel).fixedSize(horizontal: false, vertical: true)
+                                connectionSummary(row)
                             }
                             .toggleStyle(.checkbox)
                             .accessibilityIdentifier("account-disconnect-select-" + row.id.uuidString)
@@ -89,7 +89,7 @@ struct AccountReviewSheet: View {
                     if let review {
                         let selected = request.choices.filter { review.scope.connections?.contains($0.id) ?? true }
                         ForEach(selected) { row in
-                            Text(verbatim: row.reviewLabel + " · " + row.accessLabel)
+                            connectionSummary(row)
                         }
                         XeroRetirementNotice(impact: review.impact, confirmedPreview: $xeroRevocationPreview)
                             .disabled(working)
@@ -141,6 +141,17 @@ struct AccountReviewSheet: View {
             if case .installation = request.target { return }
             await preview()
         }
+    }
+
+    private func connectionSummary(_ row: AccountConnectionSummary) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: row.reviewLabel(in: request.account.connections)).desktopUIFont(.body, weight: .medium)
+            if let purpose = row.purpose(in: client.installations) {
+                Text(verbatim: purpose).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            }
+            Text(verbatim: row.accessLabel).desktopUIFont(.callout)
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func preview() async {

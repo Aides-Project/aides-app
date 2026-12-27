@@ -67,8 +67,8 @@ struct AccountRecoverySheet: View {
     @ViewBuilder private func overview(_ value: AccountRecoveryTarget.Snapshot) -> some View {
         let account = value.account
         VStack(alignment: .leading, spacing: 5) {
-            Text(verbatim: account.managementLabel).desktopUIFont(.body, weight: .medium)
-            Text(verbatim: account.connectionSummary).desktopUIFont(.callout)
+            Text(verbatim: value.accountTitle ?? account.name).desktopUIFont(.body, weight: .medium)
+            Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if account.paused {
                 Text(L10n.text("Resume this account in account details before signing in again."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
@@ -85,12 +85,13 @@ struct AccountRecoverySheet: View {
         }
         ForEach(account.connections) { row in
             VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: row.reviewLabel).desktopUIFont(.body, weight: .medium)
+                Text(verbatim: row.reviewLabel(in: account.connections)).desktopUIFont(.body, weight: .medium)
+                if let purpose = row.purpose(in: client.installations) {
+                    Text(verbatim: purpose).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                }
                 Text(row.accessLabel).desktopUIFont(.callout)
                 if !row.scopes.isEmpty {
-                    let scopes = row.scopeSummary(row.scopes)
-                    Text(row.status == .active ? L10n.text("Granted scopes · \(scopes)") : L10n.text("Previous scopes · \(scopes)"))
-                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                    SettingsDetail(row.scopeTitle, value: row.scopeSummary(row.scopes))
                 }
                 switch value.availability(for: row) {
                 case .custodyUnavailable:
@@ -111,7 +112,7 @@ struct AccountRecoverySheet: View {
                     AccountRecoveryControls(workspace: workspace, client: client, workspaceID: target.workspace,
                                             revision: value.revision, account: account, connection: row,
                                             completion: reload, presentEditor: presentEditor, impactInProgress: $checking,
-                                            flowPresented: { presenting = $0 })
+                                            flowPresented: { presenting = $0 }, accountTitle: value.accountTitle ?? account.name)
                 }
             }
             .accessibilityElement(children: .contain)

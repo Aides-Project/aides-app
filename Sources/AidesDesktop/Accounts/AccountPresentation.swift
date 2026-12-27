@@ -48,7 +48,16 @@ extension AccountConnectionStatus {
 }
 
 extension WorkspaceAccountSummary {
-    var managementLabel: String { [name, provider, id.accountTag].joined(separator: " · ") }
+    /// Determine ambiguity against the full directory, not the filtered rows.
+    func displayName(in accounts: [Self]) -> String {
+        let duplicate = accounts.contains { $0.id != id && $0.provider == provider && $0.name == name }
+        return duplicate ? name + " #" + id.accountTag : name
+    }
+
+    func managementLabel(in accounts: [Self]) -> String {
+        let title = displayName(in: accounts)
+        return provider.isEmpty || provider == name ? title : title + " (" + provider + ")"
+    }
 
     var connectionSummary: String {
         var parts = [connections.count == 1 ? L10n.text("1 connection") : L10n.text("\(connections.count) connections")]
@@ -60,7 +69,7 @@ extension WorkspaceAccountSummary {
             let count = groups[row.accessLabel]?.count ?? 0
             parts.append(count == connections.count ? row.accessLabel : "\(row.accessLabel) (\(count))")
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: "\n")
     }
 }
 
@@ -70,8 +79,23 @@ extension AccountConnectionSummary {
         return status.label(issue: credentialIssue)
     }
 
-    var reviewLabel: String {
-        [component, installation.accountTag, entry, name, id.accountTag].filter { !$0.isEmpty }.joined(separator: " · ")
+    func displayName(in connections: [Self]) -> String {
+        let duplicate = connections.contains { $0.id != id && $0.name == name && $0.component == component }
+        return duplicate ? name + " #" + id.accountTag : name
+    }
+
+    func reviewLabel(in connections: [Self]) -> String {
+        let title = displayName(in: connections)
+        return component.isEmpty || component == name ? title : title + " (" + component + ")"
+    }
+
+    func purpose(in items: [ComponentJSON]) -> String? {
+        if let purpose = GoogleDrivePurpose(rawValue: entry) { return purpose.title }
+        guard let item = items.first(where: { $0.fieldID == installation.uuidString }),
+              let source = item["manifest"]?.items("connectors").first(where: { $0.fieldID == entry })
+        else { return nil }
+        let title = item.sourceTitle(source)
+        return [name, component, ""].contains(title) ? nil : title
     }
 }
 
@@ -80,6 +104,21 @@ struct AccountConnectTarget: Identifiable {
     let entry: ComponentJSON
     let revision: Int
     var id: String { item.fieldID + ":" + entry.fieldID }
+
+    private var source: String {
+        let title = item.sourceTitle(entry)
+        return title == item.packageLabel || title.isEmpty ? item.packageLabel : item.packageLabel + " (" + title + ")"
+    }
+
+    func menuTitle(in targets: [Self]) -> String {
+        let matches = targets.filter { $0.source == source }
+        guard matches.count > 1 else { return source }
+        let sameInstallation = matches.contains { $0.item.fieldID == item.fieldID && $0.entry.fieldID != entry.fieldID }
+        let sameEntry = matches.contains { $0.entry.fieldID == entry.fieldID && $0.item.fieldID != item.fieldID }
+        let entryLabel = sameInstallation ? " (" + entry.fieldID + ")" : ""
+        let installation = !sameInstallation || sameEntry ? " #" + String(item.fieldID.prefix(8)) : ""
+        return source + entryLabel + installation
+    }
 
     static func targets(_ items: [ComponentJSON], revision: Int) -> [Self] {
         items.filter(\.canJoinArea).flatMap { item in
@@ -102,9 +141,13 @@ struct AccountsIndex: View {
     var body: some View {
         let groups = snapshot.groups(filter)
         Section {
-            Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-            DesktopPicker(L10n.text("Purpose"), selection: $filter, options: AccountsSnapshot.Filter.options)
-                .accessibilityIdentifier("account-purpose-filter")
+            if workspace.deviceID == nil || workspace.deviceID != workspace.files.board.host {
+                Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            }
+            if !snapshot.directory.accounts.isEmpty || filter != .all {
+                DesktopPicker(L10n.text("Purpose"), selection: $filter, options: AccountsSnapshot.Filter.options)
+                    .accessibilityIdentifier("account-purpose-filter")
+            }
             if AccountConnectTarget.targets(items, revision: snapshot.directory.revision).isEmpty {
                 Text(L10n.text("Install a component with an account connection to add an account."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
@@ -112,9 +155,12 @@ struct AccountsIndex: View {
         }
         if groups.isEmpty {
             Section {
-                Text(snapshot.directory.accounts.isEmpty ? L10n.text("No third-party accounts in this workspace.")
-                     : L10n.text("No accounts match this purpose."))
-                    .foregroundStyle(DesktopSecondary())
+                if filter != .all {
+                    Text(L10n.text("No accounts match this purpose.")).foregroundStyle(DesktopSecondary())
+                    Button(ccText("Show all accounts", "显示全部账户")) { filter = .all }
+                } else if !AccountConnectTarget.targets(items, revision: snapshot.directory.revision).isEmpty {
+                    Text(L10n.text("No third-party accounts in this workspace.")).foregroundStyle(DesktopSecondary())
+                }
             }
         }
         ForEach(groups) { group in
@@ -125,11 +171,10 @@ struct AccountsIndex: View {
                     } label: {
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(verbatim: account.name).desktopUIFont(.body, weight: .regular)
-                                let duplicate = group.accounts.contains { $0.id != account.id && $0.name == account.name }
-                                let category = account.category?.localizedTitle ?? L10n.text("Uncategorized")
-                                Text(verbatim: duplicate ? category + " · " + account.id.accountTag : category)
-                                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                                Text(verbatim: account.displayName(in: snapshot.directory.accounts)).desktopUIFont(.body, weight: .medium)
+                                if filter == .all, let category = account.category {
+                                    Text(category.localizedTitle).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                                }
                                 Text(verbatim: account.connectionSummary).desktopUIFont(.callout)
                             }
                             .fixedSize(horizontal: false, vertical: true)
@@ -152,8 +197,11 @@ struct AccountsIndex: View {
                 ForEach(snapshot.systemSources) { source in
                     VStack(alignment: .leading, spacing: 5) {
                         Text(verbatim: source.label).desktopUIFont(.body, weight: .regular)
-                        Text(verbatim: [AppleSourceCopy.title(source.profile), workspace.deviceLabel(source.device)]
-                            .joined(separator: " · ")).desktopUIFont(.callout)
+                        let profile = AppleSourceCopy.title(source.profile)
+                        if profile != source.label { Text(verbatim: profile).desktopUIFont(.callout) }
+                        if source.device == workspace.deviceID {
+                            Text(verbatim: workspace.deviceLabel(source.device)).desktopUIFont(.callout)
+                        }
                         Text(verbatim: source.actions.map(AppleSourceCopy.operation).joined(separator: ", "))
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         if source.device == workspace.deviceID, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy") {

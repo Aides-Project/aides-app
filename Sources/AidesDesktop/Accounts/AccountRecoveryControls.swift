@@ -14,6 +14,7 @@ struct AccountRecoveryControls: View {
     let presentEditor: ((AccountEditorSession) -> Void)?
     var impactInProgress: Binding<Bool> = .constant(false)
     var flowPresented: (Bool) -> Void = { _ in }
+    let accountTitle: String
 
     @ViewState private var reviewing = false
     @ViewState private var confirming = false
@@ -48,11 +49,12 @@ struct AccountRecoveryControls: View {
         let rules = connection.bindings.flatMap { binding in
             binding.rules.enumerated().map { index, id in
                 let name = binding.ruleNames.indices.contains(index) ? binding.ruleNames[index] : ""
-                return binding.areaName + " · " + (name.isEmpty ? id.accountTag : name)
+                return (name.isEmpty ? id.accountTag : name) + " (" + binding.areaName + ")"
             }
         }
-        let affected = rules.isEmpty ? "" : L10n.text("Automations (\(rules.count)) · \(rules.joined(separator: ", "))")
-        return [connection.reviewLabel, summary, affected, notice].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let affected = rules.isEmpty ? "" : ccText("Automations", "自动化") + "\n" + rules.joined(separator: "\n")
+        return [accountTitle, connection.reviewLabel(in: account.connections), workspace.accountDevices, summary, affected, notice]
+            .filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
     private func openEditor(replacingCredential: Bool) {
@@ -92,7 +94,10 @@ struct AccountRecoveryControls: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
-            if nextcloudRecovery {
+            if item?.canJoinArea != true {
+                Text(L10n.text("The original component is unavailable. Check its installation and reload."))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            } else if nextcloudRecovery {
                 Button(ccText("Reconnect to Nextcloud…", "重新连接 Nextcloud…")) {
                     guard nextcloudRecovery else { return }
                     openEditor(replacingCredential: false)
@@ -111,12 +116,12 @@ struct AccountRecoveryControls: View {
             } else if connection.pendingRecovery {
                 Button(L10n.text("Review previous access…")) { reviewing = true }
                     .focusable(true, interactions: .activate)
-                    .accessibilityValue(Text(verbatim: connection.reviewLabel))
+                    .accessibilityValue(Text(verbatim: connection.reviewLabel(in: account.connections)))
                     .accessibilityIdentifier("account-review-" + connection.id.uuidString)
             } else if connection.canReauthorize {
                 Button(L10n.text("Reauthorize connection…")) { checkImpact() }
                     .focusable(true, interactions: .activate)
-                    .accessibilityValue(Text(verbatim: connection.reviewLabel))
+                    .accessibilityValue(Text(verbatim: connection.reviewLabel(in: account.connections)))
                     .accessibilityIdentifier("account-reauthorize-" + connection.id.uuidString)
                 Text(L10n.text("Sign in with the same account. Choose which access to restore after signing in."))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
@@ -144,7 +149,8 @@ struct AccountRecoveryControls: View {
         .disabled(checking || impactInProgress.wrappedValue || account.paused || connection.paused ||
                   connection.status == .paused || connection.custodyUnavailable == true || client.busy || client.revision != revision || item == nil)
         .sheet(isPresented:$reviewing,onDismiss:completion) {
-            AccountRecoveryReview(client:client,revision:revision,account:account,connection:connection)
+            AccountRecoveryReview(client:client,revision:revision,account:account,connection:connection,
+                                  accountTitle: accountTitle, devices: workspace.accountDevices)
                 .id(connection.id)
         }
     }
@@ -183,6 +189,8 @@ private struct AccountRecoveryReview: View {
     let revision: Int
     let account: WorkspaceAccountSummary
     let connection: AccountConnectionSummary
+    let accountTitle: String
+    let devices: String
 
     @Environment(\.dismiss) private var dismiss
     @ViewState private var preview: ComponentJSON?
@@ -202,8 +210,9 @@ private struct AccountRecoveryReview: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     DesktopSectionHeader(L10n.text("Review previous access"))
-                    Text(verbatim: [account.name,connection.component,connection.name].joined(separator:" · "))
-                        .desktopUIFont(.callout)
+                    Text(verbatim: accountTitle).desktopUIFont(.body, weight: .medium)
+                    Text(verbatim: connection.reviewLabel(in: account.connections)).desktopUIFont(.callout)
+                    Text(verbatim: devices).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     Text(L10n.text("Only selected bindings will resume. Rules and pending actions stay off."))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     if failed {
@@ -232,7 +241,8 @@ private struct AccountRecoveryReview: View {
                     guard !saving else { return }
                     saving = true
                     Task { await save() }
-                }.disabled(selection == nil || failed || payload == nil)
+                }.buttonStyle(.desktopFlatProminent)
+                .disabled(selection == nil || failed || payload == nil)
                 .accessibilityIdentifier("account-restore-selected")
             }.disabled(saving)
         }
@@ -258,7 +268,9 @@ private struct AccountRecoveryReview: View {
 
     @ViewBuilder private func choice(_ row: ComponentJSON) -> some View {
         if let id = UUID(uuidString:row.fieldID), let binding = connection.bindings.first(where:{ $0.id == id }) {
-            let label = [binding.areaName,binding.name].joined(separator:" · ")
+            let duplicate = connection.bindings.contains { $0.id != id && $0.areaName == binding.areaName && $0.name == binding.name }
+            let area = binding.areaName.isEmpty ? binding.area.accountTag : binding.areaName
+            let label = area + "\n" + binding.name + (duplicate ? " #" + id.accountTag : "")
             if selection?.offered.contains(id) == true {
                 Toggle(isOn:Binding(get:{ selected.contains(id) },set:{ active in
                     if active { selected.insert(id) } else { selected.remove(id) }

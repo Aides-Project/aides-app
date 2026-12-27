@@ -68,6 +68,7 @@ struct NextcloudAccountEditor: View {
                 } else if attempt == nil {
                     Button(ccText("Sign in with Nextcloud", "登录 Nextcloud")) { start() }
                         .disabled(busy || fields == nil)
+                        .buttonStyle(.desktopFlatProminent)
                         .accessibilityIdentifier("nextcloud-sign-in-" + entry)
                 }
             }
@@ -92,10 +93,12 @@ struct NextcloudAccountEditor: View {
             .init(.new, ccText("Add a separate account", "另建账户"))
         ]
         for account in options.identities {
-            rows.append(.init(.identity(account.id), account.managementLabel))
+            let name = account.displayName(in: options.directory.accounts)
+            rows.append(.init(.identity(account.id), ccText("Add a connection for \(name)", "为「\(name)」新增连接")))
         }
         for row in options.recoverable {
-            rows.append(.init(.reconnect(row.id), ccText("Reconnect · ", "重新连接 · ") + row.reviewLabel))
+            let name = options.recoveryTitle(row)
+            rows.append(.init(.reconnect(row.id), ccText("Reconnect \(name)", "恢复连接「\(name)」")))
         }
         return rows
     }
@@ -109,7 +112,9 @@ struct NextcloudAccountEditor: View {
                         .onChange(of: target) { configure(options) }
                 }
                 if case .reconnect(let id) = target {
-                    Text(verbatim: options.recoverable.first { $0.id == id }?.reviewLabel ?? id.accountTag)
+                    if recovery != nil, let row = options.recoverable.first(where: { $0.id == id }) {
+                        Text(verbatim: options.recoveryTitle(row)).desktopUIFont(.body, weight: .medium)
+                    }
                     Text(ccText("Use the original instance, network access and account. Select resources again after signing in.",
                                 "请使用原实例、网络范围和账户登录。登录后需重新选择资源。"))
                 } else if case .identity = target {
@@ -135,8 +140,7 @@ struct NextcloudAccountEditor: View {
                     if NextcloudSignIn.valid(address.trimmed, privateNetwork: privateNetwork),
                        let url = URLComponents(string: address.trimmed), let host = url.host {
                         let network = privateNetwork ? ccText("Private network", "私有网络") : ccText("Public network", "公网")
-                        Text(verbatim: "https://" + host + ":\(url.port ?? 443)" + (url.path.isEmpty ? "/" : url.path) + " · " + network)
-                            .desktopUIFont(.body, weight: .medium).textSelection(.enabled)
+                        SettingsDetail(network, value: "https://" + host + ":\(url.port ?? 443)" + (url.path.isEmpty ? "/" : url.path))
                     } else {
                         Text(ccText("Check the HTTPS root, port and network access.", "请检查 HTTPS 根地址、端口和网络范围。"))
                             .foregroundStyle(DesktopWarning())
@@ -252,6 +256,15 @@ struct NextcloudAccountEditor: View {
         closed = true
         attempt?.cancel()
         if let finish { finish() } else { dismiss() }
+    }
+}
+
+extension NextcloudSignIn {
+    func recoveryTitle(_ row: AccountConnectionSummary) -> String {
+        let name = row.displayName(in: recoverable)
+        guard let owner = identities.first(where: { $0.connections.contains(row) }) else { return name }
+        let alias = owner.displayName(in: directory.accounts)
+        return alias == name ? name : alias + " (" + name + ")"
     }
 }
 

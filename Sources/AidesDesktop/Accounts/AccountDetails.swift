@@ -7,6 +7,10 @@ extension AccountConnectionSummary {
         return status == .active ? L10n.text("Enabled") : L10n.text("Blocked by connection status")
     }
 
+    var scopeTitle: String {
+        status == .active ? ccText("Granted permissions", "已授予权限") : ccText("Previous permissions", "上次授予的权限")
+    }
+
     func scopeSummary(_ values: [String]) -> String {
         if entry == "repository", declaration == "account", method == "oauth" {
             return values.map(GitHubPermissions.title).joined(separator:", ")
@@ -33,12 +37,7 @@ struct AccountDetails: View {
     var body: some View {
         if let highlighted, let row = account.connections.first(where: { $0.id == highlighted }) {
             Section {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: account.name).desktopUIFont(.body, weight: .semibold)
-                    Text(verbatim: [account.provider, account.category?.localizedTitle ?? L10n.text("Uncategorized")]
-                        .joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                }
-                .fixedSize(horizontal: false, vertical: true)
+                identity
             }
             Section {
                 connectionDetail(row)
@@ -48,17 +47,25 @@ struct AccountDetails: View {
         }
     }
 
+    private var identity: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: account.managementLabel(in: directory.accounts)).desktopUIFont(.body, weight: .semibold)
+            if let category = account.category {
+                Text(category.localizedTitle).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
     @ViewBuilder private var accountOverview: some View {
         Section {
             VStack(alignment: .leading, spacing: 5) {
-                Text(verbatim: account.name).desktopUIFont(.body, weight: .semibold)
-                Text(verbatim: [account.provider, account.category?.localizedTitle ?? L10n.text("Uncategorized")]
-                    .joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                identity
                 Text(verbatim: account.connectionSummary).desktopUIFont(.callout)
             }
+            SettingsActions { accountActions }
             AccountMetadataControls(workspace: workspace, client: client, revision: directory.revision,
                                     account: account, completion: reload, editingChanged: editingMetadata)
-            SettingsActions { accountActions }
         }
         ForEach(installations, id: \.self) { installation in
             installationSection(installation)
@@ -80,10 +87,12 @@ struct AccountDetails: View {
     }
 
     @ViewBuilder private var accountActions: some View {
-        Button(account.paused ? L10n.text("Resume account") : L10n.text("Pause account")) {
-            pause(scope(nil), !account.paused, account.managementLabel)
-        }.accessibilityIdentifier("account-pause")
-        if !account.connections.isEmpty {
+        if account.paused || account.connections.contains(where: { $0.status != .disconnected }) {
+            Button(account.paused ? L10n.text("Resume account") : L10n.text("Pause account")) {
+                pause(scope(nil), !account.paused, pauseTargets(account.connections))
+            }.accessibilityIdentifier("account-pause")
+        }
+        if !account.paused && account.connections.contains(where: { $0.canReauthorize || $0.pendingRecovery || $0.isNextcloud }) {
             Button(L10n.text("Reauthorize this account…")) {
                 recover(.init(workspace: directory.workspaceID, account: account.id))
             }
@@ -96,12 +105,21 @@ struct AccountDetails: View {
         }
     }
 
+    private func pauseTargets(_ connections: [AccountConnectionSummary]) -> String {
+        let targets = connections.map { row in
+            let areas = Set(row.bindings.map(\.areaName).filter { !$0.isEmpty }).sorted()
+            let name = row.reviewLabel(in: account.connections)
+            return areas.isEmpty ? name : name + "\n" + L10n.text("Areas (\(areas.count))") + "  " + areas.joined(separator: ", ")
+        }
+        return ([account.managementLabel(in: directory.accounts)] + targets).joined(separator: "\n")
+    }
+
     private func installationHeading(_ row: AccountConnectionSummary) -> some View {
         let item = client.installations.first { UUID(uuidString: $0.fieldID) == row.installation }
         let name = item?.componentCopy.message("component.name") ?? row.component
         let duplicate = account.connections.contains { $0.component == row.component && $0.installation != row.installation }
         return Label {
-            DesktopSectionHeader(duplicate ? name + " · " + row.installation.accountTag : name)
+            DesktopSectionHeader(duplicate ? name + " #" + row.installation.accountTag : name)
         } icon: {
             InstalledComponentIcon(item: item, size: 16)
         }
@@ -111,7 +129,6 @@ struct AccountDetails: View {
         let rows = account.connections(in: id)
         Section {
             ForEach(rows) { connection in
-                let duplicate = rows.contains { $0.id != connection.id && $0.name == connection.name }
                 Button {
                     navigate(.init(workspace: directory.workspaceID, destination: .connection(connection.id)))
                 } label: {
@@ -119,9 +136,8 @@ struct AccountDetails: View {
                         Image(systemName: connection.status == .active && !connection.pendingRecovery ? "link" : "exclamationmark.circle")
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(verbatim: connection.name + (duplicate ? " · " + connection.id.accountTag : ""))
-                            Text(verbatim: [connectionPurpose(connection), connection.accessLabel].joined(separator: " · "))
-                                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                            Text(verbatim: connection.displayName(in: account.connections))
+                            connectionStatus(connection)
                         }
                         .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
@@ -135,7 +151,7 @@ struct AccountDetails: View {
                 .accessibilityIdentifier("account-open-connection-" + connection.id.uuidString)
                 .id(AccountDestination.connection(connection.id))
             }
-            if rows.contains(where: { $0.status != .disconnected }) {
+            if (installations.count > 1 || rows.count > 1) && rows.contains(where: { $0.status != .disconnected }) {
                 Button(L10n.text("Disconnect only this component…"), role: .destructive) {
                     request(.installation(id))
                 }
@@ -146,23 +162,21 @@ struct AccountDetails: View {
         }
     }
 
-    private func connectionPurpose(_ row: AccountConnectionSummary) -> String {
-        if let purpose = GoogleDrivePurpose(rawValue: row.entry) { return purpose.title }
-        guard let item = client.installations.first(where: { $0.fieldID == row.installation.uuidString }),
-              let entry = item["manifest"]?.items("connectors").first(where: { $0.fieldID == row.entry })
-        else { return row.entry }
-        return item.sourceTitle(entry)
+    @ViewBuilder private func connectionStatus(_ row: AccountConnectionSummary) -> some View {
+        if let purpose = row.purpose(in: client.installations) {
+            Text(verbatim: purpose).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+        }
+        Text(verbatim: row.accessLabel).desktopUIFont(.callout)
     }
 
     private func connectionDetail(_ connection: AccountConnectionSummary) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Label {
-                Text(verbatim: connection.name).desktopUIFont(.body, weight: .medium)
+                Text(verbatim: connection.displayName(in: account.connections)).desktopUIFont(.body, weight: .medium)
             } icon: {
                 Image(systemName: connection.id == highlighted ? "arrow.right.circle" : "link")
             }
-            Text(verbatim: [connectionPurpose(connection), connection.accessLabel].filter { !$0.isEmpty }.joined(separator: " · "))
-                .desktopUIFont(.callout)
+            connectionStatus(connection)
             if account.paused && connection.status == .paused {
                 Text(connection.paused ? L10n.text("Also paused individually.") : L10n.text("Paused by the account."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
@@ -170,14 +184,15 @@ struct AccountDetails: View {
             if connection.custodyUnavailable == true {
                 Text(L10n.text("The server cannot verify this connection. Reopen the original workspace on its server. Removing a device does not transfer credentials."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-            } else {
-                Text(L10n.text("Managed by the workspace server")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            } else if !account.paused, !connection.paused, connection.status != .paused {
+                AccountRecoveryControls(workspace: workspace, client: client, workspaceID: directory.workspaceID,
+                                        revision: directory.revision, account: account, connection: connection,
+                                        completion: reload, presentEditor: presentEditor,
+                                        accountTitle: account.managementLabel(in: directory.accounts))
             }
+            SettingsActions { connectionActions(connection) }
             if !connection.scopes.isEmpty {
-                let scopes = connection.scopeSummary(connection.scopes)
-                Text(connection.status == .active ? L10n.text("Granted scopes · \(scopes)") : L10n.text("Previous scopes · \(scopes)"))
-                    .desktopUIFont(.callout).textSelection(.enabled)
-                    .help(connection.scopes.joined(separator: ", "))
+                SettingsDetail(connection.scopeTitle, value: connection.scopeSummary(connection.scopes))
             }
             if connection.entry == "repository", connection.method == "oauth", connection.declaration == "account" {
                 GitHubAuthorizationManagement()
@@ -188,21 +203,22 @@ struct AccountDetails: View {
             } else {
                 ForEach(connection.bindings) { binding in bindingSummary(binding, connection:connection) }
             }
-            if connection.custodyUnavailable != true {
-                AccountRecoveryControls(workspace: workspace, client: client, workspaceID: directory.workspaceID,
-                                        revision: directory.revision,
-                                        account: account, connection: connection, completion: reload, presentEditor: presentEditor)
-            }
             DisclosureGroup(L10n.text("Technical details")) {
+                if connection.custodyUnavailable != true {
+                    Text(L10n.text("Managed by the workspace server")).desktopUIFont(.callout)
+                }
+                if !connection.scopes.isEmpty {
+                    SettingsDetail(ccText("Permission codes", "权限代码"), value: connection.scopes.joined(separator: ", "))
+                }
                 SettingsDetail(L10n.text("Installation ID"), value: connection.installation.uuidString)
                 SettingsDetail(L10n.text("Connection ID"), value: connection.id.uuidString)
                 SettingsDetail(L10n.text("Connector"), value: connection.entry)
-                SettingsDetail(L10n.text("Connection method"), value: connection.declaration + " · " + connection.method)
+                SettingsDetail(ccText("Connection profile", "连接配置"), value: connection.declaration)
+                SettingsDetail(L10n.text("Connection method"), value: connection.method)
                 ForEach(connection.bindings) { binding in
-                    SettingsDetail(binding.areaName + " · " + binding.name, value: binding.id.uuidString)
+                    SettingsDetail(binding.areaName + "\n" + binding.name, value: binding.id.uuidString)
                 }
             }
-            SettingsActions { connectionActions(connection) }
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .contain)
@@ -214,18 +230,22 @@ struct AccountDetails: View {
             let duplicate = connection.bindings.contains {
                 $0.id != binding.id && $0.name == binding.name && $0.areaName == binding.areaName
             }
-            Label([binding.areaName, binding.name, duplicate ? binding.id.accountTag : "",
-                   connection.bindingLabel(binding)]
-                .filter { !$0.isEmpty }.joined(separator: " · "), systemImage: "folder")
+            let area = binding.areaName.isEmpty ? binding.area.accountTag : binding.areaName
+            Label(area, systemImage: "folder")
+            let name = binding.name + (duplicate ? " #" + binding.id.accountTag : "")
+            SettingsDetail(name, value: connection.bindingLabel(binding))
             if !binding.operations.isEmpty {
-                Text(L10n.text("Operations · \(binding.operations.joined(separator: ", "))"))
+                DisclosureGroup(ccText("Selected operations (\(binding.operations.count))", "所选操作（\(binding.operations.count)）")) {
+                    Text(verbatim: binding.operations.joined(separator: ", ")).textSelection(.enabled)
+                }
             }
             if !binding.rules.isEmpty {
                 let names = binding.rules.enumerated().map { index, id in
                     binding.ruleNames.indices.contains(index) && !binding.ruleNames[index].isEmpty
                         ? binding.ruleNames[index] : id.accountTag
                 }
-                Text(L10n.text("Automations (\(binding.rules.count)) · \(names.joined(separator: ", "))"))
+                SettingsDetail(ccText("Automations (\(binding.rules.count))", "自动化（\(binding.rules.count)）"),
+                               value: names.joined(separator: ", "))
             }
         }
         .desktopUIFont(.callout)
@@ -234,10 +254,12 @@ struct AccountDetails: View {
 
     @ViewBuilder private func connectionActions(_ row: AccountConnectionSummary) -> some View {
         if row.status != .disconnected {
-            Button(row.paused ? L10n.text("Resume connection") : L10n.text("Pause connection")) {
-                pause(scope([row.id]), !row.paused, row.reviewLabel)
-            }.disabled(account.paused || row.custodyUnavailable == true)
-            .accessibilityIdentifier("account-pause-connection-" + row.id.uuidString)
+            if !account.paused, row.custodyUnavailable != true {
+                Button(row.paused ? L10n.text("Resume connection") : L10n.text("Pause connection")) {
+                    pause(scope([row.id]), !row.paused, pauseTargets([row]))
+                }
+                .accessibilityIdentifier("account-pause-connection-" + row.id.uuidString)
+            }
             Button(L10n.text("Disconnect…"), role: .destructive) { request(.connection(row.id)) }
                 .accessibilityIdentifier("account-disconnect-connection-" + row.id.uuidString)
         }

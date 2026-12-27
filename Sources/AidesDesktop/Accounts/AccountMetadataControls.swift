@@ -59,7 +59,7 @@ struct AccountMetadataControls: View {
             if let value = account.expectedExpiry, let day = AccountExpiryDay(value) {
                 TimelineView(.periodic(from: .now, by: 60)) { tick in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(L10n.text("Estimated expiry · \(value)")).desktopUIFont(.callout)
+                        SettingsDetail(L10n.text("Estimated expiry"), value: value)
                         if eligible, let days = day.daysRemaining(now: tick.date, in: .current) {
                             if days < 0 {
                                 Text(L10n.text("The estimated date has passed. Check your access with the provider."))
@@ -218,6 +218,7 @@ struct AccountMetadataEditor: View {
                     .accessibilityIdentifier("account-metadata-cancel")
                 Button(L10n.text("Save")) { save() }
                     .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.desktopFlatProminent)
                     .accessibilityIdentifier("account-metadata-save")
                     .disabled(!dirty || !draft.valid || fields.conflict || !current || client.busy || saving)
             }

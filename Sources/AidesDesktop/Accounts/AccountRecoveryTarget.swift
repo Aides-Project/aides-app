@@ -16,6 +16,7 @@ struct AccountRecoveryTarget: Identifiable {
         let account: WorkspaceAccountSummary
         let revision: Int
         let installations: Set<UUID>
+        var accountTitle: String?
 
         func availability(for row: AccountConnectionSummary) -> Availability {
             guard row.custodyUnavailable != true else { return .custodyUnavailable }
@@ -35,7 +36,8 @@ struct AccountRecoveryTarget: Identifiable {
         let snapshot = try await client.loadAccounts(workspace: workspace)
         guard let selected = snapshot.account(at: id) else { return nil }
         let installations = client.installations.filter(\.canJoinArea).compactMap { UUID(uuidString: $0.fieldID) }
-        return Snapshot(account: selected, revision: snapshot.directory.revision, installations: Set(installations))
+        return Snapshot(account: selected, revision: snapshot.directory.revision, installations: Set(installations),
+                        accountTitle: selected.managementLabel(in: snapshot.directory.accounts))
     }
 }
 

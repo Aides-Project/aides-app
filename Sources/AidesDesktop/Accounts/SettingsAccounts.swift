@@ -21,7 +21,7 @@ struct SettingsAccounts: View {
                 .id(id).id(session)
         } else {
             ContentUnavailableView(L10n.text("Not connected"), systemImage: "wifi.slash",
-                description: Text(L10n.text("Reconnect in Settings → Server to manage components.")))
+                description: Text(ccText("Reconnect in Settings → Server to manage accounts.", "请在设置 → 服务器中重新连接后管理账户。")))
         }
     }
 }
@@ -170,7 +170,7 @@ struct AccountsPane: View {
                             Button { navigate(nil) } label: {
                                 Label(L10n.text("All accounts"), systemImage: "chevron.left")
                             }
-                        } else if let snapshot {
+                        } else if let snapshot, snapshot.directory.revision == client.revision {
                             addAccount(snapshot.directory.revision)
                         }
                         if loading || client.busy { ProgressView().controlSize(.small) }
@@ -253,18 +253,15 @@ struct AccountsPane: View {
     @ViewBuilder private func addAccount(_ revision: Int) -> some View {
         let choices = AccountConnectTarget.targets(client.installations, revision: revision)
         if !choices.isEmpty {
-            Menu {
+            DesktopActionMenu {
                 ForEach(choices) { choice in
                     Button { begin(.init(target: choice)) } label: {
-                        let suffix = String(choice.item.fieldID.prefix(8))
-                        ComponentLabel(item: choice.item, title: [choice.item.packageLabel, suffix,
-                            choice.item.sourceTitle(choice.entry)].joined(separator: " · "))
+                        ComponentLabel(item: choice.item, title: choice.menuTitle(in: choices))
                     }
                 }
             } label: {
                 Label(L10n.text("Add account…"), systemImage: "plus")
             }
-            .fixedSize()
             .accessibilityIdentifier("settings-account-add")
         } else if let components {
             Button(L10n.text("Browse components")) { components.perform() }
@@ -311,7 +308,7 @@ struct AccountsPane: View {
         let summary = paused
             ? L10n.text("Access, automations and pending approvals stop. Credentials and bindings are kept. Check any writes already sent.")
             : L10n.text("Only valid connections and previously enabled choices can resume. Pending writes and approvals will not replay.")
-        pause = ComponentConfirmation(title: title, summary: name + "\n" + summary,
+        pause = ComponentConfirmation(title: title, summary: [name, workspace.accountDevices, summary].joined(separator: "\n\n"),
                                       button: paused ? L10n.text("Pause") : L10n.text("Resume"), destructive: paused) {
             guard scope.workspace == workspace.currentWorkspaceID,
                   workspace.componentAccountChannel != nil else { throw CancellationError() }
