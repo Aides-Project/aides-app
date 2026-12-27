@@ -9,6 +9,29 @@ struct LegacyActivationNotice: View {
     }
 }
 
+/// Always present, even before the catalog or the host review arrives.
+/// Only an explicit clear action should move focus to the search field.
+struct ComponentFeatureSearch: View {
+    @Binding var text: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
+            TextField(ccText("Find a feature", "搜索功能"), text: $text)
+                .focused($focused)
+                .accessibilityIdentifier("activation-feature-search")
+            DesktopClearSearch(text: $text) { focused = true }
+        }
+        .desktopInput(.search)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("area-features")
+        .id("area-features")
+        .preference(key: ComponentFeaturesReadyKey.self, value: true)
+    }
+}
+
 struct ComponentActivationSection: View {
     let workspace: Workspace
     let client: ComponentClient
@@ -17,6 +40,7 @@ struct ComponentActivationSection: View {
     let open: ((WorkspacePage) -> Void)?
     let services: ComponentCapabilityServices
     let pending: [ComponentJSON]?
+    var filter: String? = nil
 
     @Environment(\.componentSetupFooter) private var pinned
     @Environment(\.isEnabled) private var enabled
@@ -29,7 +53,6 @@ struct ComponentActivationSection: View {
     @ViewState private var incompatiblePreview = false
     @ViewState private var saved: Int?
     @ViewState private var search = ""
-    @FocusState private var searching: Bool
     @ViewState private var retry = UUID()
     @ViewState private var source: ComponentActivationSource?
     @ViewState private var account: Account?
@@ -94,6 +117,9 @@ struct ComponentActivationSection: View {
 
     var body: some View {
         let stamp = key
+        if filter == nil {
+            ComponentFeatureSearch(text: $search)
+        }
         Section {
             if !client.supportsFeatureSwitches || incompatiblePreview {
                 VStack(alignment: .leading, spacing: 6) {
@@ -140,11 +166,6 @@ struct ComponentActivationSection: View {
             if let review, valid, client.epoch == review.epoch, review.supported(by: client) {
                 summary(review, projection: capabilities).disabled(loading || writing || changed || failure != nil)
             }
-        } header: {
-            DesktopSectionHeader(ccText("Features", "功能"))
-                .id("area-features")
-                .accessibilityIdentifier("area-features")
-                .preference(key: ComponentFeaturesReadyKey.self, value: valid && review != nil && !loading)
         }
         .fixedSize(horizontal: false, vertical: true)
         .preference(key: ActivationMembershipKey.self, value: joined)
@@ -273,17 +294,8 @@ struct ComponentActivationSection: View {
     }
 
     @ViewBuilder private func summary(_ review: ComponentActivationReview, projection: ComponentCapabilitySummary) -> some View {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = (filter ?? search).trimmingCharacters(in: .whitespacesAndNewlines)
         let visible = rows.filter { ComponentFeatureChoices(row: $0, item: item).visible(query) }
-        if rows.reduce(0, { $0 + max(1, $1.items("options").count) }) > 6 || !search.isEmpty {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
-                TextField(ccText("Find a feature", "搜索功能"), text: $search)
-                    .focused($searching).accessibilityIdentifier("activation-feature-search")
-                DesktopClearSearch(text: $search) { searching = true }
-            }
-            .desktopInput(.search)
-        }
         if visible.isEmpty {
             Text(query.isEmpty ? ccText("No features to configure.", "没有需要配置的功能。") :
                     ccText("No matching features", "没有匹配的功能")).foregroundStyle(DesktopSecondary())

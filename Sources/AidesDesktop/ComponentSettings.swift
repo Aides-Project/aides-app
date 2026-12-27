@@ -7,6 +7,7 @@ struct ComponentSettings: View {
     @ViewState private var client: ComponentClient
     private let selection: ComponentDetailSelection?
     private let setup: ComponentSetupTarget?
+    private let requireMember: Bool
     private let accountsFor: ComponentJSON?
     private let open: ((WorkspacePage) -> Void)?
     @ViewState private var error: String?
@@ -18,6 +19,7 @@ struct ComponentSettings: View {
     @Environment(\.componentSetupFooter) private var parentFooter
     @ViewState private var primary: ActivationFooterAction?
     @ViewState private var dirty = false
+    @ViewState private var search = ""
     @ViewState private var featureListReady = false
     @ViewState private var positioned: UUID?
     @Environment(\.areaFeatureRequest) private var featureRequest
@@ -58,8 +60,9 @@ struct ComponentSettings: View {
 
     init(workspace: Workspace, areaID: UUID? = nil, projectID: UUID? = nil, installationID: String? = nil,
          setup: ComponentSetupTarget? = nil, accountsFor: ComponentJSON? = nil,
-         client: ComponentClient? = nil, open: ((WorkspacePage) -> Void)? = nil) {
+         client: ComponentClient? = nil, requireMember: Bool = false, open: ((WorkspacePage) -> Void)? = nil) {
         self.setup = setup
+        self.requireMember = requireMember
         self.accountsFor = accountsFor
         self.open = open
         self.workspace = workspace
@@ -78,7 +81,8 @@ struct ComponentSettings: View {
 
     private var detail: Detail? {
         guard client.area != nil, client.project == nil, let revision = client.revision,
-              let item = selection?.resolve(client.installations), setup?.valid(in: workspace) != false else { return nil }
+              let item = selection?.resolve(client.installations), setup?.valid(in: workspace) != false,
+              !requireMember || client.isMember(item) else { return nil }
         let target = setup ?? ComponentSetupTarget(item, device: workspace.deviceID, reset: workspace.workspaceResetRevision, alternatives: client.installations)
         return Detail(revision: revision, item: item, target: target, activation: client.supportsActivation && ComponentDetailSelection.canActivate(item),
                       enabled: client.canUseComponents(for: item), joined: client.isMember(item))
@@ -91,9 +95,10 @@ struct ComponentSettings: View {
         // old projection completely until the server confirms its scope.
         let visible = current ?? (loading ? previous : nil)
         let covered = editing != nil || loading
+        let hideForm = editing != nil || (loading && !featurePage)
         ZStack {
             ScrollViewReader { reader in
-                settingsForm(visible)
+                settingsForm(visible, loading: loading)
                     .onPreferenceChange(ComponentFeaturesReadyKey.self) { featureListReady = $0 }
                     .onPreferenceChange(SettingsDraftKey.self) { dirty = $0 }
                     .onChange(of: featureListReady && !covered ? featureRequest : nil, initial: true) { _, request in
@@ -108,10 +113,10 @@ struct ComponentSettings: View {
                 if covered { action = nil }
             }
             .managementFocusRestore(coveredBy: editing != nil)
-            .opacity(covered ? 0 : 1)
-            .accessibilityHidden(covered)
-            .allowsHitTesting(!covered)
-            .disabled(covered || client.busy || performing)
+            .opacity(hideForm ? 0 : 1)
+            .accessibilityHidden(hideForm)
+            .allowsHitTesting(!hideForm)
+            .disabled(hideForm)
             if let editing, loading || editing.isVisible(in: client) {
                 ComponentBindingEditor(workspace: workspace, client: client, revision: editing.revision, item: editing.item,
                                        entry: editing.entry, draft: editing.draft, pending: currentAccess?.pending, close: {
@@ -122,7 +127,7 @@ struct ComponentSettings: View {
                 .opacity(loading ? 0 : 1)
                 .accessibilityHidden(loading)
             }
-            if loading { ProgressView() }
+            if loading && hideForm { ProgressView() }
         }
         .task(id: stamp) { await refreshAccess(stamp) }
         .onPreferenceChange(ActivationFooterKey.self) { primary = $0 }
@@ -176,31 +181,61 @@ struct ComponentSettings: View {
         } message: { Text(verbatim: $0.summary) }
     }
 
-    private func settingsForm(_ visible: Detail?) -> some View {
+    private var featurePage: Bool {
+        selection != nil && client.area != nil && client.project == nil && accountsFor == nil
+    }
+
+    private func settingsForm(_ visible: Detail?, loading: Bool) -> some View {
         Form {
-            if let warning = error ?? client.message {
-                Text(verbatim: warning).foregroundStyle(DesktopWarning()).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let visible {
-                areaDetail(visible)
-                    .preference(key: ActivationMembershipKey.self, value: visible.joined)
-            } else if let revision = client.revision {
-                otherContents(revision)
-            }
-            if visible == nil || error != nil || client.message != nil || visible?.activation == false || visible?.enabled == false {
-                Button(L10n.text("Reload")) {
-                    error = nil
-                    Task { await client.refresh(force: true); client.activityChanged() }
+            if featurePage {
+                VStack(alignment: .leading, spacing: 14) {
+                    ComponentFeatureSearch(text: $search)
+                    if loading {
+                        ProgressView(ccText("Checking setup…", "正在检查设置…")).controlSize(.small)
+                    }
+                    if let visible, !loading {
+                        ComponentMigrationNotice(client: client, item: visible.item)
+                    }
+                    // Searching is local. Keep the editor (and its draft) mounted
+                    // across catalog refreshes, but never expose stale permissions.
+                    VStack(alignment: .leading, spacing: 14) {
+                        formContents(visible)
+                    }
+                    .disabled(loading || client.busy || performing)
+                    .opacity(loading ? 0 : 1)
+                    .accessibilityHidden(loading)
+                    .allowsHitTesting(!loading)
                 }
+            } else {
+                formContents(visible).disabled(loading || client.busy || performing)
             }
         }
         .formStyle(.desktopSettings)
     }
 
+    @ViewBuilder private func formContents(_ visible: Detail?) -> some View {
+        if let warning = error ?? client.message {
+            Text(verbatim: warning).foregroundStyle(DesktopWarning()).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let visible {
+            areaDetail(visible)
+                .preference(key: ActivationMembershipKey.self, value: visible.joined)
+        } else if let revision = client.revision {
+            otherContents(revision)
+        }
+        if visible == nil || error != nil || client.message != nil || visible?.activation == false || visible?.enabled == false {
+            Button(L10n.text("Reload")) {
+                error = nil
+                Task { await client.refresh(force: true); client.activityChanged() }
+            }
+        }
+    }
+
     private func reset() {
         access = nil
         positioned = nil
+        search = ""
         confirmation = nil
         error = nil
         editing = nil
@@ -241,7 +276,7 @@ struct ComponentSettings: View {
         }
         if active, detail.activation, let target = detail.target {
             ComponentActivationSection(workspace: workspace, client: client, item: item, target: target, open: open,
-                                       services: services, pending: pending)
+                                       services: services, pending: pending, filter: search)
                 .id(target.generation)
         } else if active && !detail.activation {
             if client.supportsActivation {
