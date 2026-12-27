@@ -36,7 +36,18 @@ extension ProjectEditHistory {
     /// missing receipt, older host or broken link starts a separate segment.
     public var chains: [ProjectEditChain] {
         var previous = [ProjectEditStep: ProjectEditStep]()
-        for link in continuations ?? [] { previous[link.to] = link.from }
+        let scopes = Dictionary(grouping: plans, by: \.id)
+        let links = continuations ?? []
+        let inputs = Dictionary(grouping: links, by: \.to)
+        let outputs = Dictionary(grouping: links, by: \.from)
+        for link in links {
+            guard inputs[link.to]?.count == 1, outputs[link.from]?.count == 1,
+                  let from = scopes[link.from.planID], let to = scopes[link.to.planID],
+                  from.count == 1, to.count == 1,
+                  from[0].run == to[0].run, from[0].project == to[0].project, from[0].device == to[0].device
+            else { continue }
+            previous[link.to] = link.from
+        }
         var ends = [ProjectEditStep: Int]()
         var groups = [(steps: [ProjectEditStep], first: ProjectEditItem, last: ProjectEditItem)]()
         for plan in plans {
@@ -63,13 +74,22 @@ extension ProjectEditHistory {
     }
 }
 
-private extension ProjectEditItem {
-    func isPredecessor(of next: Self, in plan: ProjectEditPlan, after previous: ProjectEditStep) -> Bool {
+extension ProjectEditItem {
+    /// Necessary for a continuation, never sufficient without host evidence.
+    package func feeds(_ next: Self) -> Bool {
+        guard status == .verified, next.status == .verified, next.kind != .create,
+              (destination ?? name).utf8.elementsEqual(next.name.utf8),
+              afterDigest != nil, afterDigest == next.beforeDigest, afterBytes == next.beforeBytes,
+              let after, let input = next.before, after.utf8.count == afterBytes else { return false }
+        return after.utf8.elementsEqual(input.utf8)
+    }
+
+    fileprivate func isPredecessor(of next: Self, in plan: ProjectEditPlan, after previous: ProjectEditStep) -> Bool {
         guard previous.planID != plan.id, (destination ?? name) == next.name,
               afterDigest == next.beforeDigest, afterBytes == next.beforeBytes else { return false }
         if kind == .delete {
             return next.kind == .create && plan.undoOf == previous.planID && next.id == previous.itemID
         }
-        return next.kind != .create && afterDigest != nil
+        return feeds(next)
     }
 }
