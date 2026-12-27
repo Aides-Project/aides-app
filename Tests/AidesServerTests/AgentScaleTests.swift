@@ -434,4 +434,3 @@ extension AgentScaleTests {
         #expect(state.components.datasets.mapValues(\.revision) == end.components.datasets.mapValues(\.revision))
     }
 }
-

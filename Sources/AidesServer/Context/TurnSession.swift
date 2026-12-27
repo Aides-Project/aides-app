@@ -731,11 +731,8 @@ struct TurnSession: Sendable {
             items.removeAll { $0.kind == .history && $0.source.id == message.id }
         }
         let partial = hit.text != message.text
-        var label = "Earlier " + message.role.rawValue
-        if partial { label += " excerpt" }
-        if explicit || TaskContext.historical(question) || TaskContext.dated(question) {
-            label += " · message " + message.createdAt.ISO8601Format().prefix(10) + " UTC"
-        }
+        let label = HistoryExcerpt.label(for: message, partial: partial,
+            dated: explicit || TaskContext.historical(question) || TaskContext.dated(question))
         add(.history, hit.location, label, hit.text, use: .message(message), score: explicit || partial ? 8 : 3)
     }
 

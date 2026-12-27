@@ -631,4 +631,3 @@ extension HistoryEvidenceTests {
         #expect(throws: (any Error).self) { try state.citation(claim.run.id, key: "R82") }
     }
 }
-

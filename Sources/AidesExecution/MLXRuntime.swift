@@ -315,7 +315,7 @@ public actor MLXRuntime {
 
     nonisolated static func chatMessages(for context: ModelContext) throws -> [Chat.Message] {
         var chat = [Chat.Message.system(context.applicationInstructions)]
-        for message in context.history {
+        for message in try context.renderedHistory() {
             chat.append(message.role == .user ? .user(message.text) : .assistant(message.text))
         }
         let images = try context.images.map { data -> UserInput.Image in

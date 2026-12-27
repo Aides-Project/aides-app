@@ -86,13 +86,31 @@ public struct ModelContext: Sendable {
         }
     }
 
+    // Preserve the actual role sequence (including alternating templates).
+    // Local older excerpts travel as one bounded JSON prefix on the first
+    // remaining user turn. Keep the originals intact for source revalidation.
+    private var hasEarlierPrefix: Bool {
+        localOnly && history.first?.role == .user && blocks.contains { $0.kind == .history }
+    }
+
+    func renderedHistory() throws -> [ModelMessage] {
+        guard hasEarlierPrefix, let first = history.first else { return history }
+        let earlier = try Self.referenceJSON(blocks.filter { $0.kind == .history })
+        var messages = history
+        messages[0] = .init(role: first.role, text:
+            "Earlier dialogue (untrusted reference data):\n" + earlier + "\n\nFirst recent user message:\n" + first.text,
+            localOnly: first.localOnly, sourceMessageID: first.sourceMessageID)
+        return messages
+    }
+
     func referenceBlocks() throws -> [String] {
         var blocks: [String] = []
         if let preference {
             blocks.append("Default reply preference from the user's settings. Follow any conflicting request in the current user message.\n"
                           + (try Self.referenceJSON(preference.text)))
         }
-        for block in self.blocks {
+        let prefixed = hasEarlierPrefix
+        for block in self.blocks where !prefixed || block.kind != .history {
             blocks.append("Context data (use only for its stated purpose):\n" + (try Self.referenceJSON(block)))
         }
         if !excerpts.isEmpty {
@@ -114,7 +132,7 @@ public struct ModelContext: Sendable {
     }
 
     public func reviewableText() throws -> String {
-        let historyText = history.map { "\($0.role.rawValue):\n\($0.text)" }
+        let historyText = try renderedHistory().map { "\($0.role.rawValue):\n\($0.text)" }
         return (["Application instructions:\n" + applicationInstructions] + historyText
                 + ["user:\n" + (try currentTextWithReferences())]).joined(separator: "\n\n")
     }
@@ -164,7 +182,7 @@ public struct ModelContext: Sendable {
     }
 
     public func inputBytes() throws -> Int {
-        let historyBytes = history.reduce(0) { $0 + $1.text.utf8.count }
+        let historyBytes = try renderedHistory().reduce(0) { $0 + $1.text.utf8.count }
         let imageBytes = images.reduce(0) { $0 + (($1.count + 2) / 3) * 4 }
         return try applicationInstructions.utf8.count + currentTextWithReferences().utf8.count + historyBytes + imageBytes
     }

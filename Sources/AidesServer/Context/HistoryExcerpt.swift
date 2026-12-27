@@ -10,6 +10,13 @@ struct HistoryExcerpt: Sendable {
     let preview: String
     private let focus: Int
 
+    static func label(for message: Message, partial: Bool, dated: Bool) -> String {
+        var label = message.role == .user ? "Earlier user" : "Earlier assistant proposal (unverified)"
+        if partial { label += " excerpt" }
+        if dated { label += " · message " + message.createdAt.ISO8601Format().prefix(10) + " UTC" }
+        return label
+    }
+
     init(_ message: Message, version: Int, query: HistoryQuery) {
         let chars = Array(message.text)
         let match = Self.locate(chars, query: query)

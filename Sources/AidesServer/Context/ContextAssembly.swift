@@ -94,8 +94,7 @@ extension TurnSession {
                 let source = SourceLocation(message.id, version: pair.revision, position: quote.position)
                 guard let checked = history.taskSource(source) else { continue }
                 quotes[source] = .taskQuote(source, message.role, message.text, checked.choice)
-                var label = message.role == .user ? "Earlier user excerpts" : "Earlier assistant proposal (unverified)"
-                if dated { label += " · message " + message.createdAt.ISO8601Format().prefix(10) + " UTC" }
+                let label = HistoryExcerpt.label(for: message, partial: quote.text != message.text, dated: dated)
                 candidates.append(.init(kind: .history, source: source, scope: .chat(request.scope.chatID),
                                         label: label, text: quote.text, score: quote.score))
             }
@@ -134,8 +133,8 @@ extension TurnSession {
                 }
             }
         }
-        // Selection and presentation are independent. History blocks are
-        // serialized after recent messages even though they predate them.
+        // Rank for selection, then present the checked originals chronologically
+        // before the recent dialogue in ModelContext.
         if local && !lookup {
             let slots = selected.indices.filter { selected[$0].kind == .history }
             let prior = slots.map { selected[$0] }.sorted {
