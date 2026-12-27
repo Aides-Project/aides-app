@@ -22,7 +22,7 @@ struct FollowUpCloudTests {
             state.revise()
         }
         let start = await store.snapshot()
-        let key = start.keyFiles(for:connection).id(for:model)
+        let key = try start.keyFiles(for:connection).id(for:model)
         try f.service.host.saveAPIKey("fixture-only", for:key)
         let route = try #require(ChatModelRoute(model,in:start.app))
         let preference = start.app.settings.preferenceRevision

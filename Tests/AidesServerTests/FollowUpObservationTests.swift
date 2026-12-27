@@ -9,11 +9,14 @@ import Testing
 
 /// Optional observation only. This uses an already available Apple model with
 /// the assembled text, not the product's MLX weights or an answer-key prompt.
-@available(macOS 27.0, *)
 struct FollowUpObservationTests {
     @Test(.enabled(if:ProcessInfo.processInfo.environment["AIDES_FOLLOW_UP_OBSERVE"] == "1"),
           arguments:[ChatFollowUpMode.queue, .steer])
     func onDevice(_ mode: ChatFollowUpMode) async throws {
+        guard #available(macOS 27.0, *) else {
+            Issue.record("This observation requires Foundation Models on macOS 27 or later.")
+            return
+        }
         guard case .available = SystemLanguageModel.default.availability else {
             Issue.record("Observation unavailable. No models were installed.")
             return

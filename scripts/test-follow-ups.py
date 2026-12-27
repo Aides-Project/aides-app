@@ -138,6 +138,12 @@ def comparison(server, client, peer, workspace, project, model, docs, mode):
     if mode != "control":
         peer.post(path, dict(payload, requestID=uid()), status=409)
         require(receipt(peer.post(path, payload), task, text)["id"] == row["id"], "Late retry duplicated input")
+        if mode == "interject":
+            applied_row = receipt(final, task, text)
+            answer = applied_row.get("answer", "")
+            require(applied_row.get("continued") and f"已核验 {detail['verified']} 项" in answer
+                    and f"尚缺 {detail['missing']} 项" in answer,
+                    "No user-visible progress answer from the accepted checkpoint")
         events = peer.request("GET", f"/tasks/{task}/progress?after=0")
         require(text not in json.dumps(events, ensure_ascii=False), "Follow-up text leaked to progress")
     print("PASS", mode, "receipt ms", accepted, "observed application ms", applied,
