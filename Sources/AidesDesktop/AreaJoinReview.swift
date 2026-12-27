@@ -26,6 +26,8 @@ struct AreaJoinReview: View {
     @ViewState private var discard: Bool?
     @ViewState private var visible = false
     @ViewState private var completed = false
+    @ViewState private var checking = false
+    @ViewState private var checkFailure: String?
     @ViewState private var access: Access?
 
     private struct AccessKey: Equatable {
@@ -64,6 +66,20 @@ struct AreaJoinReview: View {
         }
     }
 
+    private func checkReceipt(_ action: AreaComponentActivation) {
+        guard !checking, !client.busy, !completed else { return }
+        checking = true
+        Task {
+            defer { checking = false }
+            do {
+                guard try await action.reconcile() else { throw ComponentActivationError.unknown }
+                guard visible, !completed else { return }
+                completed = true
+                added()
+            } catch { checkFailure = AreaComponentActivation.message(error) }
+        }
+    }
+
     private func leave() {
         guard !blocked, !client.busy, !completed else { return }
         if dirty { discard = true } else { close() }
@@ -88,8 +104,16 @@ struct AreaJoinReview: View {
                         ComponentActivationSection(workspace: workspace, client: client, item: candidate ?? item,
                                                    target: action.target, open: nil,
                                                    services: access?.services ?? .init(), pending: access?.pending)
+                    } else if let action, let candidate, client.isMember(candidate), action.journal.hasPending {
+                        // The catalog can already contain the member after a
+                        // timeout. Only ask for the original receipt here.
+                        Text(checkFailure ?? ComponentActivationError.unknown.localizedDescription)
+                            .foregroundStyle(DesktopWarning())
+                        Button(ccText("Check result", "核实结果")) { checkReceipt(action) }
+                            .disabled(checking)
+                        if checking { ProgressView().controlSize(.small) }
                     } else {
-                        Text(client.message ?? ComponentActivationError.changed.localizedDescription)
+                        Text(client.message ?? checkFailure ?? ComponentActivationError.changed.localizedDescription)
                             .foregroundStyle(DesktopWarning())
                         Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }
                     }

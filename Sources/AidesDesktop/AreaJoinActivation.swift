@@ -8,7 +8,7 @@ struct AreaComponentActivation {
     private let session: ChatSession
     private let connection: Int
     private let host: ComponentJSON
-    private let areaID: UUID
+    private let area: Area
     private let original: ComponentJSON
     private let workspace: Workspace
     let client: ComponentClient
@@ -24,7 +24,7 @@ struct AreaComponentActivation {
         self.session = session
         self.connection = workspace.connectionRevision
         self.host = host
-        self.areaID = area.id
+        self.area = area
         self.workspace = workspace
         self.client = client
         self.original = item
@@ -53,8 +53,8 @@ struct AreaComponentActivation {
 
     var current: ComponentJSON? {
         guard session == ChatSession(workspace), connection == workspace.connectionRevision,
-              target.valid(in: workspace), workspace.state.areas.contains(where: { $0.id == areaID }),
-              client.catalog?["workspaceID"] == host, client.area == areaID,
+              target.valid(in: workspace), workspace.state.areas.contains(where: { $0.id == area.id && $0.name == area.name }),
+              client.catalog?["workspaceID"] == host, client.area == area.id,
               workspace.currentWorkspaceID.map({ $0.uuidString == host.stringValue }) ?? true,
               client.supportsActivation, client.revision != nil,
               let item = CenterAreaStatus.current(original, in: client), target.matches(item),
@@ -63,9 +63,11 @@ struct AreaComponentActivation {
     }
 
     static func hasPending(workspace: Workspace, client: ComponentClient, item: ComponentJSON) -> Bool {
-        guard let area = workspace.state.areas.first(where: { $0.id == client.area }),
-              let action = Self(workspace: workspace, area: area, client: client, item: item) else { return false }
-        return action.journal.hasPending
+        // This runs while drawing the whole gallery. The receipt key needs
+        // neither disambiguated names nor a copy of the other installations.
+        guard !workspace.isPreview, let session = ChatSession(workspace),
+              let target = ComponentSetupTarget(item, device: session.device, reset: session.reset) else { return false }
+        return ComponentActivationJournal(client: client, target: target, store: .standard).hasPending
     }
 
     static func recover(workspace: Workspace, area: Area, client: ComponentClient, item: ComponentJSON) async throws -> Bool {
@@ -90,7 +92,7 @@ struct AreaComponentActivation {
     func verified(_ receipt: ComponentJSON, for target: ComponentSetupTarget) -> Bool {
         guard self.target == target, let item = current, client.isMember(item),
               receipt["activationVersion"] == .number(1), UUID(uuidString: receipt.text("requestID")) != nil,
-              receipt["workspaceID"] == host, receipt["area"] == .string(areaID.uuidString),
+              receipt["workspaceID"] == host, receipt["area"] == .string(area.id.uuidString),
               receipt["installation"] == item["id"], receipt["generation"] == item["generation"],
               let revision = receipt["revision"]?.intValue, let latest = client.revision,
               latest >= revision else { return false }
