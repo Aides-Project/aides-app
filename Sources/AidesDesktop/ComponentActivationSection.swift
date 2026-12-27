@@ -42,6 +42,7 @@ struct ComponentActivationSection: View {
     let pending: [ComponentJSON]?
     var filter: String? = nil
 
+    @Environment(\.areaJoinCompletion) private var areaJoinCompletion
     @Environment(\.componentSetupFooter) private var pinned
     @Environment(\.isEnabled) private var enabled
     @ViewState private var intent = ComponentJSON.object([:])
@@ -256,6 +257,12 @@ struct ComponentActivationSection: View {
         do {
             if journal.hasPending {
                 let receipt = try await journal.recover(client, target: target)
+                // Recovery refreshes the catalog and can supersede this task.
+                // The owner validates its Area, installation and join request
+                // before accepting a verified receipt from the previous epoch.
+                if let receipt, target.valid(in: workspace) {
+                    areaJoinCompletion?.verified(receipt, target)
+                }
                 guard !Task.isCancelled, key == stamp else { return }
                 saved = receipt?["revision"]?.intValue
             }
@@ -283,6 +290,7 @@ struct ComponentActivationSection: View {
         do {
             let receipt = try await selection.commit(client, journal: journal)
             guard target.valid(in: workspace) else { throw ComponentActivationError.changed }
+            areaJoinCompletion?.verified(receipt, target)
             saved = receipt["revision"]?.intValue
             reset()
             search = ""
