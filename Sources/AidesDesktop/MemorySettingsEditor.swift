@@ -5,6 +5,28 @@ import Foundation
 /// authenticated device, trace and current path again when writing the note.
 struct MemoryScopeOptions {
     let scopes: [ContextScope]
+    var canChoose: Bool { scopes.count > 1 }
+
+    /// The switch stores a preference at this level. Automatic capture also
+    /// requires every parent on the server's resolved chat path to allow it.
+    static func disabledParent(of scope: ContextScope, state: AppState, disabled: Set<ContextScope>) -> ContextScope? {
+        guard scope != .global, !disabled.contains(scope) else { return nil }
+        if disabled.contains(.global) { return .global }
+        switch scope {
+        case .chat(let id):
+            guard let chat = state.chats.first(where: { $0.id == id }) else { return nil }
+            if let projectID = chat.projectID {
+                let project = ContextScope.project(projectID)
+                if disabled.contains(project) { return project }
+                return disabledParent(of: project, state: state, disabled: disabled)
+            }
+            return chat.areaID.map(ContextScope.area).flatMap { disabled.contains($0) ? $0 : nil }
+        case .project(let id):
+            let area = state.projects.first { $0.id == id }?.areaID.map(ContextScope.area)
+            return area.flatMap { disabled.contains($0) ? $0 : nil }
+        case .area, .global: return nil
+        }
+    }
 
     init(state: AppState, initial: ContextScope, message: Message?) {
         if let message {
@@ -41,6 +63,8 @@ struct MemorySections {
     var candidates = [ContextNote]()
     var saved = [ContextNote]()
     var instructions = [ContextNote]()
+    let showsSearch: Bool
+    let noMatches: Bool
 
     init(_ settings: MemorySettings, scope: ContextScope, search: String) {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -52,6 +76,10 @@ struct MemorySections {
                 else { saved.append(note) }
             }
         }
+        // Keep an active filter clearable even if sync removes the last result.
+        let empty = candidates.isEmpty && saved.isEmpty
+        showsSearch = !search.isEmpty || !empty
+        noMatches = !query.isEmpty && empty
     }
 }
 
@@ -172,6 +200,17 @@ struct MemorySettingsEditor {
         if let savedDraft, savedDraft == draft?.id { begin(nil) }
     }
 
+    /// Deleting uses only an ID on the wire. Bind confirmation to the live
+    /// version, including changes of status that need not bump that version.
+    func canForget(_ preview: ContextNote) -> Bool {
+        guard preview.scope == scope, preview.id != draft?.id, preview.status != .superseded else { return false }
+        return settings?.notes.contains {
+            $0.id == preview.id && $0.scope == preview.scope && $0.version == preview.version &&
+            $0.status == preview.status && $0.type == preview.type && $0.source == preview.source &&
+            $0.topic == preview.topic && $0.value == preview.value
+        } == true
+    }
+
     func request(_ change: MemoryChange) -> MemoryEdit? {
         guard let settings else { return nil }
         switch change {
@@ -187,7 +226,9 @@ struct MemorySettingsEditor {
             candidate.status = .confirmed
             return MemoryEdit(settings.revision, .save(candidate))
         case .forget(let id):
-            guard id != draft?.id, settings.notes.contains(where: { $0.id == id && $0.scope == scope }) else { return nil }
+            guard id != draft?.id, settings.notes.contains(where: {
+                $0.id == id && $0.scope == scope && $0.status != .superseded
+            }) else { return nil }
         case .automatic(let target, _): guard target == scope else { return nil }
         case .refinement: guard scope == .global && !fromMessage else { return nil }
         }
