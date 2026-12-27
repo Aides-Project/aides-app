@@ -5,7 +5,8 @@ import Testing
 
 struct LookupLimitsTests {
     @Test func parserRejectsBatchesOutsideAdvertisedBounds() throws {
-        #expect(Lookup.rules.contains("with 1 to 3 read requests"))
+        #expect(Lookup.rules.contains("1 to 3 reads"))
+        #expect(Lookup.rules.contains("one proposal for approval"))
         for count in 0...4 {
             let entries = Array(repeating: #"{"op":"list_resources"}"#, count: count).joined(separator: ",")
             let output = #"{"requests":[\#(entries)]}"#
