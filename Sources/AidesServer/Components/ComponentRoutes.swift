@@ -338,6 +338,10 @@ extension OperationGateway {
         let state = await service.store.snapshot()
         let principal = try policy.page(device,in:state)
         switch action {
+        case "areaEnabled", "componentEnabled":
+            // Reject even stale retries after authentication, before any edit,
+            // revision check, package verification or service dispatch.
+            throw ServerState.retiredComponentSwitchError()
         case "activationPreview", "activate", "activationReceipt":
             return try await manageActivation(p, device:device, service:service, state:state, scope:principal)
         case "githubRepositories":
@@ -528,7 +532,7 @@ extension OperationGateway {
                     throw Abort(.conflict)
                 }
                 result = .object(["installation": .id(instance), "generation": .id(generation)])
-            case "join", "leave", "areaEnabled", "componentEnabled":
+            case "join", "leave":
                 revoked = try current.editAreaComponents(p, registry: registry)
             case "policy":
                 let key = try p.identifier("installation").uuidString

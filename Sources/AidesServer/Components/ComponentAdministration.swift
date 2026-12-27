@@ -10,15 +10,9 @@ extension ServerState {
         else { throw Abort(.badRequest) }
         if let area { _ = try chatArea(area, projectID:project) }
         let members = componentMembership
-        var memberAreas = [String:[String]](), pausedMemberAreas = [String:[String]]()
-        var pausedComponentAreas = [String:[String]]()
+        var memberAreas = [String:[String]]()
         for (id,keys) in members {
-            for key in keys {
-                memberAreas[key,default:[]].append(id.uuidString)
-                let paused = componentPaused(key, in: id)
-                if paused { pausedComponentAreas[key, default: []].append(id.uuidString) }
-                if paused || !componentsEnabled(id) { pausedMemberAreas[key,default:[]].append(id.uuidString) }
-            }
+            for key in keys { memberAreas[key,default:[]].append(id.uuidString) }
         }
         let counts = Dictionary(grouping: bindings ?? [], by: \.component).mapValues(\.count)
         var usage = [String:Set<UUID>]()
@@ -162,10 +156,14 @@ extension ServerState {
                     }
                 }
             }
-            extra["pausedComponentAreas"] = .array((pausedComponentAreas[package.storageKey] ?? []).sorted().map(CJ.string))
+            // Older dashboards validate the shape of these three arrays.
+            // Disabled features remain disabled in the binding projection.
             extra["memberAreas"] = .array((memberAreas[package.storageKey] ?? []).sorted().map(CJ.string))
-            if area == nil {
-                extra["pausedMemberAreas"] = .array((pausedMemberAreas[package.storageKey] ?? []).sorted().map(CJ.string))
+            extra["pausedComponentAreas"] = .array([])
+            extra["pausedMemberAreas"] = .array([])
+            if let area, project == nil, members[area]?.contains(package.storageKey) == true,
+               let notice = components.pauseMigrationNotices?[area]?[package.storageKey] {
+                extra["pauseMigrationNotice"] = .id(notice)
             }
             extra["bindingCount"] = .int(counts[package.storageKey] ?? 0)
             let incompatible = package.manifest.minAidesVersion.map { (try? PackageContract.supports($0)) != true } ?? false
@@ -263,7 +261,7 @@ extension ServerState {
         var catalog: [String:CJ] = ["hostCapabilities":HostCapability.advertisement, "activationVersion":.int(1),
                         "featureSwitchVersion":ActivationPlanner.featureSwitchVersion,
                         "workspaceID":workspaceID.map(CJ.id) ?? .null, "memberships":.bool(true),"backgroundUpdates":.bool(true),
-                        "areaEnabled":.bool(area.map(componentsEnabled) ?? true),"componentPause":.int(1),
+                        "areaEnabled":.bool(true),"componentsAlwaysOn":.int(1),
                         "revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),
                         "selectionHandoffs":.bool(true),"fileLocationPicker":.int(1),
                         "widgetRevision":.int(components.widgetRevision ?? 0),"activity":.bool(true),"projectActivity":.bool(true),
