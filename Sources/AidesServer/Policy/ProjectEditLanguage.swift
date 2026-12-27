@@ -33,7 +33,7 @@ extension ProjectEditDirective {
 
         var scope = Self()
         scope.requiresReview = text.hasEditPattern(#"询问|先问|确认|复核|批准|审核|审批|批量|重构|全部|所有|\b(?:ask|confirm|confirmation|approval|approve|review|all|every|bulk|refactor)\b"#)
-        let separated = text.editReplacing(#"\.(?=\s|$)|[。;；!！，]|,\s*(?=(?:please |then |only |directly )?(?:edit|modify|update|change|create|delete|move|rename|add|remove|fix|write)\b)|\s+(?:and then|and|then)\s+(?=(?:please |only |directly )?(?:edit|modify|update|change|create|delete|move|rename|add|remove|fix|write)\b)|(?:并且|并|然后|再)(?=(?:请|直接)?(?:修改|创建|新建|删除|移动|更新|调整|修复))"#, "。")
+        let separated = text.editReplacing(#"\.(?=\s|$)|[。;；!！，]|,\s*(?=(?:please |then |only |directly )?(?:edit|modify|update|change|create|delete|move|rename|add|remove|fix|write)\b)|\s+(?:and then|and|then)\s+(?=(?:please |only |directly )?(?:edit|modify|update|change|create|delete|move|rename|add|remove|fix|write)\b)|(?:并且|并|然后|再)(?=(?:请|直接)?(?:修改|编辑|创建|新建|删除|移动|更新|调整|修复))"#, "。")
         var reserved: [String] = []
         let clauses = separated.split(separator: "。")
         guard clauses.count <= 128 else { return nil }
@@ -50,8 +50,22 @@ extension ProjectEditDirective {
         }
         guard !scope.changes.isEmpty || !scope.discovery.isEmpty,
               !scope.followsProposal || (scope.changes.count == 1 && scope.discovery.isEmpty),
-              reserved.allSatisfy({ !scope.includes($0) }) else { return nil }
+              reserved.allSatisfy({ !scope.conflictsWithReadOnly($0) }) else { return nil }
         return scope
+    }
+
+    /// Never depend on the case sensitivity of the volume to distinguish
+    /// two opposing instructions about the same path.
+    private func conflictsWithReadOnly(_ other: String) -> Bool {
+        if includes(other) || paths.contains(where: { $0.caseInsensitiveCompare(other) == .orderedSame }) {
+            return true
+        }
+        let folded = other.lowercased()
+        return discovery.contains { entry in
+            let directory = entry.directory.lowercased()
+            let prefix = directory.isEmpty ? "" : directory + "/"
+            return folded.hasPrefix(prefix) && entry.role.matches(String(other.dropFirst(prefix.count)))
+        }
     }
 
     /// A follow-up must repeat the name, operation and version. The prior
@@ -98,7 +112,7 @@ extension ProjectEditDirective {
         }
         let kind: ProjectEditKind
         let object: String
-        if let m = body.editCaptures(#"^(?:edit|modify|update|change|fix|revise|patch)\s+(.+)$|^(?:修改|更新|调整|改写|修复|改)\s*(.+)$"#) {
+        if let m = body.editCaptures(#"^(?:edit|modify|update|change|fix|revise|patch)\s+(.+)$|^(?:修改|编辑|更新|调整|改写|修复|改)(?:一下)?\s*(.+)$"#) {
             kind = .modify
             object = m.joined()
         } else if let m = body.editCaptures(#"^(?:create\s+|add\s+(?:a |the )?(?:new )?file\s+|新建|创建|新增文件)\s*(.+)$"#) {

@@ -15,7 +15,7 @@ struct ProjectEditLanguageTests {
             "The message says “edit A.swift”", "这段话的意思是「修改 A.swift」",
             "> Edit A.swift", "```\nEdit A.swift\n```", "Edit A.swift. > delete B.md",
             "Edit ../A.swift", "Edit /tmp/A.swift", "Edit a//b.swift", "Edit a/./b.swift",
-            "Update A.md and create /tmp/B.md", "Edit A.md, A.md is read-only",
+            "Update A.md and create /tmp/B.md", "Edit A.md, A.md is read-only", "Edit A.md, a.md is read-only",
             "Apply it.", "把刚才的修改写进去", "Now apply those changes to A.swift.",
             "Update A.md\u{202e}", "Update A.md, but only for discussion.",
             "This is an example. Update A.md.", "翻译以下内容。修改 A.md。",
@@ -31,7 +31,7 @@ struct ProjectEditLanguageTests {
             "Edit `A.md` to mention B.md", "请把 A.md 的标题改为“新建 B.md”",
             "Use B.md as a source. Update A.md with the title.",
             "Fix the title in A.md", "Change the title in A.md to Summer",
-            "请在 A.md 中把标题改为夏天",
+            "请在 A.md 中把标题改为夏天", "麻烦帮我编辑一下 A.md",
             "请继续修改当前版本的 A.md", "Now update the current version of A.md."
         ] {
             let directive = try #require(ProjectEditDirective.parse(text), "\(text)")
