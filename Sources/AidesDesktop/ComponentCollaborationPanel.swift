@@ -253,7 +253,9 @@ private struct TravelPlanner: View {
                    "请选择你有权保留的 UTF-8 文本文件，最大 64 KiB。复核变更后才会保存到本行程。"))
             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         if let draft, let revision {
-            Text(verbatim:draft.changes.joined(separator:"\n"))
+            ForEach(draft.changes, id: \.field) { change in
+                bookingChange(change)
+            }
             if let input = try? draft.input(revision:revision) {
                 Button(title("Review one booking", "复核此预订")) {
                     launch {
@@ -263,6 +265,37 @@ private struct TravelPlanner: View {
                 }
             } else {
                 Text(title("Temporary comparison only. No copy will be saved.", "仅临时比较，不会保存副本。")).foregroundStyle(DesktopSecondary())
+            }
+        }
+    }
+
+    private func bookingChange(_ change: ReservationCandidate.Change) -> some View {
+        let field = switch change.field {
+        case .code: title("Booking reference", "预订号")
+        case .title: title("Title", "行程名称")
+        case .from: title("From", "出发地")
+        case .to: title("To", "目的地")
+        case .start: title("Departure", "出发时间")
+        case .zone: title("Departure time zone", "出发时区")
+        case .end: title("Arrival", "到达时间")
+        case .endZone: title("Arrival time zone", "到达时区")
+        case .status: title("Status", "状态")
+        }
+        func display(_ value: String) -> String {
+            guard change.field == .status else { return value }
+            return switch value {
+            case "confirmed": title("Confirmed", "已确认")
+            case "cancelled": title("Cancelled", "已取消")
+            default: value
+            }
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            if let before = change.before {
+                Text(verbatim: field).desktopUIFont(.body, weight: .medium)
+                ReviewField(title: title("Current", "当前值"), value: display(before))
+                ReviewField(title: title("Proposed", "拟改为"), value: display(change.after))
+            } else {
+                ReviewField(title: field, value: display(change.after))
             }
         }
     }

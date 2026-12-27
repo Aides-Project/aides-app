@@ -62,11 +62,20 @@ package struct ReservationCandidate: Sendable {
         self.source = source
     }
 
+    package struct Change: Sendable, Equatable {
+        package enum Field: String, CaseIterable, Sendable {
+            case code, title, from, to, start, zone, end, endZone, status
+        }
+        package let field: Field
+        package let before: String?
+        package let after: String
+    }
+
     package struct Preview: Sendable {
-        package let changes: [String]
+        package let changes: [Change]
         private let reviewed: ComponentJSON?
         package let updating: Bool
-        fileprivate init(changes: [String], record: ComponentJSON?, updating: Bool) {
+        fileprivate init(changes: [Change], record: ComponentJSON?, updating: Bool) {
             self.changes = changes
             reviewed = record
             self.updating = updating
@@ -97,12 +106,15 @@ package struct ReservationCandidate: Sendable {
         var row: [String: ComponentJSON] = ["id": previous?["id"] ?? .string(id.uuidString), "trip":.string(trip),
             "kind":.string("booking"), "file":.object([:]), "source":.string("Imported copy")]
         row["version"] = previous?["version"]
-        var changes = [String]()
-        for key in ["code","title","from","to","start","zone","end","endZone","status"] {
+        var changes = [Change]()
+        for field in Change.Field.allCases {
+            let key = field.rawValue
             let before = previous?[key]?.stringValue ?? ""
             let after = fields[key] ?? before
             row[key] = .string(after)
-            if before != after { changes.append(key + " · " + (before.isEmpty ? "—" : before) + " → " + after) }
+            if before != after {
+                changes.append(.init(field: field, before: before.isEmpty ? nil : before, after: after))
+            }
         }
         guard !changes.isEmpty else { throw Problem.duplicate }
         return Preview(changes: changes, record: source == .independentCopy ? .object(row) : nil, updating: previous != nil)
