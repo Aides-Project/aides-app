@@ -6,6 +6,7 @@ import Testing
 
 struct ProjectEditExecutionTests {
     private func setup(_ f: OperationFixture) async throws -> (OperationGateway, ServerState, ProjectEditGrant) {
+        try await f.registerResourceHost()
         let (gateway, initial, id) = try await f.editContext()
         var state = initial
         let index = try #require(state.runs.firstIndex { $0.id == id })
@@ -177,6 +178,30 @@ struct ProjectEditExecutionTests {
             #expect(try Data(contentsOf: second) == Data("mine".utf8))
             #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: "skip.txt").path))
             #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: "third.txt").path))
+        }
+    }
+
+    @Test func cancellationAtFinalValidationCannotConsumeOrReplay() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (gateway, state, grant) = try await setup(f)
+        let workspace = gateway.registry.workspace
+        let file = f.folder.appending(path: "cancel.md")
+        var batch = try proposal(grant: grant, state: state, contents: [("cancel.md", "text")])
+        try ProjectEditJournal.access(directory: workspace, workspace: grant.workspace, create: true) { journal in
+            try journal.saveBatch(&batch)
+            try gateway.executeBatch(&batch, decision: nil, device: grant.requester, state: state, journal: journal) {
+                if try journal.batches().first?.plan.items.first?.status == .dispatched {
+                    throw CancellationError()
+                }
+            }
+            #expect(batch.plan.items.first?.status == .failed)
+            #expect(batch.plan.items.first?.reason == "cancelled")
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+            #expect(throws: (any Error).self) {
+                try gateway.executeBatch(&batch, decision: nil, device: grant.requester, state: state, journal: journal) {}
+            }
+            #expect(try gateway.editBatches(project: grant.project, state: state, journal: journal) == [batch])
         }
     }
 }
