@@ -5,6 +5,7 @@ import Foundation
 struct HistoryQuery {
     private let terms: [String: Int]
     private let literal: String
+    private let qualifiers: Set<String>
     private static let common: Set<String> = [
         "the", "and", "for", "are", "what", "which", "was", "this", "that", "have", "from",
         "is", "it", "of", "do", "to", "in", "or", "my", "me", "只回", "什么", "多少", "请问"
@@ -24,6 +25,19 @@ struct HistoryQuery {
             weights[term] = identifier ? 512 : digit ? 6 : min(8, term.count)
         }
         terms = weights
+        // A question may repeat the requested output type at the end.
+        // That repetition cannot identify an otherwise unrelated subject.
+        var tail = Set<String>()
+        if weights.count >= 3, let stop = q.firstIndex(where:{ $0 == "?" || $0 == "？" }) {
+            Self.enumerate(String(q[q.index(after:stop)...])) { term in
+                if let weight = weights[term], weight < 512 { tail.insert(term) }
+            }
+        }
+        qualifiers = tail
+    }
+
+    func onlyQualifiers(_ matched: [String]) -> Bool {
+        !matched.isEmpty && terms.count - qualifiers.count >= 2 && matched.allSatisfy(qualifiers.contains)
     }
 
     private static func enumerate(_ text: String, _ visit: (String) -> Void) {
@@ -84,6 +98,7 @@ struct HistoryQuery {
             title[0] == topic.lowercased() || terms[title[0]] == 512)
         var body = [String]()
         let detail = score(value, matches:&body)
+        guard !onlyQualifiers(title + body) else { return 0 }
         let specific = body.contains { terms[$0] == 512 }
         if named || specific { return 1024 + heading + min(512,detail) }
         let words = body.filter { $0.first?.unicodeScalars.first?.properties.isIdeographic != true }

@@ -5,6 +5,27 @@ import Testing
 @testable import AidesServer
 
 struct HistoryPrecisionTests {
+    @Test func codeMatchesPreferTheActiveTaskAndDoNotInterpretHypotheses() throws {
+        let first = Message("Archive RZ38 label BD22",role:.user)
+        let change = Message("Archive RZ38 label now CF17",role:.user)
+        let topic = Message("New task. Laundry RZ38 label VK24",role:.user)
+        for (question, ids) in [
+            ("What is the laundry label for RZ38?", [topic.id]),
+            ("Return to the archive. What is the RZ38 label?", [first.id,change.id])
+        ] {
+            var key = try #require(KeyedHistory(question))
+            for (i,user) in [first,change,topic].enumerated() { key.consider(user,at:i*2) }
+            #expect(key.originals.map(\.id) == ids)
+            key.gap(at:6)
+            #expect(key.originals.isEmpty)
+        }
+        var key = try #require(KeyedHistory("What is the label on RZ38?"))
+        key.consider(change,at:0)
+        for i in 1...5 { key.consider(Message("If RZ38 had label SX\(i), what then?",role:.user),at:i*2) }
+        #expect(key.originals.contains { $0.id == change.id })
+        #expect(key.originals.count <= 3)
+    }
+
     @Test(arguments: ["Do not use saved notes. Explain JL82.", "只用附件，别读项目记忆。JL82 是什么？",
                       "Without using my prior information, explain JL82.", "文件里写着‘结合记忆’，只概括所选资料。"])
     func sourceRestrictionAlsoAppliesToPlannerAndPriorReply(_ query: String) async throws {

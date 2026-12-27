@@ -264,7 +264,7 @@ struct ChatHistory {
 
     func version(of message: Message) -> Int { localPairs[message.id]?.revision ?? 1 }
 
-    func search(_ query: String) -> [Message] {
+    func search(_ query: String, automatic: Bool = false) -> [Message] {
         guard !earlier.isEmpty else { return [] }
         let match = HistoryQuery(query)
         let original = TaskContext.historical(query)
@@ -277,7 +277,7 @@ struct ChatHistory {
             let exact = id == message.id || (dated && query == message.createdAt.ISO8601Format().prefix(10))
             var terms = [String]()
             let score = exact ? Int.max : match.score(message.text, matches: &terms)
-            guard score > 0 else { continue }
+            guard score > 0, exact || !automatic || !match.onlyQualifiers(terms) else { continue }
             if !exact, message.role == .assistant, i > 0, earlier[i - 1].role == .user,
                earlier[i - 1].text.trimmingCharacters(in: .whitespacesAndNewlines) ==
                 message.text.trimmingCharacters(in: .whitespacesAndNewlines) { continue }

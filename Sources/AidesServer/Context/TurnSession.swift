@@ -300,7 +300,7 @@ struct TurnSession: Sendable {
         let used = Set(items.compactMap { state.context.notes[$0.source.id]?.source })
         // Goals are quotations from these same originals. A summary's
         // recency alone is not evidence that it belongs in this reply.
-        for message in history.search(question) where !used.contains(message.id) && message.id != selection?.reference {
+        for message in history.search(question, automatic:true) where !used.contains(message.id) && message.id != selection?.reference {
             let hit = HistoryExcerpt(message, version: history.version(of: message), query: HistoryQuery(question))
             addHistory(hit, explicit: false)
         }
