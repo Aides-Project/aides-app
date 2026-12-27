@@ -95,18 +95,6 @@ struct HomeAgentSettingsView: View {
                 } message: {
                     Text(L10n.text("This keeps event links, snoozed items, follows and conversations. When you turn Home back on, it rechecks sources, access and expiration before showing them."))
                 }
-                if settings.enabled {
-                    SettingsActions {
-                        if let paused {
-                            Text(L10n.text("Paused until \(HomeAgentCopy.date(paused))"))
-                            Button(L10n.text("Resume now")) { change(snapshot) { $0.pausedUntil = nil } }
-                        } else {
-                            Button(L10n.text("Pause for one hour")) {
-                                change(snapshot) { $0.pausedUntil = Date.now.addingTimeInterval(3600) }
-                            }
-                        }
-                    }
-                }
             } footer: {
                 Text(L10n.text("Applies to all devices in this workspace. Turning it off leaves chats, approvals and scheduled reminders in place."))
                     .fixedSize(horizontal: false, vertical: true)
@@ -121,16 +109,29 @@ struct HomeAgentSettingsView: View {
                     }
                     Button(L10n.text("Manage models"), action: manageModels)
                 }
-                Toggle(isOn: binding(snapshot, \.suggestions)) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(L10n.text("Proactive suggestions"))
-                        Text(L10n.text("Review related changes with the local model."))
-                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                    }
-                }
-                .accessibilityIdentifier("home-agent-suggestions")
             } footer: {
                 Text(L10n.text("Choose a model installed on the workspace host. Home never switches to a cloud model."))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Section {
+                Toggle(L10n.text("Review related changes with the local model."), isOn: binding(snapshot, \.suggestions))
+                    .accessibilityIdentifier("home-agent-suggestions")
+                if settings.enabled {
+                    SettingsActions {
+                        if let paused {
+                            Text(L10n.text("Paused until \(HomeAgentCopy.date(paused))"))
+                            Button(L10n.text("Resume now")) { change(snapshot) { $0.pausedUntil = nil } }
+                        } else {
+                            Button(L10n.text("Pause for one hour")) {
+                                change(snapshot) { $0.pausedUntil = Date.now.addingTimeInterval(3600) }
+                            }
+                        }
+                    }
+                }
+            } header: {
+                DesktopSectionHeader(L10n.text("Proactive suggestions"))
+            } footer: {
+                Text(L10n.text("Pausing hides suggestions and stops Home notifications. You can still ask questions."))
                     .fixedSize(horizontal: false, vertical: true)
             }
             Section {
@@ -170,7 +171,7 @@ struct HomeAgentSettingsView: View {
                         }
                         Button(L10n.text("Cancel"), role: .cancel) {}
                     } message: {
-                        Text(L10n.text("Clears Home conversations, links and item history across this workspace. Original tasks and chats stay in place. Active items may reappear."))
+                        Text(L10n.text("This clears Home conversations on this Mac and shared links and item history across the workspace. Other devices keep their private Home conversations unless a source becomes unavailable. Original tasks and chats stay in place. Active items may reappear."))
                     }
                 if cleared { Text(L10n.text("Home data cleared.")) }
             }

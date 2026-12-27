@@ -65,7 +65,8 @@ struct ChatSidebar: View {
                 )
             }
             ChatSidebarSection(title: L10n.text("Chats"), add: canEdit ? { newChat(nil) } : nil,
-                               addTitle: L10n.text("New Chat"), empty: !standalone.contains { $0.archivedAt == nil }) {
+                               addTitle: L10n.text("New Chat"), empty: !standalone.contains { $0.archivedAt == nil },
+                               namedAdd: home != nil) {
                 ChatSidebarRows(
                     chats: standalone, selection: selection,
                     canArchive: canEdit, archiveChat: archiveChat, openChat: openChat
@@ -113,6 +114,7 @@ struct ChatSidebarSection<Content: View>: View {
     var add: (() -> Void)?
     var addTitle: String
     var empty = false
+    var namedAdd = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -131,10 +133,21 @@ struct ChatSidebarSection<Content: View>: View {
                 HStack {
                     Text(title).desktopUIFont(.callout, weight: .medium).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 4)
-                    Button { add?() } label: {
-                        Image(systemName: "plus").desktopUIFont(.body, weight: .medium)
-                    }.buttonStyle(DesktopIconButtonStyle()).disabled(add == nil)
-                        .help(addTitle).accessibilityLabel(addTitle)
+                    if namedAdd {
+                        Button { add?() } label: {
+                            Label(addTitle, systemImage: "plus").desktopUIFont(.callout)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .desktopLink()
+                        .frame(minHeight: 28)
+                        .disabled(add == nil)
+                        .accessibilityIdentifier("home-new-chat")
+                    } else {
+                        Button { add?() } label: {
+                            Image(systemName: "plus").desktopUIFont(.body, weight: .medium)
+                        }.buttonStyle(DesktopIconButtonStyle()).disabled(add == nil)
+                            .help(addTitle).accessibilityLabel(addTitle)
+                    }
                 }.foregroundStyle(palette.secondary.color).padding(.leading, 8).padding(.trailing, 2)
             }
             content()

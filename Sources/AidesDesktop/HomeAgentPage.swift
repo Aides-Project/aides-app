@@ -186,7 +186,7 @@ struct HomeAgentPage: View {
                 Button { reading.overview() } label: { Label(L10n.text("Back to Home"), systemImage: "chevron.left") }
                     .desktopLink().accessibilityIdentifier("home-agent-back")
             } else if shape.hasItems {
-                Text(L10n.text("Needs attention")).desktopUIFont(.title3, weight: .semibold)
+                Text(L10n.text("Inbox")).desktopUIFont(.title3, weight: .semibold)
                     .accessibilityAddTraits(.isHeader)
             }
             Spacer(minLength: 4)
@@ -463,8 +463,10 @@ struct HomeAgentPage: View {
                 }
                 .desktopUIFont(.callout)
             }
+            let hint = snapshot.modelAvailable ? L10n.text("Ask about this workspace…")
+                : L10n.text("Ask about task progress or pending approvals…")
             ChatComposerInput(text: reading.text(for: destination),
-                              placeholder: selected ? L10n.text("Ask a follow-up…") : L10n.text("Ask about this workspace…"),
+                              placeholder: selected ? L10n.text("Ask a follow-up…") : hint,
                               fontSize: type.contentSize, send: { submit(destination) }, focus: focus)
                 .id(destination)
                 .frame(maxHeight: reading.draft.isEmpty ? type.contentSize * 1.5 : nil)
@@ -473,7 +475,7 @@ struct HomeAgentPage: View {
             HStack(spacing: 10) {
                 Label {
                     Text(snapshot.modelAvailable ? L10n.text("Processed locally on the workspace host")
-                         : L10n.text("Workspace status only"))
+                         : L10n.text("No model · Workspace status only"))
                         .fixedSize(horizontal: false, vertical: true)
                 } icon: { Image(systemName: "desktopcomputer") }
                 .desktopUIFont(.callout)

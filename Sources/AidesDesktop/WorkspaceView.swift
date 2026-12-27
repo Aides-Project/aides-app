@@ -566,7 +566,7 @@ struct WorkspaceView: View {
                         }.disabled(!canCreate)
                     }
                     if menuLocation == .home && workspace.home.supported {
-                        Button(L10n.text("Needs attention")) {
+                        Button(L10n.text("Inbox")) {
                             guard lease == routeLease, menuLocation == navigation.location else { return }
                             showHome()
                         }
