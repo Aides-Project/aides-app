@@ -75,6 +75,7 @@ private struct ModalSurface: ViewModifier {
     func body(content: Content) -> some View {
         let outline = RoundedRectangle(cornerRadius: DesktopSurface.modalRadius, style: .continuous)
         content
+            .buttonStyle(.desktopFlat)
             .background {
                 if let material, !reduceTransparency, !palette.increased {
                     Rectangle().fill(material).overlay(palette.surface.color.opacity(0.8))

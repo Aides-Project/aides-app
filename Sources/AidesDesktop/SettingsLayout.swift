@@ -53,6 +53,14 @@ extension FormStyle where Self == DesktopSettingsFormStyle {
     static var desktopSettings: Self { .init() }
 }
 
+extension Form {
+    // Form resolves the original sections in its caller's environment.
+    // Reapplying a style to the extracted rows alone misses direct buttons.
+    @MainActor func formStyle(_ style: DesktopSettingsFormStyle) -> some View {
+        buttonStyle(.desktopFlat).formStyle(style)
+    }
+}
+
 /// Use inside an existing scroll view for adjacent standalone groups.
 struct DesktopSettingsGroups<Content: View>: View {
     @ViewBuilder let content: Content
@@ -68,6 +76,7 @@ struct DesktopSettingsGroups<Content: View>: View {
                 }
             }
         }
+        .buttonStyle(.desktopFlat)
     }
 }
 
@@ -91,6 +100,7 @@ struct DesktopSettingsGroup<Content: View>: View {
                 }
             }
         }
+        .buttonStyle(.desktopFlat)
         .desktopUIFont(.body, weight: .regular)
         .labeledContentStyle(SettingsControlStyle())
     }
@@ -237,6 +247,7 @@ struct SettingsActions<Actions: View>: View {
 
     var body: some View {
         SettingsActionLayout(alignment: alignment, spacing: 8) { actions() }
+            .buttonStyle(.desktopFlat)
             .frame(maxWidth: .infinity, alignment: alignment == .trailing ? .trailing : .leading)
     }
 }
