@@ -462,19 +462,31 @@ private struct ArchivedChatSettings: View {
     @Binding var anchor: UUID?
     let navigate: (UUID?) -> Void
 
+    private var readOnly: some View {
+        Label(L10n.text("Read only"), systemImage: "lock")
+            .desktopUIFont(.callout)
+            .foregroundStyle(palette.secondary.color)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("archived-chats-read-only")
+    }
+
     var body: some View {
         let archived = workspace.state.chats.compactMap { chat in
             chat.archivedAt.map { (chat: chat, date: $0) }
         }.sorted { $0.date > $1.date }
         if let record = archived.first(where: { $0.chat.id == selectedID }) {
             VStack(alignment: .leading, spacing: 0) {
-                Button {
-                    navigate(nil)
-                } label: {
-                    Label(L10n.text("Back to Archived Chats"), systemImage: "chevron.left")
+                SettingsPairLayout {
+                    Button {
+                        navigate(nil)
+                    } label: {
+                        Label(L10n.text("Back to Archived Chats"), systemImage: "chevron.left")
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .buttonStyle(.desktopFlat)
+                    .accessibilityIdentifier("archived-chats-back")
+                    readOnly
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("archived-chats-back")
                 .padding(.horizontal, DesktopSurface.pageInset)
                 .padding(.vertical, 12)
                 Divider().overlay(palette.edge.color)
@@ -492,14 +504,21 @@ private struct ArchivedChatSettings: View {
                         navigate(record.chat.id)
                     } label: {
                         HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(chatTitle(record.chat)).desktopUIFont(.body)
-                                Text(record.date.formatted(.dateTime.year().month(.abbreviated).day().locale(L10n.locale))
-                                     + " · " + L10n.text("Read only"))
+                            SettingsPairLayout {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(verbatim: chatTitle(record.chat)).desktopUIFont(.body)
+                                    if let report = record.chat.report, !report.trimmed.isEmpty {
+                                        Label(ccText("Includes a report", "含归档报告"), systemImage: "doc.text")
+                                            .desktopUIFont(.callout)
+                                            .foregroundStyle(palette.secondary.color)
+                                    }
+                                }
+                                Text(record.date.formatted(.dateTime.year().month(.abbreviated).day().locale(L10n.locale)))
                                     .desktopUIFont(.callout)
                                     .foregroundStyle(palette.secondary.color)
-                            }.fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 6)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
                             Image(systemName: "chevron.right").foregroundStyle(palette.secondary.color).accessibilityHidden(true)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -509,6 +528,12 @@ private struct ArchivedChatSettings: View {
                     .buttonStyle(.plain)
                 }
                 .listStyle(.plain)
+                .safeAreaInset(edge: .top, alignment: .leading, spacing: 0) {
+                    readOnly
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(palette.surface.color)
+                }
                 .padding(.horizontal, 10)
                 .accessibilityIdentifier("archived-chats-list")
                 .onAppear {
@@ -610,16 +635,36 @@ private struct ApplicationSettingsView: View {
     let workspace: Workspace
     let updates: DesktopUpdates
 
+    @ViewBuilder
+    private var updateScope: some View {
+        let host = ComponentUpdateHost.current(workspace)
+        if let host, host.workspace != nil, updates.componentResult(for: host) != .unsupported {
+            ComponentUpdateNotice(hostName: workspace.componentHostName)
+        } else {
+            Text(host == nil
+                 ? L10n.text("Connect to a workspace to check component updates.")
+                 : L10n.text("Update the App Server to check all installed components."))
+                .desktopUIFont(.callout)
+                .foregroundStyle(DesktopSecondary())
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     var body: some View {
         Form {
             Section {
-                LabeledContent("Aides", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? L10n.text("Development"))
+                SettingsDetail(L10n.text("Version"),
+                               value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+                                   ?? L10n.text("Development"))
+                    .accessibilityIdentifier("settings-app-version")
                 if !workspace.isPreview && workspace.previewHost == nil {
-                    CheckForUpdatesButton(workspace: workspace, updates: updates)
-                        .accessibilityIdentifier("settings-check-for-updates")
+                    VStack(alignment: .leading, spacing: 8) {
+                        updateScope
+                        CheckForUpdatesButton(workspace: workspace, updates: updates)
+                            .buttonStyle(.desktopFlatProminent)
+                            .accessibilityIdentifier("settings-check-for-updates")
+                    }
                 }
-            } header: {
-                DesktopSectionHeader(L10n.text("Version"))
             }
             Section {
                 Link(L10n.text("Website"), destination: AidesSite.page()).desktopLink()
