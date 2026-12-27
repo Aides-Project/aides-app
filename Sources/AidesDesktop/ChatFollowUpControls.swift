@@ -99,6 +99,7 @@ struct ChatFollowUpReceipts: View {
     let workspace: Workspace
     let chatID: UUID
     @ViewState private var expanded = false
+    @ViewState private var listHeight: CGFloat = 24
 
     /// Keep the host's chat-wide acceptance order across different parents.
     static func pending(in state: AppState, chatID: UUID) -> [ChatFollowUp] {
@@ -151,10 +152,12 @@ struct ChatFollowUpReceipts: View {
                             }
                         }
                     }
-                    ViewThatFits(in:.vertical) {
-                        rows.fixedSize(horizontal:false,vertical:true)
-                        ScrollView { rows }
-                    }.frame(maxHeight:120)
+                    ScrollView {
+                        rows.onGeometryChange(for: CGFloat.self) { min(120, ceil($0.size.height)) }
+                            action: { listHeight = $0 }
+                    }
+                    .frame(height: listHeight)
+                    .scrollBounceBehavior(.basedOnSize)
                 }
             }
             .desktopUIFont(.callout)
