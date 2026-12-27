@@ -77,6 +77,7 @@ struct XeroNativePanel: View {
                     .managementSheetSize()
             } else {
                 Text(text("Access changed. Reload organisations.","访问权限已更改。请重新载入组织。"))
+                    .modalBackdropDismiss()
             }
         }
         .onChange(of:client.epoch) { selectedOrganisation = nil; editing = nil }

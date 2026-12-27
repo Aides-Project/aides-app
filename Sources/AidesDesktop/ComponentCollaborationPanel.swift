@@ -193,6 +193,7 @@ private struct TravelPlanner: View {
                     waiting = nil
                     launch { try finish(reply, purpose: purpose) }
                 }
+                .id(request.text("approval"))
             }
         }
     }

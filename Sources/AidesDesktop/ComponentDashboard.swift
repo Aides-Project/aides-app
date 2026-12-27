@@ -1243,6 +1243,7 @@ struct ComponentPanel: View {
                             launch { await apply(approval: approval["approval"]) { result } }
                         }
                     }
+                    .id(approval.text("approval"))
             }
         }
         .sheet(item:$filePreview) { item in

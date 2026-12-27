@@ -188,6 +188,7 @@ struct ApprovalMenu: View {
                     Text(L10n.text("Review the project check and select it again."))
                     Button(L10n.text("Close")) { proposal = nil }.buttonStyle(.desktopFlat).keyboardShortcut(.cancelAction)
                 }.padding()
+                .modalBackdropDismiss { proposal = nil }
             }
         }
         .disabled(workspace.isWorking || workspace.isConnectionBusy || !workspace.isConnected)
