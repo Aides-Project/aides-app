@@ -95,10 +95,11 @@ struct MailWidgetContent: View {
     let account: ComponentJSON
     let page: ComponentPage
     let response: ComponentJSON?
+    var accountLabel: String? = nil
 
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
-            Label(account.fieldName + " · " + String(account.fieldID.prefix(8)),systemImage:"person.crop.circle")
+            Label(accountLabel ?? account.fieldName,systemImage:"person.crop.circle")
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal:false,vertical:true)
             if let response {
@@ -111,8 +112,7 @@ struct MailWidgetContent: View {
                     Text(verbatim:String(count)).desktopUIFont(.largeTitle,weight:.semibold).monospacedDigit()
                     let stamp = page.controls.flatMap { $0.items("children") }.first { $0.strings("fields") == ["updated"] }
                     let column = PageColumn("updated",in:stamp ?? .null,page:page)
-                    Text(column.label + " · " + column.display(response["updated"]))
-                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
+                    ServiceFacts([column.label, column.display(response["updated"])])
                     if response.flag("stale") {
                         Label(L10n.text("Snapshot may be outdated"),systemImage:"clock.badge.exclamationmark")
                             .foregroundStyle(DesktopWarning())

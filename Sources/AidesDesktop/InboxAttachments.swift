@@ -127,15 +127,22 @@ struct InboxAttachmentPicker: View {
                 Text(L10n.text("None")).tag("")
                 ForEach(choices.indices,id:\.self) { index in
                     let entry = choices[index]
-                    Text(verbatim:"\(index+1) · \(entry.name) · \(entry.size) B · \(entry.digest.prefix(10))")
-                        .lineLimit(2).help(entry.digest).tag(entry.id)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: entry.name).fixedSize(horizontal: false, vertical: true)
+                        if choices.contains(where: { $0.id != entry.id && $0.name == entry.name }) {
+                            ServiceFacts(["\(entry.size) B", "SHA-256 " + entry.digest.prefix(10)])
+                        } else {
+                            Text(verbatim: "\(entry.size) B").desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                        }
+                    }.tag(entry.id)
                 }
             }.pickerStyle(.radioGroup).labelsHidden()
                 .accessibilityLabel(title).accessibilityIdentifier("inbox-attachment-picker")
             if let selection = choices.first(where:{ $0.id == state.text("incoming") }) {
-                Text(verbatim:selection.name + " · \(selection.size) B").fixedSize(horizontal:false,vertical:true)
-                Text(verbatim:"SHA-256 · " + selection.digest).desktopUIFont(.caption)
-                    .foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                DisclosureGroup(ccText("Verify attachment checksum", "核对附件校验值")) {
+                    Text(verbatim: "SHA-256 " + selection.digest).desktopUIFont(.caption)
+                        .foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                }
             }
         }
     }

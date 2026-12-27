@@ -50,12 +50,12 @@ final class InboxSourceReads {
                     guard ["ok","success","empty"].contains(response.text("status")), let result = response["data"]
                     else { throw ServerError.invalidResponse }
                     if let status = result["status"]?.stringValue, !["ok","empty","partial"].contains(status) {
-                        failures[id] = name + " · " + (InboxAccount.notice(for:result) ?? L10n.text("Operation unavailable."))
+                        failures[id] = name + "\n" + (InboxAccount.notice(for:result) ?? L10n.text("Operation unavailable."))
                         return
                     }
                     data[id] = result
                     if result.text("status") == "partial" || result.flag("partial") {
-                        failures[id] = name + " · " + L10n.text("Some results are incomplete.")
+                        failures[id] = name + "\n" + L10n.text("Some results are incomplete.")
                     }
                 } catch {
                     guard !Task.isCancelled, !(error is CancellationError) else { return }
@@ -64,7 +64,7 @@ final class InboxSourceReads {
                         await revoke()
                         return
                     }
-                    failures[id] = name + " · " + ExternalServiceState.operationError(error)
+                    failures[id] = name + "\n" + ExternalServiceState.operationError(error)
                 }
             }
         }

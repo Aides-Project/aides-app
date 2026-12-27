@@ -108,7 +108,7 @@ struct MailDisconnectReceipt {
             default: status = .unconfirmed
             }
         }
-        label = account.fieldName + " · " + provider + " · " + String(account.fieldID.prefix(8))
+        label = account.fieldName + " (" + provider + ")\n" + String(account.fieldID.prefix(8))
         links = status == .accepted ? [] : destinations.compactMap { name,address in
             URL(string:address).map { (name,$0) }
         }
@@ -186,6 +186,6 @@ extension GmailAgentPermissions {
             return L10n.text("Unavailable")
         }
         let impact = ComponentImpact.labels(row.strings("effects"))
-        return ([L10n.text(operation.title)] + impact).joined(separator: " · ")
+        return ([L10n.text(operation.title)] + impact).joined(separator: "\n")
     }
 }

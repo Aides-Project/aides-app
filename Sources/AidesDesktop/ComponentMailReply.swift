@@ -61,7 +61,7 @@ extension ComponentClient {
               mailAccount(source,profile:receiver)?.strings("scopes").contains("mail.body") == true,
               mailOperation("compose",action:"read",view:source) != nil else { return [] }
         let profile: ComponentMailProfile = receiver.preset ? .icloudsmtp : .smtp
-        return views.compactMap { view in
+        let rows = views.compactMap { view -> MailReplyDestination? in
             guard view["installation"] == source["installation"], view["area"] == source["area"],
                   let account = mailAccount(view,profile:profile),
                   Set(account.strings("scopes")).isSuperset(of:["mail.draft","mail.send"]),
@@ -76,9 +76,11 @@ extension ComponentClient {
                           field["enum"] == nil, field["maxLength"]?.intValue == 8192 else { return nil }
                 }
             }
-            let label = [accountLabel(account),profile.title,String(view.text("connector").prefix(8))].joined(separator:" · ")
+            let label = accountLabel(account) + " (" + profile.title + ")"
             return MailReplyDestination(binding:view,label:label)
         }
+        let labels = MailAccountCaption.labels(rows.map { ($0.label, $0.id) })
+        return zip(rows, labels).map { MailReplyDestination(binding: $0.0.binding, label: $0.1) }
     }
 
     private func mailAccount(_ view:ComponentJSON,profile:ComponentMailProfile) -> ComponentJSON? {
@@ -158,7 +160,7 @@ struct MailReplyMenu: View {
                 Text(L10n.text("Connect a sending account for this mailbox in Area Settings."))
                     .foregroundStyle(ReviewSecondary())
             } else {
-                Menu {
+                DesktopActionMenu {
                     ForEach(senders) { sender in
                         Button(sender.label) {
                             guard client.mailSenders(for:source).contains(sender) else { return }
@@ -166,10 +168,10 @@ struct MailReplyMenu: View {
                         }
                     }
                 } label: {
-                    Label(L10n.text("Continue to sending account"),systemImage:"paperplane")
+                    Label(L10n.text("Continue to sending account"),systemImage:"square.and.pencil")
                 }.fixedSize(horizontal:false,vertical:true)
                  .accessibilityIdentifier("component-continue-to-smtp")
-                Text(L10n.text("Choose the same mailbox. Select attachments again in the sending account."))
+                Text(ccText("Continue editing without sending. Choose the same mailbox and select attachments again.", "继续编辑，不会发送。请选择同一邮箱，并在发件账户中重新选择附件。"))
                     .desktopUIFont(.caption).foregroundStyle(ReviewSecondary())
             }
         }.fixedSize(horizontal:false,vertical:true)
@@ -188,12 +190,13 @@ private struct MailReplySheet: View {
 
     var body: some View {
         VStack(spacing:12) {
-            let current = draft.current(client) && workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition
+            let online = workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition
+            let current = draft.current(client) && online
             HStack {
                 DesktopSectionHeader(L10n.text("Email draft"))
                 Spacer()
                 Button(L10n.text("Close")) {
-                    if current { confirming = true } else { dismiss() }
+                    confirming = true
                 }
                 .keyboardShortcut(.cancelAction)
                 .buttonStyle(.desktopFlat)
@@ -213,12 +216,17 @@ private struct MailReplySheet: View {
                             .environment(\.componentReference,nil).environment(\.recordOffer,nil)
                     }
                 }
-            } else { Text(L10n.text("Permission denied.")) }
+            } else {
+                Text(!online
+                     ? ccText("Reconnect to the workspace to verify the sending account.", "请重新连接工作区以核实发件账户。")
+                     : ccText("The sending account or its permissions changed. Close this draft and select the account again.", "发件账户或权限已更改。请关闭此草稿，重新选择发件账户。"))
+                    .foregroundStyle(ReviewSecondary())
+            }
         }.desktopUIFont(.body).privacySensitive().padding(16).reviewSheetSize(width: 760, height: 680)
             .interactiveDismissDisabled()
             .confirmationDialog(L10n.text("Close this sending draft? Unsaved edits will be lost."),isPresented:$confirming,
                                 titleVisibility:.visible) {
-                Button(L10n.text("Close"),role:.destructive) { dismiss() }
+                Button(ccText("Discard unsaved edits", "丢弃未保存的编辑"),role:.destructive) { dismiss() }
                 Button(L10n.text("Keep editing"),role:.cancel) {}
             }
     }

@@ -1,6 +1,20 @@
 import AidesCore
 import SwiftUI
 
+/// The full binding remains the routing key. A suffix only resolves
+/// collisions the workspace account aliases did not already resolve.
+enum MailAccountCaption {
+    static func labels(_ rows: [(label: String, id: String)]) -> [String] {
+        let byName = Dictionary(grouping: rows) { $0.label.lowercased() }
+        return rows.map { row in
+            guard let matches = byName[row.label.lowercased()], matches.count > 1 else { return row.label }
+            let prefix = row.id.prefix(8)
+            let collision = matches.contains { $0.id != row.id && $0.id.prefix(8) == prefix }
+            return row.label + " (" + (collision ? row.id : String(prefix)) + ")"
+        }
+    }
+}
+
 /// Discovery uses only host catalog data. A group never holds results, form
 /// fields or approvals. Those belong to the individual, versioned panels.
 struct InboxAccount: Identifiable {
@@ -104,16 +118,20 @@ extension ComponentClient {
                     continue
                 }
             }
-            let label = accountLabel(account) + " · " + String(connector.fieldID.prefix(8))
+            let label = accountLabel(account)
             return InboxAccount(binding:view, account:account.fieldID, label:label,
                                 operations:allowed)
         }
         let candidates = pages("view")
         guard candidates.contains(current), let first = account(current) else { return [] }
         var seen: Set<String> = [first.account]
-        return [first] + candidates.compactMap { view in
+        let rows = [first] + candidates.compactMap { view -> InboxAccount? in
             guard view != current, let next = account(view), seen.insert(next.account).inserted else { return nil }
             return next
+        }
+        let labels = MailAccountCaption.labels(rows.map { ($0.label, $0.binding.text("connector")) })
+        return zip(rows, labels).map { row, label in
+            InboxAccount(binding: row.binding, account: row.account, label: label, operations: row.operations)
         }
     }
 }
@@ -131,35 +149,44 @@ struct InboxGroup<Panel: View>: View {
     var body: some View {
         let visible = accounts.filter { selected.contains($0.id) }
         VStack(alignment:.leading,spacing:16) {
-            if accounts.count > 1 {
-                HStack {
-                    Menu {
-                        Button(L10n.text("All inboxes")) { selected = Set(accounts.map(\.id)) }
-                        Divider()
-                        ForEach(accounts) { account in
-                            Toggle(account.label, isOn:Binding(get:{ selected.contains(account.id) },set:{ enabled in
-                                if enabled { selected.insert(account.id) }
-                                else if visible.count > 1 { selected.remove(account.id) }
-                            })).disabled(visible.count == 1 && selected.contains(account.id))
-                        }
-                    } label: {
-                        Label(L10n.text("Inboxes"),systemImage:"tray.2")
-                    }
-                    .fixedSize().accessibilityIdentifier("component-inboxes")
-                    Text("\(visible.count) / \(accounts.count)").monospacedDigit().foregroundStyle(DesktopSecondary())
-                    Spacer()
-                    if visible.count == 1 {
-                        Button(L10n.text("View together")) { selected = Set(accounts.map(\.id)) }
-                            .buttonStyle(.desktopFlat)
-                    }
+            if accounts.isEmpty {
+                Text(ccText("No inbox is available. Check mail access in Area Settings.", "当前没有可访问的收件箱，请在领域设置中检查邮件权限。"))
+            } else if accounts.count > 1 || visible.isEmpty {
+                if visible.isEmpty {
+                    Text(ccText("Select an available inbox to continue.", "请选择仍可访问的收件箱。"))
+                        .foregroundStyle(DesktopSecondary())
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack { controls(visible) }.fixedSize()
+                    VStack(alignment: .leading) { controls(visible) }
                 }
             }
             ForEach(visible) { account in
-                Divider()
+                if accounts.count > 1 { Divider() }
                 panel(account)
                     .environment(\.componentReference,nil)
                     .environment(\.recordOffer,nil)
             }
+        }
+        .onChange(of: accounts.map(\.id)) { _, current in selected.formIntersection(current) }
+    }
+
+    @ViewBuilder private func controls(_ visible: [InboxAccount]) -> some View {
+        DesktopActionMenu {
+            ForEach(accounts) { account in
+                Toggle(account.label, isOn:Binding(get:{ selected.contains(account.id) },set:{ enabled in
+                    if enabled { selected.insert(account.id) }
+                    else if visible.count > 1 { selected.remove(account.id) }
+                })).disabled(visible.count == 1 && selected.contains(account.id))
+            }
+        } label: {
+            Label(L10n.text("Inboxes"),systemImage:"tray.2")
+        }
+        .fixedSize().accessibilityIdentifier("component-inboxes")
+        Text("\(visible.count) / \(accounts.count)").monospacedDigit().foregroundStyle(DesktopSecondary())
+        if visible.count < accounts.count {
+            Button(accounts.count > 1 ? L10n.text("View together") : L10n.text("Open view")) { selected = Set(accounts.map(\.id)) }
+                .buttonStyle(.desktopFlat)
         }
     }
 }

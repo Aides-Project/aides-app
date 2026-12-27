@@ -10,6 +10,13 @@ struct ComponentInboxTests {
         try JSONDecoder().decode(ComponentJSON.self,from:Data(text.utf8))
     }
 
+    @Test func aliasesDisambiguateOnlyWhenNeededAndPreserveProviderText() {
+        let labels = MailAccountCaption.labels([
+            ("a · b", "private"), ("Team", "12345678A"), ("team", "12345678B"), ("Team", "abcdefghij")
+        ])
+        #expect(labels == ["a · b", "Team (12345678A)", "team (12345678B)", "Team (abcdefgh)"])
+    }
+
     @Test func onlyCurrentHumanReadGrantsGroupAndEachRequestKeepsItsBinding() async throws {
         let area = UUID()
         let package = try json(#"""
@@ -75,7 +82,7 @@ struct ComponentInboxTests {
             labels.append(row.text("account"))
             #expect(row.text("thread") == "reused")
         }
-        #expect(labels == ["Studio · first","Studio · second"])
+        #expect(labels == ["Studio (first)","Studio (second)"])
         #expect(sent.map { $0["binding"] } == [.string("one"),.string("two")])
         #expect(sent.map { $0["version"] } == [.number(3),.number(5)])
         #expect(sent.allSatisfy { $0["area"] == .string(area.uuidString) && $0["account"] == nil })

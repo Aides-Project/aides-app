@@ -151,11 +151,11 @@ struct InboxReviewView: View {
                     DesktopPicker(L10n.text("Move to"), selection: $review.destination, options:
                         [.init("", L10n.text("None"))] + choices.map { .init($0.fieldID, $0.fieldName) })
                 }
-                Menu {
+                DesktopActionMenu {
                     ForEach(review.actions.indices,id:\.self) { index in
                         let action = review.actions[index]
                         Button(page.localize(action.fieldName)) { review.prepare(action,folders:choices) }
-                            .disabled(action.fieldID == "move" && review.destination.isEmpty)
+                            .disabled(action.fieldID == "move" && !choices.contains { $0.fieldID == review.destination })
                     }
                 } label: {
                     Label(L10n.text("Review selected messages"),systemImage:"checklist")
@@ -167,8 +167,8 @@ struct InboxReviewView: View {
     private func summary(_ row:ComponentJSON) -> some View {
         VStack(alignment:.leading,spacing:4) {
             Text(verbatim:row.text("subject")).desktopUIFont(.headline)
-            Text(verbatim:["sender","date","folder"].map(row.text).joined(separator:" · "))
-                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            Text(verbatim: row.text("sender")).desktopUIFont(.callout)
+            ServiceFacts([row.text("date"), row.text("folder")])
         }.fixedSize(horizontal:false,vertical:true)
     }
 }

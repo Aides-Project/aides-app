@@ -13,9 +13,9 @@ enum MailWidgetCounter: String, CaseIterable {
     var label: String {
         switch self {
         case .snapshot: L10n.text("Unread messages")
-        case .important: L10n.text("Important · starred or flagged")
-        case .pending: L10n.text("Pending reply · starred or flagged and unread")
-        case .today: L10n.text("Received today · schedule time zone")
+        case .important: ccText("Important (starred or flagged)", "重要邮件（已加星标或旗标）")
+        case .pending: ccText("Pending reply (unread and starred or flagged)", "待回复（已加星标或旗标且未读）")
+        case .today: ccText("Received today in the schedule’s time zone", "按计划时区统计今日收件")
         }
     }
 
@@ -99,6 +99,16 @@ struct MailAccountPermissions: View {
         }
     }
 
+    private func prerequisite(_ scope: String) -> String? {
+        guard needsPermission(scope) else { return nil }
+        switch scope {
+        case "mail.send": return ccText("Allow drafts before sending.", "发送前请先允许访问草稿。")
+        case "mail.sync": return ccText("Allow message listing before background refresh.", "后台刷新需要先允许读取邮件列表。")
+        case "mail.local", "mail.cloud": return ccText("Allow mail access in chat before choosing a model.", "请先允许在聊天中访问邮件，再选择模型。")
+        default: return nil
+        }
+    }
+
     private func permission(_ scope: String, title: String) -> some View {
         Toggle(isOn:Binding(get:{ draft.scopes.contains(scope) },set:{ draft.setMailScope(scope,enabled:$0) })) {
             Text(verbatim:title).fixedSize(horizontal:false,vertical:true)
@@ -109,6 +119,9 @@ struct MailAccountPermissions: View {
         ForEach(scopes.filter { !MailWidgetCounter.optionalScopes.contains($0) },id:\.self) { scope in
             permission(scope,title:route?.label(scope) ?? ComponentMailProfile.permissionLabel(scope,sending:profile?.sending == true))
                 .disabled(needsPermission(scope))
+            if let reason = prerequisite(scope), scope != "mail.cloud" || !scopes.contains("mail.local") {
+                Text(reason).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            }
         }
         let options = MailWidgetCounter.allCases.filter { $0.scope.map(scopes.contains) ?? false }
         if !options.isEmpty {
