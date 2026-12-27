@@ -98,6 +98,17 @@ struct ActivationPlanner {
         }
     }
 
+    /// The first source review includes the page that presents the chosen
+    /// operations. A later switch edit is never a request to add a page.
+    private func presentsNewSource(_ entry: ComponentEntry, definition: CJ?, rows: [String:CJ]) -> Bool {
+        guard let source = intent["sources"]?.objectValue?.keys.first,
+              entry.requires == ["connector:" + source],
+              let proposal = rows["connector:" + source], proposal["status"] == .string("ready"),
+              proposal["binding"] == nil, let operations = proposal["operations"]?.strings else { return false }
+        let references = (definition?["dataSources"]?.list ?? []) + (definition?["actions"]?.list ?? [])
+        return references.contains { operations.contains($0["operation"]?.text ?? "") }
+    }
+
     func entries() throws -> [CJ] {
         try validateIntent()
         let bindings = (state.bindings ?? []).filter { $0.area == area && $0.component == package.storageKey }
@@ -215,7 +226,8 @@ struct ActivationPlanner {
             // features in legacy installations. An explicit repair still can.
             if !fresh && existing == nil && choice == nil && (!repair || editingFeatures) &&
                 explicit != true && operations == nil && intent["configurations"]?[key] == nil &&
-                (kind != .connector || intent["datasets"]?[entry.id] == nil) {
+                (kind != .connector || intent["datasets"]?[entry.id] == nil) &&
+                !(repair && kind == .view && presentsNewSource(entry, definition: definition, rows: rows)) {
                 rows[key] = status(row, "review", "unreviewed")
                 continue
             }
