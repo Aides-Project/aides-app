@@ -118,39 +118,48 @@ private final class InterruptedEditTransport: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
+
+    private struct Delivery: Sendable {
+        let transport: InterruptedEditTransport
+        @MainActor func run() { transport.deliver() }
+    }
+
     override func startLoading() {
-        Task { @MainActor in
-            guard let url = request.url, url.host == "127.0.0.1",
-                  request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic",
-                  let method = request.httpMethod else { return }
-            let prefix = "/api/v1/tasks/\(Self.fixture.run)/"
-            guard url.path.hasPrefix(prefix) else { return }
-            let call = method + " " + String(url.path.dropFirst(prefix.count))
-            Self.calls.append(call)
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            do {
-                let data: Data
-                let missing = Self.calls.count == 1
-                switch call {
-                case "GET edit-results":
-                    data = missing ? Data() : try encoder.encode(Self.result)
-                case "POST cancel":
-                    data = try encoder.encode(Self.cancelled)
-                default:
-                    Issue.record("Unexpected request in interrupted run")
-                    throw ServerError.invalidResponse
-                }
-                let headers = [ProjectEditProtocol.header: ProjectEditProtocol.version]
-                guard let response = HTTPURLResponse(url: url, statusCode: missing ? 404 : 200,
-                                                      httpVersion: nil, headerFields: headers)
-                else { throw ServerError.invalidResponse }
-                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                client?.urlProtocol(self, didLoad: data)
-                client?.urlProtocolDidFinishLoading(self)
-            } catch {
-                client?.urlProtocol(self, didFailWithError: error)
+        let delivery = Delivery(transport: self)
+        Task { @MainActor in delivery.run() }
+    }
+
+    @MainActor private func deliver() {
+        guard let url = request.url, url.host == "127.0.0.1",
+              request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic",
+              let method = request.httpMethod else { return }
+        let prefix = "/api/v1/tasks/\(Self.fixture.run)/"
+        guard url.path.hasPrefix(prefix) else { return }
+        let call = method + " " + String(url.path.dropFirst(prefix.count))
+        Self.calls.append(call)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        do {
+            let data: Data
+            let missing = Self.calls.count == 1
+            switch call {
+            case "GET edit-results":
+                data = missing ? Data() : try encoder.encode(Self.result)
+            case "POST cancel":
+                data = try encoder.encode(Self.cancelled)
+            default:
+                Issue.record("Unexpected request in interrupted run")
+                throw ServerError.invalidResponse
             }
+            let headers = [ProjectEditProtocol.header: ProjectEditProtocol.version]
+            guard let response = HTTPURLResponse(url: url, statusCode: missing ? 404 : 200,
+                                                  httpVersion: nil, headerFields: headers)
+            else { throw ServerError.invalidResponse }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
         }
     }
 }
