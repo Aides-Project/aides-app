@@ -171,6 +171,25 @@ struct AreaSidebar: View {
     }
 }
 
+/// Freeze the read target at presentation. A replacement connection must not
+/// silently reopen the same project ID in a different workspace.
+struct ProjectSidebarActivity: Hashable, Identifiable {
+    let session: ChatSession
+    let area: UUID
+    let project: UUID
+    var id: Self { self }
+
+    @MainActor init?(workspace: Workspace, project: Project) {
+        guard !workspace.isPreview, let session = ChatSession(workspace),
+              let area = project.areaID, workspace.state.areas.contains(where: { $0.id == area }),
+              workspace.state.projects.contains(where: { $0.id == project.id && $0.areaID == area })
+        else { return nil }
+        self.session = session
+        self.area = area
+        self.project = project.id
+    }
+}
+
 struct ProjectSidebarRow: View {
     @Environment(\.desktopTypography) private var typography
     @Environment(\.displayScale) private var displayScale
@@ -187,13 +206,22 @@ struct ProjectSidebarRow: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var showsSettings = false
-    @ViewState private var activitySession: ChatSession?
+    @ViewState private var presentedActivity: ProjectSidebarActivity?
     private var isExpanded: Bool { !collapsed.contains(project.id) }
 
     var body: some View {
+        let activity = ProjectSidebarActivity(workspace: workspace, project: project)
+        let actions = SidebarRowActions.project(
+            enabled: canEdit, id: project.id, activityEnabled: activity != nil,
+            activity: project.areaID == nil ? nil : {
+                guard !showsSettings, let activity,
+                      activity == ProjectSidebarActivity(workspace: workspace, project: project) else { return }
+                presentedActivity = activity
+            },
+            settings: { showsSettings = true }, newChat: newChat
+        )
         VStack(alignment: .leading, spacing: 3) {
-            SidebarListRow(rowActions: .project(enabled: canEdit, settings: { showsSettings = true }, newChat: newChat),
-                           labelHelp: title, action: toggleExpanded) {
+            SidebarListRow(rowActions: actions, labelHelp: title, action: toggleExpanded) {
                 Label {
                     Text(verbatim: title).truncationMode(.middle)
                 } icon: {
@@ -201,27 +229,20 @@ struct ProjectSidebarRow: View {
                         .frame(width: typography.controlHeight(22))
                         .accessibilityHidden(true)
                 }
+                .accessibilityValue(isExpanded ? L10n.text("Expanded") : L10n.text("Collapsed"))
             }
             .sheet(isPresented: $showsSettings) {
                 ContextSettingsSheet(workspace: workspace, area: project.areaID, project: project.id)
             }
-            .managementFocusRestore(coveredBy: showsSettings)
-            .accessibilityIdentifier("project-settings-row-" + project.id.uuidString)
-            .accessibilityValue(isExpanded ? L10n.text("Expanded") : L10n.text("Collapsed"))
+            .sheet(item: $presentedActivity) { target in
+                ProjectActivitySheet(workspace: workspace, session: target.session, area: target.area,
+                                     project: target.project, openChat: openChat)
+            }
+            .onChange(of: activity) {
+                if presentedActivity != activity { presentedActivity = nil }
+            }
+            .managementFocusRestore(coveredBy: showsSettings || presentedActivity != nil)
             if isExpanded {
-                if let area = project.areaID {
-                    SidebarListRow(rowActions: nil, labelHelp: L10n.text("Project activity"),
-                                   action: { activitySession = ChatSession(workspace) }) {
-                        Label(L10n.text("Activity"), systemImage: "clock.arrow.circlepath")
-                    }
-                    .disabled(ChatSession(workspace) == nil || workspace.isPreview)
-                    .accessibilityIdentifier("project-activity-" + project.id.uuidString)
-                    .padding(.leading, typography.controlHeight(22))
-                    .sheet(item: $activitySession) { session in
-                        ProjectActivitySheet(workspace: workspace, session: session, area: area,
-                                             project: project.id, openChat: openChat)
-                    }
-                }
                 ChatSidebarRows(chats: chats, selection: selection, canArchive: canEdit,
                                 archiveChat: archiveChat, openChat: openChat)
                     .padding(.leading, Self.chatIndent(typography: typography, displayScale: displayScale))
