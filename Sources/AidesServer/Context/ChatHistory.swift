@@ -1,4 +1,5 @@
 import AidesCore
+import AidesExecution
 import Foundation
 
 extension TurnSelection {
@@ -27,10 +28,18 @@ struct ChatHistory {
     private let planningTail: [(Int, [Message])]
     var planningTurns: [[Message]] { planningTail.map(\.1) }
 
+    /// Only final-reply history can use the verified additions. Keep them
+    /// out of excerpts, planning choices, source locators and raw messages.
+    func replyText(_ message: Message) -> String {
+        guard message.role == .user else { return message.text }
+        return localPairs[message.id]?.updatedUserText ?? message.text
+    }
+
     /// Older derived user corrections stay private to the final local reply.
     /// The history tools continue to see only their original catalog.
     func taskSource(_ location: SourceLocation) -> (message: Message, choice: UUID?)? {
-        guard let pair = localPairs[location.id], pair.revision == location.version else { return nil }
+        guard let pair = localPairs[location.id], pair.revision == location.version,
+              pair.updatedUserText == nil else { return nil }
         if location.position == "task/key" {
             guard pair.derived, let user = keyed?.originals.first(where:{ $0.id == location.id }) else { return nil }
             return (user,nil)
@@ -71,6 +80,7 @@ struct ChatHistory {
         private let stamp: String
         let parents: [UUID: String]?
         let usesMemory: Bool
+        let updatedUserText: String?
         var derived: Bool { parents != nil || usesMemory }
 
         init?(_ task: Run, user: Message, answer: Message, state: ServerState, request: ContextRequest) {
@@ -91,8 +101,29 @@ struct ChatHistory {
                   user.privateReplyExpiry == nil, answer.privateReplyExpiry == nil,
                   state.context.forgotten[user.id] == nil, state.context.forgotten[answer.id] == nil,
                   let trace = state.context.traces[task.id], !trace.approved,
-                  trace.calls == 1 || (trace.calls > 1 && pin.steeredReplyID != nil && trace.localHistory?.isEmpty == true),
+                  trace.calls == 1 || (trace.calls > 1 && pin.steeredReplyID != nil && trace.localHistory != nil),
                   let end = trace.completedAtRevision, end > pin.cutoff else { return nil }
+            if let final = pin.steeredReplyID {
+                guard trace.restricted, trace.localHistory != nil, trace.localMemory == nil,
+                      trace.sources.allSatisfy({ $0.kind == .history }),
+                      let call = state.context.calls[final], call.taskID == task.id,
+                      call.attemptID == pin.attemptID, call.purpose == .reply,
+                      call.dispatchedAt != nil, call.receivedAt != nil, call.modelID == pin.modelID,
+                      let items = pin.followUps else { return nil }
+                let changes = items.filter { $0.display.mode == .steer }
+                guard !changes.isEmpty, changes.allSatisfy({ item in
+                    item.display.status == .applied && item.cloudModel == nil &&
+                    item.display.taskID == task.id && item.display.originMessageID == user.id &&
+                    item.display.chatID == task.chatID &&
+                    state.app.devices.contains(where: { $0.id == item.deviceID }) &&
+                    CloudBoundary.classify(item.display.text) == .ordinary
+                }), let text = try? ModelContext.priorUserText(user.text, updates: changes.map(\.display.text))
+                else { return nil }
+                updatedUserText = text
+            } else {
+                guard pin.followUps?.contains(where: { $0.display.mode == .steer }) != true else { return nil }
+                updatedUserText = nil
+            }
             reply = task.id
             revision = end
             parents = trace.localHistory
@@ -100,7 +131,8 @@ struct ChatHistory {
             // A restored source is a new grant. Keep the original encoding
             // for pairs that have never been excluded.
             let floor = state.contextVisibility?[user.id].map { ":\($0)" } ?? ""
-            stamp = LocalImport.digest(Data("\(pin.deviceID):\(user.id):\(task.inputDigest):\(end):\(answer.text)\(floor)".utf8))
+            let additions = updatedUserText.map { ":" + LocalImport.digest(Data($0.utf8)) } ?? ""
+            stamp = LocalImport.digest(Data("\(pin.deviceID):\(user.id):\(task.inputDigest):\(end):\(answer.text)\(floor)\(additions)".utf8))
         }
 
         /// Bind the whole set to its child. If one edge goes missing, the
@@ -172,7 +204,7 @@ struct ChatHistory {
                 if turns.count == before || pairs[user.id] == nil {
                     start = turns.count
                     key?.gap(at:i + 2)
-                } else {
+                } else if pairs[user.id]?.updatedUserText == nil {
                     key?.consider(user,at:i)
                 }
                 if turns.count == before, localRequest != nil || !local, let next, next.role == .assistant,
@@ -352,6 +384,9 @@ extension ServerState {
             guard prior.scope.workspaceID == request.scope.workspaceID,
                   prior.scope.path == request.scope.path, prior.origin == task.inputMessageID,
                   let end = trace?.completedAtRevision, end <= request.historyEnd else { return false }
+            if prior.steeredReplyID != nil || prior.followUps?.contains(where: { $0.display.mode == .steer }) == true {
+                guard local, candidate?.updatedUserText != nil else { return false }
+            }
         } else if let end = trace?.completedAtRevision, end > request.cutoff {
             return false
         }
@@ -375,22 +410,8 @@ extension ServerState {
         if let links = trace.localHistory {
             guard candidate?.reply == task.id, trace.localReplayRevision == nil else { return false }
             if links.isEmpty {
-                // Only the explicitly queued local successor can see this
-                // otherwise plain result. No new planning or search grant.
-                guard let parent = request.queuedAfter, request.queueHistoryRevision != nil,
-                      parent == task.id || (prior.queuedAfter == parent && prior.queueHistoryRevision != nil),
-                      let call = prior.steeredReplyID.flatMap({ context.calls[$0] }),
-                      call.taskID == task.id, call.attemptID == prior.attemptID, call.purpose == .reply,
-                      call.dispatchedAt != nil, call.receivedAt != nil, call.modelID == prior.modelID,
-                      trace.sources.isEmpty, trace.localMemory == nil,
-                      context.requests[parent]?.followUps?.contains(where: {
-                          $0.display.queuedTaskID == request.taskID && $0.display.status == .started &&
-                          $0.display.id == request.origin && $0.deviceID == request.deviceID
-                      }) == true, let items = prior.followUps, items.contains(where: { $0.display.mode == .steer }),
-                      items.allSatisfy({ item in
-                          item.display.mode != .steer || (item.display.status == .applied && item.cloudModel == nil &&
-                          app.devices.contains(where: { $0.id == item.deviceID }))
-                      }) else { return false }
+                guard candidate?.updatedUserText != nil, trace.sources.isEmpty,
+                      trace.localMemory == nil else { return false }
             } else {
                 guard ChatHistory.LocalPair.links(Set(links.keys), to: task.id, in: parents,
                                                   cutoff: prior.historyEnd) == links else { return false }

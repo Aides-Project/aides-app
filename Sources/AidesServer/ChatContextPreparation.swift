@@ -70,7 +70,9 @@ enum ChatContextPreparation {
             preference: preference,
             history: selectedHistory.compactMap { message in
                 switch message.role {
-                case .user: ModelMessage(role: .user, text: message.text, sourceMessageID: message.id)
+                case .user: ModelMessage(role: .user, text: history.replyText(message),
+                    localOnly: history.localPairs[message.id]?.updatedUserText == nil ? nil : true,
+                    sourceMessageID: message.id)
                 case .assistant: ModelMessage(role: .assistant, text: message.text, sourceMessageID: message.id)
                 case .system: nil
                 }

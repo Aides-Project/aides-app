@@ -147,6 +147,14 @@ public struct ModelContext: Sendable {
             (try Self.referenceJSON([currentMessage.text] + userUpdates))
     }
 
+    // One historical user role keeps the real user order without creating
+    // synthetic assistant messages for templates that require alternation.
+    package static func priorUserText(_ original: String, updates: [String]) throws -> String {
+        guard !updates.isEmpty else { return original }
+        return "Earlier user messages, oldest to newest. Later corrections supersede earlier values:\n" +
+            (try referenceJSON([original] + updates))
+    }
+
     func currentTextWithReferences() throws -> String {
         let blocks = try referenceBlocks()
         let message = try currentUserText()

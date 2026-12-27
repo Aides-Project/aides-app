@@ -315,7 +315,8 @@ struct TurnAccess {
                 guard local, let checked = history?.taskSource(source), checked.choice == choice,
                       checked.message.role == role, checked.message.text == text else { throw changed }
             case let .history(id, role, text):
-                guard let message = messages[id], message.role == role, message.text == text else { throw changed }
+                guard let message = messages[id], message.role == role, history?.replyText(message) == text
+                else { throw changed }
             case let .record(token):
                 guard record?.token == token else { throw changed }
             case let .selectedMessage(id):

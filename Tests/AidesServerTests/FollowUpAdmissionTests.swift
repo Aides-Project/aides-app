@@ -201,7 +201,7 @@ struct FollowUpAdmissionTests {
         #expect(try await reopened.store.claimQueuedReply() == nil)
     }
 
-    @Test func onlyDirectLocalQueueCanReplayPlainSteeredResultWhileDevicesRemainPaired() async throws {
+    @Test func localQueueCanReplayPlainSteeredResultWhileDevicesRemainPaired() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -222,12 +222,69 @@ struct FollowUpAdmissionTests {
         #expect(active.chatState(for: f.owner).chatFollowUps.map(\.status) == [.applied, .started])
         let plan = try await chat.plan(claim)
         #expect(plan.input.history.contains { $0.sourceMessageID == parent.run.id && $0.role == .assistant })
+        #expect(plan.input.history.contains { $0.sourceMessageID == parent.origin && $0.role == .user &&
+            $0.text.contains(steer.text) && $0.localOnly == true })
         _ = try await f.service.revoke(f.peer, deviceID: f.owner)
         let after = try await chat.plan(claim)
         #expect(!after.input.history.contains { $0.sourceMessageID == parent.run.id })
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
         let revoked = await f.service.store.snapshot()
         #expect(throws: (any Error).self) { try policy.validate(revoked, verifyFiles: false) }
+    }
+
+    @Test(arguments: [4096, 8192])
+    func manualLocalSuccessorRecoversAppliedCorrectionsAfterRestart(window: Int) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = f.service
+        let store = service.store
+        let peer = f.peer
+        try await store.update { state in
+            state.app.models[0].contextLength = window
+            state.revise()
+        }
+        let model = try #require(await store.snapshot().app.models.first)
+        let chat = ContinuityConversation(fixture: f)
+        let original = "Write four lines using room number DF72."
+        let parent = try await chat.submit(original)
+        let first = try await chat.addition(parent, .steer, "Correction, change it to AB49.")
+        let final = try await chat.addition(parent, .steer, "Keep the rhythm. Use RV35 instead.")
+        _ = try await chat.submit(first, peer: true)
+        _ = try await chat.submit(final)
+        let gateway = ModelGateway(host: service.host, store: store, chatGPT: service.chatGPT,
+                                   localModels: service.localModels, client: ModelClient())
+        let runtime = AgentRuntime(parent, gateway: gateway, notifications: ReplyNotifications(),
+                                   registry: chat.registry, useLoop: true)
+        try #require(await runtime.run() == .completed)
+        let live = try await AidesService(host: service.host)
+        let question = "What room number did I personally choose last?"
+        let request = NewMessage(text: question, modelID: model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil)
+        _ = try await live.message(in: f.chat.id, input: request, deviceID: peer)
+        let claim = try #require(try await live.store.claimQueuedReply())
+        let state = await live.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        #expect(pin.queuedAfter == nil)
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
+        var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: model,
+                                            registry: chat.registry, base: base)
+        let plan = try session.plan(.reply, model: model)
+        let history = plan.input.history
+        #expect(history.map(\.sourceMessageID) == [parent.origin, parent.run.id])
+        let entry = try #require(history.first)
+        #expect(entry.role == .user && entry.localOnly == true)
+        let a = try #require(entry.text.range(of: original))
+        let b = try #require(entry.text.range(of: first.text))
+        let c = try #require(entry.text.range(of: final.text))
+        #expect(a.upperBound < b.lowerBound && b.upperBound < c.lowerBound)
+        #expect(history.last?.role == .assistant && plan.input.currentMessage.text == question)
+        #expect(session.history.planningTurns.isEmpty && session.history.search("RV35").isEmpty)
+        let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: chat.registry)
+        try policy.validate(state, verifyFiles: false)
+        var corrupt = state
+        corrupt.context.requests[parent.run.id]?.steeredReplyID = UUID()
+        #expect(throws: (any Error).self) { try policy.validate(corrupt, verifyFiles: false) }
     }
 
     @Test func unstartedHeadIsWithdrawableEvenWhenAnotherChatHasTheWorker() async throws {
