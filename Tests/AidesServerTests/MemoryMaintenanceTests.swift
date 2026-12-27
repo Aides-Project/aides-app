@@ -1,0 +1,136 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct MemoryMaintenanceTests {
+    @Test func savingAnOriginalRetiresItsSuggestionsAcrossDevicesAndRestart() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let text = "Remember the stencil is printed on flax."
+        let first = try await chat.reply(text, answer: "OK.")
+        let other = try await chat.reply(text, peer: true, answer: "OK.")
+        let state = await f.service.store.snapshot()
+        let pending = try #require(state.context.notes[first.claim.run.id])
+        #expect(pending.status == .candidate && pending.automatic)
+        #expect(state.context.notes[other.claim.run.id]?.source == other.claim.origin)
+
+        // The message editor creates a fact, not an edit to the suggested decision.
+        let saved = ContextNote(scope: .project(f.project.id), topic: "Stencil",
+                                value: text, source: first.claim.origin)
+        try await f.service.store.update { state in
+            try state.editMemory(.init(state.memorySettings.revision, .save(saved)), device: f.peer)
+        }
+        let reopened = try await AidesService(host: f.service.host)
+        var after = await reopened.store.snapshot()
+        after.maintainMemory(first.claim.run)
+        #expect(after.context.summaries[first.claim.run.id] == nil)
+        #expect(after.context.notes[pending.id] == nil)
+        #expect(after.memorySettings.notes.filter { $0.source == first.claim.origin }.map(\.id) == [saved.id])
+        #expect(after.context.notes[other.claim.run.id]?.status == .candidate)
+        #expect(after.context.forgotten[first.claim.origin] == nil)
+        #expect(after.includesOriginal(first.claim.origin, through: after.app.revision))
+        var stale = pending
+        stale.status = .confirmed
+        var copy = after
+        #expect(throws: (any Error).self) {
+            try copy.editMemory(.init(copy.memorySettings.revision, .save(stale)), device: f.owner)
+        }
+        try after.editMemory(.init(after.memorySettings.revision, .forget(saved.id)), device: f.owner)
+        after.indexCompletedTurn(first.claim.run)
+        after.maintainMemory(first.claim.run)
+        #expect(after.memorySettings.notes.map(\.id) == [other.claim.run.id])
+        #expect(after.context.summaries[first.claim.run.id] == nil)
+    }
+
+    @Test func aStaleSuggestionCannotOutliveItsAuthority() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let seed = try await chat.reply("请记住，试印首选亚麻。", answer: "收到。")
+        let base = await f.service.store.snapshot()
+        let id = seed.claim.run.id
+        var suggestion = try #require(base.context.notes[id])
+        #expect(base.memorySettings.notes.map(\.id) == [id])
+        suggestion.status = .confirmed
+        for change in ["source", "device", "receipt", "restricted", "archive", "request"] {
+            var state = base
+            switch change {
+            case "source": state.app.chats[0].messages[0] = Message("Changed.", role: .user, id: seed.claim.origin)
+            case "device": state.app.devices.removeAll { $0.id == f.owner }
+            case "receipt": state.app.chats[0].messages.removeLast()
+            case "restricted": state.context.traces[id]?.restricted = true
+            case "archive": state.app.chats[0].archivedAt = .now
+            default: state.context.requests[id] = nil
+            }
+            #expect(state.memorySettings.notes.isEmpty, "Change: \(change)")
+            #expect(throws: (any Error).self) {
+                try state.editMemory(.init(state.memorySettings.revision, .save(suggestion)), device: f.peer)
+            }
+        }
+    }
+
+    @Test func lateRefinementCannotRecreateAManualSaveOrExtractAnInstructionFromAQuote() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let reviewer = ModelProfile(name: "Synthetic reviewer", kind: .mlx, endpoint: "", model: "fixture",
+                                    downloadAvailable: true)
+        try await f.service.store.update { state in
+            state.app.models.append(reviewer)
+            try state.editMemory(.init(state.memorySettings.revision, .refinement(reviewer.id)), device: f.owner)
+        }
+        let chat = ContinuityConversation(fixture: f)
+        let question = "Proofread “Set the default to cocoa.”"
+        let sample = try await chat.reply(question, answer: "No typo.")
+        var quoted = await f.service.store.snapshot()
+        let extract = #"{"decision":"Set the default to cocoa."}"#
+        LocalRefinement(sample.claim.run.id, state: quoted)?.apply(extract, to: &quoted)
+        #expect(quoted.memorySettings.notes.isEmpty)
+
+        let text = "Set the default to cocoa."
+        let own = try await chat.reply(text, answer: "OK.")
+        let base = await f.service.store.snapshot()
+        let pass = try #require(LocalRefinement(own.claim.run.id, state: base))
+        var valid = base
+        pass.apply(extract, to: &valid)
+        pass.apply(extract, to: &valid)
+        let candidates = valid.memorySettings.notes
+        #expect(candidates.count == 1)
+        #expect(candidates.first?.source == own.claim.origin && candidates.first?.status == .candidate)
+        let manual = ContextNote(scope: .chat(f.chat.id), value: text, source: own.claim.origin)
+        for var state in [base, valid] {
+            try state.editMemory(.init(state.memorySettings.revision, .save(manual)), device: f.peer)
+            pass.apply(extract, to: &state)
+            #expect(state.memorySettings.notes.map(\.id) == [manual.id])
+            #expect(state.context.summaries[own.claim.run.id] == nil)
+        }
+    }
+
+    @Test func invalidReplacementCannotEraseADefaultAndValidEditsKeepLineage() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        var state = await f.service.store.snapshot()
+        let scope = ContextScope.project(f.project.id)
+        let first = ContextNote(scope: scope, topic: "Breakfast", value: "Waffles")
+        try state.editMemory(.init(state.memorySettings.revision, .save(first)), device: f.owner)
+        var invalid = state
+        var expired = ContextNote(scope: scope, topic: first.topic, value: "Cereal")
+        expired.expires = .distantPast
+        #expect(throws: (any Error).self) {
+            try invalid.editMemory(.init(invalid.memorySettings.revision, .save(expired)), device: f.peer)
+        }
+        #expect(invalid.context.notes[first.id]?.status == .confirmed)
+        let replacement = ContextNote(scope: scope, topic: first.topic, value: "Fruit")
+        try state.editMemory(.init(state.memorySettings.revision, .save(replacement)), device: f.peer)
+        var revision = try #require(state.context.notes[replacement.id])
+        #expect(revision.replaces == first.id)
+        revision.value = "Berries"
+        revision.replaces = UUID() // untrusted client history
+        try state.editMemory(.init(state.memorySettings.revision, .save(revision)), device: f.owner)
+        #expect(state.context.notes[revision.id]?.replaces == first.id)
+        #expect(state.context.notes[first.id]?.status == .superseded)
+        try state.editMemory(.init(state.memorySettings.revision, .forget(revision.id)), device: f.peer)
+        #expect(state.memorySettings.notes.isEmpty)
+    }
+}
