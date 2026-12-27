@@ -97,6 +97,54 @@ struct ProjectEditBatchInterruptionTests {
         }
     }
 
+    @Test func revokedThirdDeviceCannotFinishAnUndoOrReadItsResults() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let third = try await f.service.pair(code: f.service.host.createInvite(), name: "Third")
+        let names = (0..<12).map { "chapter\($0).md" }
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create " + names.joined(separator: ", "))
+        let commands = try names.map { try tool.edit($0, String(repeating: "x", count: 16_384), new: true) }
+        _ = try await tool.execute(commands)
+        let run = tool.claim.run.id
+        _ = try await f.service.cancelTask(run, deviceID: f.owner)
+        let store = f.service.store
+        let summary = try await store.editResult(run, device: third.deviceID).summary
+        try #require(summary.files.count == names.count)
+        let undo = ProjectEditReverseRequest(id: UUID(), revision: summary.revision, action: .undo,
+                                             selected: summary.files.map(\.id))
+        let session = WorkspaceSession(workspace: tool.grant.workspace, device: third.deviceID,
+                                       credential: Host.digest(third.token))
+        let running = Task {
+            try await WorkspaceSession.$current.withValue(session) {
+                try await store.routedEditResult(run, device: third.deviceID, command: .reverse(undo))
+            }
+        }
+        do {
+            let deadline = ContinuousClock.now + .seconds(10)
+            let paths = names.map { f.folder.appending(path: $0).path }
+            while paths.allSatisfy({ FileManager.default.fileExists(atPath: $0) }) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            _ = try await f.service.revoke(third.deviceID, deviceID: f.owner)
+        } catch {
+            running.cancel()
+            _ = await running.result
+            throw error
+        }
+        await #expect(throws: (any Error).self) { try await running.value }
+        await #expect(throws: (any Error).self) {
+            try await store.routedEditResult(run, device: third.deviceID, command: .reverse(undo))
+        }
+        let restored = try await store.routedEditResult(run, device: f.peer).summary
+        let files = restored.files.filter { $0.status == .verified }
+        try #require(files.count == names.count)
+        #expect((1..<names.count).contains(files.filter(\.undone).count))
+        for file in files {
+            let url = f.folder.appending(path: file.name)
+            #expect(FileManager.default.fileExists(atPath: url.path) == !file.undone)
+        }
+    }
+
     private func interrupt(_ tool: ProjectEditToolGatewayTests.Tool, names: [String],
                            with action: Interruption) async throws {
         let f = tool.f
@@ -119,6 +167,12 @@ struct ProjectEditBatchInterruptionTests {
             }
             await #expect(throws: (any Error).self) {
                 try await f.service.cancelTask(UUID(), deviceID: f.owner)
+            }
+            let stale = WorkspaceSession(workspace: tool.grant.workspace, device: f.owner, credential: "expired")
+            await #expect(throws: (any Error).self) {
+                try await WorkspaceSession.$current.withValue(stale) {
+                    try await f.service.cancelTask(tool.claim.run.id, deviceID: f.owner)
+                }
             }
             _ = try await f.service.store.editResult(tool.claim.run.id, device: f.owner)
         }
