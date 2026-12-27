@@ -47,7 +47,9 @@ struct FollowUpObservationTests {
                 let options = GenerationOptions(samplingMode:.greedy,maximumResponseTokens:64)
                 let reply = try await session.respond(to:body,options:options).content
                 let value = reply.trimmingCharacters(in:.whitespacesAndNewlines)
-                print("Apple observation mode=\(mode) call=\(step) ms=\(Int(Date().timeIntervalSince(start)*1000)) exact=\(value == (step == 1 ? "BY27" : "KC56"))")
+                let expected = step == 1 ? "BY27" : "KC56"
+                let other = step == 1 ? "KC56" : "BY27"
+                print("Apple observation mode=\(mode) call=\(step) ms=\(Int(Date().timeIntervalSince(start)*1000)) exact=\(value == expected) hasTarget=\(value.contains(expected)) hasOther=\(value.contains(other))")
                 return ModelOutput(text:reply,inputTokens:nil,outputTokens:nil)
             })
         let gateway = ModelGateway(host:f.service.host,store:store,chatGPT:f.service.chatGPT,

@@ -94,12 +94,14 @@ struct FollowUpExecutionTests {
         let store = f.service.store
         let library = try await ReviewTestLibrary(root:f.root, store:store)
         let model = try #require(await store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
-        let goal = "Write an original line about a river."
-        let correction = "Mention moonlight. RH19."
-        let first = "Continue from the previous answer in a quiet tone. Follow-up MZ61."
+        let goal = mixed ? "Write a festival poster. Our entry pass is WP23." : "Write an original line about a river."
+        let correction = "Correction. Use pass ZR91 instead. Keep the poster short."
+        let first = mixed ? "Give only the final entry code." : "Continue from the previous answer in a quiet tone. Follow-up MZ61."
         let last = "Keep the quiet tone. Add a bridge. Follow-up BV34."
-        let mainAnswer = "River under a quiet bridge. XF87."
-        let nextAnswer = "Quiet water. ZZ92."
+        // Only the user's correction supplies the final value. A predecessor
+        // reply or transient preview cannot stand in for that source.
+        let mainAnswer = mixed ? "Welcome to the festival. XF87." : "River under a quiet bridge. XF87."
+        let nextAnswer = mixed ? "ZR91" : "Quiet water. ZZ92."
         let input = NewMessage(text:goal, modelID:model.id, approveCloud:false,
             cloudPreferenceRevision:nil, computerObservation:nil, attachments:nil, toolkitResourceID:nil,
             toolkitMailAccountID:nil, requestID:UUID())
@@ -139,6 +141,18 @@ struct FollowUpExecutionTests {
                 } else if step == (mixed ? 3 : 2) {
                     #expect(request.context.currentMessage.text == first)
                     #expect(wire.contains(mainAnswer) && !wire.contains(last))
+                    if mixed {
+                        let history = try request.context.renderedHistory()
+                        let users = history.filter { $0.role == .user }.map(\.text).joined(separator:"\n")
+                        let original = try #require(users.range(of:goal))
+                        let revised = try #require(users.range(of:correction))
+                        #expect(original.upperBound <= revised.lowerBound)
+                        #expect(!request.context.applicationInstructions.contains("ZR91"))
+                        #expect(!history.contains { $0.role == .assistant && $0.text.contains("ZR91") })
+                        let update = try #require(wire.range(of:correction))
+                        let reply = try #require(wire.range(of:mainAnswer))
+                        #expect(update.upperBound <= reply.lowerBound)
+                    }
                     answer = nextAnswer
                 } else {
                     #expect(request.context.currentMessage.text == last)
