@@ -32,7 +32,7 @@ extension ProjectEditDirective {
             // instruction, including Unicode dashes and unseparated Chinese.
             #"\b(?:dry[\s\p{Pd}]*run|intact|untouched|unsaved|illustration|later)\b"#,
             #"\b(?:only|just|merely|solely)\s+(?!edit\b|modify\b|change\b|update\b|create\b|fix\b|delete\b|move\b|rename\b)"#,
-            #"\b(?:diff|patch|proposal|plan|example|reference|discussion|review|display|reading)\s+only\b"#,
+            #"\b(?:diff|patch|proposal|plan|example|reference|discussion|review|display|reading)\s+(?:only|first|before)\b"#,
             #"\b(?:but|except|subject to|for (?:reference|illustration|consideration)|on condition|pending (?:approval|review))\b(?!\s+(?:keep\s+)?[\p{L}\d_./-]+\s+(?:is\s+)?read[\s\p{Pd}]*only)"#,
             #"\b(?:generate|give|provide|produce|prepare|output|return)\b[^.!?;]{0,64}\b(?:diff|patch|plan|proposal|example edits?)\b"#,
             #"勿|莫要|咨询|举个例|下例|暂且|先出|先提供|保留原文|原样|保持不变|只读模式|假定|预演|不落盘|不执行|不应用|不提交|不实际"#,
@@ -112,7 +112,12 @@ extension ProjectEditDirective {
         return paths.contains { name in
             guard let target = try? ProjectRelativePath(name) else { return true }
             let path = "/" + target.key + "/"
+            // In an unspaced restriction (e.g. 文件A.md只读, A.md为只读),
+            // prose can look like part of the filename. Require an
+            // unambiguously different leaf before granting the exception.
+            let named = reserved.components.count == 1 ? target.leaf : target.value
             return path.contains(key) || key.contains(path)
+                || reserved.value.range(of: named, options: .caseInsensitive) != nil
         }
     }
 

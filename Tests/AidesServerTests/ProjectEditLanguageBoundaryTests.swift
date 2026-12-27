@@ -10,6 +10,8 @@ struct ProjectEditLanguageBoundaryTests {
             "Edit docs/sub/A.md. DOCS is read only.", "Edit docs/A.md. docs/ is read-only.",
             "Edit docs/A.md. Keep A.md read-only.", "Edit docs/A.md. The file is read-only.",
             "Edit docs/A.md. A.md is readonly.", "Edit docs/A.md. A.md is read‑only.",
+            "修改 A.md，A.md为只读。", "修改 A.md，A.md是只读。", "修改 A.md，文件A.md只读。",
+            "修改 A.md，A.md保持只读。", "修改 A.md，A.md设为 只读。", "改A，A只读。",
             "修改 docs/A.md，目录只读。", "Edit docs/A.md and keep docs read-only.",
             "Edit docs/A.md. docs must stay read-only.", "Edit docs/A.md. Files are read-only.",
             "Update docs.v2/A.md. docs.v2 is read-only.", "Edit nested/d/A.md. d is read-only.",
@@ -34,6 +36,7 @@ struct ProjectEditLanguageBoundaryTests {
             "Edit A.md to change the title, but just show a patch.", "Edit A.md to change the title, dry‑run only.",
             "把 A.md 标题改为夏天 只提供方案", "请把 A.md 的标题改为夏天 暂勿落盘",
             "Change the title in A.md to Summer, no changes on disk.", "Edit A.md for illustration only.",
+            "Edit A.md and show the patch first.", "Edit A.md and show the diff before proceeding.",
             "Edit A.md to change the title, but leave the original.", "把 A.md 标题改为夏天 不落盘",
             "给我修改思路。编辑 A.md。", "Include a patch. Edit A.md.",
             "For reference only. Edit A.md.", "Edit A.md. Unknown extra condition.",
@@ -84,11 +87,12 @@ struct ProjectEditLanguageBoundaryTests {
 
     @Test func explicitEditsAndIndependentReadOnlyFilesStayBound() throws {
         for text in [
+            "Only edit docs/A.md, other/A.md is read-only.",
             "Only edit docs/A.md, docs/B.md is read-only.", "只修改 docs/A.md，B.md 只读。",
             "Edit docs/A.md. B.md is read-only.", "请把 docs/A.md 中的标题改为夏天。",
             "Edit docs/A.md to replace Monday with Tuesday.", "Update the title in docs/A.md to Summer.",
             "Please edit docs/A.md and run the tests.", "Edit docs/A.md and show the diff.",
-            "Edit docs/A.md but keep B.md read-only.", "Use B.md as a source. Update docs/A.md with the title."
+            "Edit docs/A.md but keep B.md read-only.", "只修改 docs/A.md，B.md只读。", "Use B.md as a source. Update docs/A.md with the title."
         ] {
             let directive = try #require(ProjectEditDirective.parse(text), "\(text)")
             #expect(directive.paths == ["docs/A.md"])
