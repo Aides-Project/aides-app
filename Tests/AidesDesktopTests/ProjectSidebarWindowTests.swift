@@ -51,20 +51,13 @@ struct ProjectSidebarWindowTests {
         let area = Area(name: "Plans", icon: .book, sortOrder: 0)
         let project = Project(name: "Log", areaID: area.id)
         let workspace = Workspace()
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [SidebarOfflineTransport.self]
-        let session = URLSession(configuration: config)
-        workspace.testingAppleRegistry = { AppleServiceRegistry([], session: { .interactive }, permits: { _, _ in false }) }
-        defer {
-            workspace.stopTestPeer()
-            session.invalidateAndCancel()
-        }
         var state = AppState()
         state.areas = [area]
         state.projects = [project]
-        let cursor = SyncCursor(workspaceID: UUID(), generation: UUID(), position: 0)
-        try ServerClient.$testSession.withValue(session) {
-            try workspace.activateTestPeer(.init(state: state, cursor: cursor, progress: []), device: UUID())
+        let session = try connect(workspace, state)
+        defer {
+            workspace.stopTestPeer()
+            session.invalidateAndCancel()
         }
         func target() -> ProjectSidebarActivity? { ProjectSidebarActivity(workspace: workspace, project: project) }
         let request = try #require(target())
@@ -101,6 +94,24 @@ struct ProjectSidebarWindowTests {
         try await exerciseActions(output: output)
     }
 
+    private func connect(_ workspace: Workspace, _ state: AppState) throws -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SidebarOfflineTransport.self]
+        let session = URLSession(configuration: config)
+        workspace.testingAppleRegistry = { AppleServiceRegistry([], session: { .interactive }, permits: { _, _ in false }) }
+        let cursor = SyncCursor(workspaceID: UUID(), generation: UUID(), position: 0)
+        do {
+            try ServerClient.$testSession.withValue(session) {
+                try workspace.activateTestPeer(.init(state: state, cursor: cursor, progress: []), device: UUID())
+            }
+            return session
+        } catch {
+            workspace.stopTestPeer()
+            session.invalidateAndCancel()
+            throw error
+        }
+    }
+
     private func measure(_ size: Int, output: URL) async throws {
         let type = DesktopTypography(ui: size)
         let area = Area(name: "Plans", icon: .book, sortOrder: 0)
@@ -110,11 +121,21 @@ struct ProjectSidebarWindowTests {
         let workspace = Workspace()
         workspace.state.projects = [project]
         workspace.state.areas = [area]
+        // A disconnected editor and a connected read-only viewer exercise
+        // opposite permission combinations with the same real project row.
+        let readOnly = size == 20
+        let session = readOnly ? try connect(workspace, workspace.state) : nil
+        defer {
+            if let session {
+                workspace.stopTestPeer()
+                session.invalidateAndCancel()
+            }
+        }
         var events: [String] = []
         let expansion = ProjectExpansion()
         let rows = VStack(alignment: .leading, spacing: 3) {
             ProjectSidebarRow(workspace: workspace, project: project, title: project.name,
-                              chats: [nested], selection: nil, canEdit: true,
+                              chats: [nested], selection: nil, canEdit: !readOnly,
                               collapsed: Binding(get: { expansion.collapsed }, set: { expansion.collapsed = $0 }),
                               newChat: { events.append("new") }, archiveChat: { _ in events.append("archive") },
                               openChat: { _ in events.append("open") })
@@ -138,7 +159,11 @@ struct ProjectSidebarWindowTests {
         #expect(row.label.contains(project.name))
         let activity = nodes.filter { $0.id == "project-activity-" + project.id.uuidString }
         #expect(activity.count == 1)
-        #expect(activity.first?.enabled == false)
+        #expect(activity.first?.enabled == readOnly)
+        for action in ["settings", "new-chat"] {
+            let target = try #require(nodes.first { $0.id == "project-" + action + "-" + project.id.uuidString })
+            #expect(target.enabled == !readOnly)
+        }
         let icon = try #require(activity.first)
         #expect(abs(icon.frame.midY - row.frame.midY) < 1)
         try fixture.save("project-expanded-\(size)", in: output)
@@ -148,8 +173,14 @@ struct ProjectSidebarWindowTests {
         let folded = fixture.nodes()
         #expect(!folded.contains { $0.label == nested.title })
         #expect(folded.contains { $0.label == direct.title })
-        #expect(folded.contains { $0.id == "project-activity-" + project.id.uuidString })
+        #expect(folded.contains { $0.id == "project-activity-" + project.id.uuidString && $0.enabled == readOnly })
         if size == 13 { try fixture.save("project-collapsed", in: output) }
+        if readOnly {
+            let first = try #require(fixture.host.nextValidKeyView)
+            #expect(fixture.window.makeFirstResponder(first))
+            try await fixture.settle()
+            try fixture.save("project-read-only", in: output)
+        }
         try fixture.click(row.frame)
         try await fixture.settle()
         #expect(expansion.collapsed.isEmpty)
