@@ -152,3 +152,49 @@ extension ProjectEditResultRouteTests {
         }
     }
 }
+
+extension ProjectEditResultRouteTests {
+    @Test func cancellationKeepsCheckedHistoryAndArchivingMakesItReadOnly() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create daily.md")
+        _ = try await tool.execute([tool.edit("daily.md", "checked", new: true)])
+        let run = tool.claim.run.id
+        _ = try await f.service.cancelTask(run, deviceID: f.peer)
+        try await routes(f, run: run) { client in
+            let original = try await client.summary()
+            let file = try #require(original.files.first)
+            #expect(file.canUndo)
+            _ = try await f.service.archive(id: f.chat.id, report: nil, deviceID: f.owner)
+            let archived = try await client.summary()
+            let history = try #require(archived.files.first)
+            #expect(history.status == .verified && !history.canUndo && !history.canRedo)
+            let reverse = ProjectEditReverseRequest(id: UUID(), revision: original.revision, action: .undo,
+                                                    selected: [file.id])
+            let data = try AppJSON.encoder().encode(reverse)
+            #expect(try await client.send("/reverse", data: data).status == .forbidden)
+            #expect(try Data(contentsOf: f.folder.appending(path: "daily.md")) == Data("checked".utf8))
+        }
+    }
+
+    @Test func lostDecisionResponseRestartsOnlyTheAlreadyApprovedAttempt() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create daily.md", mode: .ask)
+        let commands = try [tool.edit("daily.md", "checked", new: true)]
+        await #expect(throws: ApprovalWait.self) { try await tool.execute(commands) }
+        let plan = try await tool.batch().plan
+        let answer = ProjectEditDecision(id: plan.id, fingerprint: plan.fingerprint, sequence: 1, selected: [])
+        _ = try await tool.batch(answer)
+        #expect(await f.service.store.snapshot().runs.last?.status == .waiting)
+        try await routes(f, run: plan.run) { client in
+            let recovered = try await client.summary()
+            #expect(recovered.reviews.isEmpty && recovered.files.first?.status == .denied)
+            #expect(await f.service.store.snapshot().runs.last?.status == .queued)
+            let revision = await f.service.store.snapshot().app.revision
+            #expect(try await client.summary() == recovered)
+            #expect(await f.service.store.snapshot().app.revision == revision)
+            #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: "daily.md").path))
+        }
+    }
+}
