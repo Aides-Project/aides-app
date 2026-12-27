@@ -186,14 +186,14 @@ extension DecisionEvidenceTests {
 }
 
 extension DecisionEvidenceTests {
-    @Test(arguments: [false, true])
-    func tightTemplateKeepsTheRealProposalAndTheResponseTogether(_ accept: Bool) async throws {
+    @Test(arguments: ["我采纳你的建议。", "我不采纳你的建议，仍用原来的。",
+                      "你刚才提的方案我再想想。", "I'll go with the one you just suggested."])
+    func tightTemplateKeepsTheRealProposalAndTheResponseTogether(_ choice: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
         let prompt = "Suggest a coating for lattice DH57."
         let proposal = "I suggest coating AQ56 for lattice DH57."
-        let choice = accept ? "我采纳你的建议。" : "我不采纳你的建议，仍用原来的。"
         let first = try await chat.reply(prompt, answer: proposal)
         let last = try await chat.reply(choice, peer: true, answer: String(repeating: "Paint drying tips. ", count: 360))
         let claim = try await chat.submit("What did I decide about coating for lattice DH57?")
@@ -208,7 +208,9 @@ extension DecisionEvidenceTests {
         #expect(blocks.map(\.text) == [prompt, proposal, choice])
         #expect(blocks.map { $0.label.contains("assistant") } == [false, true, false])
         #expect(blocks.first(where: { $0.text == proposal })?.label.contains("unverified") == true)
-        #expect(blocks.contains { $0.label.contains("adoption") } == accept)
+        // Keep paraphrases in the user's own words. Only the wholly
+        // explicit response gets a host indication of requested adoption.
+        #expect(blocks.contains { $0.label.contains("adoption") } == (choice == "我采纳你的建议。"))
         let state = await chat.service.store.snapshot()
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
         try policy.validate(state)
@@ -250,5 +252,23 @@ extension DecisionEvidenceTests {
         #expect(history.first?.label.contains("requested version") == true)
         #expect(history.last?.label.contains("rollback request") == true)
         try await chat.complete(claim, plan)
+    }
+}
+
+extension DecisionEvidenceTests {
+    @Test func anEditStaysARequestDespiteAnAssistantCompletionClaim() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let setup = try await chat.reply("Marker DH57 uses coating AQ56.", answer: "OK.")
+        let edit = try await chat.reply("DH57 改为 NL63。", answer: "The coating on marker DH57 has been applied.")
+        try await advance(chat)
+        let claim = try await chat.submit("What coating did I request for marker DH57 and was it applied?", peer: true)
+        let plan = try await chat.plan(claim)
+        let group = plan.trace.sources.filter { [setup.claim.origin,edit.claim.origin].contains($0.location.id) }
+        #expect(group.map(\.location.id) == [setup.claim.origin, edit.claim.origin])
+        #expect(group.last?.label.contains("change request") == true)
+        #expect(plan.verifiedIDs.isEmpty && plan.dependencies.lookup.isEmpty)
+        #expect(!plan.input.blocks.contains { $0.kind == .progress && $0.text.contains("applied") })
     }
 }
