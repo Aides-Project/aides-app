@@ -43,6 +43,59 @@ extension OperationFixture {
 /// Pause in the delivered model callback, after reservation and before commit.
 /// Parent, queue, receipts, context fitting and response delivery are real.
 struct FollowUpExecutionTests {
+    @Test(arguments:[false,true],[false,true])
+    func sideQuestionHasItsOwnAnswerAndKeepsTheOriginalTask(_ duringReply: Bool, _ invalid: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let store = f.service.store
+        let library = try await ReviewTestLibrary(root:f.root,store:store)
+        let model = try #require(await store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
+        let goal = "请写一份三步观察清单，保留标签 BX17。"
+        let side = "插问：18 加 16 等于多少？请先回答再继续清单。"
+        let main = "BX17\n1. 看云。\n2. 记风向。\n3. 拍照。"
+        let input = NewMessage(text:goal,modelID:model.id,approveCloud:false,cloudPreferenceRevision:nil,
+            computerObservation:nil,attachments:nil,toolkitResourceID:nil,toolkitMailAccountID:nil,requestID:UUID())
+        _ = try await f.service.message(in:f.chat.id,input:input,deviceID:f.owner)
+        let parent = try #require(try await store.claimQueuedReply())
+        if !duringReply { try await f.sendFollowUp(to:parent,mode:.steer,side) }
+        let calls = Mutex<[String]>([])
+        let client = ModelClient(exchange:{ _ in throw ModelExecutionError.unavailable },
+            exchangeLines:{ _,_ in throw ModelExecutionError.unavailable },
+            localGenerate:{ request,_,emit in
+                let body = try request.context.reviewableText()
+                let question = body.contains("18 加 16")
+                let step = calls.withLock { $0.append(question ? "interjection" : "original"); return $0.count }
+                if duringReply && step == 1 {
+                    await emit("BX17\n1. 看云。")
+                    try await f.sendFollowUp(to:parent,mode:.steer,side)
+                }
+                if question {
+                    #expect(!body.contains("BX17"))
+                    let current = await store.snapshot().chatState(for:f.peer)
+                    let item = try #require(current.chatFollowUps.first)
+                    #expect(request.context.currentMessage.text == "18 加 16 等于多少？")
+                    #expect(request.context.currentMessage.role == .user)
+                    #expect(request.context.currentMessage.sourceMessageID == item.id)
+                    #expect(request.context.history.isEmpty && request.context.attachments.isEmpty)
+                    #expect(request.context.blocks.isEmpty && request.context.userUpdates.isEmpty)
+                } else { #expect(body.contains(goal)) }
+                let sideReply = invalid ? "34 [R1]" : "34"
+                return ModelOutput(text:question ? sideReply : main,inputTokens:12,outputTokens:5)
+            })
+        let gateway = ModelGateway(host:f.service.host,store:store,chatGPT:f.service.chatGPT,
+                                   localModels:library.library,client:client)
+        let status = await AgentRuntime(parent,gateway:gateway,notifications:ReplyNotifications(),
+                                        registry:.init(workspace:f.service.host.directory),useLoop:true).run()
+        try #require(status == .completed)
+        let state = await store.snapshot()
+        let receipt = try #require(state.chatState(for:f.peer).chatFollowUps.first)
+        #expect(receipt.taskID == parent.run.id && receipt.status == (invalid ? .unapplied : .applied))
+        #expect(receipt.answer == (invalid ? nil : "34") && receipt.continued == true)
+        #expect(state.runs.count == 1)
+        #expect(state.app.chats.first?.messages.filter { $0.role == .assistant }.map(\.text) == [main])
+        #expect(calls.withLock { $0 } == (duringReply ? ["original","interjection"] : ["interjection","original"]))
+    }
+
     @Test func lastReplySlotRefusesAnUpdateWithoutDroppingTheTask() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
