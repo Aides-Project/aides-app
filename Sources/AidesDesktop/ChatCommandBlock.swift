@@ -9,22 +9,40 @@ struct ChatCommandBlock: View {
     var body: some View { context.fallback }
 }
 
+extension OperationPlan {
+    func validCommandStatuses(_ details: OperationDetails) -> Bool {
+        steps.allSatisfy { step in
+            guard let code = step.exitCode else { return true }
+            guard step.action == .validate, step.status == .verified else { return false }
+            return details.entries.isEmpty || details.entries.first { $0.id == step.id }?.exitCode == code
+        }
+    }
+}
+
 struct ChatCommandProgress: View {
     let workspace: Workspace
     let task: RunSummary
-    let entry: OperationDetail
+    let plan: OperationPlan
+    let step: OperationPlan.Step
 
     var body: some View {
-        CommandResults(workspace: workspace, task: task, operation: entry.id, knownExit: entry.exitCode)
+        CommandResults(workspace: workspace, task: task,
+                       context: CommandReadContext(workspaceID: plan.workspaceID, origin: plan.originMessageID,
+                                                   attemptID: plan.attemptID, sequence: plan.sequence),
+                       step: step)
     }
 }
 
 struct ChatTerminalProgress: View {
     let workspace: Workspace
     let task: RunSummary
+    let event: TaskProgress
 
     var body: some View {
-        CommandResults(workspace: workspace, task: task, operation: nil, knownExit: nil)
+        CommandResults(workspace: workspace, task: task,
+                       context: CommandReadContext(workspaceID: event.workspaceID, origin: event.originMessageID,
+                                                   attemptID: event.attemptID, sequence: event.sequence),
+                       step: nil)
     }
 }
 
@@ -32,14 +50,36 @@ private func commandText(_ english: String, _ chinese: String) -> String {
     DesktopLocalization.shared.language.resolved == .simplifiedChinese ? chinese : english
 }
 
+extension CommandDisplay {
+    func isSummary(for step: OperationPlan.Step?, now: Date) -> Bool {
+        guard captureID != nil, expiresAt > now, milliseconds >= 0,
+              output.isEmpty, standardError == nil, junit?.cases == nil,
+              (outcome == .exited) == (exitCode != nil) else { return false }
+        guard let step else { return program != .macCheck && program != .linuxCheck && junit == nil }
+        guard id == step.id, step.action == .validate, program == .macCheck || program == .linuxCheck,
+              exitCode == step.exitCode else { return false }
+        switch (step.status, outcome) {
+        case (.verified, .exited), (.failed, .timedOut), (.failed, .limit),
+             (.failed, .unavailable), (.unknown, .cancelled): return true
+        default: return false
+        }
+    }
+
+    func matchesCapture(_ summary: CommandDisplay, now: Date) -> Bool {
+        id == summary.id && captureID != nil && captureID == summary.captureID &&
+            expiresAt == summary.expiresAt && expiresAt > now && program == summary.program &&
+            outcome == summary.outcome && exitCode == summary.exitCode && milliseconds == summary.milliseconds &&
+            truncated == summary.truncated && redacted == summary.redacted && junit?.summary == summary.junit
+    }
+}
+
 private struct CommandResults: View {
     let workspace: Workspace
     let task: RunSummary
-    let operation: UUID?
-    let knownExit: Int32?
+    let context: CommandReadContext
+    let step: OperationPlan.Step?
     @ViewState private var displays: [CommandDisplay] = []
     @ViewState private var loaded: Scope?
-    @ViewState private var copying: UUID?
     @ViewState private var unavailable = false
     @ViewState private var retry = 0
 
@@ -48,34 +88,42 @@ private struct CommandResults: View {
         let task: UUID
         let chat: UUID
         let operation: UUID?
+        let context: CommandReadContext
         let revision: Int
-        let attempt: Int
+        let retry: Int
     }
 
     private var scope: Scope? {
         guard let session = ChatSession(workspace), let chat = task.chatID,
+              context.workspaceID == workspace.currentWorkspaceID, context.sequence > 0,
+              task.isReply(in: chat, to: context.origin),
               workspace.state.chats.contains(where: { $0.id == chat && $0.archivedAt == nil }) else { return nil }
-        return Scope(session: session, task: task.id, chat: chat, operation: operation, revision: workspace.state.revision, attempt: retry)
+        return Scope(session: session, task: task.id, chat: chat, operation: step?.id, context: context,
+                     revision: workspace.state.revision, retry: retry)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let knownExit, loaded != scope || displays.isEmpty {
-                Text(commandText("Exit code \(knownExit)", "退出码 \(knownExit)"))
-            }
-            if let scope, loaded == scope {
-                if unavailable {
-                    Text(commandText("Couldn’t verify the output. It may have expired. Check access and the connection.",
-                                     "无法核验输出，可能已过期。请检查权限与连接。"))
-                    Button(commandText("Check output again", "重新核验输出")) { retry += 1 }
-                        .desktopLink()
-                } else if operation != nil && displays.isEmpty {
-                    Text(commandText("Output unavailable or expired.", "输出不可用或已过期。"))
-                        .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            if let scope {
+                if let code = step?.exitCode, loaded != scope || displays.isEmpty {
+                    Label(commandText("Project check, exit code \(code)", "项目检查，退出码 \(code)"),
+                          systemImage: "terminal")
                 }
-                ForEach(displays) { result in
-                    CommandTranscript(result: result) { errorStream in
-                        copy(result.id, errorStream: errorStream, for: scope)
+                if loaded == scope {
+                    if unavailable {
+                        Text(commandText("Couldn’t verify the output. It may have expired. Check access and the connection.",
+                                         "无法核验输出，可能已过期。请检查权限与连接。"))
+                        Button(commandText("Check output again", "重新核验输出")) { retry += 1 }
+                            .desktopLink()
+                    } else if step != nil && displays.isEmpty {
+                        Text(commandText("Output unavailable or expired.", "输出不可用或已过期。"))
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(displays) { summary in
+                        CommandTranscript(result: summary) { purpose in
+                            try await detail(summary, expected: scope, purpose: purpose)
+                        }
+                        .id(summary.captureID)
                     }
                 }
             }
@@ -88,9 +136,13 @@ private struct CommandResults: View {
             clear()
             guard let expected = scope else { return }
             do {
-                let rows = try await read(expected, operation: expected.operation, purpose: .display)
+                let rows = try await read(expected, operation: expected.operation, capture: nil, purpose: .summary)
                 guard !Task.isCancelled, expected == scope else { return }
-                displays = rows.filter { $0.expiresAt > .now }
+                guard (step == nil || rows.count == 1), Set(rows.map(\.id)).count == rows.count,
+                      rows.allSatisfy({ $0.isSummary(for: step, now: .now) }) else {
+                    throw ServerError.invalidResponse
+                }
+                displays = rows
                 loaded = expected
                 while let expiry = displays.map(\.expiresAt).min() {
                     try await Task.sleep(for: .seconds(min(300, max(0, expiry.timeIntervalSinceNow))))
@@ -100,51 +152,53 @@ private struct CommandResults: View {
             } catch {
                 guard !Task.isCancelled, expected == scope else { return }
                 clear()
-                unavailable = operation != nil
+                unavailable = step != nil
                 loaded = expected
             }
         }
     }
 
     private func clear() {
-        copying = nil
         unavailable = false
         displays.removeAll()
         loaded = nil
     }
 
-    private func read(_ key: Scope, operation: UUID?, purpose: CommandDisplayRequest.Purpose) async throws -> [CommandDisplay] {
-        let payload = CommandDisplayRequest(chatID: key.chat, operationID: operation, purpose: purpose)
+    private func read(_ key: Scope, operation: UUID?, capture: UUID?,
+                      purpose: CommandDisplayRequest.Purpose) async throws -> [CommandDisplay] {
+        let payload = CommandDisplayRequest(chatID: key.chat, operationID: operation, purpose: purpose,
+                                            captureID: capture, context: key.context)
         return try await workspace.authenticated().post(["tasks", key.task.uuidString, "commands"], body: payload)
     }
 
-    private func copy(_ id: UUID, errorStream: Bool, for expected: Scope) {
-        let ticket = UUID()
-        copying = ticket
-        Task {
-            guard copying == ticket, loaded == expected, scope == expected else { return }
-            let latest = try? await read(expected, operation: id, purpose: .copy)
-            guard copying == ticket, loaded == expected, scope == expected else { return }
-            copying = nil
-            guard let row = latest?.first, row.id == id, row.expiresAt > .now,
-                  displays.contains(where: { $0.id == id && $0.expiresAt > .now }) else {
-                displays.removeAll { $0.id == id }
+    private func detail(_ summary: CommandDisplay, expected: Scope,
+                        purpose: CommandDisplayRequest.Purpose) async throws -> CommandDisplay {
+        func current() -> Bool {
+            !Task.isCancelled && loaded == expected && scope == expected && summary.expiresAt > .now &&
+                displays.contains { $0.captureID == summary.captureID && $0.id == summary.id }
+        }
+        guard current(), let capture = summary.captureID else { throw CancellationError() }
+        do {
+            let rows = try await read(expected, operation: summary.id, capture: capture, purpose: purpose)
+            guard current() else { throw CancellationError() }
+            guard rows.count == 1, let row = rows.first, row.matchesCapture(summary, now: .now),
+                  purpose == .testCases ? (row.output.isEmpty && row.standardError == nil) : row.junit?.cases == nil
+            else { throw ServerError.invalidResponse }
+            return row
+        } catch {
+            if current() {
+                displays.removeAll { $0.captureID == capture }
                 unavailable = true
-                return
             }
-            let value = errorStream ? row.standardError ?? "" : row.output
-            guard !value.isEmpty else { return }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(value, forType: .string)
+            throw error
         }
     }
 }
 
-private struct CommandTranscript: View {
+struct CommandTranscript: View {
     let result: CommandDisplay
-    let copy: (Bool) -> Void
-    @ViewState private var query = ""
-    @FocusState private var filtering: Bool
+    let fetch: @MainActor (CommandDisplayRequest.Purpose) async throws -> CommandDisplay
+    @ViewState private var expanded = false
 
     private var program: String {
         switch result.program {
@@ -156,7 +210,7 @@ private struct CommandTranscript: View {
         }
     }
 
-    private var purpose: String {
+    var purpose: String {
         switch result.program {
         case .macCheck, .linuxCheck: commandText("Isolated project check", "隔离项目检查")
         case .entries: commandText("List visible entries", "列出可见项目")
@@ -169,7 +223,7 @@ private struct CommandTranscript: View {
             commandText("macOS sandbox", "macOS 沙盒")
     }
 
-    private var status: String {
+    var status: String {
         switch result.outcome {
         case .exited:
             if let code = result.exitCode {
@@ -184,55 +238,118 @@ private struct CommandTranscript: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: purpose).desktopUIFont(.headline)
-            Text(verbatim: status).desktopUIFont(.body, weight: .medium)
-            if result.redacted {
-                Label(commandText("Sensitive or unsafe lines hidden.", "敏感或不安全的行已隐藏。"),
-                      systemImage: "eye.slash")
-            }
-            if result.truncated {
-                Label(commandText("Output truncated.", "输出已截断。"), systemImage: "exclamationmark.triangle")
-            }
-            if result.outcome == .exited {
-                if result.program == .macCheck || result.program == .linuxCheck {
-                    ChatTestResults(report: result.junit, operationID: result.id)
+        VStack(alignment: .leading, spacing: 8) {
+            Button { expanded.toggle() } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: "terminal").frame(width: 16).accessibilityHidden(true)
+                    Text(verbatim: purpose).fontWeight(.medium)
+                    Spacer(minLength: 0)
+                    Text(verbatim: status).monospacedDigit()
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .desktopUIFont(.caption2).accessibilityHidden(true)
                 }
-                if result.output.isEmpty && (result.standardError ?? "").isEmpty {
-                    Text(commandText("No visible output", "无可见输出")).foregroundStyle(.secondary)
-                } else {
-                    output
-                }
+                .fixedSize(horizontal: false, vertical: true)
+                .contentShape(.rect)
             }
-            DisclosureGroup(commandText("Command details", "命令详情")) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: environment)
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("command-disclosure")
+            .accessibilityLabel(purpose)
+            .accessibilityValue(status)
+            .accessibilityHint(expanded ? commandText("Hide command details", "收起命令详情") :
+                                        commandText("Show command details", "展开命令详情"))
+            if expanded {
+                VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: program).desktopCodeFont()
-                    Text(verbatim: "\(result.milliseconds) ms").monospacedDigit()
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                    HStack {
+                        Text(verbatim: environment)
+                        Text(verbatim: "\(result.milliseconds) ms").monospacedDigit()
+                    }
+                    if result.redacted {
+                        Label(commandText("Sensitive or unsafe lines hidden.", "敏感或不安全的行已隐藏。"),
+                              systemImage: "eye.slash")
+                    }
+                    if result.truncated {
+                        Label(commandText("Output truncated.", "输出已截断。"), systemImage: "exclamationmark.triangle")
+                    }
+                    if result.outcome == .exited {
+                        CommandOutput(fetch: fetch)
+                    }
+                }
+                .padding(.leading, 24)
+            }
+            if result.outcome == .exited, result.program == .macCheck || result.program == .linuxCheck {
+                ChatTestResults(report: result.junit, operationID: result.id, loadCases: {
+                    try await fetch(.testCases).junit
+                }).id(result.captureID)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+}
 
-    private var output: some View {
-        DisclosureGroup(commandText("Command output", "命令输出")) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").accessibilityHidden(true)
-                    TextField(commandText("Filter lines", "筛选输出行"), text: $query)
-                        .focused($filtering)
-                    DesktopClearSearch(text: $query) { filtering = true }
-                }
-                .desktopInput(.search)
-                if let errors = result.standardError {
-                    stream(result.output, label: commandText("Standard output", "标准输出"), error: false)
-                    stream(errors, label: commandText("Standard error", "标准错误"), error: true)
+/// Created only while the command is open. Paths and other output are
+/// inert, and only the explicit, separately authorized copy can export it.
+private struct CommandOutput: View {
+    let fetch: @MainActor (CommandDisplayRequest.Purpose) async throws -> CommandDisplay
+    @ViewState private var result: CommandDisplay?
+    @ViewState private var copying: UUID?
+    @ViewState private var copyFailed = false
+    @ViewState private var query = ""
+    @FocusState private var filtering: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let result {
+                if result.output.isEmpty && (result.standardError ?? "").isEmpty {
+                    Text(commandText("No visible output", "无可见输出")).foregroundStyle(.secondary)
                 } else {
-                    stream(result.output, label: commandText("Combined stdout and stderr", "标准输出和错误已合并"), error: false)
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                        TextField(commandText("Filter lines", "筛选输出行"), text: $query)
+                            .focused($filtering)
+                        DesktopClearSearch(text: $query) { filtering = true }
+                    }
+                    .desktopInput(.search)
+                    if let errors = result.standardError {
+                        stream(result.output, label: commandText("Standard output", "标准输出"), error: false)
+                        stream(errors, label: commandText("Standard error", "标准错误"), error: true)
+                    } else {
+                        stream(result.output, label: commandText("Combined stdout and stderr", "标准输出和错误已合并"), error: false)
+                    }
+                    if copyFailed {
+                        Text(commandText("Couldn’t copy this output.", "无法复制这段输出。"))
+                    }
                 }
+            } else {
+                ProgressView().controlSize(.small)
             }
-            .padding(.vertical, 6)
+        }
+        .task {
+            let response = try? await fetch(.display)
+            if !Task.isCancelled { result = response }
+        }
+        .onDisappear { result = nil; copying = nil; query = "" }
+    }
+
+    private func copy(_ error: Bool) {
+        let ticket = UUID()
+        copying = ticket
+        copyFailed = false
+        Task {
+            guard copying == ticket else { return }
+            let row = try? await fetch(.copy)
+            guard copying == ticket else { return }
+            copying = nil
+            guard let row, let result, row.captureID == result.captureID, row.expiresAt > .now,
+                  row.output.utf8.elementsEqual(result.output.utf8),
+                  (row.standardError ?? "").utf8.elementsEqual((result.standardError ?? "").utf8) else {
+                copyFailed = true
+                return
+            }
+            let value = error ? row.standardError ?? "" : row.output
+            guard !value.isEmpty else { return }
+            NSPasteboard.general.clearContents()
+            copyFailed = !NSPasteboard.general.setString(value, forType: .string)
         }
     }
 

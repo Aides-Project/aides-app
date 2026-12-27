@@ -57,31 +57,42 @@ struct ProjectOperationRow: View {
         let expanded: Bool
     }
 
-    private func detailTitle(plan: OperationPlan?, expanded: Bool) -> String {
+    private func detailTitle(expanded: Bool) -> String {
         if task.status == .waiting && !expanded { return L10n.text("Review task details…") }
-        if !archived, plan?.steps.contains(where: {
-            $0.action == .validate && ($0.status == .verified || $0.status == .failed || $0.status == .unknown)
-        }) == true {
-            return ccText("Command and test details", "命令与测试详情")
-        }
         return L10n.text("Task operation details")
     }
 
     var body: some View {
         let expanded = opened != nil && opened == key
-        // The visible plan uses the read-only summary. Fetch targets, maps
-        // and command output only after the user explicitly opens details.
-        let fetchPlan = workspace.replyOrigins?[task.id] == origin || task.status == .waiting || task.status == .failed
+        // Task details and command output have independent disclosures.
+        // Neither opening a plan nor reviewing an approval requests the logs.
+        let fetchPlan = workspace.replyOrigins?[task.id] == origin || task.status == .waiting ||
+            task.status == .failed || event?.operation == .validate
         let request = expanded || fetchPlan ? key.map { Fetch(key: $0, expanded: expanded) } : nil
         let plan = loaded?.key == request?.key && loaded?.expanded == expanded ? loaded?.details?.plan : nil
         VStack(alignment: .leading, spacing: 8) {
             if let plan {
                 TaskOperationPlan(plan: plan)
+                if !archived {
+                    ForEach(plan.steps) { step in
+                        if step.action == .validate,
+                           step.status == .verified || step.status == .failed || step.status == .unknown {
+                            ChatCommandProgress(workspace: workspace, task: task, plan: plan, step: step)
+                        }
+                    }
+                }
+            } else if !archived, task.status.isTerminal, let request,
+                      let loaded, loaded.key == request.key, loaded.expanded == expanded,
+                      let details = loaded.details, details.entries.isEmpty, let sequence = details.sequence,
+                      let event, event.sequence == sequence, event.belongs(to: task, workspace: workspace.currentWorkspaceID,
+                                                                        origin: origin),
+                      details.decisionStatus != nil {
+                ChatTerminalProgress(workspace: workspace, task: task, event: event)
             }
             Button {
                 opened = expanded ? nil : key
             } label: {
-                Label(detailTitle(plan: plan, expanded: expanded),
+                Label(detailTitle(expanded: expanded),
                       systemImage: expanded ? "chevron.down" : "chevron.right")
             }
             .buttonStyle(.plain)
@@ -153,7 +164,7 @@ struct ProjectOperationRow: View {
                 }
                 if let plan = details.plan,
                    !plan.matches(task: task, origin: origin, workspace: workspace.currentWorkspaceID,
-                                 event: event, page: details, reviewing: request.expanded) {
+                                 event: event, page: details, reviewing: request.expanded) || !plan.validCommandStatuses(details) {
                     throw ServerError.invalidResponse
                 }
                 if display, revision == workspace.state.revision, details.originDevice == workspace.deviceID,
@@ -219,9 +230,6 @@ struct ProjectOperationRow: View {
             ReviewField(title: ccText("Project folder", "项目文件夹"), value: project.name)
         }
         if let deadline = details.componentDeadline { ActivityExpiry(date: deadline) }
-        if !archived && task.status.isTerminal && details.entries.isEmpty && details.plan == nil {
-            ChatTerminalProgress(workspace: workspace, task: task)
-        }
         if details.entries.isEmpty && details.componentReview == nil && details.decisionStatus == nil && details.plan == nil {
             Text(L10n.text("No operation recorded yet."))
         }
@@ -243,9 +251,8 @@ struct ProjectOperationRow: View {
                     }
                     Text(L10n.text("No network destination"))
                 }
-                if !archived && entry.action == .validate && [.verified, .failed, .unknown].contains(entry.status) {
-                    ChatCommandProgress(workspace: workspace, task: task, entry: entry)
-                } else if let code = entry.exitCode {
+                if let code = entry.exitCode,
+                   archived || details.plan?.steps.first(where: { $0.id == entry.id })?.exitCode == nil {
                     ReviewField(title: ccText("Exit code", "退出码"), value: String(code))
                 }
                 if let changes = entry.changes {
