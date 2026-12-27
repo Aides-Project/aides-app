@@ -89,6 +89,12 @@ extension ServerState {
     /// isolated compile-only check has finished, outside the state transaction.
     func checkedReply(claim: ClaimedReply, result: CallResult, plan: ContextPlan, workspace: URL,
                       compile: CanvasReplyIssue.Compiler) async throws -> (PreparedReply, CanvasReplyIssue?) {
+        let dependencies = plan.dependencies
+        if dependencies.taskID != nil || dependencies.attemptID != nil {
+            guard dependencies.taskID == claim.owner.taskID, dependencies.attemptID == claim.owner.attemptID,
+                  plan.input.currentMessage.sourceMessageID.map({ $0 == claim.origin }) != false,
+                  (try? claim.index(in: self)) != nil else { throw ObsoleteAttempt() }
+        }
         let offer = presentationEligible(claim, plan) ? plan.presentationOffer : nil
         let proposal = PresentationProposal.parse(result.output.text, offer: offer)
         var issue: CanvasReplyIssue?

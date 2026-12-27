@@ -433,6 +433,7 @@ extension ServerState {
               let request = context.requests[task], let sources = context.traces[task]?.sources else { return false }
         return sources.contains { source in
             guard source.kind == .reference, source.location.id == documentID, source.location.version == version,
+                  matchesReplyPin(request, citation: source),
                   let target = try? citation(task, key: source.id), case .document = target else { return false }
             return displayDocument(request, location: source.location) != nil
         }
@@ -446,6 +447,7 @@ extension ServerState {
                                                 operationID: operationID)
         return sources.contains { source in
             source.kind == .reference && source.location.id == bindingID &&
+            matchesReplyPin(request, citation: source) &&
             (try? citation(task, key: source.id)) != nil &&
             displayOperation(request, location: source.location) == expected
         }

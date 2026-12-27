@@ -16,6 +16,19 @@ extension ChatSourceIdentity {
 }
 
 extension ServerState {
+    /// Keep historical v1 artifacts readable. For a modern source-backed
+    /// answer, the saved source must belong to this exact completed turn.
+    func matchesReplyPin(_ request: ContextRequest, citation: ContextCitation) -> Bool {
+        guard let blocks = app.chats.first(where: { $0.id == request.scope.chatID })?
+                .messages.first(where: { $0.id == request.taskID && $0.role == .assistant })?.presentation?.blocks,
+              blocks.contains(where: { $0.id.hasPrefix("src1:") }) else { return true }
+        guard let turn = request.turnIdentity else { return false }
+        let source = ChatSourceIdentity(turn: turn, key: citation.id, location: citation.location)
+        guard let digest = source.digest else { return false }
+        let prefix = "src1:\(citation.id):\(digest):"
+        return blocks.contains { $0.id.hasPrefix(prefix) }
+    }
+
     /// Re-evaluate inline projections for every authenticated reader, including
     /// journal updates. The trace must still resolve to the exact fitted input,
     /// and the original grant must still allow that kind of projection.

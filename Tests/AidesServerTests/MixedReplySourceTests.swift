@@ -193,6 +193,12 @@ extension MixedReplySourceTests {
         #expect(redacted.text == reply.text)
         #expect(redacted.presentation?.blocks.contains { $0.text?.contains("海雾散了") == true } == false)
         #expect(redacted.presentation?.blocks.contains { $0.kind == "math" } == true)
+        f.state.context.requests[message.id]?.attemptID = UUID()
+        for ref in blocks.compactMap(\.artifact) {
+            let access = ArtifactAccess(workspaceID: scope.workspaceID, areaID: scope.areaID, chatID: chat,
+                                        messageID: message.id, reference: ref, purpose: .display)
+            #expect(throws: (any Error).self) { try f.state.requireArtifact(access, deviceID: device) }
+        }
     }
 }
 
