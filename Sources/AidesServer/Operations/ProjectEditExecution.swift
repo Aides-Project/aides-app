@@ -8,10 +8,22 @@ extension OperationGateway {
     func executeBatch(_ batch: inout ProjectEditBatch, decision: ProjectEditDecision?,
                       device: UUID, state: ServerState, journal: ProjectEditJournal,
                       validate: () throws -> Void) throws {
+        try executeLocalBatch(&batch, decision: decision, device: device, journal: journal, validate: validate,
+                              check: { try validateExecution($0, state: state, checkRisk: $1) },
+                              permit: { _, _ in ContinuousClock.now + .seconds(12) })
+    }
+
+    /// Only the paired-device executor needs a round trip for a permit.
+    /// Request it after a durable dispatch, outside the commit lock. The
+    /// commit itself contains only synchronous, local checks and disk I/O.
+    func executeLocalBatch(_ batch: inout ProjectEditBatch, decision: ProjectEditDecision?,
+                           device: UUID, journal: ProjectEditJournal, validate: () throws -> Void,
+                           check: (ProjectEditBatch, Bool) throws -> OperationScope,
+                           permit: (UUID, String) throws -> ContinuousClock.Instant) throws {
         try validate()
         var approved = batch
         try approved.authorize(decision, device: device)
-        let scope = try validateExecution(approved, state: state)
+        let scope = try check(approved, true)
         let workspace = registry.workspace
         let pending = approved.plan.items.indices.filter { approved.plan.items[$0].status == .pending }
         let vault = ProjectEditRecovery(directory: workspace, workspace: approved.grant.workspace)
@@ -32,7 +44,7 @@ extension OperationGateway {
             let dispatch: ProjectEditReceipt
             do {
                 try validate()
-                _ = try validateExecution(batch, state: state, checkRisk: false)
+                _ = try check(batch, false)
                 dispatch = try witness.prepare(operation: batch.plan.id, order: journal.nextEditOrder())
             } catch {
                 let failed = error is StorageError || error is CancellationError
@@ -48,11 +60,11 @@ extension OperationGateway {
             try journal.saveBatch(&batch)
             record(.init(scope: scope, id: witness.item.id, action: "project.edit.dispatch",
                          fingerprint: batch.plan.fingerprint, outcome: .allowed, target: batch.plan.device))
-            let until = ContinuousClock.now + .seconds(12)
             do {
-                let verified = try witness.commit(dispatch) {
+                let until = try permit(witness.item.id, batch.plan.fingerprint)
+                let verified = try witness.commit(dispatch, until: until) {
                     try validate()
-                    _ = try validateExecution(batch, state: state, checkRisk: false)
+                    _ = try check(batch, false)
                     guard ContinuousClock.now < until, batch.selected?.contains(witness.item.id) == true,
                           batch.receipts[witness.item.id] == dispatch else { throw ProjectIO.changed }
                     try Task.checkCancellation()
@@ -117,6 +129,16 @@ extension OperationGateway {
     /// An exclusive lease cannot be held by an active publisher. A previous
     /// attempt's observations may be checked, never performed a second time.
     func reconcileBatch(_ batch: inout ProjectEditBatch, state: ServerState, journal: ProjectEditJournal) throws {
+        try reconcileLocalBatch(&batch, journal: journal) { candidate in
+            let current = try? policy.editGrant(project: candidate.plan.project, device: candidate.requester,
+                                                state: state, workspace: registry.workspace,
+                                                revision: candidate.grant.binding.revision)
+            return current == candidate.grant
+        }
+    }
+
+    func reconcileLocalBatch(_ batch: inout ProjectEditBatch, journal: ProjectEditJournal,
+                             authorized: (ProjectEditBatch) -> Bool) throws {
         guard batch.selected != nil,
               batch.plan.items.contains(where: { [.dispatched, .unknown, .pending].contains($0.status) })
         else { return }
@@ -124,10 +146,7 @@ extension OperationGateway {
         for index in batch.plan.items.indices {
             let item = batch.plan.items[index]
             guard item.status == .dispatched || item.status == .unknown else { continue }
-            guard let receipt = batch.receipts[item.id],
-                  let grant = try? policy.editGrant(project: batch.plan.project, device: batch.requester, state: state,
-                                                    workspace: registry.workspace, revision: batch.grant.binding.revision),
-                  grant == batch.grant else {
+            guard let receipt = batch.receipts[item.id], authorized(batch) else {
                 batch.setStatus(index, .unknown, reason: "unknown")
                 continue
             }
@@ -153,7 +172,8 @@ extension OperationGateway {
 }
 
 private extension ProjectEditWitness {
-    func commit(_ receipt: ProjectEditReceipt, validate: () throws -> Void) throws -> ProjectEditReceipt {
+    func commit(_ receipt: ProjectEditReceipt, until: ContinuousClock.Instant,
+                validate: () throws -> Void) throws -> ProjectEditReceipt {
         try FileSaveDisk.commitLock.withLock {
             try receipt.storage.withParent(recovery: true) { storage in
                 if item.kind == .move || item.kind == .delete {
@@ -161,12 +181,14 @@ private extension ProjectEditWitness {
                                                      grant: grant, storage: storage, slot: slot) {
                         try validate()
                         try unchanged(receipt)
+                        guard ContinuousClock.now < until else { throw CancellationError() }
                     }
                 } else {
                     guard receipt.staged != nil else { throw ProjectIO.changed }
                     try source.withParent(grant: grant) { project, leaf in
                         try validate()
                         try unchanged(receipt)
+                        guard ContinuousClock.now < until else { throw CancellationError() }
                         try ProjectEditExchange.commit(from: storage, old: slot, to: project, new: leaf,
                                                        swap: item.kind == .modify)
                     }
