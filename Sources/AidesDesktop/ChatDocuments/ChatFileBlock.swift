@@ -48,6 +48,9 @@ struct ChatFileBlock: View {
                         }
                     }
                     SettingsActions { actions(loaded) }
+                    if let report = loaded.report {
+                        ChatWeeklyReportPreview(context: context, report: report, digest: loaded.sha256)
+                    }
                     if requested || context.isExpanded {
                         Divider()
                         ZStack(alignment: .topLeading) {
