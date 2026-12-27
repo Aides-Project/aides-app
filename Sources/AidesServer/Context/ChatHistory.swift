@@ -21,15 +21,21 @@ struct ChatHistory {
     let recentSinceGap: Int?
     let localPairs: [UUID: LocalPair]
     let taskTurns: ArraySlice<[Message]>
+    /// Bounded exact-code matches among original user messages whose
+    /// assistant reply depended on other sources. Never in the tool catalog.
+    let keyedUpdates: [Message]
     private let planningTail: [(Int, [Message])]
     var planningTurns: [[Message]] { planningTail.map(\.1) }
 
     /// Older derived user corrections stay private to the final local reply.
     /// The history tools continue to see only their original catalog.
     func taskSource(_ location: SourceLocation) -> (message: Message, choice: UUID?)? {
-        guard let pair = localPairs[location.id],
-              pair.revision == location.version,
-              let index = taskTurns.firstIndex(where: { $0.last?.id == pair.reply }),
+        guard let pair = localPairs[location.id], pair.revision == location.version else { return nil }
+        if location.position == "task/key" {
+            guard pair.derived, let user = keyedUpdates.first(where:{ $0.id == location.id }) else { return nil }
+            return (user,nil)
+        }
+        guard let index = taskTurns.firstIndex(where: { $0.last?.id == pair.reply }),
               let original = taskTurns[index].first(where: { $0.id == location.id }) else { return nil }
         if location.position == "task/pair" {
             guard original.role == .assistant, !pair.derived, !restrictedIDs.contains(original.id),
@@ -134,6 +140,14 @@ struct ChatHistory {
                 (try? state.resolve(chat))?.path == pin.scope.path ? pin : nil
         }
         let localRequest = planningRequest?.selection == nil ? planningRequest : nil
+        let key: HistoryQuery? = {
+            guard localRequest != nil, index > 0, chat.messages.indices.contains(index),
+                  chat.messages[index].id == work.inputMessageID, chat.messages[index].role == .user,
+                  chat.messages[index].text.utf8.count <= 1024 else { return nil }
+            let query = HistoryQuery(chat.messages[index].text)
+            return query.hasIdentifier ? query : nil
+        }()
+        var updates = [Message]()
         var tail = [(Int, [Message])]()
         var positions = [UUID: Int]()
         var turns = [[Message]]()
@@ -148,7 +162,21 @@ struct ChatHistory {
             defer {
                 if index - i <= 6 && tail.last?.1.first?.id != user.id { tail.removeAll() }
                 // Neither side of a gap may supply a definition for the other.
-                if turns.count == before || pairs[user.id] == nil { start = turns.count }
+                if turns.count == before || pairs[user.id] == nil {
+                    start = turns.count
+                    updates.removeAll(keepingCapacity:true)
+                } else if let key {
+                    // Reuse this pass over verified originals. No lookups
+                    // through a gap, new topic, or expired parent chain.
+                    if !updates.isEmpty && TaskContext.endsScope(user.text) {
+                        updates.removeAll(keepingCapacity:true)
+                    }
+                    if pairs[user.id]?.derived == true, user.text.utf8.count <= 768,
+                       key.matchesIdentifier(in:user.text) {
+                        if updates.count == 3 { updates.removeFirst() }
+                        updates.append(user)
+                    }
+                }
                 if turns.count == before, localRequest != nil || !local, let next, next.role == .assistant,
                    let trace = state.context.traces[next.id], trace.restricted || !included,
                    let end = trace.completedAtRevision, end <= (request?.cutoff ?? -1) {
@@ -225,6 +253,7 @@ struct ChatHistory {
         }
         recentSinceGap = lastGap.map { min(count, turns.count - $0) * 2 }
         localPairs = pairs
+        keyedUpdates = updates
         taskTurns = localRequest == nil ? [] : turns[start...].suffix(TaskContext.limit)
         recent = turns.suffix(count).flatMap { $0 }
         // Explicit reads never use the final reply's task-only exception.

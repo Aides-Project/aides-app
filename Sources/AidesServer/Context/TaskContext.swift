@@ -25,7 +25,7 @@ struct TaskContext {
         text.range(of: expression, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
-    private static func endsScope(_ text: String) -> Bool {
+    static func endsScope(_ text: String) -> Bool {
         matches(text, #"^\s*(?:请)?(?:换个?话题|换题|取消|撤回|结束任务|任务已完成|不做了|新任务|(?:cancel|revoke|new (?:task|topic)|switch to|task complete)\b)"#)
     }
 
@@ -277,7 +277,7 @@ extension TaskContext {
             bytes -= user.text.utf8.count
             guard bytes >= 0, !Self.endsScope(user.text) else { break }
             candidates.append(i)
-            if !ranked.isEmpty || lookBack, user.text.utf8.count <= 128 {
+            if user.text.utf8.count <= 128 {
                 let title = user.text.lowercased().trimmingCharacters(in: .decimalDigits.union(.whitespacesAndNewlines))
                 if !title.isEmpty { headings[title, default: []].append(i) }
             }
@@ -334,6 +334,11 @@ extension TaskContext {
             guard text.utf8.count <= space else { return }
             space -= text.utf8.count
             quotes.append(Quote(original: message, text: text, score: 8, position: position))
+        }
+        if !Self.historical(question) {
+            for user in history.keyedUpdates.reversed() {
+                keep(user,position:"task/key")
+            }
         }
         for i in anchors {
             let user = window[i][0], answer = window[i][1]
