@@ -45,6 +45,22 @@ struct DocumentReviewTests {
         #expect(throws: ObsoleteAttempt.self) { try review.summary([citations[0]]) }
     }
 
+    @Test func multipleRowsWithOneLabelDoNotEraseEarlierDifferences() throws {
+        let passages = [part(first, "Rate: 2\nRate: 3"), part(second, "Rate: 3")]
+        let citations = [ContextCitation(id: "R1", kind: .reference, location: passages[0].source, label: "A"),
+                         ContextCitation(id: "R2", kind: .reference, location: passages[1].source, label: "B")]
+        for both in [false, true] {
+            var review = try DocumentReview(owner: owner, model: model, jobs: [first, second])
+            let a = UUID(), b = UUID()
+            let calls = [a: receipt(), b: receipt()]
+            let note = both ? passages[0].text : "Rate: 3"
+            #expect(try review.collect(first.id, call: a, note: note, calls: calls, items: passages))
+            #expect(try review.collect(second.id, call: b, note: "Rate: 3", calls: calls, items: passages))
+            let summary = try review.summary(citations)
+            #expect(summary.contains("different values") == both)
+        }
+    }
+
     @Test func priorAttemptOrUnreceivedCallCannotFillASlot() throws {
         var review = try DocumentReview(owner: owner, model: model, jobs: [first, second])
         let other = AttemptToken(workspaceID: owner.workspaceID, taskID: owner.taskID, attemptID: UUID())
