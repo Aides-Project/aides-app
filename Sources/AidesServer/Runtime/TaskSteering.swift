@@ -133,7 +133,14 @@ extension ServerState {
                   let delivery = availableQuestionDelivery(latest) else {
                 throw Abort(.conflict, reason: "Queue the separate question or send it when this task finishes.")
             }
-            context.requests[run.id]?.followUps?[latest.display.sequence - 1].questionDelivery = delivery
+            latest.questionDelivery = delivery
+            if delivery == .combined,
+               let user = app.chats.first(where: { $0.id == request.scope.chatID })?.messages.first(where: { $0.id == request.origin }),
+               latest.repeatsRequirement(user, in: request) {
+                latest.questionDelivery = .separate
+                latest.repeatsOriginal = true
+            }
+            context.requests[run.id]?.followUps?[latest.display.sequence - 1] = latest
             return
         }
         guard run.status == .waiting, request.needsNewApproval != true,

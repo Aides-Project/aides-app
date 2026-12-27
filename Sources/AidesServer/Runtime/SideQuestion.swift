@@ -31,7 +31,29 @@ extension RunFollowUp {
     /// explicit return to the task participates in subsequent planning.
     var steeringText: String? {
         guard independentQuestion == true, let request = separateRequest else { return display.text }
-        return request.change
+        return repeatsOriginal == true ? nil : request.change
+    }
+
+    /// Only a direct restatement of the last complete requirement can
+    /// leave an in-flight reply intact. Recheck on dispatch and replay.
+    func repeatsRequirement(_ user: Message, in pin: ContextRequest) -> Bool {
+        guard user.id == pin.origin, user.role == .user, pin.selection == nil,
+              pin.basis?.attachmentDigest == nil, (pin.lookupCount ?? 0) == 0,
+              pin.followUps?.allSatisfy({ $0.display.mode == .queue || $0.display.id == display.id }) == true,
+              let basis = pin.basis, (try? TaskBasis.fingerprint(user)) == basis.originDigest,
+              let change = separateRequest?.change else { return false }
+        return Self.alreadyRequired(change, in: user.text)
+    }
+
+    static func alreadyRequired(_ change: String, in original: String) -> Bool {
+        guard original.utf8.count <= 4096, RecallPolicy.direct(original) == original,
+              !original.contains(where: { ":：;；\n".contains($0) }) else { return false }
+        let ends = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "。.!！"))
+        let text = original.trimmingCharacters(in: ends)
+        let reminder = change.trimmingCharacters(in: ends)
+        guard !reminder.isEmpty, let last = text.split(whereSeparator: { "。.!！".contains($0) }).last,
+              last.trimmingCharacters(in: .whitespaces) == reminder else { return false }
+        return !text[..<last.startIndex].localizedCaseInsensitiveContains(reminder)
     }
 
     private var separateRequest: (question: String, change: String?)? {
@@ -136,6 +158,10 @@ extension DispatchPolicy {
               input.userUpdates.isEmpty, input.history.isEmpty, input.blocks.isEmpty,
               input.excerpts.isEmpty, input.attachments.isEmpty, input.preference == nil,
               ContextBudget(model: model, purpose: .reply).accommodates(input) else { throw ObsoleteAttempt() }
+        if item.repeatsOriginal == true {
+            guard let user = state.app.chats.first(where: { $0.id == claim.chatID })?.messages.first(where: { $0.id == claim.origin }),
+                  item.repeatsRequirement(user, in: pin) else { throw ObsoleteAttempt() }
+        }
         try state.requirePairedDevice(item.deviceID)
         try state.validateRequest(claim.run, model: model)
     }

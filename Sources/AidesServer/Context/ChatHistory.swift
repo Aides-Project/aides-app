@@ -123,6 +123,8 @@ struct ChatHistory {
                          item.steeringText == nil && item.sideReplyDigest == nil)) &&
                     (item.independentQuestion == true || (item.sideReplyID == nil &&
                          item.sideDispatchID == nil && item.sideReplyDigest == nil)) &&
+                    (item.repeatsOriginal != true || (item.independentQuestion == true &&
+                         item.repeatsRequirement(user, in: pin))) &&
                     item.cloudModel == nil &&
                     item.display.taskID == task.id && item.display.originMessageID == user.id &&
                     item.display.chatID == task.chatID &&
