@@ -219,3 +219,40 @@ extension HistoryRepetitionTests {
         }
     }
 }
+
+extension HistoryRepetitionTests {
+    @Test func interleavedIdenticalMissesLeaveRoomForEachPremiseAcrossWindowChanges() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let check = "Has the dock clearance arrived?"
+        let failure = "Dock clearance unavailable. Waiting for a signed pass."
+        var expected = [UUID]()
+        for officer in ["Alpha", "Beta"] {
+            let condition = try await chat.reply("The dock clearance is now handled by \(officer).", answer: "Noted.")
+            expected.append(condition.claim.origin)
+            for i in 0..<5 {
+                let report = try await chat.reply(check, answer: failure)
+                if i == 4 { expected.append(report.claim.run.id) }
+                try await chat.reply("有推荐的茶叶吗？", answer: "可以尝试绿茶。")
+            }
+        }
+        for i in 0..<9 {
+            try await chat.reply("速写练习 \(i)", answer: String(repeating: "Spring rain. ", count: 420))
+        }
+        let claim = try await chat.submit("What is the dock clearance status?", peer: true)
+        let state = await chat.service.store.snapshot()
+        let thread = try #require(state.app.chats.first { $0.id == claim.run.chatID })
+        let index = try #require(thread.messages.firstIndex { $0.id == claim.origin })
+        let history = ChatHistory(state, chat: thread, before: index, work: claim.run, local: true)
+        let hits = history.search("What is the dock clearance status?", automatic: true)
+        #expect(hits.filter { $0.text == failure }.count == 2)
+        #expect(Set(expected).isSubset(of: hits.map(\.id)))
+        let initial = try await chat.plan(claim)
+        for plan in [initial, try fit(initial, model: f.model)] {
+            let sent = plan.trace.sources.map(\.location.id).filter(expected.contains)
+            #expect(sent == expected)
+            try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
+        }
+    }
+}
