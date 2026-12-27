@@ -73,3 +73,24 @@ extension CenterOverviewTests {
         }
     }
 }
+
+extension CenterOverviewTests {
+    @Test func summaryFollowsTheReleaseAndDoesNotInventCapabilitiesFromProse() {
+        let package = ComponentJSON.object([
+            "id": .string("technical-id"),
+            "digest": .string("installed"),
+            "manifest": .object(["description": .string("Installed release")])
+        ])
+        let entry = ComponentJSON.object(["digest": .string("offered"), "description": .string("Signed release")])
+        func overview(_ offer: ComponentJSON?, _ copy: String?, _ installed: ComponentJSON?) -> CenterUsageGuide {
+            let item = CenterItem(entry: offer, installation: installed, copy: copy.map { .object(["summary": .string($0)]) },
+                                  update: nil, status: "available", memberNames: [])
+            return CenterUsageGuide(item: item, usage: "You may be able to connect after approval.")
+        }
+        #expect(overview(entry, "本机可以准备草稿，暂不能发布。", package).summary == "本机可以准备草稿，暂不能发布。")
+        #expect(overview(entry, "   ", package).summary == "Signed release")
+        #expect(overview(nil, nil, package).summary == "Installed release")
+        #expect(overview(nil, nil, package.updating("invalid", .bool(true))).summary.isEmpty)
+        #expect(overview(nil, nil, .object(["id": .string("technical-id")])).summary.isEmpty)
+    }
+}

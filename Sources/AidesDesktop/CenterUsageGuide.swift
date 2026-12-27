@@ -15,7 +15,7 @@ struct CenterUsageGuide {
             return
         }
         // v1 delivers plain text. Follow its paragraph boundaries, not keywords
-        // or guessed headings. Bound view count without dropping the tail.
+        // or guessed headings. Bound extra spacing without dropping the tail.
         var parts = text.split(maxSplits: 63, whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: trim) }.filter { !$0.isEmpty }
         if parts.first == self.summary { parts.removeFirst() }

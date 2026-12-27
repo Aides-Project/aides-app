@@ -1,6 +1,24 @@
 import AidesCore
 import SwiftUI
 
+extension CenterUsageGuide {
+    init(item: CenterItem, usage: String) {
+        // A different installed generation must not describe the catalog offer.
+        // Keep status, local IDs and technical source labels out of the summary.
+        let summary: String
+        if let localized = item.copy?.text("summary").trimmed, !localized.isEmpty {
+            summary = localized
+        } else if let package = item.installation, !package.flag("invalid"),
+                  item.entry == nil || (package["digest"] != nil && package["digest"] == item.entry?["digest"]) {
+            summary = package.componentCopy.message("component.description")
+                ?? package["manifest"]?["description"]?.stringValue ?? item.entry?.text("description") ?? ""
+        } else {
+            summary = item.entry?.text("description") ?? ""
+        }
+        self.init(summary: summary, usage: usage)
+    }
+}
+
 struct CenterDetailOverview: View {
     let item: CenterItem
     let width: CGFloat
@@ -8,6 +26,21 @@ struct CenterDetailOverview: View {
     let reserve: Bool
     @Environment(CenterMedia.self) private var media
     @Environment(CenterModel.self) private var model
+    @Environment(\.desktopTypography) private var type
+    @ViewState private var service: (ServiceRequest, String?)?
+
+    private struct ServiceRequest: Equatable {
+        let scope: CenterManagementScope
+        let locale: String
+        let epoch: UUID
+    }
+
+    private var serviceRequest: ServiceRequest? {
+        guard let package = item.installation, model.connected, package.canJoinArea,
+              let scope = CenterManagementScope(package, host: ComponentUpdateHost.current(model.workspace),
+                                                client: model.client) else { return nil }
+        return ServiceRequest(scope: scope, locale: model.locale, epoch: model.client.epoch)
+    }
 
     private var entries: [String] {
         let kinds = item.entry?.items("entries").map { $0.text("kind") }
@@ -35,8 +68,9 @@ struct CenterDetailOverview: View {
     }
 
     var body: some View {
+        let key = serviceRequest
         let question = detail?.text("question").trimmed ?? ""
-        let guide = CenterUsageGuide(summary: item.summary, usage: detail?.text("usage") ?? "")
+        let guide = CenterUsageGuide(item: item, usage: detail?.text("usage") ?? "")
         VStack(alignment: .leading, spacing: 20) {
             if reserve {
                 CenterDetailExample(item: item, width: width, question: question, detail: detail, bannerOnly: true)
@@ -49,27 +83,29 @@ struct CenterDetailOverview: View {
                     if package.componentSummary != guide.summary {
                         limitation(package.componentSummary)
                     }
+                } else if let key, let service, key == service.0, let limit = service.1, limit != guide.summary {
+                    limitation(limit)
+                }
+                if item.entry == nil, item.installation != nil {
+                    Text(verbatim: source)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .frame(maxWidth: type.contentSize * 38, alignment: .leading)
             if let detail, !question.isEmpty {
                 if !reserve && media.hasArt(for: model.artworkEntry(for: item), kind: "banner") {
                     CenterDetailExample(item: item, width: width, question: question, detail: detail, bannerOnly: true)
                 }
                 CenterDetailExample(item: item, width: width, question: question, detail: detail, bannerOnly: false)
-                if model.canDraft, CenterDetailSample.canDraft(item) {
-                    Button(ccText("Add example to chat draft", "将示例加入聊天草稿")) { model.sendToDraft(question) }
-                        .desktopUIFont(.body).desktopLink().accessibilityIdentifier("component-detail-draft")
-                }
             }
             if !guide.sections.isEmpty {
                 DisclosureGroup {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ForEach(Array(guide.sections.enumerated()), id: \.offset) { _, section in
-                            Text(verbatim: section).desktopContentFont().lineSpacing(3)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(.top, 10)
+                    // One selectable text range lets readers copy across sections.
+                    Text(verbatim: guide.sections.joined(separator: "\n\n"))
+                        .desktopContentFont().lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: type.contentSize * 38, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(.top, 10)
                 } label: {
                     Text(ccText("Usage guide", "使用指南")).desktopUIFont(.body, weight: .semibold)
                 }
@@ -82,8 +118,10 @@ struct CenterDetailOverview: View {
                                          value: entries.joined(separator: ccText(", ", "、")), width: width)
                         Divider()
                     }
-                    CenterDetailFact(label: ccText("Source", "来源"), value: source, width: width)
-                    Divider()
+                    if item.entry != nil {
+                        CenterDetailFact(label: ccText("Source", "来源"), value: source, width: width)
+                        Divider()
+                    }
                     CenterDetailFact(label: ccText("Compatibility", "兼容性"), value: requirement, width: width)
                 }
             } label: {
@@ -92,6 +130,15 @@ struct CenterDetailOverview: View {
             .accessibilityIdentifier("component-detail-info")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: key) {
+            service = nil
+            guard let key else { return }
+            let services = await ComponentCapabilityServices.load(
+                item: key.scope.package, client: model.client, workspace: model.workspace
+            )
+            guard !Task.isCancelled, key == serviceRequest else { return }
+            service = (key, services.serviceLimit)
+        }
     }
 
     private func limitation(_ reason: String) -> some View {
@@ -157,6 +204,12 @@ private struct CenterDetailExample: View {
                 }
             } else {
                 if !overlay { prompt.padding(19) }
+                if model.canDraft, CenterDetailSample.canDraft(item) {
+                    Button(ccText("Add example to chat draft", "将示例加入聊天草稿")) { model.sendToDraft(question) }
+                        .desktopUIFont(.body).desktopLink()
+                        .padding(.horizontal, 19).padding(.top, overlay ? 14 : 0).padding(.bottom, 10)
+                        .accessibilityIdentifier("component-detail-draft")
+                }
                 exampleResult(result)
             }
         }
@@ -176,6 +229,7 @@ private struct CenterDetailExample: View {
         } else if !result.isEmpty {
             DisclosureGroup {
                 Text(verbatim: result).desktopContentFont().fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: type.contentSize * 38, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(.top, 8)
             } label: {
                 Text(ccText("Example result", "示例结果")).desktopUIFont(.body, weight: .medium)
