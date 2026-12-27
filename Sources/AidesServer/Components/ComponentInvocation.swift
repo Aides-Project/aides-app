@@ -1081,6 +1081,7 @@ extension ServerState {
               let pageID = row["page"]?.uuid, let sourceID = row["binding"]?.uuid,
               let page = bindings?.first(where: { $0.id == pageID }), !page.enabled,
               page.kind == .view || page.kind == .widget, page.area == area,
+              row["source"] == .string(page.kind.rawValue),
               page.generation != nil, page.generation == row["pageGeneration"]?.uuid,
               page.version == row["statusPageVersion"]?.intValue,
               page.projects.isEmpty || project.map(page.projects.contains) == true,

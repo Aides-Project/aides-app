@@ -150,6 +150,35 @@ struct ActivationPendingRunTests {
         #expect(disk.components.datasets[f.data]?.revision == 0)
     }
 
+    @Test(arguments: [Change.wholeArea, .member])
+    func uncertainDispatchDoesNotRequireASecondWaitingReceipt(_ mode: Change) async throws {
+        let f = try await ActionFixture(cloud:true)
+        defer { f.base.cleanup() }
+        try await f.proposeChange()
+        let decision = try await f.review(allow:true)
+        let task = f.request.taskID
+        _ = try await f.service.decide(task, input:decision, device:f.base.owner)
+        // The remote response was never received. The server still has
+        // only its dispatch marker when it migrates the queued task.
+        try await f.service.store.update { state in
+            var row = try #require(state.components.receipts[decision.id]?.objectValue)
+            row["status"] = .string("dispatching")
+            row["approved"] = nil
+            state.components.receipts[decision.id] = .object(row)
+        }
+        try await change(mode, f)
+        let after = await f.latest()
+        #expect(after.runs.first?.status == .waiting && after.runs.first?.error == "componentUnknown")
+        #expect(after.components.receipts[decision.id]?["status"] == .string("unknown"))
+        #expect(after.components.receipts[decision.id]?["payload"] == nil)
+        let detail = try await f.service.operationDetails(task, device:f.base.peer)
+        #expect(detail.decisionStatus == "unknown" && detail.componentReview?["operationID"] == .id(decision.id))
+        await #expect(throws:(any Error).self) { try await f.service.decide(task, input:decision, device:f.base.peer) }
+        let claimed = try await f.service.store.claimQueuedReply()
+        #expect(claimed == nil)
+        #expect(after.components.datasets[f.data]?.revision == 0)
+    }
+
     @Test(arguments: Change.allCases)
     func changedBindingPreservesUncertainDispatchAndOtherReviews(_ mode: Change) async throws {
         let f = try await ActionFixture(cloud: true)

@@ -264,6 +264,15 @@ extension ComponentPauseTests {
         let uncertain = UUID()
         let view = try #require(pages.first { $0.kind == .view })
         let connector = try before.pageConnector(view)
+        let widget = try #require(pages.first { $0.kind == .widget })
+        let readOperation = try #require(package.definition(connector)?["operations"]?.list.first)
+        let initialRead = try WidgetReads.key(page:widget, connector:connector,
+            operation:readOperation, input:.object([:]), state:before)
+        var newEpochOnly = before
+        newEpochOnly.rotateComponentEpoch(package.storageKey, in:area)
+        let separateRead = try WidgetReads.key(page:widget, connector:connector,
+            operation:readOperation, input:.object([:]), state:newEpochOnly)
+        #expect(initialRead != separateRead)
         try await f.service.store.update { state in
             state.components.receipts[uncertain] = .object([
                 "source": .string("view"), "device": .id(f.peer), "status": .string("dispatching"),
@@ -285,6 +294,15 @@ extension ComponentPauseTests {
         #expect(row["status"] == .string("unknown") && row["payload"] == nil && row["review"] == .null)
         #expect(row["version"] == .int(view.version + 1))
         #expect(current.components.receipts[uncertain]?["pageVersion"] == .int(view.version))
+        for id in [view.id, connector.id] {
+            var changed = current
+            let index = try #require(changed.bindings?.firstIndex { $0.id == id })
+            changed.bindings?[index].generation = UUID()
+            #expect(try changed.projectedReceipts(area:area, device:f.owner)["items"]?.list.isEmpty == true)
+            changed = current
+            changed.components.settings[id] = .object(["expires":.int(1)])
+            #expect(try changed.projectedReceipts(area:area, device:f.owner)["items"]?.list.isEmpty == true)
+        }
         #expect(throws: (any Error).self) {
             try current.pageReceipt(uncertain, payload:.object(["binding":.id(view.id), "area":.id(area),
                 "version":.int(view.version + 1)]), device:f.peer)

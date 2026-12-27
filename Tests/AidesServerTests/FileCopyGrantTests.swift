@@ -94,7 +94,8 @@ struct FileCopyGrantTests {
             #expect(migrated.pendingCopies(area:f.page.area, project:nil).isEmpty)
             #expect(throws:(any Error).self) { try migrated.authorizeCopy(grant,device:f.first,approval:approval) }
             #expect(throws:(any Error).self) { try migrated.startCopyWrite(grant,approver:f.first) }
-            #expect(try !migrated.migratePausedComponents(registry:registry))
+            let repeated = try migrated.migratePausedComponents(registry:registry)
+            #expect(!repeated)
             #expect(migrated.components.fileCopies?[id]?.status == expected)
         }
         #expect(try FileManager.default.contentsOfDirectory(atPath:f.output.path).isEmpty)
