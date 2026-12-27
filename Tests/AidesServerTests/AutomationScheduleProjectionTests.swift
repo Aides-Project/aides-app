@@ -85,3 +85,69 @@ extension AutomationScheduleProjectionTests {
         #expect(try state.enqueueAutomation(run(1), device: f.manager.id, now: .now)["status"] == .string("queued"))
     }
 }
+
+extension AutomationScheduleProjectionTests {
+    @Test(arguments: [false, true])
+    func delayedRunCannotCrossPauseAndResume(componentOnly: Bool) async throws {
+        let f = try await AutomationAuthorizationTests.Fixture()
+        defer { f.dispose() }
+        let gateway = OperationGateway(registry: ComponentRegistry(workspace: f.service.host.directory))
+        let id = try await f.service.store.update { state in
+            state.migrateComponentMembership()
+            try state.editAutomation(.object(f.request), device: f.creator.id)
+            return try #require(state.components.rules.keys.first)
+        }
+        let before = await f.service.store.snapshot()
+        let initial = try #require(before.contextRevision)
+        let original = try before.automation(#require(before.components.rules[id]))
+        func run(_ revision: CJ) -> CJ {
+            .object(["action": .string("runRule"), "rule": .id(id), "requestID": .id(UUID()),
+                     "workspaceID": .id(f.workspace), "ruleVersion": .int(original.version),
+                     "reviewedSpent": .int(original.spent), "revision": revision])
+        }
+        let delayed = run(.int(initial))
+        let accepted = run(.int(initial))
+        // Exercise both a completely idle rule and one with a known request
+        // whose pending work will be cleared by the Area pause.
+        if !componentOnly {
+            #expect(try await gateway.manage(accepted, device: f.creator.id, service: f.service)["status"] == .string("queued"))
+        }
+        var change: [String: CJ] = [
+            "action": .string(componentOnly ? "componentEnabled" : "areaEnabled"),
+            "workspaceID": .id(f.workspace), "area": .id(f.binding.area),
+            "enabled": .bool(false), "revision": .int(initial)
+        ]
+        if componentOnly {
+            change["installation"] = .string(f.binding.component)
+            change["generation"] = .id(try #require(before.installed?[f.binding.component]?.generation))
+        }
+        _ = try await gateway.manage(.object(change), device: f.manager.id, service: f.service)
+        let paused = await f.service.store.snapshot()
+        change["revision"] = .int(try #require(paused.contextRevision))
+        change["enabled"] = .bool(true)
+        _ = try await gateway.manage(.object(change), device: f.host.id, service: f.service)
+        let resumed = await f.service.store.snapshot()
+        let current = try resumed.automation(#require(resumed.components.rules[id]))
+        #expect(current.version == original.version && current.spent == 0 && current.pending.isEmpty)
+        #expect(resumed.contextRevision != initial)
+        if !componentOnly {
+            #expect(try await gateway.manage(accepted, device: f.manager.id, service: f.service)["status"] == .string("duplicate"))
+        }
+        for stale in [delayed, run(.null), run(.string(String(initial)))] {
+            await #expect(throws: (any Error).self) {
+                try await gateway.manage(stale, device: f.creator.id, service: f.service)
+            }
+        }
+        let checked = await f.service.store.snapshot()
+        #expect(checked.components.rules[id] == resumed.components.rules[id])
+        let revision = CJ.int(try #require(resumed.contextRevision))
+        let fresh = run(revision), competing = run(revision)
+        async let left = try? gateway.manage(fresh, device: f.creator.id, service: f.service)
+        async let right = try? gateway.manage(competing, device: f.manager.id, service: f.service)
+        let replies = await [left, right]
+        #expect(replies.compactMap { $0?["status"] } == [.string("queued")])
+        let final = await f.service.store.snapshot()
+        let rule = try final.automation(#require(final.components.rules[id]))
+        #expect(rule.pending.count == 1 && rule.events.count == current.events.count + 1 && rule.spent == 0)
+    }
+}

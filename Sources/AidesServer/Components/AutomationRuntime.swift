@@ -17,9 +17,16 @@ extension ServerState {
         case "runRule":
             let request = try payload.identifier("requestID")
             key = "manual-" + request.uuidString
-            // A settings review covers one remaining run. Reject a competing
-            // click or a newly spent slot without breaking same-ID replay.
-            if let reviewed = payload["reviewedSpent"], !rule.events.contains(where: { $0.key == key }) {
+            // Area or component pause can leave an idle rule's version and
+            // budget untouched. Fence new requests against the reviewed catalog
+            // inside this transaction, after checking grants and known replays.
+            if rule.events.contains(where: { $0.key == key }) {
+                return .object(["status": .string("duplicate")])
+            }
+            if let revision = payload["revision"], revision != .int(contextRevision ?? 0) {
+                throw Abort(.conflict, reason: "Reload before saving.")
+            }
+            if let reviewed = payload["reviewedSpent"] {
                 guard reviewed == .int(rule.spent), rule.pending.isEmpty, rule.current == nil,
                       max(rule.retryAfter ?? 0, rule.syncThrottle(in: self) ?? 0) <= Int(now.timeIntervalSince1970)
                 else { throw Abort(.conflict, reason: "Reload before saving.") }
