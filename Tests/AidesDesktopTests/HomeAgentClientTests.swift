@@ -214,6 +214,34 @@ struct HomeAgentClientTests {
         #expect(peer.claims == 1 && peer.posts.isEmpty)
     }
 
+    @Test func losingTheClaimToAnotherDeviceShowsItsLatestStateWithoutRetrying() async throws {
+        let home = HomeAgentClient(), peer = HomePeer()
+        peer.grant = false
+        peer.onClaim = { [weak peer] in
+            peer?.state.items[0].isRead = true
+            peer?.advance()
+        }
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { home.snapshot?.items.first?.isRead == true }
+        for _ in 0..<10 { home.observe(peer.state.revision) }
+        #expect(peer.claims == 1 && peer.posts.isEmpty && peer.actions.isEmpty)
+    }
+
+    @Test func aClaimedNoticeIsRemovedWhenAnotherDeviceReadsTheItem() async throws {
+        let home = HomeAgentClient(), peer = HomePeer()
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { peer.actions == [.delivered] }
+        let identifier = try #require(peer.posts.first)
+        peer.state.items[0].isRead = true
+        peer.advance()
+        home.observe(peer.state.revision)
+        try await waitFor { peer.delivered.isEmpty && home.snapshot?.items.first?.isRead == true }
+        #expect(await home.resolveNotification(identifier) == nil)
+        #expect(peer.actions == [.delivered] && peer.claims == 1)
+    }
+
     @Test func immediatelyResolvedClaimIsRecheckedBeforePosting() async throws {
         let home = HomeAgentClient(), peer = HomePeer()
         peer.onClaim = { [weak peer] in
