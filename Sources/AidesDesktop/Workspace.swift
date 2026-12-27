@@ -1235,12 +1235,17 @@ final class Workspace {
         body.requestID = attempt.requestID
         pendingSends[id] = attempt
         do {
-            let action: ChatRoutes.Action = input.selection?.selectedOnly == true
-                ? .selected : (labels.isEmpty ? .messages : .attachments)
+            let action: ChatRoutes.Action
+            if input.selection?.messageOnly == true { action = .messageOnly }
+            else if input.selection?.selectedOnly == true { action = .selected }
+            else { action = labels.isEmpty ? .messages : .attachments }
             try await update(chatRoutes.path(action, in: id), body)
             pendingSends[id] = nil
         } catch let ServerError.response(status, message) where (400..<500).contains(status) {
             pendingSends[id] = nil
+            if input.selection?.messageOnly == true, status == 404 || status == 405 {
+                throw ServerError.response(status: status, message: L10n.text("This host cannot guarantee a reply limited to this message."))
+            }
             throw ServerError.response(status: status, message: message)
         } catch {
             try requireCurrentSession(session)
@@ -1383,6 +1388,10 @@ final class Workspace {
         }
     }
 
+    func canUseMessageOnly(in draft: UUID, attached: Bool) -> Bool {
+        !attached && files.targets[draft] == nil && projectSelections[draft] == nil
+    }
+
     func send(
         _ message: String, in chatID: UUID, modelID: UUID, approveCloud: Bool,
         attachments: [ChatFileAttachment] = [], draftID: UUID? = nil, approval: ChatSubmissionApproval? = nil
@@ -1399,6 +1408,14 @@ final class Workspace {
                   ChatSendCheck.attachments(attachments, model: model) == nil else {
                 throw ChatModelProblem.changed
             }
+            let selection = turnSelections[source]
+            if let selection, selection.messageOnly == true {
+                guard !isPreview else {
+                    throw ServerError.response(status: 409, message: L10n.text("This host cannot guarantee a reply limited to this message."))
+                }
+                guard selection.compatibleWithMessageOnly, canUseMessageOnly(in: source, attached: !attachments.isEmpty)
+                else { throw ServerError.response(status: 400, message: L10n.text("Remove attachments, device targets and project checks to use just this message.")) }
+            }
             if isPreview {
                 guard let index = state.chats.firstIndex(where: { $0.id == chatID }) else { return }
                 try updatePreviewWorkspace { next in
@@ -1410,7 +1427,6 @@ final class Workspace {
             }
             let seen = approval ?? ChatSubmissionApproval(
                 version: state.chats.first { $0.id == chatID }?.approval?.version, draft: draftApprovals[source])
-            let selection = turnSelections[source]
             let baseline = ChatReviewBaseline(selection)
             if let selection, selection.selectedOnly == true {
                 guard selection.hasSelectedMaterial(attachments:!attachments.isEmpty), selection.compatibleWithSelectedOnly
@@ -1422,6 +1438,9 @@ final class Workspace {
             let (operation, version) = try await prepareOperation(chatID: chatID, draftID: source, modelID: modelID,
                                                                   approveCloud: approveCloud, approval: seen)
             guard route.available(in: state), baseline.matches(turnSelections[source]) else { throw ChatModelProblem.changed }
+            if selection?.messageOnly == true, operation != nil || files.targets[source] != nil {
+                throw ChatModelProblem.changed
+            }
             try await submitMessage(in: chatID,
                 MessageRequest(
                     // A legacy server ignores sensitiveReply. It must see no

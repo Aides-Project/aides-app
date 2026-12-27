@@ -19,6 +19,7 @@ struct ChatRoutesTests {
         #expect(routes.path(.model, in: id) == [root, id.uuidString, "model"])
         #expect(routes.path(.archive, in: id) == [root, id.uuidString, "archive"])
         #expect(routes.path(.selected, in: id) == [root, id.uuidString, "selected-messages"])
+        #expect(routes.path(.messageOnly, in: id) == [root, id.uuidString, "message-only"])
         #expect(routes.path(.messages, in: id) == [root, id.uuidString, "messages"])
         #expect(routes.path(.attachments, in: id) == [root, id.uuidString, "attachment-messages"])
     }
