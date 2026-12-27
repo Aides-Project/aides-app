@@ -1,4 +1,4 @@
-import AidesCore
+import enum AidesCore.HomeInferencePurpose
 import Foundation
 
 #if canImport(MLX)
