@@ -26,7 +26,7 @@ public struct Message: Codable, Identifiable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, body = "text", role, createdAt, notificationKind, attachments, privateReply
         case richContent = "presentation"
-        case handoff
+        case handoff, turnIdentity
     }
     private struct PrivateReply: Codable, Equatable, Sendable {
         let text: String
@@ -36,6 +36,7 @@ public struct Message: Codable, Identifiable, Equatable, Sendable {
 
     private var richContent: MessagePresentation?
     package var handoff: HandoffNotice?
+    package var turnIdentity: ChatTurnIdentity?
 
     public var presentation: MessagePresentation? {
         get { richContent }
@@ -61,6 +62,7 @@ public struct Message: Codable, Identifiable, Equatable, Sendable {
         var projection = self
         if role == .assistant {
             projection.richContent = nil
+            projection.turnIdentity = nil
             projection.privateReply = PrivateReply(text: text, expires: expiry)
         }
         return projection
@@ -94,6 +96,14 @@ public struct Message: Codable, Identifiable, Equatable, Sendable {
         guard decoder.userInfo[.legacyChatProjection] as? Bool != true else { return }
         privateReply = try c.decodeIfPresent(PrivateReply.self, forKey: .privateReply)
         handoff = try? c.decodeIfPresent(HandoffNotice.self, forKey: .handoff)
+        // A host must opt in on this very response. Ordinary stored-message
+        // decoding (including import and recovery) drops any wire identity.
+        if decoder.userInfo[.negotiatedChatTurn] as? Bool == true,
+           role == .assistant, privateReply == nil, handoff == nil,
+           let turn = try? c.decode(ChatTurnIdentity.self, forKey: .turnIdentity),
+           turn.taskID == id, turn.originMessageID != id {
+            turnIdentity = turn
+        }
         // The optional projection must never break an older chat, workspace
         // restore, or sync page. The durable body remains authoritative.
         if role != .system, privateReply == nil, c.contains(.richContent) {

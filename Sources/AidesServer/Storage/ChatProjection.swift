@@ -39,10 +39,11 @@ extension ServerState {
         // Never trust a cached or imported wire projection. Both endpoints
         // are rebuilt only from the server's private ledger for this caller.
         message.handoff = nil
+        message.turnIdentity = nil
         if let handoff, handoff.chatID == chatID,
            message.role == (handoff.notice.incoming ? .user : .assistant),
            let deviceID, (try? requirePairedDevice(deviceID)) != nil {
-            message = handoff.fallback(for: original)
+            message = handoff.fallback(for: message)
             message.handoff = handoff.notice
             return message
         }
@@ -58,7 +59,10 @@ extension ServerState {
             return mailDisplay(message, chatID: chatID, deviceID: deviceID)
         }
 
-        if message.role == .assistant { message = projectChatCards(message, device: deviceID) }
+        if message.role == .assistant {
+            message = projectChatCards(message, device: deviceID)
+            message.turnIdentity = completedChatTurn(message.id, chatID: chatID)
+        }
         guard let presentation = message.presentation else { return message }
         var blocks = presentation.blocks
         var changed = false
