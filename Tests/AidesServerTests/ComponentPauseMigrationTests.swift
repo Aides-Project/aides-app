@@ -160,6 +160,76 @@ struct ComponentPauseMigrationTests {
         #expect(state.bindings?.first { $0.id == excluded.id }?.version == closed.version)
     }
 
+    #if DEBUG
+    @Test(arguments: [false, true], [false, true])
+    func joiningCannotReviveAnExcludedRule(legacy: Bool, activate: Bool) async throws {
+        let f = try await AutomationAuthorizationTests.Fixture()
+        defer { f.dispose() }
+        let registry = ComponentRegistry(workspace: f.service.host.directory, testImports: true)
+        var state = await f.service.store.snapshot()
+        let grant = f.binding
+        let package = try #require(state.installed?[grant.component])
+        try state.editAutomation(.object(f.request), device: f.creator.id)
+        let id = try #require(state.components.rules.keys.first)
+        _ = try state.enqueueAutomation(.object(["action": .string("runRule"), "rule": .id(id),
+            "requestID": .id(UUID())]), device: f.host.id, now: .now)
+        let sent = UUID()
+        state.components.receipts[sent] = .object(["status": .string("dispatching"), "binding": .id(grant.id)])
+        state.components.areaMembers = [:]
+        #expect(throws: (any Error).self) { try state.activeBinding(grant.id) }
+        var revoked = Set<UUID>()
+        if legacy {
+            state.components.pauseMigrationVersion = nil
+            try state.migratePausedComponents(registry: registry) { revoked.formUnion($0) }
+            #expect(state.components.rules[id]?["enabled"] == .bool(false))
+            #expect(state.components.areaMembers == [:])
+        }
+        var fields: [String:CJ] = ["area": .id(grant.area), "workspaceID": .id(f.workspace),
+            "installation": .string(grant.component), "generation": .id(try #require(package.generation))]
+        if activate {
+            fields["activationVersion"] = .int(1)
+            fields["version"] = .string(package.manifest.version)
+            fields["revision"] = .int(try #require(state.contextRevision))
+            fields["hostCapabilities"] = HostCapability.advertisement
+            fields["presentationVersions"] = .array(NativePresentation.supported.map(CJ.int))
+            fields["intent"] = .object([:])
+            let preview = try state.activationPreview(.object(fields), registry: registry, device: f.manager.id)
+            #expect(preview["entries"]?.list.first?["reason"] == .string("notMember"))
+            fields["requestID"] = .id(UUID())
+            fields["digest"] = preview["digest"]
+            fields["action"] = .string("activate")
+            let tx = try ActivationTransaction(.object(fields), device: f.manager.id, in: state)
+            let reviewed = try tx.review(in: state, registry: registry)
+            let receipt = try state.commitActivation(tx, preview: reviewed, registry: registry, proof: nil) {
+                revoked.formUnion($0)
+            }
+            #expect(receipt["bindings"]?.list.isEmpty == true)
+            #expect(receipt["pending"]?.list.first?["reason"] == .string("notMember"))
+        } else {
+            fields["action"] = .string("join")
+            revoked.formUnion(try state.editAreaComponents(.object(fields), registry: registry))
+        }
+        try state.requireMember(grant.component, in: grant.area)
+        #expect(revoked == [sent])
+        #expect(state.components.receipts[sent]?["status"] == .string("unknown"))
+        #expect(state.components.pauseMigrationNotices == nil)
+        let closed = try #require(state.bindings?.first { $0.id == grant.id })
+        #expect(!closed.enabled && closed.version == grant.version + 1)
+        #expect(state.components.settings[grant.id]?["operations"] == .array([]))
+        #expect(throws: (any Error).self) { try state.activeBinding(grant.id) }
+        let rule = try state.automation(#require(state.components.rules[id]))
+        #expect(!rule.enabled && rule.pending.isEmpty && rule.version == 2)
+        #expect(rule.events.count == 1 && rule.spent == 0)
+        try state.saveBinding(.object(["id": .id(grant.id), "installation": .string(grant.component),
+            "kind": .string("connector"), "entry": .string(grant.entry), "area": .id(grant.area),
+            "version": .int(closed.version), "dataset": .id(f.dataset), "operations": .array([.string("list")])]),
+            registry: registry, device: f.host.id)
+        #expect(try state.activeBinding(grant.id).enabled)
+        #expect(try state.claimAutomation(id, now: .now) == nil)
+        #expect(state.components.rules[id]?["enabled"] == .bool(false))
+    }
+    #endif
+
     @Test func departureWithoutBindingRetiresChoicesAndNeverReusesAnEpoch() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

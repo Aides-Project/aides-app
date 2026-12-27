@@ -131,7 +131,9 @@ extension ServerState {
             if let required = package.manifest.minAidesVersion, try !PackageContract.supports(required) {
                 throw Abort(.conflict)
             }
+            let revoked = try retireOrphanedAccessBeforeJoin(key, in: area)
             components.areaMembers?[area, default: []].append(key)
+            return revoked
         case "leave":
             guard joined else { return [] }
             let ids = Set((bindings ?? []).filter { $0.area == area && $0.component == key }.map(\.id))
@@ -144,7 +146,6 @@ extension ServerState {
             return revoked
         default: throw Abort(.badRequest)
         }
-        return []
     }
 
     mutating func suspendComponentWork(_ ids: Set<UUID>, retired: [UUID:ComponentBinding] = [:]) -> Set<UUID> {

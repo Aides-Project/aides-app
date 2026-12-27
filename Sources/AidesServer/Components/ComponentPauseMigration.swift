@@ -76,6 +76,38 @@ extension ServerState {
             }
         }
 
+        let revoked = try retireComponentAccess(affected, whole: whole, now: now)
+        for (area, keys) in affected {
+            for key in keys where members[area]?.contains(key) == true {
+                if components.pauseMigrationNotices == nil { components.pauseMigrationNotices = [:] }
+                let token = pauseNotice(key, area: area, epoch: legacy[area]?[key]?.epoch ?? areaEpochs?[area])
+                components.pauseMigrationNotices?[area, default: [:]][key] = token
+            }
+        }
+        if components.areaMembers != nil || bindings?.isEmpty == false || !whole.isEmpty || !legacy.isEmpty {
+            migrateComponentMembership()
+        }
+        components.pausedAreas = nil
+        components.memberPauses = nil
+        components.pauseMigrationVersion = 1
+        return revoked
+    }
+
+    /// A restored, already-migrated snapshot can still contain a binding
+    /// outside its explicit roster. Membership must never revive that grant
+    /// or its jobs, even when activation correctly left the row for review.
+    mutating func retireOrphanedAccessBeforeJoin(_ key: String, in area: UUID) throws -> Set<UUID> {
+        let grants = (bindings ?? []).filter { $0.area == area && $0.component == key }
+        guard !grants.isEmpty else { return [] }
+        let ids = Set(grants.map(\.id))
+        guard grants.contains(where: \.enabled) || components.rules.values.contains(where: {
+            $0["enabled"] == .bool(true) && $0["binding"]?.uuid.map(ids.contains) == true
+        }) else { return [] }
+        return try retireComponentAccess([area: [key]], whole: [], now: .now)
+    }
+
+    private mutating func retireComponentAccess(_ affected: [UUID:Set<String>], whole: Set<UUID>,
+                                                 now: Date) throws -> Set<UUID> {
         var retired = [UUID:ComponentBinding]()
         // Even an empty Area can still have an automation whose binding is
         // missing. A whole-Area restriction covers every one of those rules.
@@ -90,11 +122,6 @@ extension ServerState {
                 try retired.merge(old) { _, _ in
                     throw StorageError("Duplicate component binding. Check the workspace backup before retrying.")
                 }
-                if members[area]?.contains(key) == true {
-                    if components.pauseMigrationNotices == nil { components.pauseMigrationNotices = [:] }
-                    let token = pauseNotice(key, area: area, epoch: legacy[area]?[key]?.epoch ?? areaEpochs?[area])
-                    components.pauseMigrationNotices?[area, default: [:]][key] = token
-                }
             }
         }
 
@@ -107,13 +134,6 @@ extension ServerState {
             guard let key = choice.request["installation"]?.uuid?.uuidString else { return true }
             return !whole.contains(choice.area) && affected[choice.area]?.contains(key) != true
         }
-        let revoked = suspendComponentWork(Set(retired.keys), retired: retired)
-        if components.areaMembers != nil || bindings?.isEmpty == false || !whole.isEmpty || !legacy.isEmpty {
-            migrateComponentMembership()
-        }
-        components.pausedAreas = nil
-        components.memberPauses = nil
-        components.pauseMigrationVersion = 1
-        return revoked
+        return suspendComponentWork(Set(retired.keys), retired: retired)
     }
 }
