@@ -83,6 +83,11 @@ struct MaterialMediaTests {
         let selected = try MaterialFrames.targets(span,point:nil,cues:cues,query:"supply list")
         #expect(selected.count <= 6 && selected.contains(38.25) && selected.contains { $0 > 70 })
         #expect(try MaterialFrames.targets(span,point:8.5,cues:cues,query:"supply") == [8.5])
+        let long = try MaterialTime(5,144)
+        let times = try MaterialFrames.targets(long,point:nil,cues:cues,query:"supply")
+        #expect(times.count <= 6)
+        #expect(times.allSatisfy { $0 >= long.start && $0 < long.end })
+        #expect(times.contains { $0 >= long.end - 0.1 })
     }
 
     @Test func orientationAndEdgeCropsAreIndependentBitmaps() throws {

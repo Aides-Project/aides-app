@@ -17,7 +17,9 @@ enum MaterialFrames {
             add(cue.time.start)
             add(cue.time.end-0.25)
         }
-        for fraction in [0.0,0.5,0.95,0.25,0.75,0.4] { add(start+fraction*duration) }
+        // Keep an endpoint sample even for long recordings. add() clamps it
+        // inside the half-open selection, without increasing the frame cap.
+        for fraction in [0.0,0.5,1.0,0.25,0.75,0.4] { add(start+fraction*duration) }
         return result
     }
 
@@ -30,7 +32,8 @@ enum MaterialFrames {
         generator.requestedTimeToleranceAfter = .zero
         generator.requestedTimeToleranceBefore = .zero
         defer { generator.cancelAllCGImageGeneration() }
-        var seen = Set<String>(), attempted = [String](), excerpts = [(Double,String)]()
+        var seen = Set<String>(), attempted = [String]()
+        var frames = [(time:Double, heading:String, rows:[String])]()
         var sampled = Set<String>()
         var unreadable = 0, duplicates = 0
         for at in times {
@@ -84,14 +87,10 @@ enum MaterialFrames {
                 draft.images.append((label.replacingOccurrences(of:":",with:"-"),bytes))
                 draft.timing["encode",default:0] += SelectedMaterial.ms(encode)
             }
-            let selected = (try? SelectedMaterial.selectedRows(rows,query:options.query,
-                              budget:max(0,budget/times.count-100))) ?? []
             var text = "[\(label) · \(image.width)×\(image.height), top left · OCR]"
             if abs(time-at) > 0.001 { text += " Requested \(MaterialTime.format(at))." }
             if rows.isEmpty { text += " No readable text." }
-            if selected.count < rows.count { text += " Some rows omitted." }
-            text += "\n" + selected.joined(separator:"\n")
-            excerpts.append((time,text))
+            frames.append((time,text,rows))
         }
         draft.coverage.append(attempted.isEmpty ? "No video frame was read in this interval." :
             "Video sampled at \(attempted.sorted().joined(separator:", ")). Brief changes may be missing.")
@@ -99,6 +98,28 @@ enum MaterialFrames {
         if duplicates > 0 { draft.coverage.append("Repeated screen text skipped: \(duplicates).") }
         draft.coverage.append(draft.images.isEmpty ? "No pixels provided. Shape and colour unverified." :
             "Only separately attached frames provide pixels. Match version and time.")
-        draft.text += excerpts.sorted { $0.0 < $1.0 }.map(\.1)
+        // Reclaim space from unavailable frames, identical screens and short
+        // outputs. Keep timestamps and omission notices with their own rows.
+        let notice = " Some rows omitted."
+        var room = budget - frames.reduce(0) { $0 + $1.heading.utf8.count + 2 }
+        var remaining = frames.filter { !$0.rows.isEmpty }.count
+        for frame in frames.sorted(by: { $0.time < $1.time }) {
+            var text = frame.heading
+            if !frame.rows.isEmpty {
+                let allowance = max(0,room/remaining)
+                let all = frame.rows.joined(separator:"\n")
+                if all.utf8.count + 1 <= allowance {
+                    text += "\n" + all
+                } else {
+                    let selected = (try? SelectedMaterial.selectedRows(frame.rows,query:options.query,
+                        budget:max(0,allowance-notice.utf8.count))) ?? []
+                    text += notice
+                    if !selected.isEmpty { text += "\n" + selected.joined(separator:"\n") }
+                }
+                remaining -= 1
+                room -= text.utf8.count - frame.heading.utf8.count
+            }
+            draft.text.append(text)
+        }
     }
 }
