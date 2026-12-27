@@ -132,7 +132,7 @@ struct TurnPreparation: Sendable {
         let latestState: @Sendable () async -> ServerState = { [store = gateway.store] in await store.snapshot() }
         let checkpoint = try await gateway.store.inspect { [claim] state, tx in
             _ = try claim.index(in: state)
-            return try TaskLedger(tx).checkpoint(claim)
+            return try TaskLedger(tx).resumeCheckpoint(claim, in: state)
         }
         guard useLoop || pin.projectWork == nil else { throw ProjectIO.unavailable }
         let enabled = (useLoop && pin.basis != nil) || checkpoint != nil

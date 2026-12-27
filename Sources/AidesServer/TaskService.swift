@@ -67,7 +67,7 @@ extension AidesService {
                     throw Abort(.conflict, reason: "The reply changed. Refresh before continuing.")
                 }
                 let claim = ClaimedReply(owner: owner, run: work, reviewModelID: state.app.settings.reviewModelID)
-                do { _ = try ledger.checkpoint(claim) }
+                do { _ = try ledger.resumeCheckpoint(claim, in: state) }
                 catch { throw Abort(.conflict, reason: "Saved progress is invalid. Review and send a new message.") }
             }
         }) { state in

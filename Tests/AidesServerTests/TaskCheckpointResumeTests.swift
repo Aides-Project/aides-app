@@ -84,3 +84,47 @@ struct TaskCheckpointResumeTests {
         #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: "test.md").path))
     }
 }
+
+extension TaskCheckpointResumeTests {
+    @Test func lateReceiptKeepsItsDispatchedGoalAcrossNewerUserInstructions() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let store = f.service.store
+        let binding = try #require(await store.snapshot().chatState.projects.first?.checkBinding)
+        let intent = ProjectIntent(binding: binding.id, policy: nil, runCheck: true, report: "private-file.md")
+        let input = NewMessage(text: "Run check.sh and create private-file.md", modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil, operation: intent)
+        _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
+        let claim = try #require(try await store.claimQueuedReply())
+        let update = try await f.sendFollowUp(to: claim, mode: .steer, "Call the summary Dockside.")
+        let state = await store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let plan = try #require(pin.projectWork)
+        let gateway = OperationGateway(registry: ComponentRegistry(workspace: f.service.host.directory))
+        let book = try await store.operationBook(claim)
+        let proposal = try gateway.proposal(plan.operations[0], pin: pin, book: book, state: state)
+        _ = try await store.recordProgress(claim, stepID: UUID(), expectedStep: 0, phase: .searching,
+            checkpoint: .init(claim: claim, step: 1), operation: proposal.record)
+        let result = try await gateway.executeProject(proposal, claim: claim, model: f.model, store: store,
+            manager: SandboxManager(), dispatched: proposal.record)
+        try #require(result.status == .verified)
+        _ = try await f.sendFollowUp(to: claim, mode: .queue, "Ask again after delivery.")
+        let latest = try await f.sendFollowUp(to: claim, mode: .steer, "改用 Tidepool 标题。", by: f.owner)
+        _ = try await store.recordProgress(claim, stepID: UUID(), expectedStep: 1, phase: .verified, verified: 1,
+            missing: 3, checkpoint: .init(claim: claim, step: 2), operation: result)
+        let delivered = try await store.operationBook(claim)
+        #expect(delivered.entries.first?.goalSequence == update.sequence)
+        let checkpoint = try await store.inspect { state, tx in
+            try TaskLedger(tx).resumeCheckpoint(claim, in: state)
+        }
+        let cursor = try #require(checkpoint?.continuation)
+        #expect(cursor.goalSequence == latest.sequence && cursor.executionDevice == f.owner)
+        #expect(cursor.verified == [proposal.id])
+        #expect(cursor.remaining == plan.operations.dropFirst().map(\.id))
+        let encoded = String(decoding: try AppJSON.encoder().encode(checkpoint), as: UTF8.self)
+        for privateValue in ["Dockside", "Tidepool", "private-file.md", "check.sh", f.folder.path, proposal.fingerprint] {
+            #expect(!encoded.contains(privateValue))
+        }
+    }
+}

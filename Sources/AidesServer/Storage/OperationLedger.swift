@@ -29,6 +29,9 @@ struct OperationEntry: Codable, Sendable {
     var outputDigest: String?
     var outputBytes: Int?
     var artifact: FileIdentity?
+    /// User goal at dispatch, not at receipt. A later correction does not
+    /// change what ran. Nil for old receipts or work that was never sent.
+    var goalSequence: Int?
 
     mutating func finish(_ status: OperationStatus, reason: String) {
         self.status = status
@@ -83,6 +86,7 @@ struct OperationBook: Codable, Sendable {
             default: throw CheckpointError()
             }
             entries[index] = entry
+            if entry.status != .dispatched { entries[index].goalSequence = old.goalSequence }
         } else {
             guard [.pending, .denied, .dispatched, .failed].contains(entry.status) else { throw CheckpointError() }
             entries.append(entry)

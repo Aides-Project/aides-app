@@ -15,6 +15,55 @@ struct TaskCheckpoint: Codable, Sendable {
     var decision: AgentLoop?
     var accounted: Int?
     var device: UUID?
+    var continuation: Continuation?
+
+    /// Locations in the sealed plan and operation book, never their contents
+    /// or an approval. Earlier hosts wrote checkpoints without this binding.
+    struct Continuation: Codable, Equatable, Sendable {
+        let goalSequence: Int
+        let goalDigest: String
+        let executionDevice: UUID?
+        let verified: [UUID]
+        let remaining: [UUID]
+        let receiptDigest: String?
+        let reconcile: String?
+
+        init(_ pin: ContextRequest, in state: ServerState, book: OperationBook?, through: Int? = nil) throws {
+            guard let basis = pin.basis else { throw CheckpointError() }
+            let steering = pin.steering
+            if through != nil { try steering.validateDevices(in: state) }
+            let sequence = through ?? steering.sequence
+            let prior = steering.entries.prefix { $0.sequence <= sequence }
+            guard (prior.last?.sequence ?? 0) == sequence else { throw CheckpointError() }
+            goalSequence = sequence
+            goalDigest = prior.isEmpty ? basis.originDigest :
+                try TaskBasis.fingerprint([basis.originDigest, TaskBasis.fingerprint(Array(prior))])
+
+            // The lookup decision and evidence already bind unresolved reads.
+            // Project operations additionally have a private receipt ledger.
+            if let plan = pin.projectWork {
+                guard let book, let grant = state.checkFolders?[plan.project] else { throw CheckpointError() }
+                executionDevice = grant.grantor
+                let prefix = book.entries.prefix(book.completed)
+                verified = prefix.map { $0.operation.id }
+                remaining = plan.operations.dropFirst(prefix.count).map(\.id)
+                receiptDigest = try TaskBasis.fingerprint(Array(prefix))
+                // Pending reviews may become approved between steps. A sent
+                // effect must instead be reconciled against its original ID.
+                if let sent = book.current, !sent.operation.action.retryableRead,
+                   sent.status == .dispatched || sent.status == .unknown {
+                    reconcile = try TaskBasis.fingerprint([sent.fingerprint, sent.payloadDigest,
+                                                           TaskBasis.fingerprint(sent.goalSequence)])
+                } else { reconcile = nil }
+            } else {
+                executionDevice = pin.deviceTurn?.host
+                verified = []
+                remaining = []
+                receiptDigest = nil
+                reconcile = nil
+            }
+        }
+    }
 
     init(claim: ClaimedReply, step: Int) {
         operationSeal = claim.run.operationSeal
@@ -37,6 +86,18 @@ struct TaskCheckpoint: Codable, Sendable {
 struct CheckpointError: Error {}
 
 extension TaskLedger {
+    /// Cross-check the saved prefix at both resume admission and execution.
+    /// Later amendments remain in the live request and are rechecked there.
+    func resumeCheckpoint(_ claim: ClaimedReply, in state: ServerState) throws -> TaskCheckpoint? {
+        let saved = try checkpoint(claim)
+        guard let point = saved?.continuation else { return saved }
+        guard let pin = state.context.requests[claim.run.id] else { throw CheckpointError() }
+        let book = try pin.projectWork.map { _ in try operations(claim.run, in: state) }
+        guard try point == TaskCheckpoint.Continuation(pin, in: state, book: book, through: point.goalSequence)
+        else { throw CheckpointError() }
+        return saved
+    }
+
     func checkpoint(_ claim: ClaimedReply) throws -> TaskCheckpoint? {
         let record = try summary(claim.run.id)
         let step = record?.checkpointStep
@@ -88,19 +149,26 @@ extension StateStore where State == ServerState {
                   [.searching, .verified, .adjusted, .gap, .ready].contains(phase),
                   (0...1024).contains(verified), (0...1024).contains(missing) else { throw ObsoleteAttempt() }
             let step = expectedStep + 1
-            if let checkpoint {
-                try checkpoint.validate(claim, step: step)
-                let bytes = try ledger.encoder.encode(checkpoint)
-                guard checkpoint.attempt == claim.owner.attemptID, bytes.count <= 65_536 else { throw CheckpointError() }
-                try tx.write("INSERT OR REPLACE INTO sync_v1_checkpoint VALUES (?,?)", [.id(id), .blob(bytes)])
-            }
-            if let operation {
+            var progressBook: OperationBook?
+            if var operation {
                 guard let plan = pin.projectWork, checkpoint?.format == 2, operation.attempt == claim.owner.attemptID,
                       let model = state.app.models.first(where: { $0.id == task.modelID }) else { throw CheckpointError() }
                 try claim.validate(in: state, model: model)
                 var book = try ledger.operations(task, in: state)
+                if operation.status == .dispatched { operation.goalSequence = pin.steering.sequence }
                 try book.set(operation, in: plan)
                 try ledger.saveOperations(book)
+                progressBook = book
+            }
+            if var checkpoint {
+                try checkpoint.validate(claim, step: step)
+                if progressBook == nil, pin.projectWork != nil {
+                    progressBook = try ledger.operations(task, in: state)
+                }
+                checkpoint.continuation = try .init(pin, in: state, book: progressBook)
+                let bytes = try ledger.encoder.encode(checkpoint)
+                guard checkpoint.attempt == claim.owner.attemptID, bytes.count <= 65_536 else { throw CheckpointError() }
+                try tx.write("INSERT OR REPLACE INTO sync_v1_checkpoint VALUES (?,?)", [.id(id), .blob(bytes)])
             }
             let head = try ledger.head()
             var entry = JournalEntry(position: head.position + 1, previousRevision: head.revision, revision: head.revision)
