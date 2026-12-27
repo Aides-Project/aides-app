@@ -1,0 +1,124 @@
+import AidesCore
+import AidesExecution
+import Foundation
+import Testing
+import Vapor
+@testable import AidesServer
+
+struct QueuedProjectEditTests {
+    private let prompt = "请新建目录 reading/weekly"
+
+    private func bind(_ f: OperationFixture, mode: ProjectEditMode = .direct) async throws {
+        try await f.registerResourceHost()
+        let root = try ComponentFilePin.choose(f.folder, directory: true)
+        try await f.service.store.update { state in
+            state.checkFolders = nil
+            try state.setProjectEditAccess(project: f.project.id, device: f.peer, target: f.owner,
+                previous: nil, root: root, access: .init(mode: mode, recursive: true),
+                workspace: f.service.host.directory)
+            state.revise()
+        }
+    }
+
+    private func queue(_ f: OperationFixture, after parent: ClaimedReply) async throws -> ChatFollowUpRequest {
+        let state = await f.service.store.snapshot()
+        return ChatFollowUpRequest(workspaceID: parent.owner.workspaceID, chatID: parent.chatID,
+            taskID: parent.run.id, originMessageID: parent.origin, attemptID: parent.owner.attemptID,
+            requestID: UUID(), mode: .queue, text: prompt,
+            expectedRoute: try #require(ChatModelRoute(f.model, in: state.app)), approveCloud: false)
+    }
+
+    private func submit(_ input: ChatFollowUpRequest, in f: OperationFixture) async throws -> AppState {
+        try await ChatProjection.$projectEditEnabled.withValue(true) {
+            try await f.service.followUp(in: f.chat.id, input: input, deviceID: f.peer)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func directAndQueuedDirectoriesRequireAnIndependentReview(queued: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await bind(f)
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        let submission: UUID
+        if queued {
+            let parent = try await chat.submit("Suggest a title.")
+            let request = try await queue(f, after: parent)
+            submission = request.requestID
+            let accepted = try await submit(request, in: f)
+            let retry = try await submit(request, in: f)
+            #expect(accepted.revision == retry.revision)
+            #expect(accepted.chatFollowUps.map(\.status) == [.queued])
+            let waiting = await store.snapshot()
+            #expect(waiting.devices?.turns.first?.id == parent.run.id)
+            #expect(waiting.context.requests[parent.run.id]?.editIntent == nil)
+            try await chat.complete(parent, chat.plan(parent), answer: "Summer")
+        } else {
+            submission = UUID()
+            let input = NewMessage(text: prompt, modelID: f.model.id, approveCloud: false,
+                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                toolkitResourceID: nil, toolkitMailAccountID: nil, requestID: submission)
+            _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
+                try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
+            }
+        }
+
+        let claim = try #require(try await store.claimQueuedReply())
+        let state = await store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        #expect(claim.run.submissionID == submission && claim.run.editSeal != nil)
+        #expect(pin.deviceID == f.peer && pin.deviceTurn?.id == claim.run.id)
+        #expect(state.devices?.turns.first?.id == claim.run.id)
+        #expect(pin.deviceTurn?.action == nil && pin.deviceTurn?.clarify == false)
+        #expect(pin.editIntent?.target == f.owner && pin.editIntent?.device == f.peer)
+        #expect(pin.editIntent?.revision == state.editFolders?[f.project.id]?.binding.revision)
+        #expect(pin.editIntent?.requiresReview == true && pin.editIntent?.directoryPath == "reading/weekly")
+
+        let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
+                                   localModels: f.service.localModels, client: ModelClient())
+        let status = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                                        registry: chat.registry, useLoop: true).run()
+        let result = await store.snapshot()
+        #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: "reading").path))
+        #expect(result.app.metrics.requests == state.app.metrics.requests)
+        try #require(status == .waiting && result.runs.last?.error == "projectEditApproval")
+        let pending = try await store.routedEditResult(claim.run.id, device: f.owner).summary
+        #expect(pending.files.first?.directoryPaths == ["reading", "reading/weekly"])
+        let review = try #require(pending.reviews.first)
+        let approval = ProjectEditReviewRequest(revision: pending.revision, id: review.id,
+            fingerprint: review.fingerprint, sequence: review.sequence, selected: review.selected)
+        let approved = try await store.routedEditResult(claim.run.id, device: f.peer, command: .decide(approval)).summary
+        #expect(approved.files.first?.status == .verified)
+        #expect(FileManager.default.fileExists(atPath: f.folder.appending(path: "reading/weekly").path))
+    }
+
+    @Test func readOnlyQueueReportsMissingAccessWithoutOfferingADeviceWrite() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await bind(f, mode: .readOnly)
+        let parent = try await ContinuityConversation(fixture: f).submit("Write a poem.")
+        let accepted = try await submit(queue(f, after: parent), in: f)
+        let child = try #require(accepted.chatFollowUps.first?.queuedTaskID)
+        let state = await f.service.store.snapshot()
+        let request = try #require(state.context.requests[child])
+        #expect(request.editBlock == .authorization && request.editIntent == nil)
+        #expect(request.deviceTurn?.action == nil)
+        #expect(accepted.tasks.first { $0.id == child }?.projectEditAccessNeeded == true)
+        #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: "reading").path))
+    }
+
+    @Test func queueCannotSilentlyAdoptAnUnseenApprovalPolicy() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await bind(f)
+        let parent = try await ContinuityConversation(fixture: f).submit("Suggest a title.")
+        let request = try await queue(f, after: parent)
+        _ = try await f.service.setApproval(f.chat.id, change: .init(mode: .full, previous: nil, confirmed: true),
+                                            device: f.owner)
+        await #expect(throws: Abort.self) { try await submit(request, in: f) }
+        let state = await f.service.store.snapshot()
+        #expect(state.runs.count == 1 && state.app.chats.first?.messages.count == 1)
+        #expect(state.chatState(for: f.peer).chatFollowUps.isEmpty)
+    }
+}
