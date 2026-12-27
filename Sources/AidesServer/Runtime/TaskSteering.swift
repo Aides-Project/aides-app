@@ -25,23 +25,31 @@ struct SteeringSnapshot: Sendable, Equatable {
 
     init(_ additions: [RunFollowUp]? = nil) {
         guard let additions else { return }
-        for item in additions where item.display.mode == .steer && item.independentQuestion != true {
+        for item in additions where item.display.mode == .steer {
             let update = item.display
-            guard update.status == .received || update.status == .applied else { continue }
-            // A supplement is never permission. Preserve every previous
-            // restriction, including on attempt recovery and approval resume.
-            let direct = update.text.replacingOccurrences(
-                of: #"(?m)^[ \t]*>.*$|\x60[^\x60]*\x60|“[^”]*”|「[^」]*」|‘[^’]*’|"[^"]*""#,
-                with: " ", options: .regularExpression)
+            // An invalid side answer never revokes a constraint on the main task.
+            guard update.status == .received || update.status == .applied ||
+                    (item.independentQuestion == true && update.status == .unapplied),
+                  let text = item.steeringText else { continue }
+            let direct = RecallPolicy.direct(text)
             entries.append(.init(id: update.id, device: item.deviceID, sequence: update.sequence,
-                                 text: update.text, direct: direct, cloudModel: item.cloudModel,
+                                 text: text, direct: direct, cloudModel: item.cloudModel,
                                  cloudPreferenceRevision: item.cloudPreferenceRevision))
-            let limits = ReadConditions(direct, operations: [])
-            noLookup = noLookup || limits.forbidden
-            readOnly = readOnly || noLookup || limits.readOnly || direct.range(
-                of: #"(?:不要|别|不再|不许|禁止|勿)(?:再)?(?:写|改|删|发|建|创建|保存|执行)|\b(?:no (?:writes?|edits?|changes?)|(?:do not|don['’]t|never|without) (?:save|delete|send|create|edit|run))\b"#,
-                options: [.regularExpression, .caseInsensitive]) != nil
+            let limits = Self.restrictions(direct)
+            noLookup = noLookup || limits.noLookup
+            readOnly = readOnly || limits.readOnly
         }
+    }
+
+    /// Only direct clauses narrow a task. The initial signed basis and
+    /// earlier restrictions remain in force even if a later update disagrees.
+    static func restrictions(_ direct: String) -> (noLookup: Bool, readOnly: Bool) {
+        let limits = ReadConditions(direct, operations: [])
+        let noLookup = limits.forbidden || !LookupScope(direct).canDiscover || RecallPolicy(direct) == .selectedOnly
+        let readOnly = noLookup || limits.readOnly || direct.range(
+            of: #"(?:不要|别|不再|不许|禁止|勿)(?:再)?(?:写|改|删|发|建|创建|保存|执行)|\b(?:no (?:writes?|edits?|changes?)|(?:do not|don['’]t|never|without) (?:save|delete|send|create|edit|run))\b"#,
+            options: [.regularExpression, .caseInsensitive]) != nil
+        return (noLookup, readOnly)
     }
 
     func blocks(_ action: ProjectAction) -> Bool {
@@ -112,14 +120,14 @@ extension ServerState {
         }
         let pendingApproval = ["ask", "manual", "reviewSuggested", "reviewUnavailable", "componentApproval",
                                "projectEditApproval"].contains(run.error ?? "")
-        if let latest = request.followUps?.last?.display, let progress = latest.progress,
-           progress.taskID == run.id, let answer = progress.answer(to: latest.text, approval: pendingApproval) {
-            context.requests[run.id]?.followUps?[latest.sequence - 1].display.answer = answer
-        } else if let items = request.followUps, let latest = items.last, latest.questionText != nil {
-            guard !request.hasQuestion, latest.display.status == .received,
-                  !items.dropLast().contains(where: {
-                      $0.display.mode == .steer && $0.display.status == .received
-                  }) || hasReplySlot(run.id, reserving: 1) else {
+        guard var latest = request.followUps?.last else { throw ObsoleteAttempt() }
+        let question = latest.questionText
+        if let progress = latest.display.progress, progress.taskID == run.id,
+           let answer = progress.answer(to: question ?? latest.display.text, approval: pendingApproval) {
+            context.requests[run.id]?.followUps?[latest.display.sequence - 1].display.answer = answer
+        } else if question != nil {
+            latest.independentQuestion = true
+            guard !request.hasQuestion, latest.display.status == .received, hasQuestionCapacity(latest) else {
                 throw Abort(.conflict, reason: "Queue the separate question or send it when this task finishes.")
             }
             context.requests[run.id]?.followUps?[latest.display.sequence - 1].independentQuestion = true
@@ -141,23 +149,28 @@ extension ServerState {
         guard let request = context.requests[id], request.steering == snapshot,
               var items = request.followUps else { throw SteeringChanged() }
         try snapshot.validateDevices(in: self)
-        var changed = false
+        var lastPending: Int?
         for i in items.indices where items[i].display.mode == .steer && items[i].independentQuestion != true && items[i].display.status == .received {
             let item = items[i].display
             items[i].display.continued = item.sequence == snapshot.sequence ? true : nil
-            changed = true
+            lastPending = item.sequence
         }
-        guard changed else { return }
+        guard let lastPending else { return }
         context.requests[id]?.followUps = items
-        try markSteering(id, through: snapshot.sequence, as: .applied)
+        try markSteering(id, through: lastPending, as: .applied)
         revise()
     }
 }
 
 private extension TaskProgress {
     func answer(to text: String, approval: Bool) -> String? {
-        guard text.range(of: #"进度|到哪|哪一步|完成了?吗|怎么样了|还(?:剩|要)|\b(?:progress|status|how far|how much (?:is )?left|where are (?:we|you)|what(?:'s| is) left|are you done)\b"#,
-                         options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
+        // Inspect the actual question, never a quoted example or an
+        // unrelated calculation that merely asks how much remains.
+        let direct = RecallPolicy.direct(text)
+        let prompt = String(direct.prefix { !"？?\n".contains($0) }).trimmingCharacters(in: .whitespaces)
+        guard prompt.range(
+            of: #"(?:进度(?:如何|怎样|怎么样|到哪了?)?|到哪(?:一?步)?了?|哪一步了?|完成了?吗|任务怎么样了|还(?:剩|要)(?:几|多少)步)(?:了|呢)?$|\b(?:progress|status|how far (?:along )?are (?:we|you)|where are (?:we|you)|what(?:'s| is) left|are you done)$"#,
+            options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
         let zh = text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
         switch phase {
         case .queued: return zh ? "你发来消息时，任务还在排队。" : "The task was queued when you asked."

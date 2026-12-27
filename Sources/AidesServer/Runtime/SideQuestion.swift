@@ -16,23 +16,62 @@ extension RunFollowUp {
         return try TaskBasis.fingerprint(sealed)
     }
 
-    /// A mixed request, quoted prompt or a change of scope stays on the
-    /// normal ordered steering path. Never split an arbitrary trailing clause.
-    var questionText: String? {
+    var questionText: String? { separateRequest?.question }
+
+    /// Keep the receipt verbatim. Only a substantive instruction after an
+    /// explicit return to the task participates in subsequent planning.
+    var steeringText: String? {
+        guard independentQuestion == true, let request = separateRequest else { return display.text }
+        return request.change
+    }
+
+    private var separateRequest: (question: String, change: String?)? {
         let text = display.text
+        let options: String.CompareOptions = [.regularExpression, .caseInsensitive]
         guard display.mode == .steer, cloudModel == nil, text.utf8.count <= 1024,
-              let marker = text.range(of: #"^\s*(?:插问(?:一下|一句)?|顺便问(?:一下|一句)?|(?:a )?(?:side|quick|separate) question\b)\s*[:：,，-]?\s*"#,
-                                      options: [.regularExpression, .caseInsensitive]),
-              let end = text[marker.upperBound...].firstIndex(where: { "？?".contains($0) }),
-              !SteeringSnapshot([RunFollowUp(deviceID: deviceID, requestID: requestID, digest: digest,
-                                              display: display)]).readOnly else { return nil }
-        let question = String(text[marker.upperBound...end])
+              let end = text.firstIndex(where: { "？?".contains($0) }) else { return nil }
+        let marker = text.range(
+            of: #"^\s*(?:(?:插问|顺便问)(?:一下|一句|一个小?问题)?|(?:a )?(?:side|quick|separate) question\b)\s*[:：,，-]?\s*"#,
+            options: options)
+        let start = marker?.upperBound ?? text.startIndex
+        guard start < end else { return nil }
+        let question = String(text[start...end])
         let tail = text[text.index(after: end)...].trimmingCharacters(in: .whitespacesAndNewlines)
-        guard question.count > 1, !question.contains("\n"),
-              tail.isEmpty || tail.range(
-                of: #"^(?:(?:请)?(?:先(?:回答|答复)(?:我|这[个一]问)?[，, ]*)?(?:再|然后)?(?:继续|接着)(?:刚才的?|原来?的?)?[\p{Han}]{0,8}|(?:please )?(?:answer (?:this )?first[, ]+)?(?:(?:and )?then )?(?:continue|resume)(?: (?:with )?(?:the |your )?(?:original )?[a-z -]{1,28})?)[。.!！ ]*$"#,
-                options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
-        return question
+        guard !question.contains("\n"), RecallPolicy.direct(text).contains(where: { "？?".contains($0) }),
+              !SteeringSnapshot.restrictions(RecallPolicy.direct(text)).readOnly else { return nil }
+        // No marker requires the user to explicitly resume the original task.
+        if tail.isEmpty { return marker == nil ? nil : (question, nil) }
+        let handoff = #"^(?:(?:请)?(?:先(?:回答|答复|答)(?:我|这[个一][问点题])?[，, ]*)?(?:再|然后)?(?:继续|接着)|(?:please )?(?:answer (?:this )?first[, ]+)?(?:(?:and )?then )?(?:continue|resume)\b)"#
+        guard let resume = tail.range(of: handoff, options: options) else { return nil }
+        let rest = String(tail[resume.upperBound...])
+        let simple = #"^(?:(?:做|写)?(?:你?(?:之前|刚才|原来?)的?)?[\p{Han}]{0,3}| (?:with )?(?:the |your )?(?:original )?[a-z-]+)(?=$|[，,。.!！;；\n])"#
+        // Never discard an unfamiliar modifier or a second clause.
+        guard let plain = rest.range(of: simple, options: options) else {
+            return (question, rest.isEmpty ? nil : tail)
+        }
+        let change = rest[plain.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines
+            .union(CharacterSet(charactersIn: "，,。.!！;；")))
+        return (question, change.isEmpty ? nil : change)
+    }
+}
+
+extension ServerState {
+    /// Normally one slot is needed for each answer. The serial worker may
+    /// instead keep an unchanged main result already in flight, but only
+    /// within its live attempt. A restart loses that in-memory result.
+    func hasQuestionCapacity(_ item: RunFollowUp) -> Bool {
+        let id = item.display.taskID
+        if hasReplySlot(id, reserving: 1) { return true }
+        guard hasReplySlot(id), item.steeringText == nil, let pin = context.requests[id],
+              let attempt = pin.attemptID, attempt == item.display.attemptID,
+              runs.contains(where: { $0.id == id && $0.status == .running }),
+              pin.followUps?.contains(where: {
+                  $0.display.id != item.display.id && $0.display.mode == .steer && $0.display.status == .received
+              }) != true else { return false }
+        return context.calls.values.contains {
+            $0.taskID == id && $0.attemptID == attempt && $0.modelID == pin.modelID &&
+                $0.purpose == .reply && $0.dispatchedAt != nil && $0.receivedAt == nil
+        }
     }
 }
 
@@ -99,7 +138,9 @@ extension ModelGateway {
         let result: CallResult?
         // After a restart, an uncertain handoff has already spent its slot.
         // Never replay it at the expense of the original task.
-        do { result = item.sideDispatchID == nil ? try await invoke(policy) : nil }
+        let state = await store.snapshot()
+        let canSend = item.sideDispatchID == nil && state.hasQuestionCapacity(item)
+        do { result = canSend ? try await invoke(policy) : nil }
         catch is ObsoleteAttempt { throw ObsoleteAttempt() }
         catch is ApprovalExpired { throw ApprovalExpired(StorageError("The question's approval changed.")) }
         catch {
