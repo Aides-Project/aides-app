@@ -322,7 +322,8 @@ extension ComponentFeatureJourneyTests {
                     ["skill:youtube", "view:search", "view:subscriptions", "view:library", "widget:uploads"]
                 #expect(screen.switches.map { $0.accessibilityIdentifier() } == expected.map { "activation-" + $0 })
                 #expect(screen.labels.contains(ccText("Waiting for service approval", "等待服务方批准")))
-                #expect(screen.switches.allSatisfy { $0.state == .on && !$0.isEnabled })
+                #expect(screen.switches.allSatisfy { $0.state == .on })
+                #expect(screen.switches.filter(\.isEnabled).map { $0.accessibilityIdentifier() } == ["activation-skill:youtube"])
                 try await screen.filter("Browse my subscriptions", count: 1, groups: ["connector"])
                 #expect(screen.labels.contains { $0.contains(ccText("YouTube channel", "YouTube 频道")) })
                 #expect(screen.switches.first?.accessibilityIdentifier() == "activation-connector:youtube-subscriptions")

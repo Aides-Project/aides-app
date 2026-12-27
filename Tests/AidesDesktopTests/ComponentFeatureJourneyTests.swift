@@ -71,8 +71,11 @@ final class FeatureJourneyPeer {
                         "connectors": .object(sources), "locales": .object(locales)])
         workspace.deviceID = UUID()
         workspace.state.areas = [area]
-        if scenario != .pending && scenario != .denied {
+        if scenario != .denied {
             for row in ComponentSettingsEntry.list(in: item) {
+                // The actual YouTube skill only uses the user's input. In
+                // contrast, the synthetic all-pending case has no active rows.
+                if scenario == .pending, package == nil || row.kind != "skill" { continue }
                 let key = row.definition.fieldID
                 var binding = JSON.object(["id": .string(UUID().uuidString), "entry": .string(key),
                     "kind": .string(row.kind), "enabled": .bool(true), "configuredEnabled": .bool(true),
@@ -146,7 +149,7 @@ final class FeatureJourneyPeer {
         let id = entry.definition.fieldID
         let key = entry.kind + ":" + id
         let binding = bindings.first { $0.activationKey == key }
-        let blocked = scenario == .pending || scenario == .denied
+        let blocked = (scenario == .pending && binding == nil) || scenario == .denied
         let enabled = intent?["enabled"]?[key]?.boolValue ?? binding?.flag("enabled") ?? true
         let status = blocked ? "unavailable" : enabled ? "ready" : "disabled"
         var row = JSON.object(["entry": .string(id), "kind": .string(entry.kind), "status": .string(status),
