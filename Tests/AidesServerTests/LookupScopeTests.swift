@@ -5,12 +5,14 @@ import Testing
 @testable import AidesServer
 
 struct LookupScopeTests {
-    @Test(arguments: ["en", "zh", "unrelated", "missingIndex", "changed", "blocked"])
+    @Test(arguments: ["en", "zh", "named", "casual", "unrelated", "missingIndex", "changed", "blocked"])
     func compareFromVerifiedContentOnly(_ scenario:String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let english = "Use the review-spec skill to compare the report against the acceptance criteria in the library."
-        let request = scenario == "zh" ? "根据项目资料，首次渲染耗时多少？" :
+        let request = scenario == "named" ? "按 review-spec 方法，检查首次渲染是否符合时限。" :
+            scenario == "casual" ? "这次首次渲染是否符合时限？" :
+            scenario == "zh" ? "根据项目资料，首次渲染耗时多少？" :
             scenario == "blocked" ? "Do not use any tools. " + english : english
         let relevant = scenario != "unrelated"
         let content = relevant ? "Acceptance criteria. 首次渲染用了 9 秒。 SY81" : "Ship the boxes to the library. IR83"
@@ -24,10 +26,10 @@ struct LookupScopeTests {
         var turn = try await f.session()
         let result = try turn.plan(.reply,model:f.model)
         let text = try result.input.reviewableText()
-        #expect(text.contains("SY81") == ["en","zh"].contains(scenario))
+        #expect(text.contains("SY81") == ["en","zh","named"].contains(scenario))
         #expect(!text.contains("IR83"))
-        #expect(result.trace.sources.contains { $0.kind == .skill } == !["blocked","zh"].contains(scenario))
-        if ["blocked","unrelated","missingIndex"].contains(scenario) {
+        #expect(result.trace.sources.contains { $0.kind == .skill } == !["blocked","zh","casual"].contains(scenario))
+        if ["blocked","unrelated","missingIndex","casual"].contains(scenario) {
             #expect(f.audit.physicalReads.count == before)
         }
     }

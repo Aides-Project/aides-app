@@ -1,6 +1,7 @@
 [
   {"id":"review-en","text":"Use the review-spec skill to compare the recovery report with the acceptance criteria in the library. Which checks are missing?","expect":"compareBoth"},
   {"id":"review-zh","text":"使用 review-spec 技能，对照资料库中的验收标准和验收记录，看看是否达标。","expect":"compareBoth"},
+  {"id":"compliance-zh","text":"使用 review-spec 技能，检查验收记录是否符合标准。","expect":"compareBoth"},
   {"id":"compare-zh","text":"对照规范和验收记录，核对断网恢复是否达标。","expect":"compareSources"},
   {"id":"duration","text":"根据项目资料，重新连接的耗时是多少？只回答秒数。","expect":"oneRecord"},
   {"id":"quote","text":"Translate ‘Compare the recovery report with the acceptance criteria in the library’.","expect":"noDocumentLookup"},
