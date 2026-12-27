@@ -190,3 +190,75 @@ struct ComponentPauseTests {
         #expect(try TaskBasis.fingerprint(after.bindings) == TaskBasis.fingerprint(before.bindings))
     }
 }
+
+extension ComponentPauseTests {
+    @Test func pairedViewAndWidgetRejectStaleReadsAfterResume() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let area = try #require(f.chat.areaID)
+        let registry = ComponentRegistry(workspace: f.service.host.directory)
+        let gateway = OperationGateway(registry: registry)
+        let manifest = #"""
+        {"id":"counts","name":"Counts","schemaVersion":1,"minAidesVersion":"0.5.0","version":"1.0.0",
+         "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}],
+         "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:source"]}],
+         "widgets":[{"id":"card","name":"Card","entry":"widgets/card.json","requires":["connector:source"]}]}
+        """#
+        let definition = #"""
+        {"operations":[{"id":"recent","name":"Recent","effects":["read"],"availability":["widget","view"],
+          "input":{"type":"object"},"output":{"type":"object"},
+          "execution":{"adapter":"storage","action":"list","collection":"rows"}}],
+         "datasets":[{"id":"counts","name":"Counts","version":1,"collections":[{"id":"rows","schema":{"type":"object"}}]}]}
+        """#
+        let page = #"""
+        {"title":"Recent","dataSources":[{"id":"items","operation":"recent","input":{}}],
+         "layout":[{"type":"text","text":"Example"}]}
+        """#
+        let fixture = LocalImport(source:"test", files:["component.json":Data(manifest.utf8),
+            "connector/source.json":Data(definition.utf8), "widgets/card.json":Data(page.utf8),
+            "views/panel.json":Data(page.utf8)])
+        try await f.service.store.update { state in
+            try registry.install(fixture, state: &state)
+            let key = CJ.string(try #require(state.installed?.keys.first))
+            let result = try state.editDataset(.object(["action":.string("createDataset"), "installation":key,
+                "area":.id(area), "entry":.string("source"), "name":.string("Synthetic")]), in:registry)
+            let source = try state.saveBinding(.object(["installation":key, "area":.id(area), "kind":.string("connector"),
+                "entry":.string("source"), "operations":.array([.string("recent")]),
+                "dataset":try #require(result["dataset"])]), registry:registry, device:f.owner)
+            for (kind, entry) in [("widget","card"), ("view","panel")] {
+                try state.saveBinding(.object(["installation":key, "area":.id(area), "kind":.string(kind),
+                    "entry":.string(entry), "connector":.id(source)]), registry:registry, device:f.owner)
+            }
+            state.migrateComponentMembership()
+        }
+        let before = await f.service.store.snapshot()
+        let package = try #require(before.installed?.values.first)
+        let pages = try #require(before.bindings?.filter { $0.kind != .connector })
+        #expect(pages.count == 2)
+        func toggle(_ enabled: Bool) async throws {
+            let latest = await f.service.store.snapshot()
+            let request = CJ.object(["action":.string("componentEnabled"), "enabled":.bool(enabled),
+                "workspaceID":.id(try #require(latest.workspaceID)), "area":.id(area),
+                "installation":.string(package.storageKey), "generation":.id(try #require(package.generation)),
+                "revision":.int(try #require(latest.contextRevision))])
+            _ = try await gateway.manage(request, device:f.owner, service:f.service)
+        }
+        func read(_ page: ComponentBinding) async throws -> CJ {
+            try await f.service.invokePage(.object(["action":.string("invoke"), "binding":.id(page.id),
+                "version":.int(page.version), "area":.id(area), "operation":.string("recent"),
+                "requestID":.id(UUID()), "readOnly":.bool(true), "input":.object([:])]), device:f.peer)
+        }
+        for page in pages { #expect(try await read(page)["status"] == .string("ok")) }
+        try await toggle(false)
+        for page in pages { await #expect(throws: (any Error).self) { try await read(page) } }
+        try await toggle(true)
+        let current = await f.service.store.snapshot()
+        for page in pages {
+            await #expect(throws: (any Error).self) { try await read(page) }
+            let reopened = try current.activeBinding(page.id)
+            #expect(reopened.version == page.version + 1)
+            #expect(try await read(reopened)["status"] == .string("ok"))
+        }
+        #expect(before.components.settings == current.components.settings)
+    }
+}
