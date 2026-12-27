@@ -162,10 +162,6 @@ struct WeatherLocationForm: View {
             DesktopPicker(L10n.text("Forecast time zone"), selection: $zone,
                           options: Self.zones, placeholder: L10n.text("Choose a time zone"))
                 .accessibilityIdentifier("weather-time-zone")
-            if !zone.isEmpty {
-                Text(verbatim: zone).fixedSize(horizontal: false, vertical: true)
-                    .desktopUIFont(.callout).textSelection(.enabled)
-            }
             Picker(L10n.text("Temperature unit"), selection: $fahrenheit) {
                 Text("°C").tag(false)
                 Text("°F").tag(true)
@@ -174,7 +170,7 @@ struct WeatherLocationForm: View {
         } actions: {
             Button(L10n.text("Cancel")) { finish(nil) }.keyboardShortcut(.cancelAction)
             Button(L10n.text("Use this location")) { if let place { finish(place) } }
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut(.defaultAction).buttonStyle(.desktopFlatProminent)
                 .disabled(place == nil)
         }
     }

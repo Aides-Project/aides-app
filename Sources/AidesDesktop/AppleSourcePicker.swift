@@ -115,7 +115,7 @@ struct AppleSourcePicker: View {
         return try await workspace.authenticated().post(["apple-devices"], body: AppleDiscovery(workspace: id))
     }
 
-    @ViewState private var devices = [AppleDeviceStatus]()
+    @ViewState private var devices: [AppleDeviceStatus]?
     @ViewState private var retry = UUID()
     @ViewState private var refreshing = false
     @ViewState private var failure: String?
@@ -133,7 +133,7 @@ struct AppleSourcePicker: View {
     private var actions: [String] { draft.appleActions(connector) }
     private var scope: ComponentJSON { AppleSourceScope.project(draft.value) }
     private var workspaceID: String { client.catalog?.text("workspaceID") ?? "" }
-    private var status: AppleDeviceStatus? { devices.first { $0.device == draft.appleTarget } }
+    private var status: AppleDeviceStatus? { devices?.first { $0.device == draft.appleTarget } }
     private var service: AppleServiceStatus? { status?.capabilities.services.first { $0.profile == profile } }
     private var local: Bool { draft.appleTarget != nil && draft.appleTarget == workspace.deviceID }
     private var problem: AppleFailure? {
@@ -190,7 +190,7 @@ struct AppleSourcePicker: View {
     private var overview: some View {
         VStack(alignment: .leading, spacing: 6) {
             Label(AppleSourceCopy.title(profile), systemImage: "desktopcomputer")
-                .accessibilityLabel(L10n.text("System service") + " · " + AppleSourceCopy.title(profile))
+                .accessibilityLabel(L10n.text("System service") + ", " + AppleSourceCopy.title(profile))
             if profile == "apple.music" {
                 Text(verbatim: AppleMusicSetup.requirements)
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
@@ -206,15 +206,16 @@ struct AppleSourcePicker: View {
             let target = UUID(uuidString: source.text("device"))
             let name = workspace.state.devices.contains(where: { $0.id == target }) ?
                 workspace.deviceLabel(target) : L10n.text("Device no longer paired")
-            Text(verbatim: [L10n.text("Saved source"), source.text("label"), name].joined(separator: " · "))
-                .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+            ReviewField(title: L10n.text("Saved source"), value: source.text("label") + "\n" + name)
             if actions.isEmpty || !draft.value.flag("enabled") {
                 Text(L10n.text("The source will be detached when you save. Choose it again to restore access."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             } else {
+                Text(L10n.text("Applies only to this binding. Saving revokes its current source without changing macOS permissions."))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 Button(L10n.text("Revoke source access"), role: .destructive) {
                     draft.revokeAppleSource(connector)
-                }.help(L10n.text("Applies only to this binding. Saving revokes its current source without changing macOS permissions."))
+                }.buttonStyle(.desktopFlat).disabled(pending != nil)
             }
         }
     }
@@ -242,18 +243,19 @@ struct AppleSourcePicker: View {
             }
         }
         VStack(alignment: .leading, spacing: 6) {
-            Button(L10n.text("Refresh devices")) { retry = UUID() }.disabled(refreshing || pending != nil)
-            if let target = draft.appleTarget, !refreshing {
+            Button(L10n.text("Refresh devices")) { retry = UUID() }
+                .buttonStyle(.desktopFlat).disabled(refreshing || pending != nil)
+            if refreshing { ProgressView().controlSize(.small) }
+            if let target = draft.appleTarget, devices != nil, !refreshing {
                 details
                 if pending != nil {
                     ProgressView(L10n.text("Complete the selection on the chosen Mac, then return here to review and save."))
                         .controlSize(.small)
-                    Button(L10n.text("Cancel selection")) { cancelPending() }
+                    Button(L10n.text("Cancel selection")) { cancelPending() }.buttonStyle(.desktopFlat)
                 } else {
                     if let choice = draft.appleTicket {
-                        Label([L10n.text("Selected source"), choice.label, workspace.deviceLabel(choice.target)].joined(separator: " · "),
-                              systemImage: "checkmark.circle")
-                    } else {
+                        ReviewField(title: L10n.text("Selected source"), value: choice.label + "\n" + workspace.deviceLabel(choice.target))
+                    } else if problem == nil {
                         Text(L10n.text("Choose a source before saving. This binding is tied to the selected Mac."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
@@ -261,7 +263,8 @@ struct AppleSourcePicker: View {
                         guard let session = ChatSession(workspace), problem == nil else { return }
                         reset()
                         pending = Request(session: session, target: target, workspace: workspaceID, scope: scope)
-                    }.disabled(problem != nil || client.busy || client.revision != revision)
+                    }.buttonStyle(.desktopFlatProminent)
+                        .disabled(problem != nil || client.busy || client.revision != revision)
                         .accessibilityIdentifier("apple-source-select")
                 }
             }
@@ -275,7 +278,7 @@ struct AppleSourcePicker: View {
                 .fixedSize(horizontal: false, vertical: true)
             if problem == .unsupported, let service {
                 let blocked = actions.filter { !service.operations.contains($0) }.map(AppleSourceCopy.operation)
-                Text(verbatim: blocked.joined(separator: " · ")).desktopUIFont(.caption)
+                Text(verbatim: blocked.joined(separator: "\n")).desktopUIFont(.caption)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if local && problem == .unauthorized && service?.access != .restricted && profile != WeatherSession.profile {
@@ -283,12 +286,15 @@ struct AppleSourcePicker: View {
                     if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.systempreferences") {
                         NSWorkspace.shared.openApplication(at: url, configuration: .init())
                     }
-                }
+                }.buttonStyle(.desktopFlat)
             }
         } else if let service, let status {
             let access = profile == WeatherSession.profile ? WeatherSetup.candidate : AppleSourceAvailability.status(service.access)
-            Text(verbatim: [status.capabilities.os, service.version, access]
-                .compactMap { $0 }.joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            Text(verbatim: access).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            DisclosureGroup(ccText("System and service versions", "系统与服务版本")) {
+                Text(verbatim: [status.capabilities.os, service.version].compactMap { $0 }.joined(separator: "\n"))
+                    .desktopUIFont(.callout).textSelection(.enabled)
+            }
         }
     }
 
@@ -301,7 +307,7 @@ struct AppleSourcePicker: View {
     private func discover() async {
         let identity = retry
         refreshing = true
-        devices = []
+        devices = nil
         failure = nil
         defer { if retry == identity { refreshing = false } }
         guard let session = ChatSession(workspace), let workspaceUUID = UUID(uuidString: workspaceID) else {
@@ -313,7 +319,10 @@ struct AppleSourcePicker: View {
             guard !Task.isCancelled, session == ChatSession(workspace), identity == retry else { return }
             devices = list
         } catch {
-            if !Task.isCancelled { failure = L10n.text("Connection interrupted. Reconnect to the same workspace and retry.") }
+            if !Task.isCancelled, identity == retry, session == ChatSession(workspace) {
+                failure = ccText("Couldn’t check device status. Check the workspace connection and refresh devices.",
+                                 "未能核实设备状态。请检查工作区连接，再刷新设备。")
+            }
         }
     }
 

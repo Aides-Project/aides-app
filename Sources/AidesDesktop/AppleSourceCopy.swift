@@ -95,6 +95,6 @@ enum AppleSourceCopy {
 extension AppleSourceCopy {
     static func permission(_ operation: ComponentJSON) -> String {
         let impact = ComponentImpact.labels(operation.strings("effects")).joined(separator: ", ")
-        return [Self.operation(operation.fieldID), impact].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [Self.operation(operation.fieldID), impact].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 }

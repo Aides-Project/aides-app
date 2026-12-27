@@ -127,7 +127,7 @@ private struct TranslationProgress: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Button(L10n.text("Cancel"), role: .cancel) { owner.cancel() }
-                .keyboardShortcut(.cancelAction).desktopUIFont(.body)
+                .keyboardShortcut(.cancelAction).desktopUIFont(.body).buttonStyle(.desktopFlat)
                 .accessibilityIdentifier("translation-progress-cancel")
         }
         .frame(idealWidth: 360, maxWidth: 440)

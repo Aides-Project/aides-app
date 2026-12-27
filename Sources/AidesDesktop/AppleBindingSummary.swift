@@ -18,6 +18,6 @@ enum AppleBindingSummary {
               let target = UUID(uuidString: source.text("device"))
         else { return L10n.text("Review required") }
         guard let name = deviceName?(target) else { return L10n.text("Device no longer paired") }
-        return [AppleSourceCopy.title(source.text("profile")), name, source.text("label")].joined(separator: " · ")
+        return [AppleSourceCopy.title(source.text("profile")), source.text("label"), name].joined(separator: "\n")
     }
 }

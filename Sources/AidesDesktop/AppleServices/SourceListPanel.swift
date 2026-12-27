@@ -34,8 +34,10 @@ struct SourceListForm: View {
                     .accessibilityIdentifier("source-list-picker")
             }
             if list.options.indices.contains(index) {
-                Text(verbatim: list.options[index]).desktopUIFont(.body)
-                    .fixedSize(horizontal: false, vertical: true)
+                if list.locked {
+                    Text(verbatim: list.options[index]).desktopUIFont(.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if !list.unique(index) {
                     Text(L10n.text("These sources look identical. Rename one in the original app and try again."))
                         .foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
@@ -50,6 +52,7 @@ struct SourceListForm: View {
                 if list.unique(index) { finish(index) }
             }
             .keyboardShortcut(.defaultAction)
+            .buttonStyle(.desktopFlatProminent)
             .disabled(!list.unique(index))
             .accessibilityIdentifier("source-list-confirm")
         }

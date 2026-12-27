@@ -24,7 +24,7 @@ extension ShortcutOutput {
 
 extension ShortcutChoice {
     var label: String {
-        "“\(item.name)” · \(scope.purpose) · \(scope.input.label) → \(scope.output.label)"
+        "“\(item.name)” (\(scope.purpose), \(scope.input.label) → \(scope.output.label))"
     }
 }
 
@@ -173,13 +173,9 @@ struct ShortcutSelection: View {
                 output = .none
                 purpose = ""
             }
-            if let item {
-                Text(verbatim: item.name).desktopUIFont(.body)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
             Button(L10n.lookup("View in Shortcuts")) {
                 if let item { inspect(item) }
-            }.disabled(item == nil)
+            }.buttonStyle(.desktopFlat).disabled(item == nil)
             DesktopEditableField(L10n.lookup("Purpose"), text: $purpose,
                                  placeholder: L10n.lookup("For example, format meeting notes"))
                 .id(selection)
@@ -203,7 +199,7 @@ struct ShortcutSelection: View {
                                                                   purpose: purpose, actions: actions)))
                 }
             }
-            .keyboardShortcut(.defaultAction)
+            .keyboardShortcut(.defaultAction).buttonStyle(.desktopFlatProminent)
             .disabled(item == nil || !ShortcutIdentity.safeLabel(purpose, limit: 64))
         }
     }
