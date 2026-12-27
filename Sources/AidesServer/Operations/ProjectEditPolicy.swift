@@ -59,9 +59,26 @@ struct ProjectEditRecord: Codable, Equatable, Sendable {
         return try TaskBasis.fingerprint([TaskBasis.fingerprint(decision), approver.uuidString])
     }
 
+    // A valid legacy seal attests to the exact bytes, not their suitability
+    // under today's policy. Retain metadata-only rows for unavailable files.
+    fileprivate func validatePreview() throws {
+        for item in plan.items {
+            if item.status == .unavailable, item.before == nil, item.after == nil { continue }
+            try validateContents(item)
+        }
+    }
+
+    private func validateContents(_ item: ProjectEditItem) throws {
+        guard ProjectEditRiskPolicy.target(item.name) != .blocked,
+              item.destination.map(ProjectEditRiskPolicy.target) != .blocked,
+              item.before.map(ProjectEditRiskPolicy.content) != .blocked,
+              item.after.map(ProjectEditRiskPolicy.content) != .blocked else { throw ProjectIO.changed }
+    }
+
     /// Recheck identity, timestamps *and* bytes. A move has two targets in
     /// the same indivisible item. Reject overlapping inputs when staging.
     func recheck(_ item: ProjectEditItem) throws {
+        try validateContents(item)
         try root.withParent { fd in
             if item.kind == .create {
                 guard pins[item.id] == nil, item.before == nil else { throw ProjectIO.changed }
@@ -240,6 +257,7 @@ extension OperationGateway {
     func reviewEdits(_ record: ProjectEditRecord, device: UUID, state: ServerState) throws -> ProjectEditPlan {
         let scope = try policy.projectEdits(run: record.plan.run, device: device, state: state,
                                             workspace: registry.workspace, checking: record)
+        try record.validatePreview()
         return try observed("project.edits.review", scope: scope.scope, target: record.plan.device,
                             key: record.plan.fingerprint) { record.plan }
     }
@@ -248,6 +266,7 @@ extension OperationGateway {
                      device: UUID, state: ServerState) throws {
         let scope = try policy.projectEdits(run: record.plan.run, device: device, state: state,
                                             workspace: registry.workspace, checking: record)
+        try record.validatePreview()
         let selected = Set(decision.selected)
         guard record.decision == nil, record.plan.id == decision.id, record.plan.expires > .now,
               record.plan.sequence == decision.sequence, record.plan.fingerprint == decision.fingerprint,
