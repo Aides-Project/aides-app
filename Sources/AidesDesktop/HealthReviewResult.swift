@@ -8,7 +8,6 @@ struct HealthReviewResult: View {
     var body: some View {
         let columns = report.items("columns")
         VStack(alignment: .leading, spacing: 12) {
-            Text(method).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 20)], alignment: .leading, spacing: 18) {
                 ForEach(choices.indices, id: \.self) { index in
                     if columns.indices.contains(index) {
@@ -16,6 +15,9 @@ struct HealthReviewResult: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
                 }
+            }
+            DisclosureGroup(ccText("How averages are calculated", "均值计算方法")) {
+                Text(method).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -36,7 +38,11 @@ struct HealthReviewResult: View {
 
     private func column(_ row: ComponentJSON, choice: HealthReviewChoice, primary: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: (primary ? ccText("Primary", "主来源") : ccText("Separate", "对照来源")) + " · " + choice.label)
+            if choices.count > 1 {
+                Text(primary ? ccText("Primary", "主来源") : ccText("Separate", "对照来源"))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            }
+            Text(verbatim: choice.label)
                 .desktopUIFont(.headline).accessibilityAddTraits(.isHeader)
             if let fetched = row["fetched"]?.intValue {
                 let time = Date(timeIntervalSince1970: Double(fetched))
@@ -47,9 +53,9 @@ struct HealthReviewResult: View {
             if let wait = row["retryAfter"]?.intValue {
                 Text(ccText("Retry after \(wait) s", "\(wait) 秒后重试"))
             }
-            if let current = row["current"] {
+            if ["ok", "partial"].contains(row.text("status")), let current = row["current"] {
                 let unit = current.text("unit")
-                if let delta = row["delta"] {
+                if row.text("status") == "ok", let delta = row["delta"] {
                     let text = Self.measurement(delta, unit: unit, signed: true)
                     Text(verbatim: ccText("Change in average", "均值变化") + "  " + text)
                         .monospacedDigit().desktopUIFont(.headline)
@@ -83,16 +89,25 @@ struct HealthReviewResult: View {
         let unknown = row["unknown"]?.intValue ?? 0
         return VStack(alignment: .leading, spacing: 6) {
             if let first = days.first, let last = days.last {
-                Text(verbatim: title + " · " + first.text("date") + " – " + last.text("date")).desktopUIFont(.headline)
+                NativeReportLine {
+                    Text(title).desktopUIFont(.headline)
+                    Text(verbatim: first.text("date") + " – " + last.text("date")).desktopUIFont(.caption)
+                }
             }
-            Text(verbatim: ccText("Average", "均值") + "  " + Self.measurement(row["mean"], unit: unit))
-                .monospacedDigit().desktopUIFont(.title3, weight: .medium)
-            if primary, let total = row["total"] {
+            if valid > 0 {
+                Text(verbatim: ccText("Average", "均值") + "  " + Self.measurement(row["mean"], unit: unit))
+                    .monospacedDigit().desktopUIFont(.title3, weight: .medium)
+            }
+            if primary, valid > 0, let total = row["total"] {
                 Text(verbatim: ccText("Total", "合计") + "  " + Self.measurement(total, unit: unit))
             }
-            Text(ccText("Measured \(valid)/\(days.count) · Missing \(missing - unknown) · Unknown \(unknown)",
-                        "有效 \(valid)/\(days.count) · 缺测 \(missing - unknown) · 未知 \(unknown)"))
-                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            NativeReportLine {
+                Text(ccText("Measured \(valid)/\(days.count)", "有效 \(valid)/\(days.count)"))
+                if missing > unknown {
+                    Text(ccText("Missing \(missing - unknown)", "缺测 \(missing - unknown)"))
+                }
+                if unknown > 0 { Text(ccText("Unknown \(unknown)", "未知 \(unknown)")) }
+            }.desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             if valid > 0 { HealthReviewTrend(days: days, unit: unit) }
             DisclosureGroup(ccText("Daily details", "逐日明细")) {
                 ForEach(days.indices, id: \.self) { index in
@@ -100,7 +115,10 @@ struct HealthReviewResult: View {
                     let values = day.items("items")
                     let value = values.isEmpty ? ccText("Missing", "缺测") : Self.measurement(day["value"], unit: unit)
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(verbatim: day.text("date") + " · " + value).monospacedDigit().desktopUIFont(.headline)
+                        NativeReportLine {
+                            Text(verbatim: day.text("date"))
+                            Text(verbatim: value)
+                        }.monospacedDigit().desktopUIFont(.headline)
                         ForEach(values.indices, id: \.self) { item in
                             Text(verbatim: detail(values[item])).desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
                         }
@@ -169,8 +187,8 @@ struct HealthReviewResult: View {
             if let rate = row["averageBpm"]?.intValue { fields.append(ccText("Training average \(rate) bpm", "训练平均 \(rate) 次/分")) }
         }
         if let revision = row["modified"]?.stringValue { fields.append(ccText("Updated", "更新") + " " + revision) }
-        fields.append("#" + row.text("id"))
-        return fields.joined(separator: " · ")
+        if !row.fieldID.isEmpty { fields.append("#" + row.fieldID) }
+        return fields.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 }
 
@@ -209,8 +227,10 @@ private struct HealthReviewTrend: View {
             }
             HStack {
                 if let selection, days.indices.contains(selection) {
-                    Text(verbatim: days[selection].text("date") + " · " +
-                         HealthReviewResult.measurement(days[selection]["value"], unit: unit))
+                    NativeReportLine {
+                        Text(verbatim: days[selection].text("date"))
+                        Text(verbatim: HealthReviewResult.measurement(days[selection]["value"], unit: unit))
+                    }
                 } else {
                     Text(ccText("Daily trend", "每日趋势"))
                 }

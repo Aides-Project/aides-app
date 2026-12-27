@@ -62,16 +62,20 @@ struct HealthTile: View {
                 if foreground, let metric = session.metric,
                    available.contains(where: { $0.metric == metric.rawValue }),
                    let result = session.result, let deadline = session.deadline, deadline > .now {
+                    Text(metric.name).desktopUIFont(.headline)
                     reading(result, metric:metric)
-                    Button(ccText("Hide reading", "隐藏读数")) { session.clear() }
+                    let until = deadline.formatted(.dateTime.locale(L10n.locale).hour().minute().second())
+                    Text(ccText("Hidden at \(until)", "将于 \(until) 隐藏"))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                    Button(result == .loading ? L10n.text("Cancel") : ccText("Hide reading", "隐藏读数")) { session.clear() }
                         .accessibilityIdentifier("health-tile-hide")
                 } else {
-                    Label(ccText("Connected · Readings hidden", "已连接 · 读数已隐藏"), systemImage:"lock")
+                    Label(ccText("Readings hidden", "读数已隐藏"), systemImage:"lock")
                         .foregroundStyle(DesktopSecondary())
                     Text(ccText("Choose a metric to show its 7-day average here for up to a minute.",
                                 "选择一项指标，临时显示近 7 天的均值，最多显示 1 分钟。"))
                         .desktopUIFont(.callout)
-                    Menu(ccText("Show one metric", "显示单项指标")) {
+                    DesktopActionMenu(ccText("Show one metric", "显示单项指标")) {
                         ForEach(available) { option in
                             if let metric = HealthTileSession.Metric(rawValue:option.metric) {
                                 Button(metric.name) { show(option,metric:metric) }
@@ -130,11 +134,15 @@ struct HealthTile: View {
         case .rateLimited: Text(ccText("Request limit reached. Try again later.", "已达到请求上限，请稍后再试。"))
         case .unavailable: Text(ccText("Reading unavailable. Check access in the view.", "读数不可用，请打开页面检查访问权限。"))
         case let .average(value,days,partial,fetched):
-            Text(verbatim:metric.name + " · " + ccText("Daily average", "日均值")).desktopUIFont(.headline)
-            Text(verbatim:formatted(value,metric:metric)).desktopUIFont(.title2,weight:.semibold).monospacedDigit()
+            NativeReportLine {
+                Text(verbatim:formatted(value,metric:metric)).desktopUIFont(.title2,weight:.semibold).monospacedDigit()
+                Text(ccText("Daily average", "日均值")).desktopUIFont(.callout)
+            }
             let time = fetched.formatted(.dateTime.locale(L10n.locale).hour().minute())
-            Text(ccText("Measured days \(days)/7 · Updated \(time)", "有效天数 \(days)/7 · 更新于 \(time)"))
-                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            NativeReportLine {
+                Text(ccText("Measured days \(days)/7", "有效天数 \(days)/7"))
+                Text(ccText("Updated \(time)", "更新于 \(time)"))
+            }.desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             if partial { Text(ccText("Partial data", "部分数据")).foregroundStyle(DesktopWarning()) }
         }
     }

@@ -14,17 +14,20 @@ struct HealthReview: View {
            client.chatProject == nil, !workspace.isPreview {
             let choices = HealthReviewChoice.candidates(client, item: item)
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
+                NativeReportLine {
                     Button { presented = true } label: {
                         Label(ccText("Review health", "健康回顾"), systemImage: "chart.bar.xaxis")
-                    }.disabled(choices.isEmpty).accessibilityIdentifier("health-review")
+                    }.buttonStyle(.desktopFlatProminent).disabled(choices.isEmpty).accessibilityIdentifier("health-review")
                     Button(ccText("Manage sources…", "管理来源…"), action: configure)
                 }
-                if choices.isEmpty {
+                if client.isPaused(item) {
+                    Text(ccText("Health is paused in this Area.", "此领域已暂停健康组件。"))
+                } else if choices.isEmpty {
                     Text(ccText("Connect a source and allow at least one health metric in this Area.",
                                 "请连接来源，并在此领域允许至少一项健康指标。")).foregroundStyle(DesktopSecondary())
                 }
             }
+            .buttonStyle(.desktopFlat)
             .sheet(isPresented: $presented) {
                 HealthReviewSheet(workspace: workspace, client: client, page: selected, item: item,
                                   choices: choices) { presented = false }
@@ -110,6 +113,9 @@ private struct HealthReviewSheet: View {
                                     "请检查授权和连接，或缩短查询区间重试。")).foregroundStyle(DesktopSecondary())
                     }
                     if current, reviewed == filter, let report, let deadline, deadline > .now {
+                        Text(ccText("Readings hidden at ", "读数将隐藏于 ") +
+                             deadline.formatted(.dateTime.locale(L10n.locale).hour().minute().second()))
+                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                         Divider()
                         HealthReviewResult(report: report, choices: selected)
                     }
@@ -159,7 +165,7 @@ private struct HealthReviewSheet: View {
         }
         if filter.metric == "activity", selected.contains(where: { $0.provider == "polar" }) {
             Toggle(ccText("Include Polar training heart rate (bpm)", "显示 Polar 训练平均心率（次/分）"),
-                   isOn: $filter.heartRate)
+                   isOn: $filter.heartRate).toggleStyle(.switch)
         }
     }
 
@@ -183,8 +189,9 @@ private struct HealthReviewSheet: View {
     }
 
     private var actions: some View {
-        HStack {
-            Button(report == nil ? ccText("Run report", "生成报告") : ccText("Refresh", "刷新")) {
+        NativeReportLine {
+            Button(failed ? ccText("Try again", "重试") :
+                    report == nil ? ccText("Run report", "生成报告") : ccText("Refresh", "刷新")) {
                 clear()
                 deadline = .now.addingTimeInterval(180)
                 ticket = UUID()
