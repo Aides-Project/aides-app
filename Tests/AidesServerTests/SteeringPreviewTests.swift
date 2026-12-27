@@ -6,7 +6,7 @@ import Synchronization
 import Testing
 
 struct SteeringPreviewTests {
-    @Test(arguments: ["correction", "earlyEnd", "missingUsage", "stop", "queue", "question", "progress"])
+    @Test(arguments: ["correction", "earlyEnd", "beforeText", "limitRace", "length", "missingUsage", "stop", "queue", "question", "progress"])
     func previewTracksTheAcceptedMainRequest(_ scenario: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -21,7 +21,7 @@ struct SteeringPreviewTests {
         _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.owner)
         let claim = try #require(try await store.claimQueuedReply())
         let notifications = f.service.jobs.notifications
-        let replaces = ["correction", "earlyEnd", "missingUsage", "stop"].contains(scenario)
+        let replaces = ["correction", "earlyEnd", "beforeText", "limitRace", "missingUsage", "stop"].contains(scenario)
         let steps = Mutex(0)
         @Sendable func preview() async throws -> ReplyPreview {
             let current = try await notifications.preview(after: UUID(), byteCount: 0)
@@ -36,6 +36,15 @@ struct SteeringPreviewTests {
                     try #require(request.context.currentMessage.text == goal)
                     let draft = try #require(request.localDraft)
                     #expect(!draft.isSuperseded)
+                    if scenario == "length" {
+                        throw StoppedLocalDraft(inputTokens: 11, outputTokens: 19, reachedLimit: true)
+                    }
+                    if scenario == "beforeText" || scenario == "limitRace" {
+                        let receipt = try await f.sendFollowUp(to: claim, mode: .steer, update)
+                        try #require(receipt.replacesDraft == true && draft.isSuperseded)
+                        #expect(!Task.isCancelled)
+                        throw StoppedLocalDraft(inputTokens: 11, outputTokens: 2, reachedLimit: scenario == "limitRace")
+                    }
                     await emit("Welcome, ")
                     let before = try await preview()
                     #expect(before.text == "Welcome, ")
@@ -64,7 +73,7 @@ struct SteeringPreviewTests {
                         if scenario == "earlyEnd" {
                             // A local token worker ended with usage, never an answer.
                             #expect(!Task.isCancelled)
-                            throw SupersededLocalDraft(inputTokens: 11, outputTokens: 2)
+                            throw StoppedLocalDraft(inputTokens: 11, outputTokens: 2, reachedLimit: false)
                         }
                     } else {
                         #expect(receipt.replacesDraft != true)
@@ -98,6 +107,13 @@ struct SteeringPreviewTests {
         let state = await store.snapshot()
         let calls = state.context.calls.values.filter { $0.taskID == claim.run.id && $0.purpose == .reply }
         let answer = state.app.chats.first { $0.id == f.chat.id }?.messages.first { $0.id == claim.run.id }
+        if scenario == "length" {
+            #expect(result == .failed && answer == nil)
+            #expect(calls.count == 1 && calls.first?.receivedAt != nil)
+            #expect(state.app.metrics.requests == 1 && state.app.metrics.inputTokens == 11)
+            #expect(state.app.metrics.outputTokens == 19)
+            return
+        }
         if scenario == "missingUsage" || scenario == "stop" {
             #expect(result == (scenario == "stop" ? .cancelled : .waiting))
             #expect(calls.count == 1 && calls.first?.receivedAt == nil)
@@ -109,7 +125,7 @@ struct SteeringPreviewTests {
         #expect(steps.withLock { $0 } == expected && calls.count == expected)
         #expect(calls.allSatisfy { $0.receivedAt != nil })
         #expect(answer?.text == (replaces ? "Welcome, seven guests!" : "Welcome, four guests!"))
-        if scenario == "earlyEnd" {
+        if ["earlyEnd", "beforeText", "limitRace"].contains(scenario) {
             let final = try #require(state.context.requests[claim.run.id]?.steeredReplyID)
             #expect(state.context.calls[final]?.outputTokens == 5)
             #expect(state.context.traces[claim.run.id]?.calls == 2)
@@ -119,7 +135,7 @@ struct SteeringPreviewTests {
         }
     }
 
-    @Test func onlyVisibleDraftOfTheTargetAttemptCanStop() async throws {
+    @Test func onlyTheCurrentEligibleDraftCanStopEvenBeforeFirstText() async throws {
         let owner = AttemptToken(workspaceID: UUID(), taskID: UUID(), attemptID: UUID())
         let other = AttemptToken(workspaceID: owner.workspaceID, taskID: owner.taskID, attemptID: UUID())
         let notifications = ReplyNotifications()
@@ -127,7 +143,7 @@ struct SteeringPreviewTests {
         let hidden = LocalReplyDraft()
         _ = try await notifications.openStream(owner, localDraft: hidden)
         await notifications.supersede(owner, through: 1)
-        #expect(!hidden.isSuperseded)
+        #expect(hidden.isSuperseded)
         let active = LocalReplyDraft()
         let stream = try await notifications.openStream(owner, steeringSequence: 1, localDraft: active)
         try #require(await notifications.append("Ready", owner: owner, stream: stream))
@@ -135,7 +151,7 @@ struct SteeringPreviewTests {
         await notifications.supersede(owner, through: 1)
         #expect(!active.isSuperseded)
         await notifications.supersede(owner, through: 2)
-        #expect(active.isSuperseded && !hidden.isSuperseded)
+        #expect(active.isSuperseded && hidden.isSuperseded)
         await notifications.end(owner, status: .completed)
     }
 }

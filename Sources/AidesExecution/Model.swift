@@ -55,9 +55,10 @@ package final class LocalReplyDraft: Sendable {
 }
 
 /// A stopped local worker reported its usage. No text can be adopted.
-package struct SupersededLocalDraft: Error {
+package struct StoppedLocalDraft: Error {
     package let inputTokens: Int
     package let outputTokens: Int
+    package let reachedLimit: Bool
 }
 
 public struct ModelRequest: Sendable {

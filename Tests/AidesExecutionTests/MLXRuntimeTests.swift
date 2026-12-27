@@ -7,6 +7,70 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 
+#if canImport(MLX)
+import enum MLXLMCommon.Generation
+import enum MLXLMCommon.GenerateStopReason
+
+private func finishLocalStream(
+    _ reason: GenerateStopReason?, chunk: String? = nil, strict: Bool = false, draft: LocalReplyDraft? = nil
+) async throws -> ModelOutput {
+    let context = ModelContext(applicationInstructions: "Test", currentMessage: .init(role: .user, text: "Hello"))
+    var request = ModelRequest(provider: .mlx, endpoint: URL(fileURLWithPath: "/"), model: "fixture",
+                               context: context, maxOutputTokens: 19, requiresCompleteOutput: strict)
+    request.localDraft = draft
+    let events = AsyncStream<Generation> { stream in
+        stream.yield(.reasoning("private fixture"))
+        if let chunk { stream.yield(.chunk(chunk)) }
+        if let reason {
+            stream.yield(.info(.init(promptTokenCount: 31, generationTokenCount: 19,
+                                    promptTime: 0, generationTime: 0, stopReason: reason)))
+        }
+        stream.finish()
+    }
+    return try await MLXRuntime.consume(events, worker: Task {}, request: request, promptTokens: 31) { text in
+        #expect(text == chunk)
+    }
+}
+
+@Test func emptyLocalCompletionKeepsItsStopReason() async throws {
+    for strict in [false, true] {
+        await #expect(throws: ModelExecutionError.outputLimit) {
+            try await finishLocalStream(.length, chunk: "  ", strict: strict)
+        }
+    }
+    await #expect(throws: ModelExecutionError.outputLimit) {
+        try await finishLocalStream(.length, chunk: "partial", strict: true)
+    }
+    for reason in [nil, .stop, .cancelled] as [GenerateStopReason?] {
+        await #expect(throws: ModelExecutionError.unexpectedResponse) {
+            try await finishLocalStream(reason)
+        }
+    }
+    let result = try await finishLocalStream(.length, chunk: "partial")
+    #expect(result.text == "partial" && result.inputTokens == 31 && result.outputTokens == 19)
+}
+
+@Test func correctedLocalStreamBeforeFirstTextKeepsUsageOnly() async throws {
+    let draft = LocalReplyDraft()
+    draft.supersede()
+    do {
+        _ = try await finishLocalStream(.cancelled, draft: draft)
+        Issue.record("No text may be delivered from a retired stream")
+    } catch let usage as StoppedLocalDraft {
+        #expect(!usage.reachedLimit && usage.inputTokens == 31 && usage.outputTokens == 19)
+    }
+    do {
+        _ = try await finishLocalStream(.length, draft: LocalReplyDraft())
+        Issue.record("No text may be delivered from an empty stream")
+    } catch let usage as StoppedLocalDraft {
+        #expect(usage.reachedLimit && usage.inputTokens == 31 && usage.outputTokens == 19)
+    }
+    await #expect(throws: ModelExecutionError.unexpectedResponse) {
+        try await finishLocalStream(nil, draft: draft)
+    }
+}
+#endif
+
 @Test func stopOnlyForAnActualDedicatedChatHeader() {
     let token = "<|im_start|>"
     let header = [890,2,37]

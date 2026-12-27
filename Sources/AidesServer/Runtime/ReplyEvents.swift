@@ -99,9 +99,10 @@ actor ReplyNotifications {
     }
 
     func supersede(_ token: AttemptToken, through sequence: Int) {
-        let visible = events.preview?.text.contains { !$0.isWhitespace } == true
         guard events.supersede(token, through: sequence) else { return }
-        if visible { localDraft?.supersede() }
+        // The runtime supplies a draft only for a replaceable local reply.
+        // Its worker may still be generating before the first preview.
+        localDraft?.supersede()
         localDraft = nil
         wakeFirstText()
         wake()

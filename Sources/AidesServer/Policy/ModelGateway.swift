@@ -102,8 +102,10 @@ struct ModelGateway: Sendable {
                 if !requireComplete { request.localDraft = localDraft }
                 do {
                     return try await guarded.generateStreaming(request, onText: onText)
-                } catch let usage as SupersededLocalDraft {
-                    guard request.localDraft?.isSuperseded == true else { throw ModelExecutionError.unexpectedResponse }
+                } catch let usage as StoppedLocalDraft {
+                    guard let draft = request.localDraft, usage.reachedLimit || draft.isSuperseded else {
+                        throw ModelExecutionError.unexpectedResponse
+                    }
                     try await store.update { state in
                         guard state.receiveUsage(id, for: policy.claim.owner, inputTokens: usage.inputTokens,
                                                  outputTokens: usage.outputTokens, networkBytes: 0) else {
@@ -115,7 +117,7 @@ struct ModelGateway: Sendable {
                     // request a rewrite. Never manufacture a partial reply.
                     try Task.checkCancellation()
                     try policy.validate(await store.snapshot(), verifyFiles: false)
-                    throw ModelExecutionError.unexpectedResponse
+                    throw usage.reachedLimit ? ModelExecutionError.outputLimit : .unexpectedResponse
                 }
             }
         } else {

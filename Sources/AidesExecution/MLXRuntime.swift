@@ -251,64 +251,79 @@ public actor MLXRuntime {
                 promptTokenCount: promptTokens, modelConfiguration: configuration,
                 tokenizer: context.tokenizer, iterator: iterator, reasoningPrimedInside: promptPrimesReasoning
             )
-            return try await withTaskCancellationHandler {
-                // Start with precisely the tokens already supplied to the model.
-                // Never recognize, repair or wrap a model-generated fragment.
-                var text = header?.canvasPrefix ?? ""
-                var outputBytes = text.utf8.count
-                var hasContent = false
-                var completion: GenerateCompletionInfo?
-                var responseError: ModelExecutionError?
-                var superseded = false
-                for await event in events {
-                    if Task.isCancelled { break }
-                    switch event {
-                    case .chunk(let chunk):
-                        outputBytes += chunk.utf8.count
-                        if outputBytes > 1_048_576 {
-                            worker.cancel()
-                            responseError = .outputLimit
-                            continue
-                        }
-                        if !hasContent && chunk.contains(where: { !$0.isWhitespace }) { hasContent = true }
-                        text += chunk
-                        if !superseded { await onText(chunk) }
-                    case .info(let info):
-                        completion = info
-                    case .reasoning, .steering, .toolCall, .rejectedToolCall:
-                        // Aides owns tool dispatch and only consumes model text here.
-                        break
-                    }
-                    // Stop just the token loop. Drain the stream for the real
-                    // usage receipt and wait for outstanding GPU work below.
-                    if !superseded, completion == nil, responseError == nil,
-                       request.localDraft?.isSuperseded == true {
-                        superseded = true
-                        worker.cancel()
-                    }
-                }
-                await worker.value
-                try Task.checkCancellation()
-                if let responseError { throw responseError }
-                guard let completion, hasContent else {
-                    throw ModelExecutionError.unexpectedResponse
-                }
-                if case .cancelled = completion.stopReason {
-                    guard superseded else { throw ModelExecutionError.unexpectedResponse }
-                    throw SupersededLocalDraft(inputTokens: promptTokens, outputTokens: completion.generationTokenCount)
-                }
-                if case .length = completion.stopReason, request.requiresCompleteOutput {
-                    throw ModelExecutionError.outputLimit
-                }
-                return ModelOutput(text: text, inputTokens: promptTokens, outputTokens: completion.generationTokenCount)
-            } onCancel: {
-                worker.cancel()
-            }
+            return try await Self.consume(events, worker: worker, request: request,
+                                          promptTokens: promptTokens, onText: onText)
         }
         #else
         throw MLXRuntimeError.unavailable
         #endif
     }
+
+    #if canImport(MLX)
+    nonisolated static func consume(
+        _ events: AsyncStream<Generation>, worker: Task<Void, Never>, request: ModelRequest, promptTokens: Int,
+        onText: @escaping @Sendable (String) async -> Void
+    ) async throws -> ModelOutput {
+        return try await withTaskCancellationHandler {
+            // Start with precisely the tokens already supplied to the model.
+            // Never recognize, repair or wrap a model-generated fragment.
+            var text = request.localCanvasHeader?.canvasPrefix ?? ""
+            var outputBytes = text.utf8.count
+            var hasContent = false
+            var completion: GenerateCompletionInfo?
+            var responseError: ModelExecutionError?
+            var superseded = false
+            for await event in events {
+                if Task.isCancelled { break }
+                switch event {
+                case .chunk(let chunk):
+                    outputBytes += chunk.utf8.count
+                    if outputBytes > 1_048_576 {
+                        worker.cancel()
+                        responseError = .outputLimit
+                        continue
+                    }
+                    if !hasContent && chunk.contains(where: { !$0.isWhitespace }) { hasContent = true }
+                    text += chunk
+                    if !superseded { await onText(chunk) }
+                case .info(let info):
+                    completion = info
+                case .reasoning, .steering, .toolCall, .rejectedToolCall:
+                    // Aides owns tool dispatch and only consumes model text here.
+                    break
+                }
+                // Stop just the token loop. Drain the stream for the real
+                // usage receipt and wait for outstanding GPU work below.
+                if !superseded, completion == nil, responseError == nil,
+                   request.localDraft?.isSuperseded == true {
+                    superseded = true
+                    worker.cancel()
+                }
+            }
+            await worker.value
+            try Task.checkCancellation()
+            if let responseError { throw responseError }
+            // The worker can finish before its first visible token. Only a
+            // real completion can supply usage for a retired or exhausted draft.
+            guard let completion else { throw ModelExecutionError.unexpectedResponse }
+            let generated = completion.generationTokenCount
+            if case .cancelled = completion.stopReason {
+                guard superseded else { throw ModelExecutionError.unexpectedResponse }
+                throw StoppedLocalDraft(inputTokens: promptTokens, outputTokens: generated, reachedLimit: false)
+            }
+            if case .length = completion.stopReason, !hasContent || request.requiresCompleteOutput {
+                if request.localDraft != nil {
+                    throw StoppedLocalDraft(inputTokens: promptTokens, outputTokens: generated, reachedLimit: true)
+                }
+                throw ModelExecutionError.outputLimit
+            }
+            guard hasContent else { throw ModelExecutionError.unexpectedResponse }
+            return ModelOutput(text: text, inputTokens: promptTokens, outputTokens: generated)
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+    #endif
 
     private static let roleMarker = "<|im_start|>"
 

@@ -56,6 +56,7 @@ extension OfflineQAProbe {
                     context: plan.input, maxOutputTokens: min(limit, batch.maxOutput ?? limit), localModel: location,
                     greedyLocalDecoding: row.greedy, prefersDirectLocalResponse: direct)
                 request.localCanvasHeader = plan.presentationOffer?.creationHeader
+                request.localDraft = LocalReplyDraft()
                 row.inputBytes = try plan.input.inputBytes()
                 row.maxOutput = request.maxOutputTokens
                 row.direct = direct
@@ -71,6 +72,11 @@ extension OfflineQAProbe {
                     }
                     if row.error == nil { row.stage = "complete" }
                     break
+                } catch let usage as StoppedLocalDraft where usage.reachedLimit {
+                    row.inputTokens = usage.inputTokens
+                    row.outputTokens = usage.outputTokens
+                    row.atLimit = true
+                    throw ModelExecutionError.outputLimit
                 } catch MLXRuntimeError.contextExceeded {
                     guard !(await first.fitted), try plan.trimOptional() else { throw MLXRuntimeError.contextExceeded }
                     row.refits? += 1
