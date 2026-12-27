@@ -1,11 +1,62 @@
 import AidesCore
 import Foundation
 
+/// An offer retains either a verified local file or the selected device's
+/// opaque version. Only the resource device can resolve a remote version.
+/// Neither choice is serializable as a model reference.
+enum ProjectToolTarget: Sendable {
+    case host(ProjectEditTarget)
+    case remote(ProjectRelativePath, grant: ProjectEditGrant, seal: String, original: String?)
+
+    var local: ProjectEditTarget? {
+        if case .host(let target) = self { return target }
+        return nil
+    }
+
+    var path: ProjectRelativePath {
+        switch self {
+        case .host(let target): target.path
+        case .remote(let path, _, _, _): path
+        }
+    }
+
+    var vacant: Bool {
+        switch self {
+        case .host(let target): target.pin == nil
+        case .remote(_, _, _, let original): original == nil
+        }
+    }
+
+    func validate(grant: ProjectEditGrant) throws {
+        switch self {
+        case .host(let target):
+            guard grant.remoteSelection == nil else { throw ProjectIO.changed }
+            try target.validate(grant: grant)
+        case .remote(let path, let selected, let seal, _):
+            // Dispatch sees the frozen bytes. The helper rereads and
+            // verifies the version before preparing a proposal.
+            guard grant.remoteSelection != nil, grant == selected, grant.binding.access.includes(path.value),
+                  seal.utf8.count == 64, seal.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+            else { throw ProjectIO.changed }
+        }
+    }
+}
+
 /// A host-only command. Not Codable and never accepted on any client route.
 struct ProjectToolEdit: Sendable {
     let input: ProjectEditInput
-    let source: ProjectEditTarget
-    let destination: ProjectEditTarget?
+    let source: ProjectToolTarget
+    let destination: ProjectToolTarget?
+
+    init(input: ProjectEditInput, source: ProjectEditTarget, destination: ProjectEditTarget?) {
+        self.init(input: input, offered: .host(source), destination: destination.map(ProjectToolTarget.host))
+    }
+
+    fileprivate init(input: ProjectEditInput, offered: ProjectToolTarget, destination: ProjectToolTarget?) {
+        self.input = input
+        source = offered
+        self.destination = destination
+    }
 
     static func operation(run: UUID) throws -> UUID {
         try OperationGateway.operationID(TaskBasis.fingerprint(["project.edits", run.uuidString]))
@@ -16,7 +67,7 @@ struct ProjectToolEdit: Sendable {
 struct ProjectToolOffer: Sendable {
     struct File: Sendable {
         let reference: String
-        let target: ProjectEditTarget
+        let target: ProjectToolTarget
         let original: String?
     }
 
@@ -36,7 +87,7 @@ struct ProjectToolOffer: Sendable {
             let source = file.target.path.value
             let destination = files.first(where: { $0.reference == edit.destination })?.target
             let to = destination?.path.value
-            guard destination?.pin == nil, grant.binding.access.allows(edit.kind, path: source, destination: to),
+            guard destination?.vacant != false, grant.binding.access.allows(edit.kind, path: source, destination: to),
                   intent.allows(edit.kind, path: source, destination: to) else { throw ProjectToolProposal.Invalid() }
             if let userText, edit.kind == .modify {
                 // No file context was supplied. Only the user's exact replacements
@@ -48,7 +99,7 @@ struct ProjectToolOffer: Sendable {
             let proposed = try edit.candidate(original: file.original)
             let id = try OperationGateway.operationID(TaskBasis.fingerprint([operation.uuidString, source]))
             let input = ProjectEditInput(id: id, kind: edit.kind, name: source, destination: to, text: proposed)
-            return ProjectToolEdit(input: input, source: file.target, destination: destination)
+            return ProjectToolEdit(input: input, offered: file.target, destination: destination)
         }
     }
 }
@@ -106,11 +157,11 @@ extension OperationGateway {
                 let ref = "F\(files.count + 1)"
                 if vacant {
                     let target = try ProjectEditTarget.vacant(grant: grant, path: path)
-                    return ProjectToolOffer.File(reference: ref, target: target, original: nil)
+                    return ProjectToolOffer.File(reference: ref, target: .host(target), original: nil)
                 }
                 let snapshot = try ProjectEditTarget.read(grant: grant, path: path)
                 guard ProjectEditRiskPolicy.content(snapshot.text) != .blocked else { throw Denied() }
-                return ProjectToolOffer.File(reference: ref, target: snapshot.target, original: snapshot.text)
+                return ProjectToolOffer.File(reference: ref, target: .host(snapshot.target), original: snapshot.text)
             }
             total += file.original?.utf8.count ?? 0
             guard total <= ProjectEditBudget.hardTotalBytes else { throw Denied() }

@@ -129,7 +129,7 @@ struct ProjectEditToolGatewayTests {
         #expect(try await tool.batch().selected == [])
         #expect(try await tool.execute(nil)?.items.isEmpty == true)
         await #expect(throws: (any Error).self) { try await tool.execute([tool.edit("daily.md", "ab")]) }
-        #expect(try ProjectEditTarget.read(grant: tool.grant, path: "daily.md").target == command.source)
+        #expect(try ProjectEditTarget.read(grant: tool.grant, path: "daily.md").target == command.source.local)
     }
 
     @Test func changedBytesOrCancelledWaitNeverAuthorizeReplacement() async throws {
