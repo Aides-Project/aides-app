@@ -105,7 +105,7 @@ private extension WidgetSampleKind {
         case .posts:
             return [row("Drafts", "草稿", "3"), row("Scheduled", "已排期", "2")]
         case .health:
-            return [row("Steps", "步数", "6,420"), row("Active time", "活动时长", text("36 min", "36 分钟"))]
+            return [row("7-day sleep average", "近 7 天平均睡眠", text("7 hr 24 min", "7 小时 24 分钟"))]
         case .net:
             return [row("Net balance", "净额", "+1,250.40 USD"), row("Income", "收入", "+1,800.00 USD"),
                     row("Expenses", "支出", "−549.60 USD")]

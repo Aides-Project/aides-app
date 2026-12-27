@@ -71,6 +71,10 @@ struct WidgetFaceSampleTests {
                                                       template: template, copy: copy)
                     #expect(face.state == .normal && !face.rows.isEmpty)
                     #expect(face.rows.allSatisfy { !$0.title.isEmpty && !$0.value.isEmpty })
+                    if kind == .health {
+                        #expect(face.rows.count == 1)
+                        #expect(face.rows.first?.title == (language == "en" ? "7-day sleep average" : "近 7 天平均睡眠"))
+                    }
                     if kind == .requests || kind == .hitRate {
                         #expect(face.trend.count == (size == .small ? 0 : face.rows.count))
                     }
