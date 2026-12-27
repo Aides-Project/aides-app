@@ -8,11 +8,11 @@ import UserNotifications
 @MainActor
 struct HomeAgentNotices {
     nonisolated static let prefix = "home-agent."
-    let permission: () async -> String
-    let authorize: () async -> Void
-    let delivered: () async -> Set<String>
-    let withdraw: (Set<String>) -> Void
-    let post: (String) async throws -> Void
+    let permission: @MainActor () async -> String
+    let authorize: @MainActor () async -> Void
+    let delivered: @MainActor () async -> Set<String>
+    let withdraw: @MainActor (Set<String>) -> Void
+    let post: @MainActor (String) async throws -> Void
 
     static func identifier(workspaceID: UUID, deviceID: UUID, item: HomeAgentItem) -> String {
         let fields = [workspaceID.uuidString, deviceID.uuidString, item.id, item.version]

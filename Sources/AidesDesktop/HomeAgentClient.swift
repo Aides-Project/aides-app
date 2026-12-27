@@ -4,9 +4,9 @@ import Observation
 
 @MainActor
 struct HomeAgentAPI {
-    let fetch: () async throws -> HomeAgentSnapshot
-    let action: (HomeAgentAction) async throws -> HomeAgentSnapshot
-    let claim: (HomeAgentAction) async throws -> HomeAgentClaim
+    let fetch: @MainActor () async throws -> HomeAgentSnapshot
+    let action: @MainActor (HomeAgentAction) async throws -> HomeAgentSnapshot
+    let claim: @MainActor (HomeAgentAction) async throws -> HomeAgentClaim
 
     static func server(_ client: ServerClient) -> Self {
         Self(fetch: { try await client.get(["home"]) },
