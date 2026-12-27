@@ -52,6 +52,7 @@ struct ModelGateway: Sendable {
                 try policy.validateMaterial(state)
                 try policy.checkServiceDestination(model, purpose: purpose, in: state)
                 try policy.checkDeadline()
+                let revision = state.app.revision
                 if purpose == .reply, let pin = state.context.requests[policy.claim.run.id], pin.hasQuestion {
                     guard state.hasReplySlot(pin.taskID) else { throw SteeringLimit() }
                     if let question = pin.pendingQuestion {
@@ -67,6 +68,9 @@ struct ModelGateway: Sendable {
                 try state.reserveCall(id, for: policy.claim, purpose: purpose, modelID: model.id,
                                       reviewing: purpose == .review ? policy.plan.purpose : nil)
                 state.context.calls[id]?.dispatchedAt = .now
+                if policy.plan.sideQuestionID == nil, purpose == .reply || purpose == .lookup {
+                    try state.confirmMainContinuation(policy.claim.run.id, since: revision)
+                }
                 // Only an in-flight plain local reply may be replaced by
                 // a single combined reply. Never infer this on recovery.
                 if purpose == .reply, model.kind.isLocal, policy.plan.sideQuestionID == nil,

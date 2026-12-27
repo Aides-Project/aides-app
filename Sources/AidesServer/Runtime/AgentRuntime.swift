@@ -214,7 +214,9 @@ actor AgentRuntime {
                 if policy.plan.steering.sequence > 0 || hasQuestion {
                     state.context.requests[policy.claim.run.id]?.steeredReplyID = result.id
                 }
+                let revision = state.app.revision
                 try state.completeReply(policy.claim, model: policy.model, result: result, trace: finalTrace, prepared: prepared)
+                if hasQuestion { try state.confirmMainContinuation(policy.claim.run.id, since: revision) }
             }
             await gateway.store.scheduleChatCardExpiry(policy.claim.run.id)
         } catch is SideQuestionPending {

@@ -196,6 +196,31 @@ extension DispatchPolicy {
     }
 }
 
+extension ServerState {
+    /// The next authorized main dispatch and the commit of an already
+    /// in-flight main result are the two durable ways to leave a question.
+    /// A restored claim alone is not evidence of either.
+    mutating func confirmMainContinuation(_ id: UUID, since revision: Int) throws {
+        guard let index = context.requests[id]?.followUps?.firstIndex(where: {
+            $0.independentQuestion == true && $0.display.continued == false
+        }), var item = context.requests[id]?.followUps?[index] else { return }
+        // The continuation bit is part of the existing sealed receipt.
+        // Never issue a replacement seal over an unverified answer.
+        if let digest = item.sideReplyDigest {
+            guard item.display.status == .applied, item.display.answer != nil,
+                  try item.verifiedSideDigest() == digest else { throw ObsoleteAttempt() }
+        } else {
+            guard item.display.status == .unapplied, item.display.answer == nil else { throw ObsoleteAttempt() }
+        }
+        item.display.continued = true
+        if item.sideReplyDigest != nil { item.sideReplyDigest = try item.verifiedSideDigest() }
+        context.requests[id]?.followUps?[index] = item
+        // Coalesce with an adoption or completion in this transaction.
+        if app.revision == revision { revise() }
+        context.followUpRevision = app.revision
+    }
+}
+
 extension ModelGateway {
     /// Called by the serial worker only. If generation fails, explicitly
     /// leave the separate question unapplied and keep the main result.
@@ -239,7 +264,7 @@ extension ModelGateway {
                 guard var receipt = state.context.requests[id]?.followUps?[index] else { throw ObsoleteAttempt() }
                 receipt.display.answer = answer
                 receipt.display.status = answer == nil ? .unapplied : .applied
-                receipt.display.continued = true
+                receipt.display.continued = false
                 if answer != nil { receipt.sideReplyDigest = try receipt.verifiedSideDigest() }
                 state.context.requests[id]?.followUps?[index] = receipt
                 state.context.followUpRevision = state.app.revision + 1
