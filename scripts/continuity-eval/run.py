@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform
 import random
+import re
 import subprocess
 import tempfile
 import time
@@ -44,8 +45,25 @@ def expand(row):
 def export(args):
     src = (HERE / "Export.swift").read_text()
     repo = args.repo.resolve()
-    if not (repo / ".git").is_file():
-        raise SystemExit("Use a dedicated linked worktree, never the primary checkout.")
+    if args.archive_revision:
+        roots = {Path("/private/tmp")}
+        system_tmp = Path(tempfile.gettempdir()).resolve()
+        if Path("/private/var/folders") in system_tmp.parents and system_tmp.name == "T":
+            roots.add(system_tmp)
+        if (not re.fullmatch("[a-fA-F0-9]{40}", args.archive_revision)
+                or not any(root in repo.parents for root in roots)
+                or any((path / ".git").exists() or (path / ".git").is_symlink()
+                       for path in (repo, *repo.parents))):
+            raise SystemExit("An archive must be a Git-free copy in the system temporary directory with a full SHA.")
+        revision = args.archive_revision.lower()
+    elif (repo / ".git").is_file() and not (repo / ".git").is_symlink():
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    else:
+        raise SystemExit("Use a dedicated linked worktree or declare a temporary archive revision.")
+    for child in ("Package.swift", "Package.resolved", "Sources/AidesServer", "Tests/AidesServerTests"):
+        path = repo / child
+        if not path.exists() or path.resolve() != path:
+            raise SystemExit("Missing or redirected Aides package path: " + child)
     lock = args.lock.resolve(strict=True)
     cases = [expand(row) for row in load(args.cases)]
     assert len(set(row["id"] for row in cases)) == len(cases)
@@ -55,6 +73,7 @@ def export(args):
         save(directory / "input.json", cases)
         body = src.replace("__SYNTHETIC_DIRECTORY__", json.dumps(tmp, ensure_ascii=False))
         with target.open("x") as output:
+            identity = os.fstat(output.fileno())
             output.write(body)
         try:
             subprocess.run([lock, "swift", "test", "--disable-automatic-resolution", "-j", "6",
@@ -63,10 +82,11 @@ def export(args):
             samples = load(directory / "samples.json")
             assert len(samples) == len(cases) * 2
             save(args.out, {"cases": hashlib.sha256((directory / "input.json").read_bytes()).hexdigest(),
-                            "revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
+                            "revision": revision, "revisionSource": "declared" if args.archive_revision else "git",
                             "samples": samples})
         finally:
-            if target.read_text() == body:
+            if (target.is_file() and not target.is_symlink() and os.path.samestat(identity, target.stat())
+                    and target.read_text() == body):
                 target.unlink()
 
 
@@ -156,7 +176,8 @@ def main():
     sub = p.add_subparsers(required=True)
     x = sub.add_parser("export")
     x.add_argument("--repo", type=Path, required=True)
-    x.add_argument("--lock", type=Path, required=True)
+    x.add_argument("--archive-revision", help="Full declared SHA for an isolated git archive")
+    x.add_argument("--lock", type=Path, default=HERE.parents[3] / "with-aides-lock")
     x.add_argument("--cases", type=Path, default=HERE / "cases.json")
     x.set_defaults(run=export)
     for mode, action in (("observe", observe), ("score", score)):
