@@ -1,0 +1,100 @@
+import Foundation
+
+/// Only the requesting device's projection crosses this boundary. The host
+/// keeps the underlying references, deadlines and delivery receipts private.
+package struct HomeAgentSettings: Codable, Equatable, Sendable {
+    package var enabled = true
+    package var pausedUntil: Date?
+    package var modelID: UUID?
+    package var suggestions = true
+    package var notifications = false
+    package var muted: Set<HomeAgentItem.Kind> = []
+    package var version = 0
+    package init() {}
+}
+
+package struct HomeAgentItem: Codable, Equatable, Sendable, Identifiable {
+    package enum Kind: String, CaseIterable, Codable, Sendable {
+        case approval, waiting, connection, meeting, automation
+    }
+    package let id: String
+    package let version: String
+    package let kind: Kind
+    package var chatID: UUID?
+    package var taskID: UUID?
+    package var areaID: UUID?
+    package var projectID: UUID?
+    package var pageID: UUID?
+    package var receiptID: UUID?
+    package var connectionID: UUID?
+    package var count = 1
+    package var expiresAt: Date?
+    package var eventDate: Date?
+    package var previousEventDate: Date?
+    package var isRead = false
+    package var suggested = false
+    package var eligible = false
+    package init(id: String, version: String, kind: Kind) {
+        self.id = id
+        self.version = version
+        self.kind = kind
+    }
+}
+
+/// Dedicated local conversations are separate from ordinary chat and its
+/// history. A bound conversation is visible only while its exact source is.
+package struct HomeAgentConversation: Codable, Equatable, Sendable, Identifiable {
+    package struct Turn: Codable, Equatable, Sendable {
+        package let question: String
+        package let answer: String
+        package init(question: String, answer: String) {
+            self.question = question
+            self.answer = answer
+        }
+    }
+    package let id: UUID
+    package var itemID: String?
+    package var itemVersion: String?
+    package var turns: [Turn] = []
+    package var archived = false
+    package init(id: UUID = UUID()) { self.id = id }
+}
+
+package struct HomeAgentSnapshot: Codable, Equatable, Sendable {
+    package let workspaceID: UUID
+    package let revision: Int
+    package var settings = HomeAgentSettings()
+    package var items: [HomeAgentItem] = []
+    package var conversations: [HomeAgentConversation] = []
+    package var modelAvailable = false
+    package init(workspaceID: UUID, revision: Int) {
+        self.workspaceID = workspaceID
+        self.revision = revision
+    }
+}
+
+package struct HomeAgentAction: Codable, Sendable {
+    package enum Action: String, Codable, Sendable {
+        case read, snooze, dismiss, open, claim, delivered, failed, ask, archive, delete, settings, clear
+    }
+    package let workspaceID: UUID
+    package let action: Action
+    package var itemID: String?
+    package var version: String?
+    package var until: Date?
+    package var settings: HomeAgentSettings?
+    package var conversationID: UUID?
+    package var question: String?
+    package var language: String?
+    package init(workspaceID: UUID, action: Action, item: HomeAgentItem? = nil) {
+        self.workspaceID = workspaceID
+        self.action = action
+        itemID = item?.id
+        version = item?.version
+    }
+}
+
+package struct HomeAgentClaim: Codable, Sendable {
+    package let granted: Bool
+    package init(granted: Bool) { self.granted = granted }
+}
