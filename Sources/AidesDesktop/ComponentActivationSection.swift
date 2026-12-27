@@ -387,7 +387,7 @@ struct ComponentActivationSection: View {
             }
             if !added.isEmpty {
                 if joined || binding != nil {
-                    delta(added, model: choice, prefix: ccText("New access", "新增权限"))
+                    delta(added, model: choice, status: ccText("New access", "新增权限"))
                 }
                 let effects = Set(choice.options.filter { added.contains($0.fieldID) }.flatMap { $0.strings("effects") })
                 if !effects.isEmpty {
@@ -398,7 +398,7 @@ struct ComponentActivationSection: View {
                 }
             }
             if !removed.isEmpty {
-                delta(removed, model: choice, prefix: ccText("Turn off", "将关闭"))
+                delta(removed, model: choice, status: ccText("Turn off", "将关闭"))
                 Text(ccText("Dependent features may stop in this Area.", "此领域中依赖这些权限的功能可能停止运行。"))
             }
             if let notice = ComponentActivationRuleImpact.notice(row, item: item, client: client) {
@@ -414,11 +414,14 @@ struct ComponentActivationSection: View {
         }
     }
 
-    private func delta(_ ids: Set<String>, model: ComponentFeatureChoices, prefix: String) -> some View {
-        let names = ids.sorted().map { id in
-            model.options.first { $0.fieldID == id }.map(model.label) ?? id
+    private func delta(_ ids: Set<String>, model: ComponentFeatureChoices, status: String) -> some View {
+        // Keep the operation and the outcome in the same columns as other feature changes.
+        let known = model.options.map(\.fieldID).filter(ids.contains)
+        let ordered = known + ids.subtracting(known).sorted()
+        return ForEach(ordered, id: \.self) { id in
+            let name = model.options.first { $0.fieldID == id }.map(model.label) ?? id
+            SettingsDetail(name, value: status)
         }
-        return SettingsDetail(prefix, value: names.joined(separator: ccText(", ", "、")))
     }
 
     @ViewBuilder private func featureRow(_ row: ComponentJSON, query: String, projection: ComponentCapabilitySummary) -> some View {
@@ -466,7 +469,7 @@ struct ComponentActivationSection: View {
                 let source = rows.first { $0.text("kind") == "connector" && $0["entry"] == row["connector"] }
                 if let source {
                     delta(Set(row.strings("limited")), model: ComponentFeatureChoices(row: source, item: item),
-                          prefix: ccText("Unavailable actions", "不可用操作"))
+                          status: ccText("Unavailable actions", "不可用操作"))
                 }
             }
             if row.text("kind") == "skill", projection.active.first(where: {
