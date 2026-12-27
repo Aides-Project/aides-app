@@ -27,6 +27,10 @@ enum ComponentActivationError: LocalizedError {
 }
 
 extension ComponentClient {
+    var supportsFeatureSwitches: Bool {
+        supportsActivation && catalog?["featureSwitchVersion"] == .number(1)
+    }
+
     var supportsActivation: Bool {
         area != nil && project == nil && supportsMembership && catalog?["activationVersion"] == .number(1)
     }

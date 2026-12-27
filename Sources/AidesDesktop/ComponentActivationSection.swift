@@ -381,7 +381,7 @@ struct ComponentActivationSection: View {
                     edit("enabled", key: row.activationKey, value: nil)
                 }.accessibilityIdentifier("activation-restore-" + row.activationKey)
             } else {
-                ComponentFeatureRow(choices: model, summary: projection, query: query) { name, key, value in
+                ComponentFeatureRow(choices: model, summary: projection, query: query, allowsSwitching: client.supportsFeatureSwitches) { name, key, value in
                     edit(name, key: key, value: value)
                 }
             }
@@ -412,6 +412,9 @@ struct ComponentActivationSection: View {
                 let callers = option.strings("availability").map { L10n.lookup($0 == "view" ? "Page" : $0.capitalized) }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: model.label(option)).desktopUIFont(.body, weight: .medium)
+                    if !option.fieldName.hasPrefix(ComponentMessages.marker), model.label(option) != option.fieldName {
+                        Text(verbatim: option.fieldName).desktopUIFont(.caption).textSelection(.enabled)
+                    }
                     Text(verbatim: option.fieldID).desktopUIFont(.caption).textSelection(.enabled)
                     if !effects.isEmpty { SettingsDetail(ccText("Actions", "操作"), value: effects.joined(separator: ccText(", ", "、"))) }
                     if !callers.isEmpty { SettingsDetail(ccText("Used by", "用于"), value: callers.joined(separator: ccText(", ", "、"))) }

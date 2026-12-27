@@ -14,6 +14,7 @@ struct ComponentFeatureRow: View {
     let choices: ComponentFeatureChoices
     let summary: ComponentCapabilitySummary
     let query: String
+    let allowsSwitching: Bool
     let update: (String, String, ComponentJSON) -> Void
 
     private var row: ComponentJSON { choices.row }
@@ -62,11 +63,11 @@ struct ComponentFeatureRow: View {
             .accessibilityHidden(true)
             Spacer(minLength: 0)
             Toggle(isOn: Binding(get: { selected }, set: { value in
-                guard enabled, value != selected else { return }
+                guard allowsSwitching, enabled, value != selected else { return }
                 changed(value)
             })) { Text(verbatim: title) }
                 .toggleStyle(.switch).labelsHidden().fixedSize()
-                .disabled(!enabled)
+                .disabled(!allowsSwitching || !enabled)
                 .accessibilityLabel(Text(verbatim: title))
                 .accessibilityHint(Text(verbatim: [reason, hint].compactMap { $0 }.joined(separator: "\n")))
                 .accessibilityIdentifier(identifier)
@@ -82,6 +83,7 @@ struct PausedComponentFeatures: View {
     let item: ComponentJSON
     let client: ComponentClient
     let workspace: Workspace
+    var paused = true
 
     var body: some View {
         let bindings = client.bindings.filter {
@@ -110,7 +112,7 @@ struct PausedComponentFeatures: View {
                     }
                 }
             } header: {
-                DesktopSectionHeader(ccText("Saved permissions while paused", "暂停期间保留的授权"))
+                DesktopSectionHeader(paused ? ccText("Saved permissions while paused", "暂停期间保留的授权") : ccText("Saved permissions", "已保存的授权"))
             }
         }
     }
