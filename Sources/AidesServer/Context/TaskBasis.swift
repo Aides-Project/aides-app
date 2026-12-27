@@ -185,20 +185,24 @@ extension ContextRequest {
             // same-named copy when a folder is unavailable or was revoked.
             let picked = !approved.isEmpty && !approved.isSubset(of: Set((state.documents ?? []).map(\.id)))
             if picked {
-                if local, !work.approvedCloud, !intent.conflictingNames, intent.namedMethod == nil,
+                if local, !work.approvedCloud, !intent.conflictingNames, intent.unsplitNames.isEmpty, intent.namedMethod == nil,
                    intent.filenames.count == 1, let name = intent.filenames.first {
                     namedFile = TaskBasis.NamedFile(name, in: message.text)
                 }
             } else if !intent.conflictingNames && intent.filenames.count <= LookupLimits.prefetchReads {
-                if local, !work.approvedCloud, selection == nil, intent.filenames.count == 1,
-                   let name = intent.filenames.first {
-                    location = try WorkspaceReadBasis(locating:name,question:message.text,in:state)
-                }
+                // A title that literally contains the conjunction or project
+                // qualifier makes the split ambiguous. Never choose by access
+                // level, substitute another directory, or use a suffix match.
+                let names = intent.filenames.union(intent.unsplitNames)
                 let matches = (state.documents ?? []).filter { doc in
-                    intent.filenames.contains(doc.name.lowercased()) && state.bindings?.contains(where:{
+                    names.contains(doc.name.lowercased()) && state.bindings?.contains(where:{
                         $0.id == doc.binding && $0.area == scope.areaID &&
                         ($0.projects.isEmpty || $0.projects.contains(where: { $0 == scope.projectID }))
                     }) == true
+                }
+                if local, !work.approvedCloud, selection == nil, intent.filenames.count == 1,
+                   intent.unsplitNames.isEmpty, let name = intent.filenames.first {
+                    location = try WorkspaceReadBasis(locating:name,question:message.text,in:state)
                 }
                 if location == nil, matches.count == intent.filenames.count,
                    Set(matches.map { $0.name.lowercased() }) == intent.filenames,

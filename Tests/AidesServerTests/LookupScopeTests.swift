@@ -55,6 +55,7 @@ struct LookupScopeTests {
     }
 
     @Test(arguments: ["查阅其他备料.md。", "请用备料.md或者Broken.md。", "改写‘查阅备料.md’。",
+                      "查阅备料.md，别打开备料.md。",
                       "请对照备料.md和不存在的备料.md。", "Do not open 备料.md or use any methods."])
     func uncertainAdjoiningNamesNeverFallBack(_ question: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

@@ -9,27 +9,34 @@ struct LookupIntent {
     var requestsSource = false
     var supplied = false
     var filenames = Set<String>()
+    var unsplitNames = Set<String>()
     var conflictingNames = false
     var suspended = false
     var namedMethod: String?
 
     init(_ original: String) {
         guard original.utf8.count <= 8192 else { return }
-        let direct = RecallPolicy.direct(original, preservingNames:true).lowercased()
+        let direct = RecallPolicy.direct(original, preservingNames:true)
+        let quoted = direct != original
         func has(_ text:String, _ pattern:String) -> Bool {
             text.range(of:pattern,options:.regularExpression) != nil
         }
-        let start = #"^\s*(?:请|帮[我忙]|麻烦|实际|你|现在|但|再|然后|接着|先|逐项|分别|我(?:需要|[想只]?让)你|[只仅](?:能|准|许|可)?|(?:please|actually|now|then|also|can you|could you|i (?:only )?(?:want|need) you to|only)\s+)*"#
-        let examine = #"(?:核[实对]|审查|检[查验]|对[照比]|比较|\b(?:check|compare|review|verify|audit)\b)"#
+        let start = #"^\s*(?:请|帮[我忙]|麻烦|实际|你|现在|[这本]次|直接|但|再|然后|接着|先|逐项|分别|我(?:需要|[想只]?让)你|[只仅](?:能|准|许|可)?|(?:please|actually|now|then|also|can you|could you|i (?:only )?(?:want|need) you to|only)\s+)*"#
+        let examine = #"(?:核[实对查]|审查|检[查验]|对[照比]|比较|\b(?:check|compare|review|verify|audit)\b)"#
         let read = #"(?:查[询找阅看]?|搜[索查]?|检索|翻一下|打开|读取?|参考|\b(?:read|consult|open|find|search|look|inspect|pull)\b)"#
         let origin = #"(?:文件|文档|资料|规范|标准|报告|原件|工作区|\b(?:document|doc|file|report|library|archive|workspace|specification|standard|manual)s?\b)"#
         let use = #"(?:使用|用|按|依照|遵循|借助|运行|\b(?:use|using|with|follow|apply)\b)"#
         let source = #"(?:根据|按照?|依据|从|使用|以|用|在|\b(?:based on|according to|from|using|use|i need)\b)"#
-        let clauses = direct.replacingOccurrences(of:#"\.(?=\s)"#,with:"。",options:.regularExpression)
+        let clauses = RecallPolicy.lookupClauses(direct.lowercased())
         var listing = false, excluded = Set<String>()
         var replacing = false
         for value in clauses.split(whereSeparator:{ "。！？,，;；!?\n".contains($0) }) {
-            let clause = String(value).trimmingCharacters(in:.whitespaces)
+            var clause = String(value).trimmingCharacters(in:.whitespaces)
+            if quoted {
+                // A discarded quotation can precede a separate imperative.
+                clause = clause.replacingOccurrences(of:#"^(?:please )?(?:ignore|disregard)\s+and\s+"#,
+                                                       with:"",options:.regularExpression)
+            }
             // A revision replaces the active list. An incomplete revision
             // cannot silently keep its earlier target.
             let revision = !filenames.isEmpty && has(clause,#"^(?:更正|改口|改为|改成|改读|correction\b|i mean\b)"#)
@@ -47,7 +54,8 @@ struct LookupIntent {
                 has(head,start + use + #"[^。?!]{0,48}(?:指南|\b(?:guide|method)\b)"#)
             let directed = comparing || reading || application || revision || has(head,start + source)
             let joined = value.startIndex > clauses.startIndex && ",，".contains(clauses[clauses.index(before:value.startIndex)])
-            let mentions = head.contains(".") ? Self.addresses(in:head, directive:directed, listing:listing && joined) : Addresses()
+            let mentions = head.contains(".") ? Self.addresses(in:head, directive:directed, listing:listing && joined,
+                command:start + "(?:\(examine)|\(read)|\(source))") : Addresses()
             let target = has(head,origin) || !mentions.requested.isEmpty
             requestsSource = requestsSource || (target && (reading || scoped || comparing))
             let review = has(head,start + #"(?:审查|\breview\b)"#)
@@ -60,6 +68,7 @@ struct LookupIntent {
             listing = ((comparing || reading) && target) || !mentions.requested.isEmpty
             if !mentions.requested.isEmpty { replacing = false }
             filenames.formUnion(mentions.requested)
+            unsplitNames.formUnion(mentions.unsplit)
             excluded.formUnion(mentions.excluded)
             suspended = suspended || mentions.ambiguous
             if (documents || !filenames.isEmpty), mentions.excluded.isEmpty,
@@ -76,22 +85,37 @@ struct LookupIntent {
     private struct Addresses {
         var requested = Set<String>()
         var excluded = Set<String>()
+        var unsplit = Set<String>()
         var ambiguous = false
     }
 
     /// Keep literal addresses separate from the title search. A later clause
     /// can extend an explicit list only if it consists of names and joiners.
-    private static func addresses(in clause:String, directive:Bool, listing:Bool) -> Addresses {
+    private static func addresses(in clause:String, directive:Bool, listing:Bool, command:String) -> Addresses {
         let name = /[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-z][a-z0-9]{0,9}(?![a-z0-9_-])/
-        let body = clause.replacingOccurrences(of:#"^(?:请|只准|仅|先|接着|现在|分别|我想让你)*(?:打开|读取?|查[找阅看]?|核对|比较|从|使用|用)(?:本?项目的)?\s*"#,with:"",options:.regularExpression)
+        // Strip only the same leading command we recognized above. In
+        // unspaced text, a conjunction between suffixes is not a title.
+        let raw = clause.replacingOccurrences(of:command,with:"",options:.regularExpression)
+        let body = raw.replacingOccurrences(of:#"^\s*(?:当前|本)?项目[内中]?的"#,with:"",options:.regularExpression)
+            .replacingOccurrences(of:#"((?:不要|不得|禁止|请勿|别)(?:再)?(?:打开|读取?|查阅?|看))(?=[\p{L}\p{N}_-])"#,
+                                  with:"$1 ",options:.regularExpression)
+            .replacingOccurrences(of:#"(\.[a-z][a-z0-9]{0,9})(和|与|及|对比|而非|而不是)(?=[\p{L}\p{N}_-]+\.)"#,
+                                  with:"$1 $2 ",options:.regularExpression)
         let list = listing && body.replacing(name,with:"").wholeMatch(of:/[\s、]*(?:(?:and|与|和|及)[\s、]*)?/) != nil
         let veto = body.firstMatch(of: /不要|不得|禁止|不需要|请勿|别|不属于|\b(?:never|without|not|don['’]t|nothing from|except|exclude|leave)\b/)
         var result = Addresses(), previous: String.Index?
+        if raw != body {
+            result.unsplit = Set(raw.matches(of:name).map { String($0.output) })
+                .subtracting(body.matches(of:name).map { String($0.output) })
+        }
         for item in body.matches(of:name) {
             defer { previous = item.range.upperBound }
             if let veto, item.range.lowerBound >= veto.range.lowerBound {
                 result.excluded.insert(String(item.output))
             } else if directive || list {
+                if item.output.range(of:#"\.[a-z][a-z0-9]{0,9}\p{Han}"#,options:.regularExpression) != nil {
+                    result.ambiguous = true
+                }
                 if let previous {
                     let relation = body[previous..<item.range.lowerBound].trimmingCharacters(in:.whitespaces)
                     // A second filename never grants access on its own.
@@ -118,6 +142,14 @@ enum RecallPolicy: String, Codable, Sendable {
     var excludesHistory: Bool { self == .excluded || self == .selectedOnly }
 
     fileprivate static let limitAnswer = #"(?:restrict|confine|limit) (?:yourself|(?:the|your) (?:answer|response|reply)) to"#
+
+    /// Keep a method restriction distinct from an independent instruction.
+    /// Without the closing condition, a ban can cover both operations.
+    fileprivate static func lookupClauses(_ text: String) -> String {
+        text.replacingOccurrences(of:#"\.(?=\s)"#,with:"。",options:.regularExpression)
+            .replacingOccurrences(of:#"(不(?:使用|用|调用)[\p{L}\p{N} _-]{0,40}(?:技能|方法))(?:的情况下|的前提下)"#,
+                                  with:"$1，",options:.regularExpression)
+    }
 
     static func direct(_ text: String, preservingNames: Bool = false) -> String {
         let quotes = #"(?m)^\s*>[^\n]*|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|(?<![A-Za-z])'(?:[^']|(?<=[A-Za-z])'(?=[A-Za-z]))*'|\x60[^\x60]*\x60"#
@@ -227,7 +259,7 @@ enum LookupScope: String, Codable, Sendable {
     init(_ original: String, limitedToNames: Bool = false, selectedMethod: Bool = false, selectedOnly: Bool = false) {
         let direct = RecallPolicy.direct(original)
         let text = direct.lowercased()
-        let veto = #"(?:禁止|不(?:允许|要|可|准|得|用|必|希望|需要|是让)|没有让|请勿|(?<!分)别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
+        let veto = #"(?:禁[止用]|不(?:允许|要|可|准|得|使用|用|调用|必|希望|需要|是让)|没有让|请勿|(?<!分)别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
         // The user can put the source before or after its restriction.
         // Keep the two close: asking for "only a number" is an output format.
         let current = #"(?:this|(?:the|my) (?:current|present)) (?:message|prompt|turn|request|question)\b"#
@@ -240,7 +272,7 @@ enum LookupScope: String, Codable, Sendable {
         let lookup = #"(?:查[询找阅看]?|核对|对照|检索|搜索|打开|读取?|访问|\b(?:look(?:ing)?|search(?:ing)?|check(?:ing)?|verif(?:y|ying)|consult(?:ing)?|open(?:ing)?|read(?:ing)?|pull|inspect|access(?:ing)?)\b)"#
         let use = #"(?:使用|用|调(?:用)?|执行|\b(?:us(?:e|ing)|call(?:ing)?|invok(?:e|ing)|run(?:ning)?)\b)"#
         let assets = #"(?:资料库|知识库|文件|文档|材料|附件|\b(?:library|files?|documents?|attachments?)\b)"#
-        let method = #"(?:技能|\bskills?\b)"#
+        let method = #"(?:技能|方法|\b(?:skills?|methods?)\b)"#
         let tools = #"(?:工具|组件|\b(?:tools?|components?)\b)"#
         func has(_ s: String, _ pattern: String) -> Bool {
             s.range(of:pattern,options:.regularExpression) != nil
@@ -254,7 +286,7 @@ enum LookupScope: String, Codable, Sendable {
         let namesOnly = #"(?:只|仅)(?:按|看|用|凭|依据|根据|以|使用)(?:这些|现有的?)?(?:文件|文档)名|\b(?:(?:use|using|from|on) (?:only |solely )?(?:the |these )?file ?names?|file ?names? only)\b"#
         var read = false, files = false, methods = false, toolsOff = false
         var vetoedSource = false
-        let clauses = text.replacingOccurrences(of:#"\.(?=\s)"#,with:"。",options:.regularExpression)
+        let clauses = RecallPolicy.lookupClauses(text)
         for part in clauses.split(whereSeparator:{ "。！？,，;；!?\n".contains($0) }) {
             let clause = String(part)
             // In “use only the attachment to explain this sentence”, the
@@ -305,13 +337,13 @@ enum LookupScope: String, Codable, Sendable {
         else if !read && (vetoedSource || has(text,#"^\s*(?:假设|假如|想象|imagine\b|suppose\b)|\bas plain text\b"#)) {
             self = .messageOnly
         }
-        else if !read, direct != original, has(text,#"润色|译|解释|改写|原文|\b(?:rewrite|summarize|edit|translate|rephrase|quote)\b"#) {
+        else if !read, !limitedToNames, direct != original, has(text,#"润色|译|解释|改写|原文|\b(?:rewrite|summarize|edit|translate|rephrase|quote)\b"#) {
             self = .messageOnly
         }
         else if files { self = .noDocuments }
         else if methods { self = .noMethods }
         else if has(text,#"^\s*(?:如何|怎么|怎样|how (?:can|do|would) (?:i|we) )\s*"# + use + ".{0,14}(?:" + method + "|" + tools + ")") ||
-            (direct != original && !read &&
+            (direct != original && !read && !limitedToNames &&
                 has(text,#"\b(?:translate|rephrase|paraphrase|example|repeat|quote)\b|翻译|复述|示例|引文"#)) {
             self = .noDiscovery
         } else { self = .standard }
