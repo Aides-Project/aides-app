@@ -140,7 +140,7 @@ struct CenterSidebar: View {
     }
 }
 
-private struct CenterNavigationButton<Label: View>: View {
+struct CenterNavigationButton<Label: View>: View {
     let tight: Bool
     let active: Bool
     let action: () -> Void

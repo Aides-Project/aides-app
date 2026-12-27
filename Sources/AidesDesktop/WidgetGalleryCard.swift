@@ -1,0 +1,163 @@
+import AidesCore
+import SwiftUI
+
+/// Fit a complete row when the samples remain legible. Otherwise wrap at size
+/// boundaries, never by scaling a rendered face or clipping a two-cell sample.
+struct WidgetGalleryMetrics {
+    let geometry: WidgetGridGeometry
+    let width: CGFloat
+
+    init(width: CGFloat, scale: CGFloat, font: CGFloat) {
+        let smallest: CGFloat = font <= 15 ? 150 : 184
+        let cell = (width - 4 * 16) / 5
+        let edge = cell >= smallest ? min(184, cell) : 184
+        geometry = WidgetGridGeometry(width: 2 * edge + 16, scale: scale, minimumCell: smallest)
+        self.width = max(width, geometry.size(for: .large).width)
+    }
+
+    func rows(_ sizes: [WidgetGridSize]) -> [[WidgetGridSize]] {
+        var result = [[WidgetGridSize]]()
+        var x: CGFloat = 0
+        for size in sizes {
+            let w = geometry.size(for: size).width
+            if result.isEmpty || x + w > width {
+                result.append([])
+                x = 0
+            }
+            result[result.count - 1].append(size)
+            x += w + geometry.gap
+        }
+        return result
+    }
+}
+
+/// The sample subtree has no reference to a client or binding. Its inputs
+/// include the package generation, template and resolved language, so a queue
+/// update or hover need not re-parse localization tables or the presentation.
+struct WidgetGallerySample: View, Equatable {
+    let generation: String
+    let title: String
+    let size: WidgetGridSize
+    let component: String
+    let entry: String
+    let template: ComponentJSON?
+    let preferences: [String]
+    let tables: [String: ComponentJSON]
+
+    var body: some View {
+        WidgetFace(model: .sample(title: title, size: size, component: component, entry: entry,
+                                  template: template, copy: ComponentCopy(tables: tables, preferences: preferences)))
+    }
+}
+
+struct WidgetGalleryCard: View {
+    enum Kind: Equatable {
+        case add, resize, configure, choose, added, pending, unavailable
+
+        var interactive: Bool {
+            switch self {
+            case .add, .resize, .configure, .choose: true
+            default: false
+            }
+        }
+
+        var glyph: String {
+            switch self {
+            case .add: "plus"
+            case .resize: "arrow.up.left.and.arrow.down.right"
+            case .configure: "gearshape"
+            case .choose: "ellipsis"
+            case .added: "checkmark"
+            case .pending: "clock"
+            case .unavailable: "exclamationmark.triangle"
+            }
+        }
+    }
+
+    let sample: WidgetGallerySample
+    let geometry: WidgetGridGeometry
+    let target: String
+    let kind: Kind
+    let status: String
+    let identifier: String
+    let action: () -> Void
+    @Environment(\.desktopPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appearsActive) private var active
+    @Environment(\.isEnabled) private var enabled
+    @ViewState private var hovered = false
+    @FocusState private var focused: Bool
+    @AccessibilityFocusState private var reader: Bool
+
+    static func specification(_ size: WidgetGridSize) -> String {
+        switch size {
+        case .small: ccText("Small", "小号") + " 1 × 1"
+        case .medium: ccText("Medium", "中号") + " 2 × 1"
+        case .large: ccText("Large", "大号") + " 2 × 2"
+        }
+    }
+
+    private var highlighted: Bool { enabled && active && (focused || reader || hovered) }
+
+    private func activate() {
+        if enabled && kind.interactive { action() }
+    }
+
+    var body: some View {
+        let frame = geometry.size(for: sample.size)
+        let size = Self.specification(sample.size)
+        let summary = [sample.title, size, status, target].joined(separator: "\n")
+        Button(action: activate) {
+            VStack(spacing: 6) {
+                sample.equatable()
+                    .frame(width: frame.width, height: frame.height)
+                    .overlay {
+                        if active && (focused || reader) {
+                            RoundedRectangle(cornerRadius: 14).strokeBorder(palette.focus, lineWidth: 2)
+                        }
+                    }
+                    .overlay(alignment: .topTrailing) { badge }
+                    .allowsHitTesting(false)
+                Text(verbatim: size).desktopUIFont(.callout, weight: .medium)
+                    .foregroundStyle(palette.text.color)
+                Text(verbatim: status).desktopUIFont(.callout)
+                    .foregroundStyle(kind.interactive || kind == .added ? palette.link : palette.secondary.color)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2, reservesSpace: true)
+            }
+            .frame(width: frame.width)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .focusable(true, interactions: .activate)
+        .focusEffectDisabled()
+        .focused($focused)
+        .accessibilityFocused($reader)
+        .onKeyPress(keys: [.return, .space], phases: .down) { key in
+            guard focused, active, enabled, key.modifiers.isEmpty else { return .ignored }
+            activate()
+            return .handled
+        }
+        .onHover { hovered = $0 }
+        .onChange(of: active) { if !active { hovered = false } }
+        .help(summary)
+        .accessibilityIdentifier(identifier)
+        .accessibilityLabel(Text(verbatim: [sample.title, size, target].joined(separator: "\n")))
+        .accessibilityValue(Text(verbatim: status))
+        .accessibilityRespondsToUserInteraction(kind.interactive)
+    }
+
+    private var badge: some View {
+        let show = !kind.interactive || highlighted
+        return Image(systemName: kind.glyph)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(palette.surface.color)
+            .frame(width: 28, height: 28)
+            .background(kind == .unavailable ? palette.warning : palette.link, in: .circle)
+            .padding(9)
+            .opacity(show ? 1 : 0)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: show)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
