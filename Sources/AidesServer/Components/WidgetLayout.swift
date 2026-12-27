@@ -66,9 +66,17 @@ extension ServerState {
             layout[id] = .object(["order": .int(order), "size": .string(size), "hidden": .bool(hidden),
                                   "name": .string(name)])
         }
-        components.widgetLayout = layout
-        components.advanceWidgetRevision(to: revision + 1, in: area)
-        revise()
+        publishWidgetLayout(layout, revision: revision + 1, area: area)
         return .object([:])
+    }
+
+    /// A layout-only commit invalidates widget reads and notifies clients, but
+    /// must not run revise()'s unrelated retention and revocation mutations.
+    /// Access checks still enforce deadlines on every read. The dispatcher
+    /// and startup handle expired automation data independently of edits.
+    mutating func publishWidgetLayout(_ layout: [UUID:CJ], revision: Int, area: UUID) {
+        components.widgetLayout = layout
+        components.advanceWidgetRevision(to: revision, in: area)
+        app.revision += 1
     }
 }

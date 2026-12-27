@@ -104,9 +104,7 @@ struct WidgetLayoutTransaction {
         state.components.widgetLayoutReceipts = records
         if state.components.widgetColumns == nil { state.components.widgetColumns = [:] }
         state.components.widgetColumns?[area] = columns
-        state.components.widgetLayout = layout
-        state.components.advanceWidgetRevision(to: next, in: area)
-        state.revise()
+        state.publishWidgetLayout(layout, revision: next, area: area)
         return result
     }
 }
