@@ -105,9 +105,6 @@ struct DeviceControls: View {
         }
         if let profile = files.board.profiles.first(where: { $0.id == selected }) {
             DevicePermissions(workspace:workspace, profile:profile)
-        } else if selected != workspace.deviceID {
-            Text(L10n.text("Reconnect the selected Mac to register its capabilities."))
-                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         }
         if let selected, let current = files.board.aliases?.first(where: { $0.id == selected }) {
             DeviceAliasEditor(files: files, current: current, editing: $editing)
@@ -127,42 +124,34 @@ private struct DeviceRegistrationStatus: View {
     var body: some View {
         let files = workspace.files
         let registration = files.registration
-        let profile = files.board.profiles.first { $0.id == device }
+        let presence = workspace.presence(of: device)
         let active = device == workspace.deviceID
-        let host = files.board.host
-        let failed = registration.issue == .poll || registration.issue == .incompatible
+        let needsRetry = presence == .unknown || (active && (registration.issue != nil || presence != .online))
         VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: [
-                workspace.deviceLabel(device, includeHost: false),
-                L10n.text("Paired"),
-                profile == nil ? nil : L10n.text("Registered"),
-                profile.map { $0.online && !failed ? L10n.text("Online") : L10n.text("Offline") },
-                profile?.verifiedHost == true ? L10n.text("Local proof verified") : nil
-            ].compactMap { $0 }.joined(separator: " · "))
-            .accessibilityIdentifier("device-registration-status")
-            if let host {
-                Text(verbatim: L10n.text("Workspace host") + " · " + workspace.deviceLabel(host, includeHost: false))
-            } else {
-                Text(L10n.text("Workspace host pending verification"))
-            }
-            if failed || active {
+            Text(verbatim: presence.label)
+                .accessibilityIdentifier("device-registration-status")
+            if presence == .unknown {
                 switch registration.issue {
-                case .poll:
-                    Text(L10n.text("Device status is unavailable. Check this Mac’s connection."))
                 case .incompatible:
                     Text(L10n.text("Device registration is unavailable. Check the workspace server version."))
                 case .registration:
                     Text(L10n.text("This Mac could not register its capabilities."))
-                case .proof:
-                    Text(L10n.text("Open the installed Aides app on the workspace host and retry verification."))
-                case nil:
-                    EmptyView()
+                default:
+                    Text(L10n.text("Device status is unavailable. Check this Mac’s connection."))
                 }
-                if registration.issue != nil || (active && profile?.online != true) {
-                    Button(L10n.text("Retry")) { registration.retry() }
-                        .disabled(registration.checking)
-                        .accessibilityIdentifier("device-registration-retry")
-                }
+            } else if presence == .unsupported {
+                Text(L10n.text("Update Aides on the target Mac to manage its access."))
+            } else if presence == .unregistered && !active {
+                Text(L10n.text("Reconnect the selected Mac to register its capabilities."))
+            } else if presence == .offline && !active {
+                Text(L10n.text("The target Mac is offline. Reconnect it and try again."))
+            } else if active && registration.issue == .proof {
+                Text(L10n.text("Open the installed Aides app on the workspace host and retry verification."))
+            }
+            if needsRetry {
+                Button(L10n.text("Retry")) { registration.retry() }
+                    .disabled(registration.checking)
+                    .accessibilityIdentifier("device-registration-retry")
             }
         }
         .desktopUIFont(.callout)
@@ -176,11 +165,14 @@ private struct DevicePermissions: View {
     private var files: DeviceSession { workspace.files }
     private var local: Bool { profile.id == workspace.deviceID }
     private var legacyLocal: Bool { local && profile.access == nil }
-    private var canEnable: Bool { legacyLocal || (profile.access?.managed == true && profile.online) }
+    private var presence: DevicePresence { workspace.presence(of: profile.id) }
+    private var canEnable: Bool {
+        presence == .online && (legacyLocal || profile.access?.managed == true)
+    }
 
     @ViewBuilder private var initiator: some View {
-        if let actor = workspace.deviceID {
-            Text(verbatim: L10n.text("Initiator") + " · " + workspace.deviceLabel(actor))
+        if !local, let actor = workspace.deviceID {
+            Text(verbatim: L10n.text("Initiator") + "　" + workspace.deviceLabel(actor))
                 .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         }
     }
@@ -195,9 +187,12 @@ private struct DevicePermissions: View {
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 initiator
-                if !canEnable {
-                    Text(profile.online ? L10n.text("Update Aides on the target Mac to manage its access.") :
-                        L10n.text("The target Mac is offline. Reconnect it and try again."))
+                if presence == .unknown {
+                    Text(ccText("Showing the last known permissions. You can still revoke access.",
+                                "显示上次读取的权限。你仍可撤销授权。"))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                } else if presence == .online && !canEnable {
+                    Text(L10n.text("Update Aides on the target Mac to manage its access."))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 Toggle(L10n.text("Allow system monitoring"), isOn:Binding(
@@ -219,9 +214,17 @@ private struct DevicePermissions: View {
                 Text(L10n.text("Choose a folder in Device files in a chat. Turning this off stops sharing and cancels unfinished file plans."))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 if let grant = profile.grant {
-                    Text(verbatim:local ? files.folder?.url.path ?? grant.label : grant.label).textSelection(.enabled)
+                    Label(grant.label, systemImage: "folder")
+                    if local, let folder = files.folder, folder.grant == grant {
+                        DisclosureGroup(ccText("Folder location", "文件夹位置")) {
+                            Text(verbatim: folder.url.path).desktopUIFont(.callout).textSelection(.enabled)
+                        }
+                    }
                     Button(L10n.text("Stop sharing folder")) { Task { await files.change(.clearFolder, on:profile) } }
                         .disabled(files.changingAccess)
+                    Text(ccText("Stops unfinished plans for this folder. Files stay on the device.",
+                                "未完成的文件夹计划将停止。设备上的文件会保留。"))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 }
                 FolderHandoff(workspace:workspace, profile:profile)
             }
@@ -252,22 +255,28 @@ private struct FolderHandoff: View {
     var body: some View {
         if let pending = profile.access?.pending {
             VStack(alignment:.leading, spacing:6) {
-                Text(verbatim:L10n.text("Folder requested by") + " · " + workspace.deviceLabel(pending.requester))
-                Text(verbatim:workspace.deviceLabel(profile.id) + " · " + pending.expires.deviceTimestamp)
+                SettingsDetail(L10n.text("Folder requested by"), value: workspace.deviceLabel(pending.requester))
+                SettingsDetail(L10n.text("Target device"), value: workspace.deviceLabel(profile.id))
+                Text(L10n.text("Expires at \(pending.expires.deviceTimestamp)"))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 if let chat = workspace.state.chats.first(where:pending.matches) {
                     let area = workspace.state.areas.first { $0.id == pending.area }?.name
                     let project = workspace.state.projects.first { $0.id == pending.project }?.name
-                    Text(verbatim:[area,project,chat.title].compactMap { $0 }.joined(separator:" · "))
-                    if profile.id == workspace.deviceID {
+                    Text(verbatim: [area, project, chat.title].compactMap { $0 }.joined(separator: " → "))
+                    if pending.expires <= .now {
+                        Text(ccText("This request expired. Request a folder again from the chat.",
+                                    "请求已过期。请从对话重新请求选择文件夹。"))
+                    } else if profile.id == workspace.deviceID {
                         Text(L10n.text("Choose a folder here to enable file actions and share its file names. Reading or changing files still requires a separate plan."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         DeviceFolderButton(files: workspace.files, chat: chat, request: profile.access?.fileVersion)
-                            .disabled(pending.expires <= .now)
+                            .disabled(workspace.presence(of: profile.id) != .online)
                     } else {
                         Text(L10n.text("On the target Mac, open Settings → Devices and choose a folder. Its bookmark stays on that Mac."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
+                } else {
+                    Text(L10n.text("This item is no longer available."))
                 }
                 Button(L10n.text("Cancel folder request")) {
                     Task { await workspace.files.change(.cancelFolder, on:profile) }

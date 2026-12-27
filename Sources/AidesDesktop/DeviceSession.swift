@@ -343,7 +343,9 @@ final class DeviceSession {
             switch error {
             case ServerError.response(409,_): warning = "Access changed or expired. Check the target device and try again."
             case ServerError.response(426,_): warning = "Update Aides on the target Mac to manage its access."
-            case ServerError.response(503,_): warning = "The target Mac is offline. Reconnect it and try again."
+            case ServerError.response(503,_):
+                registration.retry()
+                warning = "Device unavailable. Check access and reconnect."
             default: warning = "Device unavailable. Check access and reconnect."
             }
         }

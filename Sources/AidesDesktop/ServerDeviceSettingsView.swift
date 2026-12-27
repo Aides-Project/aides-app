@@ -15,10 +15,18 @@ struct ServerDeviceSettingsView: View {
         Form {
             if devicesOnly {
                 if ChatSession(workspace) != nil {
-                    HostResourceRequests(workspace: workspace)
                     PairedDeviceSettings(workspace: workspace)
+                    HostResourceRequests(workspace: workspace)
                 } else {
-                    Label(L10n.text("Not connected"), systemImage: "wifi.slash")
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(L10n.text("Not connected"), systemImage: "wifi.slash")
+                        if workspace.localRecovery != nil {
+                            LocalPairingRecoveryButton(workspace: workspace)
+                        } else {
+                            Button(L10n.text("Retry")) { Task { await workspace.retryConnection() } }
+                                .disabled(workspace.isConnectionBusy || workspace.isWorking)
+                        }
+                    }
                 }
             } else {
                 ServerSettings(workspace: workspace)
@@ -410,6 +418,7 @@ private struct PairedDeviceSettings: View {
     private struct PairingCode: Identifiable {
         let id = UUID()
         let value: String
+        let hideAt: Date
     }
     @ViewState private var revoking: DeviceRevocation?
     @ViewState private var submitting = false
@@ -423,23 +432,8 @@ private struct PairedDeviceSettings: View {
 
     var body: some View {
         Section {
-            ForEach(workspace.state.devices) { device in
-                row(device)
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                if changed {
-                    Text(L10n.text("The paired device changed. Check the list before revoking access."))
-                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-                }
-                SettingsActions {
-                    Button(L10n.text("Create pairing code")) { createCode() }
-                        .accessibilityIdentifier("devices-create-code")
-                    if invite != nil {
-                        Button(L10n.text("Hide pairing code")) { invite = nil }
-                            .accessibilityIdentifier("devices-hide-code")
-                    }
-                }
-                if let invite {
+            if let invite {
+                VStack(alignment: .leading, spacing: 6) {
                     SettingsField(L10n.text("One-time code")) {
                         Text(verbatim: invite.value)
                             .desktopUIFont(.body, design: .monospaced)
@@ -449,19 +443,47 @@ private struct PairedDeviceSettings: View {
                             .privacySensitive()
                     }
                     Text(L10n.text("Enter this code only on your other device. It grants workspace access and expires in 10 minutes."))
-                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    Text(ccText("Hiding the code does not invalidate it.", "隐藏配对码不会使其失效。"))
+                        .foregroundStyle(DesktopSecondary())
+                }
+                .desktopUIFont(.callout)
+            }
+            if changed {
+                Text(L10n.text("The paired device changed. Check the list before revoking access."))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            }
+            ForEach(workspace.state.devices) { device in
+                row(device)
+            }
+        } header: {
+            SettingsPairLayout(labelWidthLimit: 200) {
+                VStack(alignment: .leading, spacing: 3) {
+                    DesktopSectionHeader(L10n.text("Paired devices"))
+                    if invite == nil {
+                        Text(ccText("A code grants workspace access. It expires in 10 minutes.",
+                                    "配对码可授予工作区访问权限，10 分钟后失效。"))
+                            .desktopUIFont(.callout, weight: .regular).foregroundStyle(DesktopSecondary())
+                    }
+                }
+                if invite == nil {
+                    Button(L10n.text("Create pairing code")) { createCode() }
+                        .buttonStyle(.desktopFlatProminent)
+                        .accessibilityIdentifier("devices-create-code")
+                } else {
+                    Button(L10n.text("Hide pairing code")) { invite = nil }
+                        .accessibilityIdentifier("devices-hide-code")
                 }
             }
-        } header: { DesktopSectionHeader(L10n.text("Paired devices")) }
+        }
         .disabled(blocked)
         .preference(key: SettingsBusyKey.self, value: busy || revoking != nil)
         .onChange(of: workspace.connectionRevision) { invite = nil; revoking = nil }
         .onChange(of: workspace.state.devices.map(\.id)) { invite = nil }
         .onDisappear { invite = nil }
         .task(id: invite?.id) {
-            guard let id = invite?.id else { return }
-            do { try await Task.sleep(for: .seconds(600)) } catch { return }
-            if invite?.id == id { invite = nil }
+            guard let shown = invite else { return }
+            do { try await Task.sleep(for: .seconds(max(0, shown.hideAt.timeIntervalSinceNow))) } catch { return }
+            if invite?.id == shown.id { invite = nil }
         }
         .confirmationDialog(L10n.text("Revoke this device?"), isPresented: Binding(
             get: { revoking != nil }, set: { if !$0 { revoking = nil } }
@@ -483,32 +505,46 @@ private struct PairedDeviceSettings: View {
     private func row(_ device: PairedDevice) -> some View {
         let name = workspace.deviceLabel(device.id)
         let profile = workspace.files.board.profiles.first(where: { $0.id == device.id })
+        let presence = workspace.presence(of: device.id)
         return VStack(alignment: .leading, spacing: 6) {
-            Label(name, systemImage: device.id == workspace.files.board.host ? "server.rack" : "desktopcomputer")
-                .desktopUIFont(.body)
-            if let profile {
-                let issue = workspace.files.registration.issue
-                let status = (issue == .poll || issue == .incompatible) ? L10n.text("Unknown") :
-                    (profile.online ? L10n.text("Online") : L10n.text("Offline"))
-                let details = [profile.description?.family?.rawValue, profile.description?.platform?.rawValue,
-                               status, profile.verifiedHost == true ? L10n.text("Local proof verified") : nil]
-                Text(verbatim: details.compactMap { $0 }.joined(separator: " · "))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                Text(L10n.text("Last seen \(profile.lastSeen.deviceTimestamp)"))
-                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                if let grant = profile.grant {
-                    Label(grant.label, systemImage: "folder").desktopUIFont(.callout)
+            SettingsPairLayout {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(name, systemImage: device.id == workspace.files.board.host ? "server.rack" : "desktopcomputer")
+                    Text(verbatim: presence.label)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    if presence != .unknown, let grant = profile?.grant {
+                        Label(grant.label, systemImage: "folder").desktopUIFont(.callout)
+                    }
                 }
-            } else {
-                Text(L10n.text("Paired")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                Button(L10n.text("Revoke"), role: .destructive) {
+                    changed = false
+                    revoking = DeviceRevocation(device, in: workspace)
+                }
+                .disabled(aliasDirty)
+                .accessibilityLabel(L10n.text("Revoke \(name)"))
+                .accessibilityIdentifier("devices-revoke-" + device.id.uuidString)
             }
-            Button(L10n.text("Revoke"), role: .destructive) {
-                changed = false
-                revoking = DeviceRevocation(device, in: workspace)
+            if let profile {
+                DisclosureGroup(ccText("Device details", "设备详情")) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let family = profile.description?.family {
+                            Text(verbatim: family.rawValue)
+                        }
+                        if let platform = profile.description?.platform {
+                            Text(verbatim: platform.rawValue)
+                        }
+                        Text(L10n.text("Last seen \(profile.lastSeen.deviceTimestamp)"))
+                        if profile.verifiedHost == true && presence != .unknown {
+                            Text(L10n.text("Local proof verified"))
+                        }
+                        if let grant = profile.grant, presence == .unknown {
+                            Text(verbatim: ccText("Last shared folder　", "上次共享的文件夹　") + grant.label)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
-            .disabled(aliasDirty)
-            .accessibilityLabel(L10n.text("Revoke \(name)"))
-            .accessibilityIdentifier("devices-revoke-" + device.id.uuidString)
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.vertical, 3)
@@ -522,9 +558,10 @@ private struct PairedDeviceSettings: View {
             defer { submitting = false }
             guard ChatSession(workspace) == session, !workspace.isWorking else { return }
             workspace.newInvite = nil
+            let hideAt = Date.now.addingTimeInterval(600)
             await workspace.createInvite()
             guard ChatSession(workspace) == session else { return }
-            invite = workspace.newInvite.map { PairingCode(value: $0) }
+            invite = workspace.newInvite.map { PairingCode(value: $0, hideAt: hideAt) }
             workspace.newInvite = nil
         }
     }

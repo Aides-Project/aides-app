@@ -12,6 +12,8 @@ final class DeviceRegistration {
 
     private(set) var issue: Issue?
     private(set) var checking = false
+    private(set) var successfulReads = 0
+    var readFailed: Bool { issue == .poll || issue == .incompatible }
     @ObservationIgnored private var nextHeartbeat = Date.distantPast
     @ObservationIgnored private var nextProof = Date.distantPast
     @ObservationIgnored private var proofDelay: TimeInterval = 15
@@ -63,6 +65,7 @@ final class DeviceRegistration {
             return nil
         }
         guard !Task.isCancelled else { return nil }
+        successfulReads += 1
         let requiresProof = Self.needsProof(reply.board, device: device, local: local)
         let prove = requiresProof && now >= nextProof
         let present = reply.board.profiles.contains { $0.id == device && $0.online }
@@ -109,5 +112,39 @@ final class DeviceRegistration {
         }
         issue = proofPending ? .proof : nil
         retryDelay = 4
+    }
+}
+
+/// A retained snapshot cannot prove presence after a failed read. File
+/// permissions and local host proof are independent of the heartbeat.
+enum DevicePresence: Equatable {
+    case unknown, unregistered, unsupported, online, offline
+
+    init(_ profile: DeviceProfile?, issue: DeviceRegistration.Issue?, current: Bool) {
+        if issue == .poll || issue == .incompatible || (issue == .registration && current) {
+            self = .unknown
+        } else if let profile {
+            if profile.version != 1 { self = .unsupported }
+            else { self = profile.online ? .online : .offline }
+        } else {
+            self = .unregistered
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .unknown: L10n.text("Unknown")
+        case .unregistered: ccText("Not registered yet", "尚未登记")
+        case .unsupported: ccText("Update required", "需要更新")
+        case .online: L10n.text("Online")
+        case .offline: L10n.text("Offline")
+        }
+    }
+}
+
+extension Workspace {
+    func presence(of id: UUID) -> DevicePresence {
+        DevicePresence(files.board.profiles.first { $0.id == id },
+                       issue: files.registration.issue, current: id == deviceID)
     }
 }

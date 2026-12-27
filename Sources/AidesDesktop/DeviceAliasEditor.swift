@@ -28,6 +28,7 @@ struct DeviceAliasEditor: View {
     @ViewState private var draft: DeviceAliasDraft?
     @ViewState private var failed = false
     @ViewState private var saving = false
+    @ViewState private var reloadAfter: Int?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -46,6 +47,12 @@ struct DeviceAliasEditor: View {
             .preference(key: SettingsDraftKey.self, value: draft?.dirty == true)
             .preference(key: SettingsBusyKey.self, value: saving)
             if editing, let draft { actions(draft) }
+        }
+        .onChange(of: files.registration.successfulReads) {
+            guard let reloadAfter, files.registration.successfulReads > reloadAfter, editing else { return }
+            self.reloadAfter = nil
+            draft = DeviceAliasDraft(current)
+            failed = false
         }
     }
 
@@ -69,10 +76,15 @@ struct DeviceAliasEditor: View {
             Button(L10n.text("Cancel")) { finish() }
             if stale || failed {
                 Button(L10n.text("Reload")) {
-                    self.draft = DeviceAliasDraft(current)
-                    failed = false
-                    files.registration.retry()
+                    if stale && !files.registration.readFailed {
+                        self.draft = DeviceAliasDraft(current)
+                        failed = false
+                    } else {
+                        reloadAfter = files.registration.successfulReads
+                        files.registration.retry()
+                    }
                 }
+                .disabled(files.registration.checking)
             } else {
                 Button(L10n.text("Save")) {
                     guard !saving else { return }
@@ -85,7 +97,7 @@ struct DeviceAliasEditor: View {
                 }
                 .accessibilityIdentifier("device-alias-save")
                 .buttonStyle(.desktopFlatProminent)
-                .disabled(!valid || !draft.dirty || files.changingAccess)
+                .disabled(!valid || !draft.dirty || files.changingAccess || files.registration.readFailed)
             }
         }
         .disabled(saving)
@@ -94,6 +106,7 @@ struct DeviceAliasEditor: View {
     private func finish() {
         draft = nil
         editing = false
+        reloadAfter = nil
         failed = false
     }
 }
