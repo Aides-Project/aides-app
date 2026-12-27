@@ -47,8 +47,8 @@ struct FollowUpReplayTests {
         }
         let combined = ["combined", "language", "brief"].contains(sample)
         let afterDispatch = sample == "apples" || sample == "plain" || combined || reminder
-        let next = "复述刚才插问的答复，然后给出清单里的编号。"
-        let marker = "Side answer " + String(UUID().uuidString.prefix(8))
+        let next = sample == "apples" ? "刚才插问的答案是什么？只答数字，没有依据答 NONE。" : "复述刚才插问的答复，然后给出清单里的编号。"
+        let marker = sample == "apples" ? String(Int.random(in:10000000...99999999)) : "Side answer " + String(UUID().uuidString.prefix(8))
         let answer = "1. 取票。2. 排队。3. 出示编号 MU58。" + (sample == "combined" ? "WY14" : "")
         let delivery = combined ? marker + "\n\n" + answer : answer
         let refused = "插问：海水为什么是咸的？"
