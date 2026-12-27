@@ -21,10 +21,9 @@ struct ComponentFileCopySheet: View {
             if permissions() != nil {
                 ScrollView {
                     VStack(alignment:.leading,spacing:10) {
+                        Text(verbatim:item.name).desktopUIFont(.headline).textSelection(.enabled)
                         SettingsDetail(L10n.text("Source"), value: source)
-                        Text(verbatim:item.name).desktopUIFont(.headline)
-                        Text(verbatim:"\(item.size) B · SHA-256\n" + item.digest)
-                            .desktopCodeFont().textSelection(.enabled).foregroundStyle(DesktopSecondary())
+                        SettingsDetail(L10n.text("Size"), value: Int64(item.size).formatted(.byteCount(style:.file).locale(L10n.locale)))
                         Divider()
                         SettingsDetail(L10n.text("Destination"), value: receiver)
                         if let destination {
@@ -44,6 +43,10 @@ struct ComponentFileCopySheet: View {
                                 .task { await receive() }
                         }
                         if let status { Text(verbatim:status) }
+                        DisclosureGroup(ccText("Verification details", "校验详情")) {
+                            SettingsDetail(L10n.text("Size"), value: "\(item.size) B")
+                            SettingsDetail("SHA-256", value: item.digest)
+                        }
                     }
                     .fixedSize(horizontal:false,vertical:true)
                     .frame(maxWidth:.infinity,alignment:.leading)
@@ -60,6 +63,7 @@ struct ComponentFileCopySheet: View {
                         guard !saving, !finished, destination != nil, panel == nil, permissions() != nil else { return }
                         saving = true
                     }
+                        .buttonStyle(.desktopFlatProminent)
                         .disabled(saving || destination == nil || panel != nil || permissions() == nil || !receiverActive)
                         .accessibilityIdentifier("component-save-copy")
                 }
@@ -90,13 +94,13 @@ struct ComponentFileCopySheet: View {
         picker.resolvesAliases = false
         picker.prompt = L10n.text("Choose")
         picker.message = L10n.text("Choose a folder on this Mac for the new copy.")
-        destination = nil
-        status = nil
         panel = picker
         picker.beginSheetModal(for:window) { result in
             guard self.panel === picker else { return }
             self.panel = nil
             guard result == .OK, receiverActive, picker.urls.count == 1, let url = picker.url, let protected = permissions() else { return }
+            destination = nil
+            status = nil
             do { destination = try item.choose(url,protected:protected) }
             catch ComponentFileCopy.Failure.conflict { status = L10n.text("A file with this name exists. Choose another folder.") }
             catch { status = L10n.text("Choose a different folder outside protected locations.") }

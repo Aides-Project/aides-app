@@ -48,14 +48,20 @@ extension FileCopyRequest {
         if reply.review != nil && (reply.status != .waiting || reply.id == nil) { return false }
         switch self {
         case .status(_, let id), .cancel(_, let id), .approve(_, let id, _):
-            if let received = reply.id { return received == id }
+            if let received = reply.id { return received == id && (reply.status != .waiting || reply.review != nil) }
             return !reply.status.running && ![.waiting, .verified].contains(reply.status)
-        case .prepare:
+        case .prepare(let plan):
             // Preparing a review cannot have written or verified anything.
-            if reply.status == .waiting { return reply.id != nil && reply.review != nil }
+            if reply.status == .waiting {
+                guard let review = reply.review, reply.id != nil else { return false }
+                return review.source.id == plan.source && review.target.id == plan.target &&
+                    review.name.utf8.elementsEqual(plan.name.utf8)
+            }
             return !reply.status.running && reply.status != .verified
         case .pending:
-            return reply.id == nil && reply.review == nil && reply.status != .verified && !reply.status.running
+            let ids = reply.pending + reply.recent
+            return reply.id == nil && reply.review == nil && reply.status != .verified && !reply.status.running &&
+                Set(ids).count == ids.count
         }
     }
 
@@ -83,7 +89,7 @@ private struct FileCopySheet: View {
     @ViewState private var name = ""
     @ViewState private var initialized = false
     @ViewState private var reply: FileCopyReply?
-    @ViewState private var busy = false
+    @ViewState private var busy = true
     @ViewState private var failure: String?
     @ViewState private var live = true
     @ViewState private var refresh = UUID()
@@ -102,16 +108,22 @@ private struct FileCopySheet: View {
                     if let failure {
                         Text(failure).foregroundStyle(DesktopWarning())
                         if let id = reply?.id {
+                            SettingsDetail(ccText("Request ID", "请求编号"), value: String(id.uuidString.prefix(8)))
                             Button(L10n.text("Check copy status")) { send(.status(workspace:reference.workspace,id:id)) }
                         } else {
                             Button(L10n.text("Retry")) { refresh = UUID() }
                         }
                     } else if let reply, let id = reply.id {
-                        Text(verbatim:String(id.uuidString.prefix(8))).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                         if let review = reply.review { FileCopySummary(workspace:workspace,review:review) }
                         else { Text(FileCopyMessage.text(reply.status)) }
+                        SettingsDetail(ccText("Request ID", "请求编号"), value: String(id.uuidString.prefix(8)))
                         if reply.status.running {
                             ProgressView().controlSize(.small)
+                            if reply.status == .writing {
+                                Text(ccText("Cancelling now may leave a copy. Check the destination before retrying.",
+                                            "此时取消可能留下副本。重试前请检查目标位置。"))
+                                    .desktopUIFont(.callout)
+                            }
                         } else if reply.status == .unknown {
                             Button(L10n.text("Check copy status")) { send(.status(workspace:reference.workspace,id:id)) }
                         }
@@ -149,7 +161,7 @@ private struct FileCopySheet: View {
                     guard !busy else { continue }
                     if reply?.status != .waiting && latest.status == .waiting { continue }
                     guard latest.id == id else {
-                        clear()
+                        reply = .init(.unknown, id: id)
                         failure = FileCopyMessage.text(latest.status)
                         return
                     }
@@ -170,7 +182,7 @@ private struct FileCopySheet: View {
         Divider()
         DesktopSectionHeader(L10n.text("Destination"))
         if let target {
-            Text(verbatim:workspace.copyLabel(target,saving:true)).desktopUIFont(.callout)
+            Text(verbatim:workspace.copyLabel(target,saving:true, among:locations)).desktopUIFont(.callout)
             TextField("",text:$name).desktopInput(label:L10n.text("Copy name"))
                 .accessibilityIdentifier("file-copy-name")
             if draft?.valid == false {
@@ -198,12 +210,12 @@ private struct FileCopySheet: View {
                         path = []
                         browse(location)
                     } label: {
-                        Label(workspace.copyLabel(location,saving:true),systemImage:"folder")
+                        Label(workspace.copyLabel(location,saving:true, among:locations),systemImage:"folder")
                             .frame(maxWidth:.infinity,alignment:.leading)
                     }.buttonStyle(.desktopFlat)
                 } else if location.provider == .onedrive, file.size == 0 {
                     VStack(alignment:.leading) {
-                        Text(verbatim:workspace.copyLabel(location,saving:true))
+                        Text(verbatim:workspace.copyLabel(location,saving:true, among:locations))
                         Text(L10n.text("OneDrive uploads require a nonempty file.")).desktopUIFont(.caption)
                     }.foregroundStyle(DesktopSecondary())
                 }
@@ -212,19 +224,21 @@ private struct FileCopySheet: View {
     }
 
     @ViewBuilder private func inbox(_ result: FileCopyReply) -> some View {
+        Button(L10n.text("Reload")) { refresh = UUID() }
         DesktopSectionHeader(L10n.text("Waiting for review"))
         if result.pending.isEmpty { Text(L10n.text("No pending file copies.")) }
-        ForEach(result.pending,id:\.self) { id in receiptButton(id) }
+        ForEach(result.pending,id:\.self) { id in receiptButton(id, in: result) }
         if !result.recent.isEmpty {
             DesktopSectionHeader(L10n.text("Recent copy receipts"))
-            ForEach(result.recent,id:\.self) { id in receiptButton(id) }
+            ForEach(result.recent,id:\.self) { id in receiptButton(id, in: result) }
         }
     }
 
-    private func receiptButton(_ id: UUID) -> some View {
-        Button(String(id.uuidString.prefix(8))) {
-            send(.status(workspace:reference.workspace,id:id))
-        }.buttonStyle(.desktopFlat)
+    private func receiptButton(_ id: UUID, in result: FileCopyReply) -> some View {
+        let call = FileCopyRequest.status(workspace:reference.workspace,id:id)
+        return FileCopyReceiptRow(workspace: workspace, code: ResourceNotice.shortID(id, among: result.pending + result.recent),
+                                  load: { try await request(call) }, open: { send(call) })
+            .id(id)
     }
 
     private var draft: FileCopyPlan? {
@@ -234,22 +248,30 @@ private struct FileCopySheet: View {
 
     private var actions: some View {
         SettingsActions(alignment: .trailing) {
+            if original == nil, reply?.id != nil {
+                Button(ccText("Back to requests", "返回请求列表")) { refresh = UUID() }
+                    .keyboardShortcut(.cancelAction)
+            }
             if let id = reply?.id, reply?.status.running == true || reply?.review != nil {
-                Button(L10n.text("Cancel"),role:.cancel) {
+                Button(ccText("Cancel copy", "取消复制"),role:.destructive) {
                     send(.cancel(workspace:reference.workspace,id:id))
-                }.keyboardShortcut(.cancelAction)
+                }
                 if let review = reply?.review, failure == nil {
                     Button(L10n.text("Approve copy")) {
                         send(.approve(workspace:reference.workspace,id:id,approval:review.approval))
                     }.buttonStyle(.desktopFlatProminent).accessibilityIdentifier("file-copy-approve")
                 }
             } else {
-                Button(L10n.text("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
+                if original != nil || reply?.id == nil {
+                    Button(L10n.text("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
+                }
                 if let draft, reply == nil, failure == nil {
                     Button(L10n.text("Review copy")) { send(.prepare(draft)) }
                         .buttonStyle(.desktopFlatProminent).disabled(!draft.valid)
                 } else if reply?.status == .conflict, original != nil {
-                    Button(L10n.text("Choose another name")) { refresh = UUID() }
+                    Button(L10n.text("Choose another name")) {
+                        if target != nil { reply = nil } else { refresh = UUID() }
+                    }
                 }
             }
         }.disabled(busy)
@@ -275,10 +297,12 @@ private struct FileCopySheet: View {
                 if !initialized { name = original.name; initialized = true }
                 let result = try await list(FileLocationRequest(workspace:reference.workspace,area:reference.area,
                                                                 project:reference.project))
-                let sources = result.locations.filter { $0.id == reference && $0.status == .available && $0.actions.contains(.read) }
+                let visible = try LocationScope(workspace: reference.workspace, area: reference.area,
+                                                project: reference.project).authorized(result)
+                let sources = visible.filter { $0.id == reference && $0.status == .available && $0.actions.contains(.read) }
                 guard sources.count == 1 else { throw ServerError.invalidResponse }
                 sourceLocation = sources.first
-                locations = result.locations.filter { $0.status == .available && $0.actions.contains(.create) &&
+                locations = visible.filter { $0.status == .available && $0.actions.contains(.create) &&
                     ($0.provider != .apple || $0.actions.contains(.details)) }
             } else {
                 let inbox = try await request(.pending(workspace:reference.workspace,area:reference.area,project:reference.project))
@@ -322,6 +346,11 @@ private struct FileCopySheet: View {
             do {
                 let result = try await request(call)
                 failure = nil
+                if result.id == nil, let id = reply?.id {
+                    reply = .init(.unknown, id: id)
+                    failure = FileCopyMessage.text(result.status)
+                    return
+                }
                 reply = result
                 if result.id == nil, result.status != .conflict {
                     clear()
@@ -336,7 +365,7 @@ private struct FileCopySheet: View {
         let result: FileCopyReply = try await workspace.authenticated().post(
             ["file-copy"], body:body, waitingForApple:body.waitsForApple(at:target))
         guard connected, !Task.isCancelled else { throw CancellationError() }
-        guard body.matchesReceipt(result) else { throw ServerError.invalidResponse }
+        guard body.matchesReceipt(result), result.belongs(to: reference) else { throw ServerError.invalidResponse }
         return result
     }
 
@@ -349,12 +378,81 @@ private struct FileCopySheet: View {
     }
 }
 
+extension FileCopyReply {
+    func belongs(to scope: FileLocationReference) -> Bool {
+        guard let review else { return true }
+        return [review.source, review.target].allSatisfy {
+            $0.reference.workspace == scope.workspace && $0.reference.area == scope.area &&
+            $0.reference.project == scope.project
+        }
+    }
+}
+
+/// The inbox only receives IDs. Read the host-authorized projection for
+/// visible rows, never retaining a review token or reusing it for approval.
+private struct FileCopyReceiptRow: View {
+    let workspace: Workspace
+    let code: String
+    let load: @MainActor () async throws -> FileCopyReply
+    let open: () -> Void
+    @ViewState private var title: String?
+    @ViewState private var route: String?
+    @ViewState private var status: String?
+
+    var body: some View {
+        Button(action: open) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: title ?? ccText("Request \(code)", "请求 \(code)"))
+                if let route { Text(verbatim: route).desktopUIFont(.caption) }
+                if let status { Text(verbatim: status).desktopUIFont(.callout) }
+                else { ProgressView().controlSize(.small) }
+            }
+            .padding(.vertical, 6).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.desktopFlat)
+        .task {
+            while !Task.isCancelled {
+                do {
+                    let row = try await load()
+                    try Task.checkCancellation()
+                    title = row.review?.original
+                    route = row.review.map { workspace.copyRoute($0) }
+                    status = FileCopyMessage.text(row.status)
+                    guard row.status.running || row.review != nil else { return }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    title = nil
+                    route = nil
+                    status = ccText("Status unavailable. Check again.", "暂时无法核实状态，请重新检查。")
+                    return
+                }
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            }
+        }
+    }
+}
+
 extension Workspace {
-    func copyLabel(_ location: FileLocation, saving: Bool = false) -> String {
-        let folder = saving ? location.outputRoot ?? location.root : location.root
-        return [location.name,location.account,location.device.map { deviceLabel($0) },
-                folder,String(location.reference.binding.uuidString.prefix(8))]
-            .compactMap { $0 }.joined(separator:" · ")
+    func copyLabel(_ location: FileLocation, saving: Bool = false, among rows: [FileLocation] = []) -> String {
+        var folder = saving ? location.outputRoot ?? location.root : location.root
+        let matches = rows.filter {
+            $0.provider == location.provider && $0.device == location.device && $0.account == location.account &&
+                $0.name == location.name && (saving ? $0.outputRoot ?? $0.root : $0.root) == folder
+        }
+        if matches.count > 1 {
+            folder += " [" + ResourceNotice.shortID(location.id.binding, among: matches.map { $0.id.binding }) + "]"
+        }
+        let owner = location.owner(self)
+        return [folder, owner, location.name == owner || location.name == folder ? nil : location.name]
+            .compactMap { $0 }.joined(separator: "\n")
+    }
+
+    func copyRoute(_ review: FileCopyReview) -> String {
+        let from = review.source.owner(self)
+        let to = review.target.owner(self)
+        return ccText("From \(from)\nTo \(to) / \(review.destination) / \(review.name)",
+                      "来源　\(from)\n目标　\(to) / \(review.destination) / \(review.name)")
     }
 }
 
@@ -364,14 +462,18 @@ struct FileCopySummary: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
-            Text(L10n.text("Requested by") + " · " + workspace.deviceLabel(review.origin))
-            Text(L10n.text("Workspace host") + " · " + workspace.deviceLabel(review.host))
             DesktopSectionHeader(L10n.text("Read and transfer once"))
-            Text(verbatim:workspace.copyLabel(review.source))
-            Text(verbatim:review.original + " · " + String(review.bytes) + " B")
+            Text(verbatim:review.original).desktopUIFont(.headline)
+            SettingsDetail(L10n.text("Source"), value: workspace.copyLabel(review.source))
+            SettingsDetail(L10n.text("Size"), value: "\(review.bytes) B")
             DesktopSectionHeader(L10n.text("Create a new copy"))
-            Text(verbatim:workspace.copyLabel(review.target,saving:true))
-            Text(verbatim:review.destination + " › " + review.name)
+            Text(verbatim:review.name).desktopUIFont(.headline)
+            SettingsDetail(L10n.text("Destination"), value: workspace.copyLabel(review.target,saving:true))
+            if review.destination != (review.target.outputRoot ?? review.target.root) {
+                SettingsDetail(L10n.text("Folder"), value: review.destination)
+            }
+            SettingsDetail(L10n.text("Requested by"), value: workspace.deviceLabel(review.origin))
+            SettingsDetail(L10n.text("Workspace host"), value: workspace.deviceLabel(review.host, includeHost: false))
             Text(L10n.text("The workspace host will transfer this file once. The original stays in place. A name conflict stops the copy."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }

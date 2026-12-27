@@ -143,7 +143,6 @@ struct ComponentFilePicker: View {
         } else if choices.removed.contains("source"), current["source"] != nil {
             Text(ccText("Cell access will be revoked on save.", "保存后将撤销单元格访问权限。"))
                 .desktopUIFont(.callout)
-            Button(ccText("Undo revocation", "撤销此更改")) { choices.removed.remove("source") }
         }
     }
 
@@ -222,7 +221,6 @@ struct ComponentFilePicker: View {
             Text(role == "source" ? ccText("Source access will be revoked on save.", "保存后将撤销来源访问权限。")
                  : ccText("Output folder access will be revoked on save.", "保存后将撤销输出文件夹访问权限。"))
                 .desktopUIFont(.callout)
-            Button(ccText("Undo revocation", "撤销此更改")) { choices.removed.remove(role) }
         }
     }
 

@@ -80,15 +80,14 @@ struct PageLocationField: View {
                     .fixedSize(horizontal:false,vertical:true)
                 if field.isEmpty { editor(row) }
             }
-            Text(verbatim:[L10n.text("Workspace host"),context.workspace.deviceLabel(grant.host)].joined(separator:" · "))
-                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            SettingsDetail(L10n.text("Workspace host"), value: context.workspace.deviceLabel(grant.host, includeHost: false))
             if problem { Text(FileLocationStatus.denied.locationNotice).desktopUIFont(.caption).foregroundStyle(DesktopWarning()) }
         }
         .accessibilityElement(children:.contain)
         .accessibilityIdentifier("component-field-" + (field.isEmpty ? grant.source : field))
         .sheet(isPresented:Binding(get:{ picker != nil },set:{ if !$0 { picker?.clear(); picker = nil } })) {
             if let picker {
-                PageLocationSheet(model:picker,host:context.workspace.deviceLabel(grant.host),title:title) { value in
+                PageLocationSheet(model:picker,host:context.workspace.deviceLabel(grant.host, includeHost: false),title:title) { value in
                     guard self.picker === picker else { return }
                     if let value { accept(value) }
                     picker.clear()
@@ -176,10 +175,9 @@ struct PageLocationSheet: View {
     private var scope: some View {
         VStack(alignment: .leading, spacing: 6) {
             DesktopSectionHeader(title)
-            Label(L10n.text("Workspace host") + " · " + host,systemImage:"desktopcomputer")
+            SettingsDetail(L10n.text("Workspace host"), value: host)
             if model.current, let location = model.directory?.location {
-                Text(verbatim: [location.name, location.root].joined(separator: " · "))
-                    .desktopUIFont(.callout, weight: .medium)
+                SettingsDetail(location.name, value: location.root)
             }
         }.fixedSize(horizontal: false, vertical: true)
     }
@@ -202,7 +200,7 @@ struct PageLocationSheet: View {
             LazyVStack(alignment:.leading,spacing:3) {
                 scope.padding(.bottom, 8)
                 if directory.partial { Text(FileLocationStatus.partial.locationNotice).foregroundStyle(DesktopWarning()) }
-                if items.isEmpty {
+                if items.isEmpty && !directory.partial && !model.busy {
                     Text(directory.next == nil ? L10n.text("No matching authorized files.") :
                             L10n.text("No matches on this page. Load more to continue."))
                         .foregroundStyle(DesktopSecondary())

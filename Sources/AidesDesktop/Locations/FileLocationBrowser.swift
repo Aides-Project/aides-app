@@ -75,7 +75,7 @@ struct FileLocationBrowser: View {
                             L10n.text("Back"),systemImage:"chevron.left")
                 }
                 .keyboardShortcut(.upArrow,modifiers:.command)
-                Text(verbatim:location.owner(workspace)).desktopUIFont(.callout).lineLimit(2)
+                Text(verbatim:location.owner(workspace)).desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
             }
             ScrollView(.horizontal) {
                 HStack(spacing:6) {
@@ -151,7 +151,7 @@ struct FileLocationBrowser: View {
                                 Label(L10n.text("Details"),systemImage:"info.circle")
                             }
                             .labelStyle(.iconOnly).buttonStyle(DesktopIconButtonStyle())
-                            .accessibilityLabel(Text(verbatim:L10n.text("Details") + " · " + item.name))
+                            .accessibilityLabel(Text(verbatim:ccText("Details for \(item.name)", "查看 \(item.name) 的详情")))
                         }
                     }
                 }
@@ -174,7 +174,7 @@ struct FileLocationBrowser: View {
         VStack(alignment:.leading,spacing:6) {
             Text(L10n.text("Choose a folder in this location. Existing files won’t be replaced."))
             Text(verbatim:item.name).desktopUIFont(.headline)
-            HStack {
+            SettingsActions {
                 Button(L10n.text("Cancel")) { model.move(nil) }.keyboardShortcut(.cancelAction)
                 Button(L10n.text("Move here…")) { model.perform(.move) }
                     .buttonStyle(.desktopFlatProminent).disabled(directory.path.isEmpty)
@@ -185,7 +185,7 @@ struct FileLocationBrowser: View {
     private var editName: some View {
         VStack(alignment:.leading,spacing:8) {
             TextField(L10n.text("Name"),text:$model.draft).desktopInput()
-            HStack {
+            SettingsActions {
                 Button(L10n.text("Cancel")) { model.editing = nil; model.draft = "" }.keyboardShortcut(.cancelAction)
                 Button(L10n.text("Review…")) {
                     if let action = model.editing { model.perform(action) }
@@ -214,6 +214,7 @@ struct FileLocationBrowser: View {
                         model.perform(.preview)
                     }.buttonStyle(.desktopFlatProminent)
                 }
+                FileCopyButton(workspace:workspace,source:location,item:item)
                 if item.actions.contains(.download) {
                     Button(L10n.text("Download to selected Mac…")) { model.perform(.download) }
                 }
@@ -226,7 +227,6 @@ struct FileLocationBrowser: View {
                 if item.actions.contains(.grapher) {
                     Button(L10n.text("Open in Grapher")) { model.perform(.grapher) }
                 }
-                FileCopyButton(workspace:workspace,source:location,item:item)
                 if item.actions.contains(.details) {
                     Button(L10n.text("Check file details")) { model.perform(.details) }
                 }
@@ -242,7 +242,7 @@ struct FileLocationBrowser: View {
                         if versions.isEmpty { Text(L10n.text("No versions available.")) }
                         ForEach(versions.indices,id:\.self) { index in
                             let value = versions[index]
-                            Text(verbatim:value.name + " · " + LocationText.metadata(value))
+                            SettingsDetail(value.name, value: LocationText.metadata(value))
                         }
                     }
                 }

@@ -77,6 +77,7 @@ enum LocationText {
         default: L10n.text("File")
         }
         let size = item.size.map { Int64($0).formatted(.byteCount(style:.file).locale(L10n.locale)) }
-        return [kind,size,state(item.status)].compactMap { $0 }.joined(separator:" · ")
+        let description = size.map { kind + " (" + $0 + ")" } ?? kind
+        return [description, state(item.status)].compactMap { $0 }.joined(separator:"\n")
     }
 }

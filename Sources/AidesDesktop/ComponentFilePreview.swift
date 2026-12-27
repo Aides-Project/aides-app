@@ -181,10 +181,9 @@ struct ComponentFilePreviewSheet: View {
             if active {
                 ReadingHeader(title:item.name, symbol:"doc", identifier:"component-file-preview",
                               cancelling:receiving) { dismiss() }
-                let metadata = [host,item.source,Int64(item.size).formatted(.byteCount(style:.file).locale(L10n.locale))]
-                    .joined(separator:" · ")
-                Text(verbatim:metadata).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                    .lineLimit(2).truncationMode(.middle).help(metadata)
+                SettingsDetail(item.source, value: host)
+                Text(Int64(item.size).formatted(.byteCount(style:.file).locale(L10n.locale)))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 content.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
             }
         }
@@ -238,7 +237,14 @@ struct ComponentFilePreviewSheet: View {
                 }
             }
         case let .transfer(metadata):
-            if failed { Text(L10n.text("File preview unavailable. Reload and try again.")) }
+            if failed {
+                VStack(alignment:.leading,spacing:8) {
+                    Text(ccText("Preview failed. Close this window and select the file again for a new transfer.",
+                                "预览失败。请关闭此窗口，重新选择文件后再传输。"))
+                        .foregroundStyle(DesktopWarning())
+                    Button(L10n.text("Close")) { dismiss() }.buttonStyle(.desktopFlat)
+                }
+            }
             else if let received {
                 VStack(alignment:.leading) {
                     if item.size > ComponentFilePreview.textLimit {
@@ -251,7 +257,7 @@ struct ComponentFilePreviewSheet: View {
                     .task { await receive(metadata) }
             } else {
                 Button(L10n.text("Transfer to this Mac and preview text")) { receiving = true }
-                    .buttonStyle(.desktopFlat).keyboardShortcut(.defaultAction)
+                    .buttonStyle(.desktopFlatProminent).keyboardShortcut(.defaultAction)
             }
         }
     }

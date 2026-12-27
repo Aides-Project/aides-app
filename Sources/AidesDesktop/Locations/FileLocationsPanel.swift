@@ -39,7 +39,7 @@ struct FileLocationsPanel<Organizer: View>: View {
                     })
                 }.id(session).id(binding.fieldID)
             } else {
-                Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
+                Text(FileLocationStatus.unavailable.locationNotice).foregroundStyle(DesktopSecondary())
             }
         }
         .desktopUIFont(.body)
@@ -78,7 +78,7 @@ struct LocationsContent: View {
                             if let directory = model.directory {
                                 FileLocationBrowser(workspace:workspace,model:model,directory:directory,
                                                     compact:compact,configure:configure,showSource:showSource)
-                            } else if !compact {
+                            } else if !compact && !model.locations.isEmpty {
                                 VStack(spacing:10) {
                                     Image(systemName:"folder").desktopUIFont(.largeTitle)
                                     Text(L10n.text("Select a location to browse its authorized files."))
@@ -123,6 +123,7 @@ struct LocationsContent: View {
                 .frame(maxWidth:.infinity,alignment:.leading)
             if let ref = (model.location ?? model.locations.first)?.reference {
                 FileCopyInboxButton(workspace:workspace,reference:ref)
+                    .labelStyle(.titleAndIcon).buttonStyle(.desktopFlat)
             }
             Button { model.reload() } label: {
                 Label(L10n.text("Refresh locations"),systemImage:"arrow.clockwise")
@@ -160,7 +161,7 @@ struct LocationsContent: View {
                         .foregroundStyle(DesktopSecondary()).padding(.top,8)
                     ForEach(group.rows) { location in
                         LocationButton(selected:model.location?.id == location.id,icon:"folder",name:location.root,
-                                       caption:location.explanation) { model.open(location) }
+                                       caption:location.explanation(among: group.rows)) { model.open(location) }
                     }
                 }
             }.padding(2)
@@ -243,14 +244,21 @@ extension FileLocation {
         case .webdav: "WebDAV"
         case .googledrive: "Google Drive"
         }
-        if provider == .host, let device, workspace.files.board.host == device { return workspace.deviceLabel(device) }
-        return [source,device.map { workspace.deviceLabel($0) },account].compactMap { $0 }.joined(separator:" · ")
+        if let device, provider == .apple || (provider == .host && workspace.files.board.host == device) {
+            return workspace.deviceLabel(device)
+        }
+        let name = device.map { source + " (" + workspace.deviceLabel($0) + ")" } ?? source
+        return [name, account].compactMap { $0 }.joined(separator:"\n")
     }
 
-    var explanation: String {
-        var parts = [name,String(id.binding.uuidString.prefix(8))]
+    func explanation(among rows: [FileLocation]) -> String {
+        let peers = rows.filter { $0.name == name && $0.root == root }
+        var parts = [String]()
+        if peers.count > 1 {
+            parts.append(name + " [" + ResourceNotice.shortID(id.binding, among: peers.map { $0.id.binding }) + "]")
+        } else if name != root { parts.append(name) }
         if status != .available { parts.append(status.locationNotice) }
-        return parts.joined(separator:" · ")
+        return parts.joined(separator:"\n")
     }
 }
 
@@ -269,8 +277,10 @@ struct LocationButton: View {
                 VStack(alignment:.leading,spacing:3) {
                     Text(verbatim:name).desktopUIFont(.body,weight:selected ? .semibold : .regular)
                         .lineLimit(2).truncationMode(.middle)
-                    Text(verbatim:caption).desktopUIFont(.caption)
-                        .foregroundStyle(selected ? palette.selection.foreground : palette.secondary.color)
+                    if !caption.isEmpty {
+                        Text(verbatim:caption).desktopUIFont(.caption)
+                            .foregroundStyle(selected ? palette.selection.foreground : palette.secondary.color)
+                    }
                 }
                 .frame(maxWidth:.infinity,alignment:.leading).multilineTextAlignment(.leading)
                 if selected { Image(systemName:"checkmark").accessibilityHidden(true) }
@@ -281,8 +291,9 @@ struct LocationButton: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .help(name + " · " + caption)
-        .accessibilityLabel(Text(verbatim:name + " · " + caption))
+        .help(caption.isEmpty ? name : name + "\n" + caption)
+        .accessibilityLabel(Text(verbatim: name))
+        .accessibilityValue(Text(verbatim: caption))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
