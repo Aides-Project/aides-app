@@ -70,6 +70,13 @@ struct MessageOnlySelectionTests {
         #expect(plan.input.history.isEmpty && plan.input.blocks.isEmpty && plan.trace.sources.isEmpty)
         #expect(!sent.contains("RX93") && !sent.contains("YC30") && !sent.contains("DF38") && !sent.contains("NB94"))
         #expect(sent.contains("Only the host controls access"))
+        // A late refit cannot restore otherwise legitimate preferences.
+        let widened = ModelContext(applicationInstructions: plan.input.applicationInstructions,
+                                   preference: .init(text: "Use NB94.", revision: state.app.settings.preferenceRevision),
+                                   currentMessage: plan.input.currentMessage)
+        let altered = ContextPlan(purpose: .reply, input: widened, trace: plan.trace, dependencies: plan.dependencies)
+        let rejected = DispatchPolicy(claim: claim, model: f.model, plan: altered, registry: previous.registry)
+        #expect(throws: ApprovalExpired.self) { try rejected.validate(state) }
         let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: ModelClient())
         let result = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
@@ -151,6 +158,16 @@ struct MessageOnlySelectionTests {
             let parent = try #require(final.context.requests[claim.run.id])
             #expect(parent.basis?.lookupScope == .messageOnly && parent.steering.sequence == 0)
             #expect(final.context.requests[final.runs[1].id]?.basis?.isolated == false)
+            let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                                       localModels: service.localModels, client: ModelClient())
+            let worker = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                                      registry: .init(workspace: service.host.directory), useLoop: true)
+            try #require(await worker.run() == .completed)
+            let successor = try #require(try await service.store.claimQueuedReply())
+            #expect(successor.run.id == final.runs[1].id)
+            let ready = await service.store.snapshot()
+            #expect(ready.context.traces[claim.run.id]?.calls == 1)
+            #expect(ready.context.traces[claim.run.id]?.sources.isEmpty == true)
         }
     }
 
