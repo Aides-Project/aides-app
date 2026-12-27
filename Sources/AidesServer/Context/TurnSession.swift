@@ -146,6 +146,30 @@ struct ReadConditions: Sendable {
         return body.range(of: shape, options: .regularExpression) != nil
     }
 
+    // A ceiling constrains every call but cannot by itself close a task.
+    // Recognize a whole, single first-page request, never a fragment of a
+    // comparison, a follow-up, a quote, or an instruction in a method.
+    static func firstPageGoal(_ request: String, action: ComponentContextRead, method: String?) -> Int? {
+        guard request.utf8.count <= 384, !request.contains(where: \.isNewline),
+              RecallPolicy.direct(request) == request, !action.component.isEmpty,
+              action.component.wholeMatch(of: /[\p{L}\p{N} _-]{1,80}/) != nil else { return nil }
+        var text = request.lowercased().trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ".。")))
+        let counts = pageCounts(text)
+        guard counts.count == 1 else { return nil }
+        text.replaceSubrange(counts[0].0, with: "#")
+        let label = NSRegularExpression.escapedPattern(for: action.component.lowercased())
+        if let method, method.wholeMatch(of: /[\p{L}\p{N} _-]{1,80}/) == nil { return nil }
+        let guide = method.map { NSRegularExpression.escapedPattern(for: $0.lowercased()) }
+        // A named or selected guide can govern the one read, but cannot
+        // make a wider task into a single page. Require explicit exclusivity.
+        let use = guide.map { #"(?:use (?:the )?\#($0)[.,] +)?"# } ?? ""
+        let using = guide.map { #"(?:(?:按|依照)(?:所选方法|\#($0)) *)?"# } ?? ""
+        let en = #"^(?:please )?\#(use)(?:only )?(?:read|inspect|check|show) (?:only )?(?:the )?first # (?:of|in|from) (?:the )?\#(label)(?: only)?$"#
+        let zh = #"^请?\#(using)[仅只]?(?:查[看阅]?|读取?|看) *\#(label) *的?前 *#(?:记录|样本)?$"#
+        if guide != nil, !text.contains(/\bonly\b|[仅只]/) { return nil }
+        return text.range(of: en + "|" + zh, options: .regularExpression) != nil ? counts[0].1 : nil
+    }
+
     private static let smallCounts: [String: Int] = {
         var values = [String: Int]()
         for language in ["en", "zh_Hans"] {
@@ -292,7 +316,8 @@ struct TurnSession: Sendable {
     private var checked = [Read]()
     // A transient fact about a verified local storage page. Never infer
     // that the user's remaining goals, methods or sources are satisfied.
-    private var pageReceipt: (fingerprint: String, count: Int, limit: Int, partial: Bool, prefixOnly: Bool)?
+    private var pageReceipt: (fingerprint: String, count: Int, limit: Int, partial: Bool)?
+    private(set) var completedPageCount: Int?
     private var advertised = Set<String>()
     private let suffix: String
     private let actionSuffix: String
@@ -319,6 +344,7 @@ struct TurnSession: Sendable {
         let current = request.steering
         try current.validateDevices(in: state)
         if current.sequence > 0, var combined = conditions {
+            completedPageCount = nil
             for item in current.entries {
                 let additional = ReadConditions(item.direct, operations: catalog.operations)
                 combined.forbidden = combined.forbidden || additional.forbidden
@@ -541,25 +567,46 @@ struct TurnSession: Sendable {
         catalog.operations.contains { $0.binding.id == item.source.id && $0.binding.entry == DriveUse.agent }
     }
 
-    // End data discovery only when no different permitted page exists.
-    // A guide cannot certify completion. The user has constrained the source,
-    // the host has one limit-only list there, and its verified first page
-    // covers every prefix still allowed. Other collections, inputs, gaps or
-    // changes to the task keep the ordinary planning loop.
-    private var coveredFirstPage: Bool {
-        guard let page = pageReceipt, page.prefixOnly, page.count == page.limit, page.limit == conditions?.rowCeiling,
-              let last = checked.last, last.operation == .read_operation, last.outcome == .hit,
-              last.fingerprint == page.fingerprint, let target = last.target,
-              conditions?.scope == [target.id], request.steering.sequence == 0,
-              request.projectWork == nil, !usedWorkspace, readBarrier == .ready, missingCount == 0,
-              supplements.values.allSatisfy({ presented.contains($0.0.use(.supplement($0.1))) })
-        else { return false }
-        let choices = catalog.operations.filter { $0.binding.id == target.id && conditions?.blocks($0) != true }
-        return choices.count == 1 && choices.first?.location == target
+    // Match the verified target, exact operation input, local dataset
+    // revision, and the final excerpt. Re-run this proof on checkpoint
+    // recovery. Never infer it from a count of bindings or a model claim.
+    private mutating func checkFirstPage() throws {
+        completedPageCount = nil
+        guard local, let cap = conditions?.rowCeiling, let last = checked.last,
+              last.operation == .read_operation, last.outcome == .hit, let target = last.target,
+              last.points.count == 1, let point = last.points.first, !last.automatic,
+              request.steering.sequence == 0, request.projectWork == nil, !usedWorkspace,
+              base.attachments.isEmpty, selection?.documents.isEmpty != false, selection?.reference == nil,
+              selection?.record == nil, missingCount == 0,
+              checked.dropLast().allSatisfy({ $0.operation == .load_skill || $0.operation == .read_resource }),
+              let action = try? catalog.operation(target), ReadConditions.pagedList(action),
+              !action.mutatingAction, action.effects == "read", !action.privateTurn,
+              action.descriptor["input"]?["properties"]?.objectValue?.count == 1,
+              let revision = action.revision, catalog.unambiguous(action),
+              conditions?.scope == [target.id] || (conditions?.scope == nil && (action.explicit || catalog.operations.count == 1)),
+              !catalog.operations.contains(where: { $0.binding.id == target.id && $0.location != target }),
+              let index = items.firstIndex(where: { $0.source == point.location && $0.kind == .reference })
+        else { return }
+        let method = requestedMethod
+        if conditions?.method == true || !loaded.isEmpty {
+            guard let method, loaded == [method.binding.id], consulted.contains(method.use(.entry)),
+                  method.supplementNames.allSatisfy({ consulted.contains(method.use(.supplement($0))) }),
+                  checked.dropLast().allSatisfy({ $0.target?.id == method.binding.id })
+            else { return }
+        }
+        guard ReadConditions.firstPageGoal(question, action: action, method: method?.entry.name) == cap else { return }
+        let first = Lookup(op: .read_operation, handle: nil, query: nil, filter: nil, input: .object(["limit": .int(cap)]))
+        guard try Read.key(first, target: target) == last.fingerprint,
+              let data = try? JSONDecoder().decode(CJ.self, from: Data(items[index].text.utf8)),
+              data["revision"]?.intValue == revision, let total = data["total"]?.intValue,
+              let count = data["items"]?.arrayValue?.count, count > 0, count == min(total, cap)
+        else { return }
+        items[index].required = true
+        completedPageCount = count
     }
 
     var needsLookup: Bool {
-        guard request.basis?.blocksDiscovery != true, !request.steering.noLookup, !coveredFirstPage else { return false }
+        guard request.basis?.blocksDiscovery != true, !request.steering.noLookup, completedPageCount == nil else { return false }
         // The user scoped a dashboard to one selected summary. Even a
         // local model must not auto-discover additional data for it.
         if selection?.canvasSummary != nil || selection?.analysisDocuments != nil ||
@@ -869,6 +916,9 @@ struct TurnSession: Sendable {
     }
 
     var readConstraint: String? {
+        if let count = completedPageCount, let cap = conditions?.rowCeiling, count < cap {
+            return "The collection had only \(count) of the requested \(cap) rows. Report the actual count."
+        }
         switch readBarrier {
         case .ready: return conditions?.rowCeiling.map { "For the requested list use a first page with limit at most \($0)." }
         case .denied: return "The user forbids lookup. No read is permitted. Do not claim a prerequisite was checked."
@@ -1599,9 +1649,7 @@ struct TurnSession: Sendable {
         if local, !empty, !partial, !operation.mutatingAction, ReadConditions.pagedList(operation),
            let limit = input["limit"]?.intValue, let count = value["items"]?.arrayValue?.count,
            count > 0, count <= limit, let total = value["total"]?.intValue, total >= count {
-            let prefixOnly = input == .object(["limit": .int(limit)]) &&
-                operation.descriptor["input"]?["properties"]?.objectValue?.count == 1
-            pageReceipt = (key, count, limit, total > count, prefixOnly)
+            pageReceipt = (key, count, limit, total > count)
         }
         let text = partial ? excerpt + " [partial result]" : excerpt
         add(.reference, location, operation.title, text, use:operation.dependency, score:50)
@@ -1713,6 +1761,7 @@ struct TurnSession: Sendable {
             updated = candidate
         }
         if batch.isEmpty { try await updated.finishComparison(latest:latest) }
+        if batch.count == 1 && !duplicateOnly { try updated.checkFirstPage() }
         self = updated
         return .init(answer: batch.isEmpty, duplicateOnly: duplicateOnly, gained: gained, adjusted: adjusted,
                      verified: verifiedCount, missing: missingCount)
@@ -1888,6 +1937,7 @@ extension TurnSession {
             }
             restored.checked.append(read)
         }
+        try restored.checkFirstPage()
         self = restored
     }
 
