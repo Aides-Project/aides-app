@@ -67,20 +67,21 @@ struct ProjectEditBatch: Codable, Equatable, Sendable {
         self.expires = max(plan.expires, .now.addingTimeInterval(86_400))
         try validateProposal()
         self.plan.fingerprint = try proposalSeal()
+        if plan.items.isEmpty { selected = [] }
     }
 
     private func validateProposal() throws {
         let ids = Set(plan.items.map(\.id))
         let writing = plan.items.filter { $0.kind == .create || $0.kind == .modify }
         guard plan.project == grant.project, plan.device == grant.grantor, !intent.isEmpty,
-              plan.sequence == 1, !ids.isEmpty, ids.count == plan.items.count,
+              plan.sequence == 1, !ids.isEmpty || action == .apply, ids.count == plan.items.count,
               Set(targets.keys) == ids,
               Set(destinations.keys) == Set(plan.items.filter { $0.kind == .move }.map(\.id)),
               Set(predecessors.keys) == (action == .apply ? [] : ids),
               Set(predecessors.values).count == predecessors.count,
               ids.isDisjoint(with: predecessors.values),
               Set(incoming.keys) == (action == .apply ? [] : Set(writing.map(\.id))),
-              ProjectEditBudget.classify(plan.items) != .blocked else { throw ProjectIO.changed }
+              ids.isEmpty || ProjectEditBudget.classify(plan.items) != .blocked else { throw ProjectIO.changed }
 
         var names = Set<String>()
         for item in plan.items {
@@ -108,7 +109,7 @@ struct ProjectEditBatch: Codable, Equatable, Sendable {
             guard digest == nil, size == 0 else { throw ProjectIO.changed }
             return
         }
-        guard size == text.utf8.count, size <= ProjectEditBudget.hardFileBytes, !text.utf8.contains(0),
+        guard size == text.utf8.count, size <= ProjectEditBudget.hardFileBytes, !text.utf8.contains(where: { $0 < 32 && ![9, 10, 12, 13].contains($0) }),
               LocalImport.digest(Data(text.utf8)) == digest else { throw ProjectIO.changed }
     }
 
