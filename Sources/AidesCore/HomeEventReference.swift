@@ -39,10 +39,12 @@ package struct HomeEventSearch: Codable, Sendable {
 package struct HomeEventChoice: Codable, Sendable {
     package let source: WorkspaceSource
     package let title: String
+    package let calendar: String
     package let startsAt: Date
-    package init(source: WorkspaceSource, title: String, startsAt: Date) {
+    package init(source: WorkspaceSource, title: String, calendar: String, startsAt: Date) {
         self.source = source
         self.title = title
+        self.calendar = calendar
         self.startsAt = startsAt
     }
 }

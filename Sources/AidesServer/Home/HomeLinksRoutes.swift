@@ -46,14 +46,14 @@ extension AidesService {
                                            kind: .record, cursor: search.cursor, limit: 40)
         let registry = ComponentRegistry(workspace: host.directory)
         let page = try await OperationGateway(registry: registry).searchWorkspace(
-            input, caller: .page(device: device, draft: draft), in: before, store: store)
+            input, caller: .page(device: device, draft: draft), in: before.homeCalendarSearchScope())
         return try await store.inspect { state, tx in
             _ = try state.pendingEventTarget(target, for: device)
             try state.checkEventSequence(target, tx: tx)
             let events: [HomeEventChoice] = page.hits.compactMap { hit in
-                guard let link = try? HomeEventLink(hit.source, target: target, actor: device, state: state)
-                else { return nil }
-                return HomeEventChoice(source: hit.source, title: hit.title, startsAt: link.date)
+                guard let link = try? HomeEventLink(hit.source, target: target, actor: device, state: state),
+                      let calendar = state.components.datasets[link.dataset]?.name else { return nil }
+                return HomeEventChoice(source: hit.source, title: hit.title, calendar: calendar, startsAt: link.date)
             }
             return HomeEventPage(events: events, nextCursor: page.nextCursor)
         }

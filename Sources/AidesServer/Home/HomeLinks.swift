@@ -22,7 +22,7 @@ struct HomeEventLink: Codable, Sendable {
     var offset: Int
     var revision: Int
     var version: Int
-    var timeVersion: Int
+    var timeVersion: Int?
     var date: Date
 
     private static func key(_ row: CJ) -> String? {
@@ -172,7 +172,7 @@ extension ServerState {
               (try? requirePairedDevice(device)) != nil,
               let current = try? link.checked(task: task, in: self, now: now),
               current.date < current.originalDate,
-              let version = try? TaskBasis.fingerprint([candidate.version, current.id.uuidString, String(current.timeVersion)])
+              let version = try? TaskBasis.fingerprint([candidate.version, current.id.uuidString, String(current.timeVersion ?? current.version)])
         else { return candidate }
         var item = candidate
         item.kind = .meeting
@@ -188,6 +188,21 @@ extension ServerState {
 }
 
 extension ServerState {
+    /// A record search normally spans all personal datasets. Narrow its
+    /// input before the query runs, then validate each resulting signature
+    /// against the full live workspace before returning a title.
+    func homeCalendarSearchScope() -> Self {
+        let now = Date.now
+        var scope = self
+        scope.components.datasets = [:]
+        for binding in bindings ?? [] where binding.kind == .connector && binding.entry == "calendar" {
+            if let active = try? homeCalendar(binding.id, now: now) {
+                scope.components.datasets[active.dataset.id] = active.dataset
+            }
+        }
+        return scope
+    }
+
     /// Called only when the user opens the original operation review.
     func homeEventReference(_ run: Run, sequence: Int?, for device: UUID) -> HomeEventReference? {
         let now = Date.now

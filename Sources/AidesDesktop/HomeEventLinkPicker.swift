@@ -86,8 +86,12 @@ struct HomeEventLinkPicker: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Divider()
                             Text(verbatim: item.title).fontWeight(.medium)
-                            Text(verbatim: SidebarName.area(owner, in: workspace.state))
+                            Text(verbatim: SidebarName.area(owner, in: workspace.state) + " › " + item.calendar)
                                 .foregroundStyle(DesktopSecondary())
+                            if item.source.localOnly {
+                                Label(L10n.text("Local only"), systemImage: "lock")
+                                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                            }
                             Text(item.startsAt, format: .dateTime.year().month().day().hour().minute().timeZone())
                             Button(ccText("Link this event", "关联此日程")) { begin(.link(item.source)) }
                                 .desktopLink()
