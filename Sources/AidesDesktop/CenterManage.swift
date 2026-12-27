@@ -90,6 +90,7 @@ struct CenterManage: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .buttonStyle(.desktopFlat)
         .disabled(busy || !model.connected || model.loading || model.client.busy || model.checking)
+        .preference(key: SettingsBusyKey.self, value: busy)
         .onChange(of: host) { accounts = nil; failure = nil }
         .onChange(of: item.id) { accounts = nil; failure = nil }
         .sheet(isPresented: Binding(get: { accounts != nil }, set: { if !$0 { accounts = nil } }),
@@ -299,6 +300,7 @@ struct CenterSettingsPanel<Content: View>: View {
         .managementDraftGuard(dirty: $history.dirty, blocked: $history.blocked, pending: $history.pending) {
             leave($0, discard: true)
         }
+        .modalBackdropDismiss(disabled: history.blocked || history.pending != nil) { leave(.close) }
         .managementSheetSize()
     }
 }

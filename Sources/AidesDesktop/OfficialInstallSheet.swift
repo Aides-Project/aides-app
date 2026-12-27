@@ -96,7 +96,10 @@ struct OfficialInstallSheet: View {
                     else { openArea(area) }
                 }
             } else {
+                // Setup replaces this content in the same sheet and owns its
+                // own draft guard. Never leave a second dismiss handler behind.
                 summary
+                    .modalBackdropDismiss(disabled: writing || client.busy)
                     .defaultFocus($cancelFocused, true)
                     .task(id: reload) { await load() }
                     .task(id: writing) { if writing, let ticket { await confirm(ticket) } }

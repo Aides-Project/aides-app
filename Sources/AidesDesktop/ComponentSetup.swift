@@ -241,6 +241,7 @@ struct ComponentSetupFlow: View {
             }
         }
         .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $pending) { leave($0, discard: true) }
+        .modalBackdropDismiss(disabled: blocked || pending != nil || creating) { leave(.close) }
         .onPreferenceChange(ActivationMembershipKey.self) { joined = $0 }
         .onPreferenceChange(ActivationFooterKey.self) { primary = $0 }
         .onAppear {
