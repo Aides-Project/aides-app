@@ -40,6 +40,7 @@ struct ProjectEditRecovery {
         let reserved: Date
         var verified: Date?
         var slot: Slot?
+        var candidate: Slot?
         var transferred = false
 
         var deadline: Date? { verified?.addingTimeInterval(ProjectEditRecovery.lifetime) }
@@ -118,6 +119,18 @@ struct ProjectEditRecovery {
         return result
     }
 
+    /// Register only a fresh, exact candidate inode before dispatch. Never
+    /// register an inverse's incoming original as disposable staged content.
+    func stage(item: UUID, pin: ComponentFilePin) throws {
+        guard try transaction({ index in
+            guard let entry = index.entries[item], entry.verified == nil, entry.dependencies.isEmpty,
+                  entry.candidate == nil, entry.folderIdentity == pin.identity, pin.size <= entry.bytes
+            else { throw Self.invalid }
+            index.entries[item]?.candidate = try capture(pin, operation: entry.operation, item: item)
+            return true
+        }) == true else { throw Self.invalid }
+    }
+
     /// Called only after the writer checked both sides of the rename. A
     /// recovered dispatch may repeat this call, never extend the first lease.
     func verify(item: UUID, saved: ComponentFilePin?, at: Date) throws -> Date {
@@ -147,6 +160,7 @@ struct ProjectEditRecovery {
             } else {
                 try requireEmpty(entry, item: item)
             }
+            entry.candidate = nil
             entry.verified = at
             index.entries[item] = entry
             return at.addingTimeInterval(Self.lifetime)
@@ -173,11 +187,15 @@ struct ProjectEditRecovery {
         _ = try transaction { index in
             guard let entry = index.entries[item] else { return }
             guard entry.verified == nil else { throw Self.invalid }
+            if let candidate = entry.candidate { try discard(candidate) }
             try requireEmpty(entry, item: item)
             for dependency in entry.dependencies {
                 if let slot = index.entries[dependency]?.slot { try check(slot) }
             }
             index.entries[item] = nil
+            if !index.entries.values.contains(where: { $0.operation == entry.operation }) {
+                try? removeEmptyDirectory(operation: entry.operation, identity: entry.folderIdentity)
+            }
         }
     }
 
@@ -215,5 +233,89 @@ struct ProjectEditRecovery {
 
     private func check(_ slot: Slot) throws {
         guard try capture(slot.pin, operation: slot.operation, item: slot.item) == slot else { throw Self.invalid }
+    }
+}
+
+extension ProjectEditRecovery {
+    /// Keep the ancestry of both live and uncertain dispatches. Expiry alone
+    /// never authorizes deletion of an unverified original. Unresolved leases
+    /// stay charged against the quota while the executor reconciles them.
+    func purgeExpired(now: Date = .now, holding: Set<UUID>? = nil) throws {
+        _ = try transaction { index in
+            var keep = Set(index.entries.compactMap { key, value in
+                if holding?.contains(key) == true { return key }
+                if let deadline = value.deadline { return deadline <= now ? nil : key }
+                // Only a successful read of the dispatch ledger can prove
+                // this reservation had no unresolved operation.
+                return holding != nil && now.timeIntervalSince(value.reserved) >= Self.lifetime ? nil : key
+            })
+            var pending = Array(keep)
+            while let item = pending.popLast() {
+                for id in index.entries[item]?.dependencies ?? [] where keep.insert(id).inserted {
+                    pending.append(id)
+                }
+            }
+            var directories: [UUID: String] = [:]
+            for (id, entry) in index.entries where !keep.contains(id) {
+                if entry.verified == nil {
+                    do {
+                        if let candidate = entry.candidate { try discard(candidate) }
+                        try requireEmpty(entry, item: id)
+                    } catch { continue }
+                } else if !entry.transferred, let slot = entry.slot {
+                    // A changed file is quarantined. Continue reclaiming
+                    // unrelated, independently verified versions.
+                    do { try discard(slot) } catch { continue }
+                }
+                directories[entry.operation] = entry.folderIdentity
+                index.entries[id] = nil
+            }
+            for entry in index.entries.values {
+                directories[entry.operation] = nil
+                if let slot = entry.slot { directories[slot.operation] = nil }
+            }
+            for (operation, identity) in directories {
+                try? removeEmptyDirectory(operation: operation, identity: identity)
+            }
+        }
+    }
+
+    private func discard(_ slot: Slot) throws {
+        let name = Self.name(slot.item)
+        _ = try ComponentFilePin.withRecoveryFolder(
+            workspace: directory, workspaceID: workspace, operation: slot.operation, create: false
+        ) { folder, _, fd in
+            guard folder.identity == slot.pin.identity, folder.root == slot.pin.root,
+                  slot.pin.name == name else { throw Self.invalid }
+            var current = stat()
+            // Already taken back on undo or removed before an interrupted
+            // index publish. There is no deletion to perform.
+            if fstatat(fd, name, &current, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT { return }
+            try check(slot)
+            let original = try FileSaveDisk.pinnedInfo(fd, slot.pin)
+            let discard = ".expired-" + UUID().uuidString
+            guard renameatx_np(fd, name, fd, discard, UInt32(RENAME_EXCL)) == 0 else { throw Self.invalid }
+            // A last-moment replacement must never be unlinked by name.
+            guard let moved = try? FileSaveDisk.info(fd, discard), moved.st_uid == geteuid(),
+                  FileSaveDisk.stamp(moved) == FileSaveDisk.stamp(original),
+                  unlinkat(fd, discard, 0) == 0 else {
+                _ = renameatx_np(fd, discard, fd, name, UInt32(RENAME_EXCL))
+                throw Self.invalid
+            }
+            guard fsync(fd) == 0 else { throw Self.invalid }
+        }
+    }
+
+    private func removeEmptyDirectory(operation: UUID, identity: String) throws {
+        _ = try ComponentFilePin.withRecoveryFolder(
+            workspace: directory, workspaceID: workspace, operation: operation, create: false
+        ) { folder, parent, fd in
+            let leaf = operation.uuidString
+            var opened = stat(), current = stat()
+            guard identity == folder.identity, fstat(fd, &opened) == 0,
+                  fstatat(parent, leaf, &current, AT_SYMLINK_NOFOLLOW) == 0,
+                  opened.st_dev == current.st_dev, opened.st_ino == current.st_ino,
+                  unlinkat(parent, leaf, AT_REMOVEDIR) == 0, fsync(parent) == 0 else { throw Self.invalid }
+        }
     }
 }
