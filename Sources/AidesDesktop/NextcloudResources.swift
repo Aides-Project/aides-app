@@ -82,13 +82,13 @@ struct NextcloudResourcePicker: View {
     @ViewState private var confirmingRoot = false
 
     private var files: Bool { service.entry == "nextcloud" }
+    private var current: Bool { client.revision == revision && client.availableAccounts.contains(account) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             DesktopSectionHeader(NextcloudCopy.title(service.entry))
             if let selected {
-                Text(verbatim: ccText("Selected · ", "已选 · ") + selected)
-                    .desktopUIFont(.body, weight: .medium).textSelection(.enabled)
+                SettingsDetail(ccText("Selected", "已选"), value: selected)
                 Button(ccText("Clear selection", "清除选择")) { choose(nil) }
             }
             if files {
@@ -104,7 +104,7 @@ struct NextcloudResourcePicker: View {
                         load("/" + parts.joined(separator: "/"))
                     }
                 }
-                Button(page == nil ? ccText("Browse available resources", "浏览可选资源") : L10n.text("Reload")) {
+                Button(page == nil && !failed ? ccText("Browse available resources", "浏览可选资源") : L10n.text("Reload")) {
                     load(parent)
                 }.accessibilityIdentifier("nextcloud-discover-" + service.entry)
                 if files, page != nil {
@@ -114,8 +114,12 @@ struct NextcloudResourcePicker: View {
                     }
                 }
             }
+            .disabled(request != nil && page == nil && !failed)
             if request != nil && page == nil && !failed { ProgressView().controlSize(.small) }
-            if failed {
+            if !current {
+                Text(ccText("The connection changed. Reopen this setting to verify access.",
+                            "连接已变更。请重新打开此设置以核实访问权限。")).foregroundStyle(DesktopWarning())
+            } else if failed {
                 Text(ccText("Could not verify access. Check this connection and its permissions, then reload.",
                             "无法核实访问权限。请检查此连接及权限后重新加载。"))
                     .foregroundStyle(DesktopWarning())
@@ -130,22 +134,36 @@ struct NextcloudResourcePicker: View {
                         Button {
                             if files { load(choice.id) } else { choose(choice) }
                         } label: {
-                            let label = files ? (choice.id.split(separator: "/").last.map(String.init) ?? choice.id)
-                                : choice.name + " · " + choice.id + (choice.writable ? "" : ccText(" · Read only", " · 只读"))
-                            Label(label, systemImage: files ? "folder" : choice.id == selected ? "checkmark.circle.fill" : "circle")
-                                .fixedSize(horizontal: false, vertical: true)
+                            let title = files ? (choice.id.split(separator: "/").last.map(String.init) ?? choice.id) : choice.name
+                            Label {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(verbatim: title)
+                                    if !files && page.contains(where: { $0.id != choice.id && $0.name == choice.name }) {
+                                        Text(verbatim: choice.id).desktopUIFont(.caption)
+                                    }
+                                    if !files && !choice.writable {
+                                        Text(ccText("Read only", "只读")).desktopUIFont(.caption)
+                                    }
+                                }.fixedSize(horizontal: false, vertical: true)
+                            } icon: {
+                                Image(systemName: files ? "folder" : choice.id == selected ? "checkmark.circle.fill" : "circle")
+                            }
                         }
                     }
                 }
             }
         }
-        .disabled(client.revision != revision || client.busy || !client.availableAccounts.contains(account))
+        .buttonStyle(.desktopFlat)
+        .disabled(!current || client.busy)
+        .onChange(of: current) { _, active in
+            if !active { confirmingRoot = false; page = nil; request = nil; failed = true }
+        }
         .task(id: request) {
             guard let ticket = request else { return }
             do {
                 let values = try await NextcloudChoice.fetch(client: client, revision: revision, service: service,
                                                             account: account, parent: parent)
-                guard !Task.isCancelled, request == ticket else { return }
+                guard !Task.isCancelled, request == ticket, current else { return }
                 page = values
             } catch { if !Task.isCancelled, request == ticket { failed = true } }
         }
@@ -153,7 +171,9 @@ struct NextcloudResourcePicker: View {
             Button(L10n.text("Cancel"), role: .cancel) {}
             Button(ccText("Choose entire root", "选择整个根目录")) { selectFolder() }
         } message: {
-            Text(ccText("This includes every folder under this account.", "这会包含该账户下的所有文件夹。"))
+            let label = client.accountLabel(account)
+            Text(ccText("This includes every folder in the Nextcloud account \(label).",
+                        "这会包含 Nextcloud 账户「\(label)」下的所有文件夹。"))
         }
     }
 
@@ -165,7 +185,7 @@ struct NextcloudResourcePicker: View {
     }
 
     private func selectFolder() {
-        guard page != nil else { return }
+        guard current, !client.busy, page != nil else { return }
         choose(NextcloudChoice(id: parent, name: parent, writable: false))
     }
 }

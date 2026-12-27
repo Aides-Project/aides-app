@@ -63,8 +63,14 @@ struct DropboxResourcePicker: View {
                 Text(L10n.text("Choose a private top-level folder in the space authorized for Aides. Files and shared folders are omitted."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 if let id = draft.value.strings("resources").first?.split(separator:"/").last {
-                    Label { Text(verbatim:[selectedName,String(id)].compactMap { $0 }.joined(separator:" · ")) }
-                    icon: { Image(systemName:"folder") }
+                    if let selectedName {
+                        SettingsDetail(L10n.text("Folder"), value: selectedName)
+                        DisclosureGroup(L10n.text("Technical details")) {
+                            SettingsDetail(ccText("Folder ID", "文件夹编号"), value: String(id))
+                        }
+                    } else {
+                        SettingsDetail(ccText("Folder ID", "文件夹编号"), value: String(id))
+                    }
                 }
                 if request != nil {
                     SettingsActions {
@@ -78,15 +84,16 @@ struct DropboxResourcePicker: View {
                     SettingsActions {
                         Button(L10n.text("Cancel")) { self.candidate = nil }
                         Button(L10n.text("Use this folder")) { request = .select(candidate) }
+                            .buttonStyle(.desktopFlatProminent)
                             .accessibilityIdentifier("dropbox-confirm-folder")
                     }
                 } else {
                     Button(L10n.text("List Dropbox folders…")) { request = .list }
                         .accessibilityIdentifier("dropbox-list-folders")
                     if let folders {
-                        if folders.items.isEmpty {
+                        if folders.items.isEmpty && !folders.partial {
                             Text(L10n.text("No private folder found. Create a folder in Dropbox and reload."))
-                        } else {
+                        } else if !folders.items.isEmpty {
                             DesktopPicker(L10n.text("Choose a Dropbox folder…"), selection: Binding<String?>(
                                 get: { candidate?.id },
                                 set: { id in
@@ -115,6 +122,7 @@ struct DropboxResourcePicker: View {
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
         }
+        .buttonStyle(.desktopFlat)
         .privacySensitive()
         .task(id:request) { if let request { await run(request) } }
         .onChange(of:current) { _, live in

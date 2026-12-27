@@ -17,6 +17,15 @@ struct DriveReplacementPicker: View {
         })
     }
 
+    static func options(_ targets: [Target]) -> [DesktopOption<Target?>] {
+        targets.map { item in
+            let duplicate = targets.contains {
+                $0.id != item.id && $0.name.caseInsensitiveCompare(item.name) == .orderedSame
+            }
+            return DesktopOption<Target?>(item, item.name, detail: duplicate ? item.id : nil)
+        }
+    }
+
     var body: some View {
         VStack(alignment:.leading,spacing:6) {
             if targets.isEmpty {
@@ -24,13 +33,17 @@ struct DriveReplacementPicker: View {
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             } else {
                 DesktopPicker(L10n.text("Select a file to replace…"), selection: selectedTarget,
-                              options: targets.map { DesktopOption<Target?>($0, $0.name, detail: $0.id + " · " + $0.version) },
+                              options: Self.options(targets),
                               showsLabel: false)
                     .accessibilityIdentifier("drive-replacement-picker")
                 if let item = selectedTarget.wrappedValue {
-                    Text(verbatim:item.name).desktopUIFont(.body)
-                    Text(verbatim:item.id + " · " + item.version)
-                        .desktopUIFont(.caption).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                    if targets.contains(where: { $0.id != item.id && $0.name.caseInsensitiveCompare(item.name) == .orderedSame }) {
+                        SettingsDetail(ccText("File ID", "文件编号"), value: item.id)
+                    }
+                    DisclosureGroup(ccText("Verify file version", "核对文件版本")) {
+                        SettingsDetail(L10n.text("Version"), value: item.version)
+                        SettingsDetail(ccText("File ID", "文件编号"), value: item.id)
+                    }
                     Text(L10n.text("Review the local file with this exact name before replacing it."))
                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 } else if !state.text("replaceid").isEmpty {

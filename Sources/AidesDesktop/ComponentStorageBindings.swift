@@ -195,8 +195,7 @@ struct ComponentStorageResources: View {
 
     var body: some View {
         if let account {
-            Text(verbatim:profile.title + " · " + account.fieldName + " · " + String(account.fieldID.prefix(8)))
-                .desktopUIFont(.headline).textSelection(.enabled)
+            SettingsDetail(profile.title, value: client.accountLabel(account))
             if profile == .dropbox {
                 DropboxResourcePicker(client:client,revision:revision,account:account,draft:$draft,files:$files)
                     .id(account.fieldID + client.epoch.uuidString)
@@ -212,7 +211,7 @@ struct ComponentStorageResources: View {
                     })
                     Text(L10n.text("Use one case-sensitive ID pair. The drive root is excluded. Changing folders clears previous permissions."))
                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                    if !profile.acceptsResources(draft.value.strings("resources")) {
+                    if !draft.value.strings("resources").isEmpty && !profile.acceptsResources(draft.value.strings("resources")) {
                         Text(L10n.text("Enter the drive ID and folder item ID separated by a single slash."))
                             .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
                     }

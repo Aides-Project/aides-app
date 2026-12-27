@@ -13,6 +13,15 @@ struct ComponentStorageFolders: Equatable {
     let offset: String?
     let current: String
     let children: [Child]
+    let partial: Bool
+
+    func title(for child: Child) -> String {
+        guard children.contains(where: {
+            $0.path != child.path && $0.name.caseInsensitiveCompare(child.name) == .orderedSame
+        }) else { return child.name }
+        return child.name + " [" + String(child.path.split(separator: "/").last ?? "") + "]"
+    }
+
     var parent: String? {
         current.isEmpty ? nil : current.components(separatedBy:"/").dropLast().joined(separator:"/")
     }
@@ -41,6 +50,7 @@ struct ComponentStorageFolders: Equatable {
         if dropbox && (parts.count > 5 || !parts.allSatisfy({ $0.wholeMatch(of:/id:[A-Za-z0-9_-]{1,128}/) != nil })) {
             return nil
         }
+        self.partial = result.text("status") == "partial"
         self.source = source.fieldID
         self.field = key
         self.current = current
@@ -95,42 +105,71 @@ extension ComponentClient {
 struct ComponentStorageToolbar: View {
     let storage: ComponentStorageContext
     let folders: ComponentStorageFolders?
+    var accountLabel: String? = nil
+    var hostLabel: String? = nil
     let move: (String) -> Void
 
     var body: some View {
         VStack(alignment:.leading,spacing:6) {
-            Label(account,systemImage:"folder").desktopUIFont(.headline).textSelection(.enabled)
+            SettingsDetail(storage.nextcloud == nil ? storage.profile.title : "Nextcloud",
+                           value: accountLabel ?? storage.account.fieldName)
+            if let folders {
+                SettingsDetail(L10n.text("Folder"), value: currentFolder(folders))
+                SettingsActions {
+                    if let parent = folders.parent {
+                        Button { move(parent) } label: {
+                            Label(L10n.text("Up one level"), systemImage: "arrow.up")
+                        }
+                    }
+                    if !folders.children.isEmpty {
+                        DesktopActionMenu(L10n.text("Open folder…")) {
+                            ForEach(folders.children, id: \.path) { item in
+                                Button { move(item.path) } label: { Text(verbatim: folders.title(for: item)) }
+                            }
+                        }
+                    }
+                }
+                if folders.partial {
+                    Text(FileLocationStatus.partial.locationNotice).desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                }
+            }
             if let files = storage.nextcloud, !files.allowed.contains("save") {
                 Text(ccText("To save a copy, allow downloads and storage, then choose an output folder and enable file listing and saving.",
                             "如需另存副本，请允许下载和存储，选择输出文件夹，并启用文件列表与保存。"))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             } else if let output = storage.binding["fileSelections"]?["output"]?["name"]?.stringValue {
-                Text(L10n.text("Download folder") + " · " + output).desktopUIFont(.callout).textSelection(.enabled)
+                SettingsDetail(L10n.text("Download folder"), value: output)
+                if let hostLabel { SettingsDetail(L10n.text("Destination"), value: hostLabel) }
             }
             if !Set(storage.binding.strings("operations")).isDisjoint(with:["upload","replace"]) {
                 Text(storage.profile != .webdav && storage.profile != .dropbox ? L10n.text("Uploads create new files only. A name conflict stops the upload.") :
                         L10n.text("New uploads stop on conflict. Replacing a file requires its current version and approval."))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
-            if let folders {
-                HStack {
-                    Button { if let parent = folders.parent { move(parent) } } label: {
-                        Label(L10n.text("Up one level"),systemImage:"arrow.up")
-                    }.buttonStyle(.desktopFlat).disabled(folders.parent == nil)
-                    Menu(L10n.text("Open folder…")) {
-                        ForEach(folders.children,id:\.path) { item in
-                            Button { move(item.path) } label: { Text(verbatim:item.name) }
-                        }
-                    }.disabled(folders.children.isEmpty).desktopSelectionControl()
+            DisclosureGroup(L10n.text("Technical details")) {
+                SettingsDetail(ccText("Connection ID", "连接编号"), value: storage.account.fieldID)
+                if storage.profile != .webdav || storage.nextcloud != nil {
+                    SettingsDetail(ccText("Resource identifier", "资源标识"),
+                                   value: storage.binding.strings("resources").joined(separator: "\n"))
+                }
+                if let folders, storage.profile != .webdav, !folders.current.isEmpty {
+                    SettingsDetail(ccText("Folder IDs", "文件夹编号"), value: folders.current)
                 }
             }
         }.fixedSize(horizontal:false,vertical:true)
     }
 
-    private var account: String {
-        var parts = [storage.nextcloud == nil ? storage.profile.title : "Nextcloud",storage.account.fieldName,String(storage.account.fieldID.prefix(8))]
-        if storage.profile != .webdav || storage.nextcloud != nil { parts.append(contentsOf:storage.binding.strings("resources")) }
-        if let folders, !folders.current.isEmpty { parts.append(folders.current) }
-        return parts.joined(separator:" · ")
+    private func currentFolder(_ folders: ComponentStorageFolders) -> String {
+        if storage.profile == .webdav {
+            let root = storage.nextcloud == nil ? "" : storage.binding.strings("resources").first ?? ""
+            if folders.current.isEmpty { return root.isEmpty ? ccText("Authorized root", "已授权的根目录") : root }
+            return (root == "/" || root.isEmpty ? "" : root + "/") + folders.current
+        }
+        guard let id = folders.current.split(separator: "/").last else {
+            return ccText("Authorized root", "已授权的根目录")
+        }
+        // These providers return IDs for the currently displayed path.
+        // A child's label from an older listing is not its verified name.
+        return ccText("Folder ID \(id)", "文件夹编号 \(id)")
     }
 }
