@@ -108,6 +108,11 @@ extension ServerState {
             }
             guard (prior?.version ?? 0) == proposal.version, proposal.status != .superseded,
                   prior?.status != .superseded else { throw Abort(.conflict) }
+            // The expiry picker can go stale between review and submission.
+            // An immediately unusable proposal must not retire a live default.
+            guard (proposal.expires ?? .distantFuture) > .now else {
+                throw Abort(.conflict, reason: "This memory changed or was removed. Review your draft before saving.")
+            }
             var record = proposal
             record.value = try AidesService.required(record.value, max: 2000)
             record.topic = try AidesService.optional(record.topic, max: 100)
@@ -138,7 +143,9 @@ extension ServerState {
             record.updated = .now
             record.version = (prior?.version ?? 0) + 1
             record.revision = app.revision
-            record.replaces = nil
+            // Only the host can link versions. An in-place correction to
+            // the same subject retains the previous replacement link.
+            record.replaces = prior?.scope == record.scope && prior?.topic == record.topic ? prior?.replaces : nil
             if !record.topic.isEmpty && record.status == .confirmed {
                 supersede(&record)
             }
@@ -146,19 +153,19 @@ extension ServerState {
         }
     }
 
-    @discardableResult
-    private mutating func supersede(_ record: inout ContextNote) -> Bool {
-        var prior = [UUID]()
+    private mutating func supersede(_ record: inout ContextNote) {
+        // Multiple older rows can exist in imported states. Link the latest
+        // one deterministically and keep every superseded ID unavailable.
+        var prior: ContextNote?
         for old in context.notes.values where old.id != record.id && old.scope == record.scope &&
             old.status == .confirmed && old.type == record.type && old.topic == record.topic {
-            if record.automatic && !old.automatic { return false }
-            prior.append(old.id)
+            context.notes[old.id]?.status = .superseded
+            if let previous = prior, (previous.revision, previous.id.uuidString) >= (old.revision, old.id.uuidString) {
+                continue
+            }
+            prior = old
         }
-        for id in prior {
-            context.notes[id]?.status = .superseded
-            record.replaces = id
-        }
-        return true
+        if let prior { record.replaces = prior.id }
     }
 
     static func safeNote(_ text: String) -> Bool {
