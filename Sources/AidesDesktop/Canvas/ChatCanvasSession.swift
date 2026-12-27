@@ -119,7 +119,7 @@ extension ServerClient {
               path == "start" || path == "event" else { throw CancellationError() }
         return try await requests.run {
             let request = try canvasRequest(path, body: body, credential: credential)
-            let (bytes, response) = try await Self.session().bytes(for: request)
+            let (bytes, response) = try await streamSession.bytes(for: request)
             defer { bytes.task.cancel() }
             guard let http = response as? HTTPURLResponse, http.url == request.url else {
                 throw ServerError.invalidResponse
@@ -152,7 +152,7 @@ extension ServerClient {
         guard let requests, let credential else { return }
         try? await requests.run {
             let request = try canvasRequest("stop", body: CanvasSessionStop(attemptID: id), credential: credential)
-            let (bytes, response) = try await Self.session().bytes(for: request)
+            let (bytes, response) = try await streamSession.bytes(for: request)
             defer { bytes.task.cancel() }
             guard let http = response as? HTTPURLResponse, http.url == request.url else {
                 throw ServerError.invalidResponse

@@ -145,6 +145,15 @@ struct ServerClient: Sendable {
         return waitingForApple ? appleSession : defaultSession
     }
 
+    /// Byte streams run in SwiftUI tasks which need not inherit task locals.
+    /// Honor the same loopback-only fixture scope as the JSON transport.
+    var streamSession: URLSession {
+        #if DEBUG
+        if endpoint.isLoopback, let fixtureSession { return fixtureSession }
+        #endif
+        return Self.session()
+    }
+
     private static func makeSession(waitingForApple: Bool) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         // The server may send no bytes until the target Mac finishes. Allow

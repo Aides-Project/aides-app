@@ -27,7 +27,7 @@ extension ServerClient {
             request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONEncoder().encode(access)
-            let (bytes, response) = try await Self.session().bytes(for: request)
+            let (bytes, response) = try await streamSession.bytes(for: request)
             defer { bytes.task.cancel() }
             guard let http = response as? HTTPURLResponse, http.url == request.url else {
                 throw ServerError.invalidResponse
