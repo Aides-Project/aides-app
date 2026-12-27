@@ -604,6 +604,7 @@ extension ComponentClient {
             return ComponentPagePresentation(label: names.joined(separator: "\n"), needsReview: review,
                 sourceSummary: details.joined(separator: "\n"))
         }
+        if let package, isPaused(package) { return display(review: true) }
         if let issue = accountIssue(for:page) { return display([issue.displayLabel, issue.reason], review:true) }
         guard let id = page["connector"]?.stringValue else {
             return display(review: entry?.strings("requires").contains { $0.hasPrefix("connector:") } == true)
@@ -693,7 +694,7 @@ extension ComponentClient {
             if item.flag("enabled"), !pagePresentation(item).needsReview { return true }
             guard includePlaceholders, areaEnabled, item.flag("configuredEnabled"),
                   let package = installations.first(where: { $0["id"] == item["installation"] }),
-                  package.canJoinArea, isMember(package) else { return false }
+                  package.canJoinArea, isMember(package), !isPaused(package) else { return false }
             return accountIssue(for:item) != nil
         }.sorted { a, b in
             let left = a["widgetLayout"]?["order"]?.intValue ?? a["order"]?.intValue ?? Int.max

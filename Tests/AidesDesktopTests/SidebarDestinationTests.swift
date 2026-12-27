@@ -9,6 +9,7 @@ struct SidebarDestinationTests {
         let area = UUID(), workspace = UUID()
         var generation = UUID()
         var member = true
+        var paused = false
         var revision = 1
 
         func catalog() -> ComponentJSON {
@@ -20,11 +21,32 @@ struct SidebarDestinationTests {
             let packages = views.map { view in
                 ComponentJSON.object(["id": .string(view.fieldID), "generation": .string(generation.uuidString),
                     "manifest": .object(["name": .string("Meetings")]),
+                    "pausedComponentAreas": .array(paused ? [.string(area.uuidString)] : []),
                     "memberAreas": .array(member ? [.string(area.uuidString)] : [])])
             }
             return .object(["revision": .number(Double(revision)), "workspaceID": .string(workspace.uuidString),
-                            "memberships": .bool(true), "installations": .array(packages), "bindings": .array(views)])
+                            "memberships": .bool(true), "componentPause": .number(1), "installations": .array(packages), "bindings": .array(views)])
         }
+    }
+
+    @Test func pausedPagesDisappearEvenWithStaleEnabledFlags() async throws {
+        let host = Fixture()
+        let client = ComponentClient(area: host.area) { request in
+            #expect(request["action"] == .string("catalog"))
+            return host.catalog()
+        }
+        await client.refresh()
+        let page = try #require(client.destinations().first)
+        let binding = try #require(client.bindings.first)
+        host.paused = true
+        await client.refresh(force: true)
+        #expect(client.destinations().isEmpty)
+        #expect(client.pagePresentation(binding).needsReview)
+        #expect(!page.matches(client, in: host.area))
+        #expect(client.members.count == 2)
+        host.paused = false
+        await client.refresh(force: true)
+        #expect(client.destinations().count == 2)
     }
 
     @Test func duplicateTitlesDoNotSelectByDisplayNameOrShortCode() async throws {
