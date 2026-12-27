@@ -5,7 +5,7 @@ enum ChatReadingSpace: Hashable { case transcript }
 /// Measure in transcript coordinates, independent of scroll movement. Retain
 /// the first visible paragraph if a placeholder above it changes size. During a
 /// user gesture or explicit navigation only sample positions, never fight it.
-struct ChatReadingAnchor {
+struct ChatTimelineReadingAnchor {
     struct Row: Equatable, Sendable {
         let id: UUID
         let isSection: Bool
@@ -32,8 +32,8 @@ struct ChatReadingAnchor {
 }
 
 private struct ChatReadingRows: PreferenceKey {
-    static let defaultValue: [ChatReadingAnchor.Row] = []
-    static func reduce(value: inout [ChatReadingAnchor.Row], nextValue: () -> [ChatReadingAnchor.Row]) {
+    static let defaultValue: [ChatTimelineReadingAnchor.Row] = []
+    static func reduce(value: inout [ChatTimelineReadingAnchor.Row], nextValue: () -> [ChatTimelineReadingAnchor.Row]) {
         value += nextValue()
     }
 }
@@ -55,7 +55,7 @@ private struct ChatReadingMarker: ViewModifier {
 
 private struct ChatReadingScroll: ViewModifier {
     final class StateBox {
-        var anchor = ChatReadingAnchor()
+        var anchor = ChatTimelineReadingAnchor()
     }
     let chat: UUID
     @Binding var position: ScrollPosition
@@ -65,7 +65,7 @@ private struct ChatReadingScroll: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: chat) { state.anchor = ChatReadingAnchor() }
+            .onChange(of: chat) { state.anchor = ChatTimelineReadingAnchor() }
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + headerHeight }
                 action: { _, y in state.anchor.offset = y }
             .onPreferenceChange(ChatReadingRows.self) { rows in

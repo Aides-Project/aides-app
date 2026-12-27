@@ -38,11 +38,11 @@ struct ChatMarkdownStreamingTests {
 
     @Test func anchorCompensatesAboveButNeverFollowsGrowthBelow() {
         let first = UUID(), second = UUID()
-        func rows(_ a: CGFloat, _ b: CGFloat) -> [ChatReadingAnchor.Row] {
+        func rows(_ a: CGFloat, _ b: CGFloat) -> [ChatTimelineReadingAnchor.Row] {
             [.init(id: first, isSection: true, rect: .init(x: 0, y: 0, width: 240, height: a)),
              .init(id: second, isSection: true, rect: .init(x: 0, y: a, width: 240, height: b))]
         }
-        var anchor = ChatReadingAnchor()
+        var anchor = ChatTimelineReadingAnchor()
         anchor.offset = 124
         #expect(anchor.update(rows(110, 390), enabled: true, inset: 0) == nil)
         #expect(anchor.update(rows(110, 422), enabled: true, inset: 0) == nil)
