@@ -29,6 +29,24 @@ struct ProjectEditBatch: Codable, Equatable, Sendable {
     let requester: UUID
     let policy: UUID?
     let intent: String
+
+    /// A remote preparation and dispatch run in separate processes. Bind
+    /// both the opaque input set and the local policy outcome to this exact
+    /// proposal so a peer cannot elevate a review to automatic execution.
+    struct RemoteAdmission: Codable, Equatable, Sendable {
+        let selection: UUID
+        let intent, inputs: String
+        let routine: Bool
+    }
+
+    private(set) var remoteAdmission: RemoteAdmission?
+
+    mutating func bindRemote(_ admission: RemoteAdmission) throws {
+        guard revision == 0, remoteAdmission == nil, action == .apply else { throw ProjectIO.changed }
+        remoteAdmission = admission
+        plan.fingerprint = try proposalSeal()
+    }
+
     let targets: [UUID: ProjectEditTarget]
     let destinations: [UUID: ProjectEditTarget]
     let action: ProjectEditAction
@@ -122,13 +140,15 @@ struct ProjectEditBatch: Codable, Equatable, Sendable {
             basis.items[i].reason = nil
         }
         let ids = basis.items.map(\.id)
-        return try TaskBasis.fingerprint([
+        var fields = try [
             "project.edits.batch.1", TaskBasis.fingerprint(basis), TaskBasis.fingerprint(grant),
             chat.uuidString, origin.uuidString, requester.uuidString, policy?.uuidString ?? "", intent,
             action.rawValue, TaskBasis.fingerprint(ids.map { targets[$0] }),
             TaskBasis.fingerprint(ids.map { destinations[$0] }),
             TaskBasis.fingerprint(ids.map { predecessors[$0] }), TaskBasis.fingerprint(ids.map { incoming[$0] })
-        ])
+        ]
+        if let remoteAdmission { fields.append(try TaskBasis.fingerprint(remoteAdmission)) }
+        return try TaskBasis.fingerprint(fields)
     }
 
     mutating func authorize(_ choice: ProjectEditDecision?, device: UUID) throws {
