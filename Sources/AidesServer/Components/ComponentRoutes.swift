@@ -30,13 +30,14 @@ extension OperationGateway {
     }
 
     func bootstrap(_ store: StateStore<ServerState>) async throws {
-        let current = await store.snapshot()
-        if current.components.areaMembers != nil || current.bindings?.isEmpty == false || current.components.pausedAreas != nil || current.components.memberPauses != nil {
-            try await store.update { $0.migrateComponentMembership() }
-        }
-        if current.documents?.isEmpty == false || current.components.datasets.values.contains(where:{ !$0.documentIDs.isEmpty }) {
+        // Freeze legacy restrictions before normalizing membership. No
+        // recovery or package cleanup may use the pre-migration snapshot.
+        try await store.bootstrapComponentMembership(registry: registry)
+        let membership = await store.snapshot()
+        if membership.documents?.isEmpty == false || membership.components.datasets.values.contains(where:{ !$0.documentIDs.isEmpty }) {
             try await store.update { try $0.migrateDocumentCollections(registry:registry) }
         }
+        let current = await store.snapshot()
         let live = Set((current.installed ?? [:]).values.map(\.directoryName))
         if let files = try? ChatAttachmentFiles.list(in:registry.root) {
             for name in files where name.hasSuffix("/") {
