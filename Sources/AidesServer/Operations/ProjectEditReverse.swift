@@ -159,6 +159,20 @@ struct ProjectEditReversal {
                 assessed.append(ProjectEditItem(id: id, kind: .create, name: item.name, destination: nil,
                     before: nil, after: item.before, beforeDigest: nil, afterDigest: item.beforeDigest,
                     beforeBytes: 0, afterBytes: item.beforeBytes, status: .pending, directoryPaths: item.directoryPaths))
+            } else if action == .undo, item.kind == .modify, head.batch.automatic,
+                      chain.steps.allSatisfy({ $0.batch.automatic && $0.item.kind == .modify &&
+                          $0.receipt.status == .verified }) {
+                // Swapping back the verified original can remove most or all
+                // of our own insertion. Reassess the original net edit under
+                // today's policy, not the deletion ratio of that insertion.
+                // Only the assessment changes. The executor still requires
+                // the exact two objects, including an empty original.
+                guard source.pin != nil, source.digest == item.beforeDigest,
+                      head.receipt.recovery?.size == item.afterBytes,
+                      item.afterDigest == chain.steps.first?.item.beforeDigest else { throw ProjectIO.changed }
+                assessed.append(ProjectEditItem(id: id, kind: .modify, name: item.name, destination: nil,
+                    before: item.after, after: item.before, beforeDigest: item.afterDigest, afterDigest: item.beforeDigest,
+                    beforeBytes: item.afterBytes, afterBytes: item.beforeBytes, status: .pending))
             } else {
                 assessed.append(item)
             }
