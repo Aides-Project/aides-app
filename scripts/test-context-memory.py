@@ -198,6 +198,10 @@ def run(server):
     b.post("/chats", {"id":chat, "title":"Temporary preference", "role":"task", "projectID":project})
     require(memories(ask(b, "What is the stencil color?")[2]) == [saved["id"]], "Missing saved fact")
     ask(a, "For this trip only, use salmon for the stencil.")
+    chat = uid()
+    a.post("/chats", {"id":chat, "title":"Regular order", "role":"task", "projectID":project})
+    require(memories(ask(a, "What is the stencil color?")[2]) == [saved["id"]],
+            "A one-off choice replaced the standing decision")
     replacement = dict(note, id=uid(), type="fact", topic=saved["topic"], value="The stencil color is coral.")
     updated = edit(b, "save", replacement)
     record = fixtures["find"](updated["notes"], id=replacement["id"])
@@ -245,6 +249,23 @@ def run(server):
     require(evidence["text"] == "画册封套使用织锦。", "Original suggestion supplanted its correction")
     print("PASS unconfirmed decision withheld, peer review, restart and cross-chat citation")
 
+    # An old review screen must not promote an automatic suggestion after
+    # the device that supplied the original leaves this workspace.
+    invite = a.post("/pair/invites", {})["code"]
+    guest = anon.post("/pair", {"code":invite, "name":"Contributor"})
+    chat = uid()
+    b.post("/chats", {"id":chat, "title":"Guest", "role":"task", "projectID":project})
+    _, key, _ = ask(Client(server.port, guest["token"]), "Remember the parcel shelf is oak.")
+    stale = fixtures["find"](snapshot(b)["notes"], id=key)
+    require(stale and stale["status"] == "candidate", "Guest did not propose a memory")
+    a.request("DELETE", "/devices/" + guest["deviceID"])
+    server.stop()
+    server.start()
+    revoked = not fixtures["find"](snapshot(b)["notes"], id=key)
+    print("Pending suggestion hidden after device removal and restart", revoked, flush=True)
+    if revoked:
+        edit(b, "save", dict(stale, status="confirmed"), status=409)
+
     # A memory and a conflicting default are intentionally available in each
     # new chat. Only the user outside supplied text can limit the turn.
     color = dict(note, id=uid(), type="fact", topic="Stencil color", value="The stencil color is rose.")
@@ -282,6 +303,7 @@ def run(server):
         print("Source", i, "memory", color["id"] in chosen, "rule", rule["id"] in chosen,
               "calls", trace["calls"], "expected", bool(expected), flush=True)
     require(not failed, "Check current-message scope: " + str(failed))
+    require(revoked, "A suggestion survived the removal of the originating device")
     require(retired, "Automatic duplicate survived a direct save")
     require(linked, "Correction lost the original relationship")
     print("PASS one candidate per source and preserved replacement relationship")

@@ -4,6 +4,50 @@ import Testing
 @testable import AidesServer
 
 struct MemoryMaintenanceTests {
+    @Test func skippedIdlePassesDoNotAccumulateOrReturnLate() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let reviewer = ModelProfile(name: "Local fixture", kind: .mlx, endpoint: "", model: "fixture",
+                                    downloadAvailable: true)
+        try await f.service.store.update { state in
+            state.app.models.append(reviewer)
+            try state.editMemory(.init(state.memorySettings.revision, .refinement(reviewer.id)), device: f.owner)
+        }
+        let chat = ContinuityConversation(fixture: f)
+        let first = try await chat.reply("采用长边装订。", answer: "好。")
+        let initial = await f.service.store.snapshot()
+        let stale = try #require(LocalRefinement(first.claim.run.id, state: initial))
+        for i in 1...5 {
+            try await chat.reply("接下来检查样张 \(i)。", answer: "好。")
+        }
+        var latest = await f.service.store.snapshot()
+        #expect(latest.context.summaries.count == 1)
+        stale.apply(#"{"decision":"采用长边装订。"}"#, to: &latest)
+        #expect(latest.memorySettings.notes.isEmpty)
+        #expect(latest.app.chats[0].messages.contains { $0.id == first.claim.origin })
+    }
+
+    @Test func savingAnAssistantSuggestionRequiresAnExplicitChatScopedChoice() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let answer = "Breeze or Riverstone."
+        let first = try await chat.reply("Suggest two names for the kayak.", answer: answer)
+        var state = await f.service.store.snapshot()
+        #expect(state.memorySettings.notes.isEmpty)
+        var choice = ContextNote(scope: .project(f.project.id), topic: "Kayak", value: "Riverstone",
+                                 source: first.claim.run.id)
+        var broadened = state
+        #expect(throws: (any Error).self) {
+            try broadened.editMemory(.init(broadened.memorySettings.revision, .save(choice)), device: f.peer)
+        }
+        choice.scope = .chat(f.chat.id)
+        try state.editMemory(.init(state.memorySettings.revision, .save(choice)), device: f.peer)
+        let saved = try #require(state.memorySettings.notes.first)
+        #expect(!saved.automatic && !saved.eligible && saved.status == .confirmed)
+        #expect(saved.source == first.claim.run.id && saved.value == choice.value)
+    }
+
     @Test func savingAnOriginalRetiresItsSuggestionsAcrossDevicesAndRestart() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
