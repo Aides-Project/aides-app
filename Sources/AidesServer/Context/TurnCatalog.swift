@@ -398,7 +398,8 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
                                        supportsWorkspaceSearch: state.workspaceSourceKey?.count == 32,
                                        supportsReportCanvas: ChatProjection.available,
                                        analysisWidgets: widgets,
-                                       analysisWorkerLimit: analysisWorkerLimit(project: catalog.scope.projectID)))
+                                       analysisWorkerLimit: analysisWorkerLimit(project: catalog.scope.projectID),
+                                       supportsSelectedOnly: true))
     }
     api.post("context", "preview", ":id", ":revision") { request in
         let device = try await service.authenticatedDevice(request)

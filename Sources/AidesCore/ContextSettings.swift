@@ -99,6 +99,9 @@ public struct TurnSelection: Codable, Sendable {
     public var documents: [UUID] = []
     public var approved: [UUID] = []
     public var lookup = false
+    /// Restrict evidence to this submission's selected copies and files.
+    /// An absent value preserves existing requests and their encoded digests.
+    public var selectedOnly: Bool?
     public var approvePreference: Bool?
     public var preferenceRevision: Int?
     public var modelID: UUID?
@@ -108,6 +111,17 @@ public struct TurnSelection: Codable, Sendable {
 }
 
 extension TurnSelection {
+    public var compatibleWithSelectedOnly: Bool {
+        reference == nil && record == nil && approveRecord != true && handoffChatID == nil &&
+            analysisDocuments == nil && analysisConnector == nil && canvasRevision == nil &&
+            canvasSummary == nil && reportCanvas == nil &&
+            (workspaceSources ?? []).allSatisfy { $0.kind == .document || $0.kind == .file }
+    }
+
+    public func hasSelectedMaterial(attachments: Bool) -> Bool {
+        attachments || !documents.isEmpty || workspaceSources?.contains { $0.kind == .document || $0.kind == .file } == true
+    }
+
     public func acceptsReport(local: Bool) -> Bool {
         guard reportCanvas != nil || analysisConnector != nil else { return true }
         guard local, !lookup, !documents.isEmpty || analysisConnector != nil,
@@ -231,13 +245,15 @@ public struct ContextOptions: Codable, Sendable {
     /// A missing limit on a supporting host means the original fixed pair.
     public let analysisWorkerLimit: Int?
     public let supportsWorkspaceSearch: Bool?
+    public let supportsSelectedOnly: Bool?
     public let supportsReportCanvas: Bool?
     /// Distinct from agent tools, even if one connector supports both uses.
     public let analysisWidgets: [TurnOption]?
     public init(revision: Int, items: [TurnOption], unavailableAccounts: [AccountAccessIssue]? = nil,
                 supportsDocumentAnalysis: Bool? = nil, supportsWorkspaceSearch: Bool? = nil,
                 supportsReportCanvas: Bool? = nil, analysisWidgets: [TurnOption]? = nil,
-                analysisWorkerLimit: Int? = nil) {
+                analysisWorkerLimit: Int? = nil, supportsSelectedOnly: Bool? = nil) {
+        self.supportsSelectedOnly = supportsSelectedOnly
         self.analysisWorkerLimit = analysisWorkerLimit
         self.supportsReportCanvas = supportsReportCanvas
         self.analysisWidgets = analysisWidgets

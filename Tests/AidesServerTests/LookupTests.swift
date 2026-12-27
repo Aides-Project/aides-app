@@ -173,13 +173,15 @@ extension LookupTests {
             let local = provider.kind.isLocal
             var snapshot = export
             snapshot.app.models = [provider]
-            let query = Message("Check WD19 using only the selected document.",role:.user)
+            let query = Message(local ? "Check WD19 using only the selected document." :
+                "Also look through all saved notes and other documents for WD19.",role:.user)
             snapshot.app.chats[0].messages = [Message("WD19 SECRET29",role:.user),Message("Agreed",role:.assistant),query]
             var task = Run(chatID:chat.id,input:query,modelID:provider.id,
                            authority:.frozen(cutoff:snapshot.app.revision),approvedCloud:!local)
             task.status = .running
             snapshot.runs = [task]
             var choice = choiceForCloud
+            if !local { choice.selectedOnly = true }
             choice.modelID = provider.id
             choice.connectionID = local ? nil : connection.id
             choice.approved = [docs[0].id,extra.id,enabled.id]
@@ -188,7 +190,7 @@ extension LookupTests {
                 cutoff:snapshot.app.revision,selection:choice)
             strict.attemptID = UUID()
             var empty = strict
-            #expect(throws: StorageError.self) { try empty.freeze(work:task,model:provider,in:snapshot) }
+            #expect(throws: (any Error).self) { try empty.freeze(work:task,model:provider,in:snapshot) }
             strict.selection?.documents = [docs[0].id]
             try strict.freeze(work:task,model:provider,in:snapshot)
             snapshot.context.requests = [task.id:strict]

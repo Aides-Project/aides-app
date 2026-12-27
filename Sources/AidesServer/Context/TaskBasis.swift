@@ -1,5 +1,6 @@
 import AidesCore
 import Foundation
+import Vapor
 
 /// Private, immutable upper bound. Fingerprints contain no document bytes,
 /// preview text or credentials. Only a later plan can make an item necessary.
@@ -113,10 +114,10 @@ extension ContextRequest {
               work.chatID == chat.id, work.matches(message) else {
             throw StorageError("The original request could not be verified.")
         }
-        let recall = RecallPolicy(message.text)
+        let recall: RecallPolicy = selection?.selectedOnly == true ? .selectedOnly : RecallPolicy(message.text)
         if recall.excludesHistory, selection?.reference != nil ||
             selection?.workspaceSources?.contains(where: { $0.kind == .memory || $0.kind == .message }) == true {
-            throw StorageError("Remove the prior source or clarify which material to use.")
+            throw Abort(.badRequest, reason:"Remove the prior source or clarify which material to use.")
         }
         let approved = Set(selection?.approved ?? [])
         let local = model.kind.isLocal
@@ -125,15 +126,14 @@ extension ContextRequest {
         let sources = selection?.workspaceSources ?? []
         let copies = Set(selection?.documents ?? [])
         if exclusive {
-            guard !copies.isEmpty || !sources.isEmpty || state.pendingChatAttachments?[taskID]?.files.isEmpty == false else {
-                throw StorageError("Select a document or attach the material to use for this message.")
+            let attached = state.pendingChatAttachments?[taskID]?.files.isEmpty == false
+            guard selection?.hasSelectedMaterial(attachments:attached) ?? attached else {
+                throw Abort(.badRequest, reason:"Select a document or attach the material to use for this message.")
             }
-            guard sources.allSatisfy({ $0.kind == .document || $0.kind == .file }),
-                  !report, selection?.record == nil, selection?.analysisDocuments == nil,
-                  selection?.canvasSummary == nil, selection?.canvasRevision == nil,
+            guard selection?.compatibleWithSelectedOnly != false,
                   sensitiveReply == nil, work.handoffID == nil, projectWork == nil, editIntent == nil,
                   deviceTurn?.action == nil else {
-                throw StorageError("Review the selected material separately from other sources and actions.")
+                throw Abort(.badRequest, reason:"Review the selected material separately from other sources and actions.")
             }
         }
         if report {
@@ -238,6 +238,14 @@ extension ContextRequest {
     }
 
     func validateFormat() throws {
+        if basis?.recall == .selectedOnly || selection?.selectedOnly == true {
+            guard let basis, basis.recall == .selectedOnly, basis.notes.isEmpty,
+                  basis.operationGrants == nil, basis.selectedConnectors == nil, basis.reference == nil,
+                  basis.workspaceRead?.hasSearchTargets != true, selection?.compatibleWithSelectedOnly != false,
+                  Set(basis.documents.keys).isSubset(of:Set((selection?.documents ?? []).map(\.uuidString))),
+                  basis.attachmentDigest != nil || selection?.hasSelectedMaterial(attachments:false) == true
+            else { throw StorageError("Invalid selected material authorization.") }
+        }
         if selection?.analysisConnector != nil || selection?.reportCanvas != nil || basis?.displayWidgetStamp != nil {
             guard let basis, let selection, selection.acceptsReport(local: basis.target.provider.isLocal),
                   !basis.approvedCloud, sensitiveReply == nil, handoffDigest == nil,

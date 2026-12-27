@@ -18,11 +18,14 @@ struct HistoryPrecisionTests {
     }
 
     @Test func currentUserChoosesTheSourceBoundary() {
-        for text in ["仅分析附件、不要参考过去信息。","请以附件为唯一来源。",
+        for text in ["只查看本次选择的资料。", "回答时仅以这份附件为准。", "仅限于这份附件",
+                     "Based solely on this attachment.", "Read this file in isolation. Ignore my notes.",
+                     "仅分析附件、不要参考过去信息。","请以附件为唯一来源。",
                      "Check this in the selected file only.","Use just the selected documents."] {
             #expect(RecallPolicy(text) == .selectedOnly)
         }
-        for text in ["只读所选账簿的这几条。", "不要只看附件，查另一个文档。","Do not only use the attachment.",
+        for text in ["如何仅用附件回答问题？", "How can I use only the selected documents?",
+                     "只读所选账簿的这几条。", "不要只看附件，查另一个文档。","Do not only use the attachment.",
                      "原文说‘只看文件’，请对比其他资料。", "Compare this attachment with other sources."] {
             #expect(RecallPolicy(text) == .standard)
         }

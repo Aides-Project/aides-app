@@ -195,6 +195,16 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
         return try await json(service.selectChatModel(input.modelID, in: id(request), deviceID: device,
                                                       expecting: input.expectedRoute, previous: input.previousModelID))
     }
+    // Separate path so an older host that ignores new JSON fields
+    // cannot reinterpret an exclusive submission as an ordinary one.
+    api.on(.POST, ":id", "selected-messages", body: .collect(maxSize: "2mb")) { request in
+        let device = try await service.authenticatedDevice(request)
+        let input = try decode(NewMessage.self, request)
+        guard input.selection?.selectedOnly == true else {
+            throw Abort(.badRequest, reason: "Review the selected materials before sending.")
+        }
+        return try await json(service.message(in: id(request), input: input, deviceID: device))
+    }
     api.on(.POST, ":id", "messages", body: .collect(maxSize: "768kb")) { request in
         let device = try await service.authenticatedDevice(request)
         let input = try decode(NewMessage.self, request)
