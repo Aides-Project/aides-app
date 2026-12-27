@@ -19,7 +19,11 @@ struct ChatReplyTail: Equatable {
         if id != prior.id || revision != prior.revision || text != prior.text { return true }
         // No new chat message is added for steering. A pending receipt,
         // adoption or interim answer can arrive while the tail stays still.
-        return followUps.count >= prior.followUps.count && followUps != prior.followUps
+        return followUps.contains { change in
+            guard let old = prior.followUps.first(where: { $0.id == change.id }) else { return true }
+            return change.status != old.status || (change.answered && !old.answered) ||
+                (change.continued && !old.continued)
+        }
     }
 }
 

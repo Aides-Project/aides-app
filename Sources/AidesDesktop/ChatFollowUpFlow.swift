@@ -77,7 +77,10 @@ struct ChatFollowUpFlow {
             }
             if !ordered.isEmpty { byOrigin[origin] = ordered }
         }
-        if let latest = chat.messages.last(where: { byOrigin[$0.id] != nil }), let rows = byOrigin[latest.id] {
+        // Always follow the last *visible turn*. Looking backwards for any
+        // receipt would resurrect an old group when this turn has none.
+        let latest = chat.messages.last { $0.role == .user && !pending.contains($0.id) }
+        if let latest, let rows = byOrigin[latest.id] {
             tail = rows.map { Change(id:$0.id,status:$0.status,answered:$0.answer != nil,continued:$0.continued == true) }
         }
     }
