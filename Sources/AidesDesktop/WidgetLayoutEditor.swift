@@ -15,14 +15,14 @@ enum WidgetStep: String, CaseIterable {
         }
     }
 
-    static func shortcut(_ key: KeyEquivalent, modifiers: EventModifiers) -> Self? {
+    static func shortcut(_ key: UInt16, modifiers: NSEvent.ModifierFlags) -> Self? {
         // Function and numeric-pad bits can accompany hardware arrow events.
         guard modifiers.intersection([.command, .option, .shift, .control]) == [.command, .option] else { return nil }
         switch key {
-        case .upArrow: return .up
-        case .downArrow: return .down
-        case .leftArrow: return .left
-        case .rightArrow: return .right
+        case 126: return .up
+        case 125: return .down
+        case 123: return .left
+        case 124: return .right
         default: return nil
         }
     }
@@ -101,16 +101,14 @@ private struct WidgetLayoutActions: ViewModifier {
     let title: String
     let configure: () -> Void
     @Environment(\.widgetReveal) private var reveal
-    @Environment(\.desktopPalette) private var palette
     @Environment(\.appearsActive) private var active
     @Environment(\.isEnabled) private var enabled
     @ViewState private var hovered = false
     @ViewState private var draft: WidgetNameDraft?
-    @FocusState private var focused: Bool
     @AccessibilityFocusState private var reading: Bool
 
     private var item: WidgetGridItem { commands.item }
-    private var shown: Bool { active && enabled && (hovered || focused || reading) }
+    private var shown: Bool { active && enabled && (hovered || reading) }
     private var description: String {
         let size = WidgetGalleryCard.specification(item.size)
         guard let p = item.position else { return size }
@@ -132,38 +130,23 @@ private struct WidgetLayoutActions: ViewModifier {
 
     private var menu: some View {
         let label = ccText("Widget actions for \(title)", "「\(title)」的小组件操作")
-        return Menu {
+        return DesktopActionMenu(iconOnly: true, showTrigger: shown, focusedKey: { event in
+            guard draft == nil, let step = WidgetStep.shortcut(event.keyCode, modifiers: event.modifierFlags)
+            else { return false }
+            if !event.isARepeat { move(step) }
+            return true
+        }) {
             actions
         } label: {
-            Image(systemName: "ellipsis")
-                .desktopUIFont(.body, weight: .medium)
-                .foregroundStyle(palette.glyph.color)
-                .frame(width: 28, height: 28)
-                .background(palette.surface.color, in: .circle)
-                .overlay { if focused || reading { Circle().strokeBorder(palette.focus) } }
-                .contentShape(.circle)
-                .opacity(shown ? 1 : 0)
+            Label(label, systemImage: "ellipsis.circle")
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .allowsHitTesting(shown)
-        .focusable(true)
-        .focusEffectDisabled()
-        .focused($focused)
+        .controlSize(.small)
         .accessibilityFocused($reading)
         .accessibilityIdentifier("widget-actions-" + item.id)
         .accessibilityLabel(Text(verbatim: label))
         .accessibilityValue(Text(verbatim: description))
         .accessibilityActions { actions }
         .help(label + "\n" + ccText("Move one cell with ⌘⌥ and an arrow key.", "按 ⌘⌥ 和方向键移动一格。"))
-        .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow], phases: .down) { key in
-            guard focused, active, enabled, draft == nil,
-                  !(NSApp.keyWindow?.firstResponder is NSTextView),
-                  let step = WidgetStep.shortcut(key.key, modifiers: key.modifiers) else { return .ignored }
-            move(step)
-            return .handled
-        }
     }
 
     @ViewBuilder private var actions: some View {

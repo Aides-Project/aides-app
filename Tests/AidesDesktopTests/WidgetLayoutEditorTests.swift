@@ -1,6 +1,6 @@
 import AidesCore
 import Foundation
-import SwiftUI
+import AppKit
 import Testing
 @testable import AidesDesktop
 
@@ -26,16 +26,16 @@ struct WidgetLayoutEditorTests {
     }
 
     @Test func movementRequiresTheExistingCommandOptionChord() {
-        let chord: EventModifiers = [.command, .option]
-        #expect(WidgetStep.shortcut(.upArrow, modifiers: chord) == .up)
-        #expect(WidgetStep.shortcut(.downArrow, modifiers: chord) == .down)
-        #expect(WidgetStep.shortcut(.leftArrow, modifiers: chord) == .left)
-        #expect(WidgetStep.shortcut(.rightArrow, modifiers: chord) == .right)
-        #expect(WidgetStep.shortcut(.upArrow, modifiers: []) == nil)
-        #expect(WidgetStep.shortcut(.downArrow, modifiers: [.option]) == nil)
-        #expect(WidgetStep.shortcut(.upArrow, modifiers: chord.union(.shift)) == nil)
-        #expect(WidgetStep.shortcut(.leftArrow, modifiers: chord.union(.control)) == nil)
-        #expect(WidgetStep.shortcut("z", modifiers: chord) == nil)
+        let chord: NSEvent.ModifierFlags = [.command, .option]
+        #expect(WidgetStep.shortcut(126, modifiers: chord) == .up)
+        #expect(WidgetStep.shortcut(125, modifiers: chord) == .down)
+        #expect(WidgetStep.shortcut(123, modifiers: chord) == .left)
+        #expect(WidgetStep.shortcut(124, modifiers: chord) == .right)
+        #expect(WidgetStep.shortcut(126, modifiers: []) == nil)
+        #expect(WidgetStep.shortcut(125, modifiers: [.option]) == nil)
+        #expect(WidgetStep.shortcut(126, modifiers: chord.union(.shift)) == nil)
+        #expect(WidgetStep.shortcut(123, modifiers: chord.union(.control)) == nil)
+        #expect(WidgetStep.shortcut(6, modifiers: chord) == nil)
     }
 
     @Test func menuEditsRequireTheOriginalVisibleCardAndRevision() async throws {
