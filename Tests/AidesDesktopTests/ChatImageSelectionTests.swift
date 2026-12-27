@@ -12,6 +12,20 @@ struct ChatImageSelectionTests {
          .init(name: "page.jpg", image: Data([3]))]
     }
 
+    @Test func sameNameReplyConsentIsBoundToTheCurrentSelection() {
+        var selection = files
+        let history = ChatAttachmentHistory(supportsImages: true)
+        history.choice = .snapshotsAndImage
+        let shown: Set<UUID> = [selection[2].id, UUID()]
+        history.apply(to: &selection, after: 1, displayed: shown)
+        #expect(selection[0].keepSnapshot == nil)
+        #expect(selection.dropFirst().allSatisfy { $0.keepSnapshot == true })
+        #expect(selection.map(\.showImageInReply) == [nil, false, true, false])
+        var next = files
+        history.apply(to: &next, after: 1, displayed: shown)
+        #expect(next.allSatisfy { $0.showImageInReply != true })
+    }
+
     @Test func textOnlyReviewIsPerImageAndAtomic() async throws {
         let selection = files
         var seen: [String] = []

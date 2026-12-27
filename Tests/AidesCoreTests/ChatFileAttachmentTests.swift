@@ -30,9 +30,32 @@ struct ChatFileAttachmentTests {
         #expect(CGImageSourceCreateImageAtIndex(image, 0, nil)?.width == 1_280)
         #expect(attachment.text == nil)
         #expect(attachment.label.isImage == true)
+        let group = [attachment, ChatFileAttachment(name: attachment.name, image: bytes),
+                     ChatFileAttachment(name: "three.jpg", image: bytes)]
+        try ChatFileAttachment.validate(group)
         #expect(throws: ChatAttachmentError.imageCount) {
-            try ChatFileAttachment.validate([attachment, ChatFileAttachment(name: "two.jpg", image: bytes)])
+            try ChatFileAttachment.validate(group + [ChatFileAttachment(name: "four.jpg", image: bytes)])
         }
+        #expect(throws: ChatAttachmentError.invalid) {
+            try ChatFileAttachment.validate([attachment, attachment])
+        }
+        // Valid JPEG application segments push each image above one third
+        // of the group budget while keeping it within the per-file limit.
+        var large = Data(bytes.prefix(2))
+        for _ in 0..<3 {
+            large.append(contentsOf: [0xff, 0xef, 0xf0, 0x00])
+            large.append(Data(count: 0xf000 - 2))
+        }
+        large.append(bytes.dropFirst(2))
+        var heavy = (1...3).map { _ in ChatFileAttachment(name: "cover.jpg", image: large) }
+        heavy[0].keepSnapshot = true
+        #expect(throws: ChatAttachmentError.imageSize) { try ChatFileAttachment.validate(heavy) }
+        let fitted = try ChatFileAttachment.fittingImages(heavy, after: 1)
+        try ChatFileAttachment.validate(fitted)
+        #expect(fitted[0].id == heavy[0].id && fitted[0].image == large && fitted[0].keepSnapshot == true)
+        #expect(fitted.compactMap(\.image).count == 3)
+        #expect(throws: ChatAttachmentError.invalid) { try ChatFileAttachment.fittingImages(heavy, after: 0) }
+
         let message = Message("What is this?", role: .user, attachments: [attachment.label])
         #expect(!String(decoding: try AppJSON.encoder().encode(message), as: UTF8.self)
             .contains(bytes.base64EncodedString()))

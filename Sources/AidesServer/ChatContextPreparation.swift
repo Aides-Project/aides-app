@@ -44,13 +44,22 @@ enum ChatContextPreparation {
             ChatHistoryExcerpt(chatID: chat.id, messageID: $0.id, text: String($0.text.prefix(350)))
         } : []
 
+        if let attachmentState, let basis = snapshot.context.requests[work.id]?.basis,
+           basis.attachmentDigest != (try attachmentState.pendingChatAttachments?[work.id].map { try TaskBasis.fingerprint($0) }) {
+            throw StorageError("Attachments changed. Attach them to a new message.")
+        }
         let attachments = try attachments(
             for: work, labels: chat.messages[cutoff].attachments ?? [], model: model,
             in: attachmentState ?? snapshot
         )
         var instructions = applicationInstructions
-        if let index = attachments.firstIndex(where: { $0.showImageInReply == true }) {
-            instructions += "\nThe user chose to display their image. To place it in your reply, put ![image](attachment:A\(index + 1)) on its own line. Otherwise it appears at the end. Never supply a path or URL."
+        let request = snapshot.context.requests[work.id]
+        // Mixed replies are arranged by the host. Do not solicit a markdown
+        // placeholder in a structured report, a tool result or a file draft.
+        if request?.selection == nil, request?.projectWork == nil, request?.editIntent == nil,
+           attachments.allSatisfy({ $0.image != nil }),
+           let index = attachments.firstIndex(where: { $0.showImageInReply == true }) {
+            instructions += "\nThe host can display the selected images together. To position the group, put ![image](attachment:A\(index + 1)) on its own line once. Otherwise the group appears at the end. Never supply a path or URL."
         }
         return try ModelContext(
             applicationInstructions: instructions,

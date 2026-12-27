@@ -64,11 +64,40 @@ public struct ChatFileAttachment: Codable, Identifiable, Sendable {
         ChatAttachmentLabel(id: id, name: name, kind: kind, isImage: image == nil ? nil : true)
     }
 
+    /// Only fresh selections, before the user reviews them, may be resized.
+    /// Previously chosen bytes, identities and permissions are immutable.
+    package static func fittingImages(_ files: [Self], after count: Int) throws -> [Self] {
+        let photos = files.indices.filter { files[$0].image != nil }
+        guard photos.count <= ChatImageSnapshot.maximumImageCount else { throw ChatAttachmentError.imageCount }
+        let used = photos.reduce(0) { $0 + (files[$1].image?.count ?? 0) }
+        guard used > ChatImageSnapshot.maximumGroupBytes else { return files }
+        var remaining = ChatImageSnapshot.maximumGroupBytes - files.prefix(count).compactMap(\.image).reduce(0) { $0 + $1.count }
+        var result = files
+        let fresh = photos.filter { $0 >= count }
+        for (position, index) in fresh.enumerated() {
+            let item = files[index]
+            guard let bytes = item.image, item.keepSnapshot == nil, item.showImageInReply == nil else {
+                throw ChatAttachmentError.invalid
+            }
+            let budget = remaining / (fresh.count - position)
+            guard budget > 0 else { throw ChatAttachmentError.imageSize }
+            if bytes.count > budget {
+                let smaller = try ChatImageSnapshot.make(from: bytes, budget: budget)
+                result[index] = Self(name: item.name, image: smaller)
+                remaining -= smaller.count
+            } else {
+                remaining -= bytes.count
+            }
+        }
+        return result
+    }
+
     public static func validate(_ attachments: [Self]) throws {
         guard attachments.count <= maximumCount else { throw ChatAttachmentError.count }
         guard Set(attachments.map(\.id)).count == attachments.count else { throw ChatAttachmentError.invalid }
         var total = 0
         var imageCount = 0
+        var imageBytes = 0
         for attachment in attachments {
             guard Self.isAllowedName(attachment.name) else { throw ChatAttachmentError.invalid }
             total += attachment.name.utf8.count
@@ -85,6 +114,7 @@ public struct ChatFileAttachment: Codable, Identifiable, Sendable {
                         throw ChatAttachmentError.image
                     }
                     imageCount += 1
+                    imageBytes += image.count
                     continue
                 }
                 guard let text = attachment.text, attachment.entries == nil, attachment.truncated == nil,
@@ -105,6 +135,7 @@ public struct ChatFileAttachment: Codable, Identifiable, Sendable {
             }
         }
         guard imageCount <= ChatImageSnapshot.maximumImageCount else { throw ChatAttachmentError.imageCount }
+        guard imageBytes <= ChatImageSnapshot.maximumGroupBytes else { throw ChatAttachmentError.imageSize }
         guard total <= maximumTotalBytes else { throw ChatAttachmentError.totalSize }
     }
 
@@ -125,6 +156,7 @@ public enum ChatAttachmentError: LocalizedError {
     case text
     case image
     case imageCount
+    case imageSize
     case totalSize
 
     public var errorDescription: String? {
@@ -133,7 +165,8 @@ public enum ChatAttachmentError: LocalizedError {
         case .invalid: "Choose a regular file or a specific folder outside protected locations."
         case .text: "Choose a UTF-8 text file no larger than 32 KiB."
         case .image: "Choose a supported image under 32 MiB."
-        case .imageCount: "Attach only one image per message."
+        case .imageCount: "Attach up to three images per message."
+        case .imageSize: "Keep image snapshots under 512 KiB in total. Select fewer images or choose them together."
         case .totalSize: "Keep the combined text and folder attachments under 64 KiB."
         }
     }

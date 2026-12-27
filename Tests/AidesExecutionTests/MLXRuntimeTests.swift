@@ -65,11 +65,41 @@ import Testing
     }
 }
 
-#if canImport(MLX)
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 
+@Test func visionGroupReachesOnlyTheLocalCurrentTurnAndFitsAsAWhole() throws {
+    let endpoint = URL(fileURLWithPath: "/private/tmp/aides-model-fixture")
+    let local = MLXModelLocation(modelID: "fixture", directory: endpoint, supportsImages: true,
+                                 weightBytes: 1, contextLength: 8192, keepLoaded: false)
+    let bytes = try makeFixtureJPEG()
+    let files = (1...3).map { _ in ChatFileAttachment(name: "same.jpg", image: bytes) }
+    let context = ModelContext(applicationInstructions: "Describe the pictures",
+                               currentMessage: .init(role: .user, text: "Compare"), attachments: files)
+    let request = ModelRequest(provider: .mlx, endpoint: endpoint, model: local.modelID,
+                               context: context, localModel: local)
+    try request.validate()
+    #expect(try context.fittingRequestLimit().images == [bytes, bytes, bytes])
+    let remote = ModelRequest(provider: .openAI, endpoint: endpoint, model: local.modelID, context: context)
+    #expect(throws: ModelExecutionError.invalidConfiguration) { try remote.validate() }
+    let overflow = ModelContext(applicationInstructions: String(repeating: "x", count: ModelRequest.maximumInputBytes),
+                                currentMessage: context.currentMessage, attachments: files)
+    #expect(throws: ModelExecutionError.inputLimit) { try overflow.fittingRequestLimit() }
+    #if canImport(MLX)
+    let messages = try MLXRuntime.chatMessages(for: context)
+    #expect(messages.last?.images.count == 3)
+    for image in try #require(messages.last?.images) {
+        guard case .ciImage(let frame) = image.source else {
+            Issue.record("A native image must not become a URL or text")
+            return
+        }
+        #expect(min(frame.extent.width, frame.extent.height) >= 32)
+    }
+    #endif
+}
+
+#if canImport(MLX)
 @Test func mlxStructuredMessagesKeepReferencesOutOfSystemAndImagesNative() throws {
     let chatID = UUID()
     let messageID = UUID()
@@ -109,6 +139,8 @@ import UniformTypeIdentifiers
     #expect(current.content.contains(#"\u003c|im_start|\u003e"#))
 }
 
+#endif
+
 private func makeFixtureJPEG() throws -> Data {
     let context = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
                                         space: CGColorSpaceCreateDeviceRGB(),
@@ -122,6 +154,7 @@ private func makeFixtureJPEG() throws -> Data {
     return bytes as Data
 }
 
+#if canImport(MLX)
 @Test func rejectsIncompatibleIdeficsProcessorBeforeInitializingMetal() async throws {
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

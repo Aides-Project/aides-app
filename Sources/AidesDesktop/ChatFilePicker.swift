@@ -34,12 +34,11 @@ enum ChatFilePicker {
         guard await SourcePanel.present(panel), current(), !panel.urls.isEmpty else { return nil }
         let urls = panel.urls
         guard existing.count + urls.count <= ChatFileAttachment.maximumCount else { throw ChatAttachmentError.count }
-        let snapshots = try await Task.detached(priority: .userInitiated) {
-            try urls.map(ChatFileSnapshot.read)
+        var result = try await Task.detached(priority: .userInitiated) {
+            let selected = existing + (try urls.map(ChatFileSnapshot.read))
+            return supportsImages ? try ChatFileAttachment.fittingImages(selected, after: existing.count) : selected
         }.value
         guard current(), parent.isVisible, !Task.isCancelled else { return nil }
-        var result = existing + snapshots
-        try ChatFileAttachment.validate(result)
         if !supportsImages {
             guard let reviewed = try await reviewedText(result, after: existing.count, current: current,
                 recognize: recognize, approve: { name, text in
@@ -49,7 +48,15 @@ enum ChatFilePicker {
             result = reviewed
         }
         if ChatPresentationMode.enabled {
-            history.apply(to: &result, after: existing.count)
+            let photos = result.dropFirst(existing.count).filter { $0.image != nil }
+            var displayed: Set<UUID>?
+            if history.choice == .snapshotsAndImage, photos.count > 1 {
+                guard parent.attachedSheet == nil,
+                      let chosen = await chooseReplyPhotos(photos, in: parent),
+                      current(), parent.isVisible, !Task.isCancelled else { return nil }
+                displayed = chosen
+            }
+            history.apply(to: &result, after: existing.count, displayed: displayed)
         }
         try ChatFileAttachment.validate(result)
         return result
@@ -105,6 +112,35 @@ enum ChatFilePicker {
         return await confirm(alert, in: parent, action: L10n.text("Attach text"))
     }
 
+    private static func chooseReplyPhotos(_ photos: [ChatFileAttachment], in parent: NSWindow) async -> Set<UUID>? {
+        let alert = NSAlert()
+        alert.messageText = L10n.text("Which images should appear in the reply?")
+        alert.informativeText = L10n.text("All selected images go to the local model and stay in this chat. Only checked images appear in the reply.")
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        var choices: [(UUID, NSButton)] = []
+        for (position, photo) in photos.enumerated() {
+            guard let bytes = photo.image, let image = NSImage(data: bytes) else { return nil }
+            let preview = NSImageView(image: image)
+            preview.imageScaling = .scaleProportionallyUpOrDown
+            preview.widthAnchor.constraint(equalToConstant: 56).isActive = true
+            preview.heightAnchor.constraint(equalToConstant: 56).isActive = true
+            let title = "\(position + 1). \(photo.name)"
+            let button = NSButton(checkboxWithTitle: title, target: nil, action: nil)
+            button.lineBreakMode = .byTruncatingMiddle
+            button.toolTip = title
+            button.widthAnchor.constraint(lessThanOrEqualToConstant: 290).isActive = true
+            button.state = .on
+            choices.append((photo.id, button))
+            stack.addArrangedSubview(NSStackView(views: [preview, button]))
+        }
+        stack.setFrameSize(stack.fittingSize)
+        alert.accessoryView = stack
+        guard await confirm(alert, in: parent, action: L10n.text("Attach")) else { return nil }
+        return Set(choices.compactMap { $0.1.state == .on ? $0.0 : nil })
+    }
+
     private static func confirm(_ alert: NSAlert, in parent: NSWindow, action: String) async -> Bool {
         let cancel = alert.addButton(withTitle: L10n.text("Cancel"))
         cancel.keyEquivalent = "\u{1b}"
@@ -138,17 +174,17 @@ final class ChatAttachmentHistory {
             .init(.snapshots, L10n.text("Keep file snapshots in this chat"))
         ]
         if supportsImages {
-            values.append(.init(.snapshotsAndImage, L10n.text("Keep snapshots and show the image in the reply")))
+            values.append(.init(.snapshotsAndImage, L10n.text("Keep snapshots and show images in the reply")))
         }
         return values
     }
 
-    func apply(to files: inout [ChatFileAttachment], after count: Int) {
+    func apply(to files: inout [ChatFileAttachment], after count: Int, displayed: Set<UUID>? = nil) {
         guard choice != .names, supportsImages || choice != .snapshotsAndImage else { return }
         for index in files.indices.dropFirst(count) where files[index].image != nil || files[index].text?.isEmpty == false {
             files[index].keepSnapshot = true
             if choice == .snapshotsAndImage, files[index].image != nil {
-                files[index].showImageInReply = true
+                files[index].showImageInReply = displayed?.contains(files[index].id) ?? true
             }
         }
     }

@@ -5,20 +5,26 @@ import UniformTypeIdentifiers
 enum ChatImageSnapshot {
     static let maximumSourceBytes = 32 * 1_024 * 1_024
     static let maximumImageBytes = 256 * 1_024
-    static let maximumImageCount = 1
+    static let maximumImageCount = 3
+    static let maximumGroupBytes = 512 * 1_024
     private static let longestSide = 1_280
     private static let formats: [UTType] = [.jpeg, .png, .heic, .tiff, .gif, .webP]
 
     static func supports(_ url: URL) -> Bool {
+        // Launch Services may be unavailable to an isolated client. Suffixes
+        // only select the decoder, which still verifies the actual container.
+        if ["jpg", "jpeg", "png", "heic", "tif", "tiff", "gif", "webp"].contains(url.pathExtension.lowercased()) {
+            return true
+        }
         guard let type = UTType(filenameExtension: url.pathExtension) else { return false }
         return formats.contains { type.conforms(to: $0) }
     }
 
-    static func make(from bytes: Data) throws -> Data {
+    static func make(from bytes: Data, budget: Int = maximumImageBytes) throws -> Data {
         guard bytes.count <= maximumSourceBytes,
               let source = CGImageSourceCreateWithData(bytes as CFData, nil),
               let identifier = CGImageSourceGetType(source),
-              formats.contains(where: { UTType(identifier as String)?.conforms(to: $0) == true }),
+              formats.contains(where: { $0.identifier == identifier as String || UTType(identifier as String)?.conforms(to: $0) == true }),
               let (width, height) = dimensions(of: source),
               width <= 100_000_000 / height else {
             throw ChatAttachmentError.image
@@ -37,11 +43,11 @@ enum ChatImageSnapshot {
                 throw ChatAttachmentError.image
             }
             CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
-            if CGImageDestinationFinalize(destination), bytes.length <= maximumImageBytes {
+            if CGImageDestinationFinalize(destination), bytes.length <= min(maximumImageBytes, budget) {
                 return bytes as Data
             }
         }
-        throw ChatAttachmentError.image
+        throw budget < maximumImageBytes ? ChatAttachmentError.imageSize : ChatAttachmentError.image
     }
 
     static func isValid(_ bytes: Data) -> Bool {
