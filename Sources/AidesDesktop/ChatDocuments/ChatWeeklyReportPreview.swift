@@ -68,6 +68,14 @@ struct ChatWeeklyReportPreview: View {
     let context: ChatBlockContext
     let report: ChatWeeklyReportFile
     let digest: String
+    let unavailable: () -> Void
+    @ViewState private var exported: Receipt?
+    @ViewState private var exportFailed = false
+
+    private struct Receipt {
+        let selection: ChatReportDraft.Selection
+        let version: Int
+    }
     @Environment(\.chatReportDraft) private var draft
     @ViewState private var checked: Preview?
     @ViewState private var attempt = 0
@@ -90,8 +98,13 @@ struct ChatWeeklyReportPreview: View {
             let sources = Sources(cover: selection.cover, canvas: selection.canvas, attempt: attempt)
             VStack(alignment: .leading, spacing: 10) {
                 Divider()
-                Text(fileLabel("Unsaved preview", "未保存预览"))
+                Text(title(selection))
                     .desktopUIFont(.headline).accessibilityAddTraits(.isHeader)
+                if exportFailed {
+                    Text(fileLabel("Couldn’t confirm the exported version. Check access to the selected inputs.",
+                                   "无法确认导出版本，请检查所选内容的访问权限。"))
+                        .foregroundStyle(.secondary)
+                }
                 if let checked, checked.inputs.matches(selection) {
                     content(checked, selection: selection)
                         .task(id: checked.inputs.lifetime.expiresAt) {
@@ -101,6 +114,19 @@ struct ChatWeeklyReportPreview: View {
                         .onReceive(NotificationCenter.default.publisher(for: .NSSystemClockDidChange)) { _ in
                             checked.inputs.lifetime.checkClock()
                         }
+                    let export = ChatWeeklyExport(inputs: checked.inputs, selection: selection, draft: draft,
+                                                  coverDigest: checked.image?.digest)
+                    ChatArtifactSaveButton(context: context, format: .markdown, sha256: digest,
+                                           reportTitle: report.title, unavailable: {
+                        guard draft.selection(for: context) == selection else { return }
+                        clear()
+                        exportFailed = true
+                        attempt += 1
+                    }, weeklyExport: export, exported: { version in
+                        guard draft.selection(for: context) == selection else { return }
+                        exportFailed = false
+                        exported = Receipt(selection: selection, version: version)
+                    })
                 } else if failed || checked?.inputs.lifetime.visible == false {
                     Text(fileLabel("Couldn’t verify the preview. Check the connection, permissions and expiry.",
                                    "无法核验预览，请检查连接、权限和有效期。"))
@@ -115,8 +141,16 @@ struct ChatWeeklyReportPreview: View {
             .accessibilityIdentifier("chat-weekly-preview")
             .privacySensitive()
             .task(id: sources) { await load(selection, draft: draft) }
-            .onDisappear { clear() }
+            .onChange(of: selection) { exported = nil; exportFailed = false }
+            .onDisappear { clear(); exported = nil; exportFailed = false }
         }
+    }
+
+    private func title(_ selection: ChatReportDraft.Selection) -> String {
+        if let exported, exported.selection == selection {
+            return fileLabel("Version \(exported.version) saved on this Mac", "版本 \(exported.version) 已保存到本机")
+        }
+        return fileLabel("Unsaved preview", "未保存预览")
     }
 
     private func content(_ preview: Preview, selection: ChatReportDraft.Selection) -> some View {
@@ -127,8 +161,9 @@ struct ChatWeeklyReportPreview: View {
                     .accessibilityIdentifier("chat-weekly-preview-cover")
             }
             if let plan = selection.plan {
-                ChatWeeklyCanvasTitle(plan: plan)
-                ChatWeeklyCanvas(plan: plan, active: false, send: nil)
+                Text(verbatim: WeeklyReportRevision.forecast(plan, chinese: report.title == "阅读周报"))
+                    .desktopContentFont().monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-weekly-preview-forecast")
             }
             ForEach(report.paragraphs.indices, id: \.self) { index in
                 Text(verbatim: report.paragraphs[index])
@@ -149,6 +184,11 @@ struct ChatWeeklyReportPreview: View {
         do {
             let original = try await context.artifact(for: .display)
             guard original.format == .markdown, original.sha256 == digest else { throw ServerError.invalidResponse }
+        } catch {
+            if !Task.isCancelled { unavailable() }
+            return
+        }
+        do {
             let image = try await inputs.display()
             try Task.checkCancellation()
             guard let latest = draft.selection(for: context), inputs.matches(latest) else { throw CancellationError() }

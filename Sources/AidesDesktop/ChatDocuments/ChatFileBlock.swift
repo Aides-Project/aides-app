@@ -38,7 +38,7 @@ struct ChatFileBlock: View {
                         }
                         Spacer(minLength: 0)
                         if !context.isExpanded {
-                            Button(requested ? fileLabel("Collapse", "收起") : fileLabel("Preview", "预览"),
+                            Button(requested ? fileLabel("Collapse", "收起") : previewTitle(loaded),
                                    systemImage: requested ? "chevron.up" : "chevron.down") {
                                 requested.toggle()
                                 if !requested { preview = false }
@@ -49,7 +49,7 @@ struct ChatFileBlock: View {
                     }
                     SettingsActions { actions(loaded) }
                     if let report = loaded.report {
-                        ChatWeeklyReportPreview(context: context, report: report, digest: loaded.sha256)
+                        ChatWeeklyReportPreview(context: context, report: report, digest: loaded.sha256, unavailable: clear)
                     }
                     if requested || context.isExpanded {
                         Divider()
@@ -98,8 +98,13 @@ struct ChatFileBlock: View {
         } else { context.fallback }
     }
 
+    private func previewTitle(_ file: Loaded) -> String {
+        file.report == nil ? fileLabel("Preview", "预览") : fileLabel("Preview original", "预览原版")
+    }
+
     @ViewBuilder private func actions(_ file: Loaded) -> some View {
-        Button(fileLabel("Open in reader", "在阅读器中打开"), systemImage: "macwindow") { reader = true }
+        let title = file.report == nil ? fileLabel("Open in reader", "在阅读器中打开") : fileLabel("Read original", "阅读原版")
+        Button(title, systemImage: "macwindow") { reader = true }
             .accessibilityIdentifier("chat-file-reader")
         ChatArtifactSaveButton(context: context, format: file.format, sha256: file.sha256,
                                saveCSVAsText: file.document.saveCSVAsText, reportTitle: file.report?.title,

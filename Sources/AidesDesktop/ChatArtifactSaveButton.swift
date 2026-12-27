@@ -12,6 +12,8 @@ struct ChatArtifactSaveButton: View {
     var saveCSVAsText = false
     var reportTitle: String?
     var unavailable: () -> Void = {}
+    var weeklyExport: ChatWeeklyExport?
+    var exported: (Int) -> Void = { _ in }
 
     @ViewState private var panel: NSSavePanel?
     @ViewState private var pending: Task<Void, Never>?
@@ -35,26 +37,38 @@ struct ChatArtifactSaveButton: View {
             }
             .buttonStyle(.desktopFlat)
             .help(fileLabel("Save a new copy on this Mac", "在本机另存为新文件"))
-            .accessibilityIdentifier("chat-file-save")
-            .disabled(pending != nil || !context.isCurrent)
+            .accessibilityIdentifier(weeklyExport == nil ? "chat-file-save" : "chat-weekly-export")
+            .disabled(pending != nil || !canSave)
             .alert(fileLabel("Could not save this file", "未能保存文件"), isPresented: $failed) {
                 Button(L10n.text("OK")) {}
             } message: {
                 Text(fileLabel("Check access, then choose a new filename. Existing files are never replaced.",
                                "请检查访问权限并选择新文件名。不会覆盖已有文件。"))
             }
-            .onDisappear {
-                pending?.cancel()
-                pending = nil
-                panel?.cancel(nil)
-                panel = nil
+            .onChange(of: weeklyExport?.selection) {
+                cancel()
+                saved = false
+                failed = false
             }
+            .onDisappear { cancel() }
         }
     }
 
+    private func cancel() {
+        pending?.cancel()
+        pending = nil
+        panel?.cancel(nil)
+        panel = nil
+    }
+
+    private var canSave: Bool {
+        context.isCurrent && (weeklyExport?.isCurrent ?? true)
+    }
+
     private var saveTitle: String {
+        if weeklyExport != nil { return fileLabel("Export preview…", "导出预览…") }
         if saved { return fileLabel("Saved on this Mac", "已存到本机") }
-        if reportTitle != nil { return fileLabel("Download to this Mac…", "下载到本机…") }
+        if reportTitle != nil { return fileLabel("Download original…", "下载原版…") }
         if format == .csv && saveCSVAsText { return fileLabel("Save as text on this Mac…", "存为本机文本…") }
         return fileLabel("Save to this Mac…", "存到本机…")
     }
@@ -72,7 +86,7 @@ struct ChatArtifactSaveButton: View {
     }
 
     private func save(_ ext: String) {
-        guard pending == nil, context.isCurrent else { return }
+        guard pending == nil, canSave else { return }
         saved = false
         pending = Task {
             defer { if !Task.isCancelled { pending = nil; panel = nil } }
@@ -81,11 +95,19 @@ struct ChatArtifactSaveButton: View {
                 panel = picker
                 picker.allowedContentTypes = [UTType(filenameExtension: ext) ?? .data]
                 let title = reportTitle ?? (format == .csv ? fileLabel("Data", "数据") : "Aides")
-                picker.nameFieldStringValue = title + "." + ext
-                picker.message = fileLabel("Choose a new file on this Mac. Existing files will be kept.",
-                                           "请选择本机的新文件名，已有文件将保留。")
+                if weeklyExport != nil {
+                    picker.nameFieldStringValue = title + fileLabel(" - Preview.", " - 预览.") + ext
+                    picker.prompt = fileLabel("Export", "导出")
+                    picker.message = fileLabel(
+                        "Save this preview as a separate workspace version and download it to this Mac. Existing files will be kept.",
+                        "将此预览保存为独立的工作区版本，并下载到这台 Mac。已有文件将保留。")
+                } else {
+                    picker.nameFieldStringValue = title + "." + ext
+                    picker.message = fileLabel("Choose a new file on this Mac. Existing files will be kept.",
+                                               "请选择本机的新文件名，已有文件将保留。")
+                }
                 picker.allowsOtherFileTypes = false
-                guard await SourcePanel.present(picker), let url = picker.url, url.isFileURL, context.isCurrent else { return }
+                guard await SourcePanel.present(picker), let url = picker.url, url.isFileURL, canSave else { return }
                 try Task.checkCancellation()
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -93,19 +115,25 @@ struct ChatArtifactSaveButton: View {
                 let target = try ArtifactFileDestination(url, format: outputFormat)
                 let result: ArtifactDownload
                 do {
-                    result = try await context.artifact(for: .saveAs)
-                    guard result.sha256 == sha256, result.format == format, context.isCurrent else {
-                        throw CancellationError()
+                    if let weeklyExport {
+                        result = try await weeklyExport.download(originalDigest: sha256)
+                    } else {
+                        result = try await context.artifact(for: .saveAs)
+                        guard result.sha256 == sha256 else { throw CancellationError() }
                     }
+                    guard result.format == format, canSave else { throw CancellationError() }
                 } catch {
                     // A lost grant must dismiss the old preview too. A local
                     // collision or a cancelled picker leaves it untouched.
                     if !Task.isCancelled { unavailable() }
                     throw error
                 }
-                try await Self.write(result.data, to: target, expires: context.lifetime.expiresAt)
-                guard context.isCurrent, !Task.isCancelled else { return }
+                let deadline = [context.lifetime.expiresAt, result.expiresAt, weeklyExport?.expiresAt]
+                    .compactMap { $0 }.min()
+                try await Self.write(result.data, to: target, expires: deadline)
+                guard canSave, !Task.isCancelled else { return }
                 saved = true
+                if weeklyExport != nil { exported(result.access.reference.revision) }
             } catch {
                 if !Task.isCancelled && context.isCurrent { failed = true }
             }

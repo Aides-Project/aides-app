@@ -62,4 +62,36 @@ struct ChatWeeklyPreviewTests {
         file.workspace.state.revision += 1
         #expect(!forecast.matches(planOnly))
     }
+
+    @Test func savePanelPinsExactGoalsAndEarlierExpiry() async throws {
+        let file = context()
+        let draft = ChatReportDraft()
+        let first = try #require(WeeklyCanvasPlan(weekday: 35, saturday: 60, sunday: 45))
+        let second = try #require(WeeklyCanvasPlan(weekday: 40, saturday: 60, sunday: 45))
+        let selection = ChatReportDraft.Selection(cover: cover, canvas: canvas, plan: first)
+        let inputs = try #require(ChatWeeklyInputs(report: file, selection: selection))
+        let photo = try #require(inputs.cover)
+        let work = try #require(inputs.canvas)
+        let limit = Date.now.addingTimeInterval(120)
+        draft.selectCover(context: photo, reference: cover, expiresAt: limit)
+        draft.selectPlan(context: work, plan: first)
+        let digest = ArtifactFormat.digest(Data("Synthetic".utf8))
+        let export = ChatWeeklyExport(inputs: inputs, selection: selection, draft: draft, coverDigest: digest)
+        #expect(export.isCurrent)
+        #expect(export.expiresAt == limit)
+        #expect(!ChatWeeklyExport(inputs: inputs, selection: selection, draft: draft, coverDigest: nil).isCurrent)
+        draft.selectCover(context: photo, reference: cover, expiresAt: .distantFuture)
+        #expect(export.expiresAt == limit)
+        draft.selectPlan(context: work, plan: second)
+        #expect(inputs.matches(selection))
+        #expect(!export.isCurrent)
+        await #expect(throws: CancellationError.self) { try await export.download(originalDigest: digest) }
+        let changed = try #require(draft.selection(for: file))
+        let updated = ChatWeeklyExport(inputs: inputs, selection: changed, draft: draft, coverDigest: digest)
+        #expect(updated.isCurrent)
+        draft.clearCover(context: file)
+        #expect(!updated.isCurrent)
+        #expect(file.isCurrent)
+        draft.reset()
+    }
 }
