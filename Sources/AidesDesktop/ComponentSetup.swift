@@ -281,10 +281,20 @@ struct ComponentNextStep: View {
                         }.accessibilityIdentifier("activation-open-" + page.fieldID)
                     }
                     if widgets.contains(where: { $0["widgetLayout"]?.flag("hidden") == true }) {
-                        Button(ccText("Add to Dashboard…", "添加到仪表板…")) { layout = WidgetLayoutDraft(client) }
+                        Button(ccText("Add to Dashboard…", "添加到仪表板…")) {
+                            guard client.areaEnabled, client.isMember(package), !client.isPaused(package),
+                                  widgets.contains(where: { client.bindings.contains($0) && $0["widgetLayout"]?.flag("hidden") == true })
+                            else { return }
+                            layout = WidgetLayoutDraft(client)
+                        }
                     }
                     if widgets.contains(where: { $0["widgetLayout"]?.flag("hidden") != true }) {
-                        Button(L10n.text("Open Dashboard")) { open(.dashboard) }
+                        Button(L10n.text("Open Dashboard")) {
+                            guard client.areaEnabled, client.isMember(package), !client.isPaused(package),
+                                  widgets.contains(where: { client.bindings.contains($0) && $0["widgetLayout"]?.flag("hidden") != true })
+                            else { return }
+                            open(.dashboard)
+                        }
                     }
                     if pages.isEmpty && widgets.isEmpty && active.contains(where: { $0.text("kind") == "skill" }) {
                         Text(L10n.text("Type / in a new chat in this Area to choose a skill."))
@@ -294,7 +304,7 @@ struct ComponentNextStep: View {
                 }
             }
             .sheet(item: $layout) { draft in
-                WidgetLayoutEditor(client: client, draft: draft) { _ in layout = nil }
+                WidgetLayoutEditor(client: client, draft: draft, configure: nil)
             }
         }
     }

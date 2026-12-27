@@ -61,6 +61,18 @@ struct ComponentFeatureChoicesTests {
         #expect(features.targets(for: []).isEmpty)
     }
 
+    @Test func editsCanRetireAnOldGrantButNotClaimUnapprovedReplacement() {
+        let intent = JSON.object(["operations": .object(["video": .array([.string("save")])])])
+        let waiting = row.updating("status", .string("unavailable")).updating("reason", .string("dependency"))
+        let existing = waiting.updating("binding", .string("original"))
+        #expect(ComponentFeatureChoices.unresolved([waiting], intent: intent).isEmpty)
+        #expect(ComponentFeatureChoices.unresolved([existing], intent: intent) == [existing])
+        let retiring = existing.updating("shouldDisable", .bool(true))
+        #expect(ComponentFeatureChoices.unresolved([retiring], intent: intent).isEmpty)
+        let other = intent.updating("operations", .object(["other": .array([])]))
+        #expect(ComponentFeatureChoices.unresolved([existing], intent: other).isEmpty)
+    }
+
     @MainActor @Test func firstJoinReflectsActualPreviewInBothLanguages() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

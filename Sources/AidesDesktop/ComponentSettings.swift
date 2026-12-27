@@ -29,6 +29,7 @@ struct ComponentSettings: View {
         let epoch: UUID
         let connection: Int
         let activity: UUID
+        let workspaceRevision: Int
     }
 
     private struct Access {
@@ -39,7 +40,8 @@ struct ComponentSettings: View {
 
     private var stamp: Stamp {
         Stamp(installation: selection?.installation, generation: selection?.generation, epoch: client.epoch,
-              connection: workspace.connectionRevision, activity: client.activityStamp)
+              connection: workspace.connectionRevision, activity: client.activityStamp,
+              workspaceRevision: workspace.state.revision)
     }
 
     private var currentAccess: Access? { access?.stamp == stamp ? access : nil }
@@ -185,9 +187,11 @@ struct ComponentSettings: View {
             } else if let revision = client.revision {
                 otherContents(revision)
             }
-            Button(L10n.text("Reload")) {
-                error = nil
-                Task { await client.refresh(force: true); client.activityChanged() }
+            if visible == nil || error != nil || client.message != nil || visible?.activation == false {
+                Button(L10n.text("Reload")) {
+                    error = nil
+                    Task { await client.refresh(force: true); client.activityChanged() }
+                }
             }
         }
         .formStyle(.desktopSettings)

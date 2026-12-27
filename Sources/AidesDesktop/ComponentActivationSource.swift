@@ -137,7 +137,8 @@ final class ComponentActivationSource: Identifiable {
                 let proposal = try Self.selection(selected, in: intent)
                 let review = try await ComponentActivationReview.preview(client, target: target, intent: proposal)
                 let rows = review.plan.items("entries")
-                guard nonce == serial, let row = rows.first(where: { $0.activationKey == selected.activationKey }),
+                guard nonce == serial, ComponentFeatureChoices.unresolved(rows, intent: proposal).isEmpty,
+                      let row = rows.first(where: { $0.activationKey == selected.activationKey }),
                       row.text("status") == "ready", Set(row.strings("operations")) == Set(selected.strings("operations"))
                 else { throw ComponentActivationError.selection }
                 let summary = ComponentActivationCopy.confirmation(rows, item: item, workspace: workspace, client: client, source: selected)

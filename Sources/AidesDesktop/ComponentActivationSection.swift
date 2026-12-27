@@ -58,7 +58,7 @@ struct ComponentActivationSection: View {
         ComponentActivationJournal(client: client, target: target, store: workspace.isPreview ? nil : .standard)
     }
     private var joined: Bool { client.isMember(item) }
-    private var dirty: Bool { intent != .object([:]) || hasEdits }
+    private var dirty: Bool { intent.updating("bindings", nil) != .object([:]) || hasEdits }
     private var hasEdits: Bool {
         fields.contains { key, value in value != (intent["configurations"]?[key] ?? .object([:])) }
     }
@@ -76,23 +76,15 @@ struct ComponentActivationSection: View {
         return ccText("Finish setup", "完成设置")
     }
     private var needsSave: Bool {
-        !joined || intent.updating("bindings", nil) != .object([:]) || hasEdits ||
-            rows.contains { $0.text("status") == "ready" && !$0.flag("unchanged") }
+        !joined || dirty || rows.contains { $0.text("status") == "ready" && !$0.flag("unchanged") }
     }
 
     private var capabilities: ComponentCapabilitySummary {
         ComponentCapabilitySummary(rows: rows, item: item, client: client, services: services, pending: pending)
     }
 
-    // An explicit change to an existing grant must be in the host's actual
-    // transaction. Pending *new* choices can be remembered without granting access.
     private var unresolved: [ComponentJSON] {
-        rows.filter { row in
-            let requested = intent["enabled"]?[row.activationKey] != nil ||
-                (row.text("kind") == "connector" && intent["operations"]?[row.text("entry")] != nil)
-            guard requested, !row.flag("shouldDisable"), row.text("status") != "ready" else { return false }
-            return row["binding"] != nil || row.text("status") == "review"
-        }
+        ComponentFeatureChoices.unresolved(rows, intent: intent)
     }
 
     var body: some View {
@@ -140,15 +132,21 @@ struct ComponentActivationSection: View {
         .task(id: stamp) { await load(stamp) }
         .onChange(of: workspace.connectionRevision) { reset(); source = nil; account = nil }
         .onChange(of: client.epoch) {
-            if !writing { source = nil; account = nil }
+            if !writing {
+                source = nil
+                account = nil
+                if !dirty, intent["bindings"] != nil { reset() }
+            }
         }
         .sheet(item: $account) { choice in
             ComponentAccountEditor(workspace: workspace, client: client, revision: choice.revision, item: item, entry: choice.entry)
+                .buttonStyle(.desktopFlat)
         }
         .sheet(item: $source) { selection in
             ComponentBindingEditor(workspace: workspace, client: client, revision: selection.revision,
                 item: item, entry: selection.entry, draft: selection.draft,
                 activation: selection.editor(client: client, item: item, target: target, intent: proposed, confirm: save))
+                .buttonStyle(.desktopFlat)
                 .managementSheetSize()
         }
         if valid, review?.epoch == client.epoch, !changed {
@@ -334,7 +332,9 @@ struct ComponentActivationSection: View {
                 if !source.isEmpty { SettingsDetail(choice.name, value: source) }
             }
             if !added.isEmpty {
-                delta(added, model: choice, prefix: ccText("New access", "新增权限"))
+                if joined || binding != nil {
+                    delta(added, model: choice, prefix: ccText("New access", "新增权限"))
+                }
                 let effects = Set(choice.options.filter { added.contains($0.fieldID) }.flatMap { $0.strings("effects") })
                 if !effects.isEmpty {
                     SettingsDetail(ccText("Actions", "操作"), value: ComponentImpact.labels(effects.sorted()).joined(separator: ccText(", ", "、")))
@@ -345,6 +345,8 @@ struct ComponentActivationSection: View {
             }
             if !removed.isEmpty {
                 delta(removed, model: choice, prefix: ccText("Turn off", "将关闭"))
+                Text(ccText("Dependent features and automations may stop in this Area.",
+                            "此领域中依赖这些权限的功能和自动化可能停止运行。"))
             }
             ForEach(row.items("resources"), id: \.activationResourceKey) { resource in
                 resourcePicker(row, resource: resource)
@@ -444,6 +446,7 @@ struct ComponentActivationSection: View {
                     source = ComponentActivationSource(workspace: workspace, client: client, item: item, row: row)
                     if source == nil { failure = ComponentActivationError.access.localizedDescription }
                 }.accessibilityIdentifier("activation-source-" + entry)
+                    .disabled(hasEdits)
             }
         }
     }

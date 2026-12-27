@@ -83,6 +83,19 @@ struct ComponentFeatureChoices {
         return next
     }
 
+    /// A source selection by itself is just navigation. The host may
+    /// remember a *new* pending choice, but it cannot silently replace an
+    /// existing grant that still needs authorization. A denied operation can
+    /// also retire an old grant, in which case shouldDisable is authoritative.
+    static func unresolved(_ rows: [ComponentJSON], intent: ComponentJSON) -> [ComponentJSON] {
+        rows.filter { row in
+            let requested = intent["enabled"]?[row.activationKey] != nil ||
+                (row.text("kind") == "connector" && intent["operations"]?[row.text("entry")] != nil)
+            guard requested, !row.flag("shouldDisable"), row.text("status") != "ready" else { return false }
+            return row["binding"] != nil || row.text("status") == "review" || row.text("reason") == "binding"
+        }
+    }
+
     static func joinAction(_ rows: [ComponentJSON]) -> String {
         rows.contains { $0.text("status") == "ready" }
             ? ccText("Add and enable", "加入并启用")

@@ -66,10 +66,18 @@ enum ComponentActivationCopy {
     @MainActor static func confirmation(_ rows: [ComponentJSON], item: ComponentJSON,
                                         workspace: Workspace, client: ComponentClient, source: ComponentJSON) -> String {
         let area = workspace.state.areas.first { $0.id == client.area }?.name ?? ""
-        var lines = [area, item.componentName, client.bindingSource(source, workspace: workspace), effects(rows)]
+        var lines = [area, workspace.componentHostName, item.componentName,
+                     client.bindingSource(source, workspace: workspace), effects(rows.filter { !$0.flag("unchanged") })]
         for row in rows where !row.flag("unchanged") {
             lines.append(title(row, item: item))
             lines.append(status(row))
+            if row.text("kind") == "connector" {
+                let choice = ComponentFeatureChoices(row: row, item: item)
+                let selected = Set(row.strings("operations"))
+                lines.append(choice.options.filter { selected.contains($0.fieldID) }.map(choice.label)
+                    .joined(separator: ccText(", ", "、")))
+                lines.append(contentsOf: choice.targets(for: selected))
+            }
             lines.append(unavailable(row, item: item))
             for resource in row.items("resources") {
                 lines.append((resource.flag("create") ? ccText("New", "新建") : ccText("Use", "使用")) + " " + resource.fieldName)
