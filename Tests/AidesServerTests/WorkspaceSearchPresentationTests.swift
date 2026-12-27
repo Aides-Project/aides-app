@@ -71,4 +71,26 @@ struct WorkspaceSearchPresentationTests {
             #expect(preview == rule.name + "\n" + hit.excerpt)
         }
     }
+
+    #if DEBUG
+    @Test func listingPermissionShowsSizeWithoutRepeatingNameOrReadingBody() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try await FileSaveFixture.make(root, grants: ["list"])
+        let service = fixture.service
+        let gateway = OperationGateway(registry: ComponentRegistry(workspace: service.host.directory))
+        let state = await service.store.snapshot()
+        let draft = OptionsRequest(Chat(title: "Home", role: .task))
+        let caller = WorkspaceCaller.page(device: fixture.second, draft: draft)
+        let query = WorkspaceSearchRequest(workspace: try #require(state.workspaceID), draft: draft,
+                                           query: "a.txt", kind: .file)
+        let page = try await gateway.searchWorkspace(query, caller: caller, in: state,
+                                                     host: service.host, store: service.store)
+        let hit = try #require(page.hits.first)
+        #expect(hit.title == "a.txt" && hit.excerpt == "3 B")
+        let preview = try await gateway.readWorkspace(hit.source, caller: caller, in: state,
+                                                       host: service.host, store: service.store)
+        #expect(preview == "a.txt\n3 B")
+    }
+    #endif
 }

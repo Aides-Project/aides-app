@@ -197,11 +197,20 @@ struct WorkspaceOriginals: FileLocationServing {
             }
             let source = try grant.source(workspace: ref.workspace, name: item.name, version: version)
             if let selected, source != selected { continue }
-            var preview = item.name + (item.size.map { " · \($0) B" } ?? "")
-            if selected != nil, access.request == nil {
+            let size = item.size.map { "\($0) B" }
+            let metadata = WorkspaceSearchFields([item.name, size].compactMap { $0 })
+            try CloudBoundary.validate(metadata.canonical, local: true)
+            // The results row already has the filename as its title. A
+            // standalone metadata preview (including list-only grants) needs it.
+            let preview: String
+            if access.request != nil {
+                preview = metadata.canonical
+            } else if selected != nil {
                 var pinned = root
                 pinned.item = item
-                if let text = try await humanPreview(pinned, item: item, ticket: ticket.id) { preview = text }
+                preview = try await humanPreview(pinned, item: item, ticket: ticket.id) ?? metadata.lines
+            } else {
+                preview = size ?? ""
             }
             try CloudBoundary.validate(preview, local: true)
             hits.append(WorkspaceCandidate(source: source, title: item.name, excerpt: preview,
