@@ -79,7 +79,8 @@ final class RemoteProjectEditBridge {
         try check(session)
         if !session.enabled && inventory.known.isEmpty { return false }
         let until = ContinuousClock.now + .seconds(8)
-        let reply = try await send(.inventory(scope.workspace, inventory.known, inventory.available))
+        let reply = try await exchange(.inventory(scope.workspace, inventory.known, inventory.available),
+                                       session: session)
         try check(session)
         guard .now < until else { throw CancellationError() }
         switch reply {
@@ -89,7 +90,7 @@ final class RemoteProjectEditBridge {
             return true
         case .job(let job):
             guard active == nil, session.enabled, job.workspace == scope.workspace,
-                  job.binding.target == scope.target, job.payload.count <= 27 << 20,
+                  job.binding.target == scope.target, job.payload.count <= RemoteEditTransfer.limit,
                   !recent.contains(job.id) else { throw ServerError.invalidResponse }
             recent.append(job.id)
             if recent.count > 256 { recent.removeFirst() }
@@ -99,11 +100,20 @@ final class RemoteProjectEditBridge {
             // selection itself, not just the earlier availability snapshot.
             let result = try? await run(job, session: session)
             try check(session)
-            let ack = try await send(.deliver(job.id, result))
+            let ack = try await exchange(.deliver(job.id, result), session: session)
             try check(session)
             guard ack == .accepted(job.id) else { throw ServerError.invalidResponse }
             return true
         default: throw ServerError.invalidResponse
+        }
+    }
+
+    private func exchange(_ call: RemoteEditCall, session: Session) async throws -> RemoteEditReply {
+        try await RemoteEditTransfer.exchange(call, target: session.scope.target) { part in
+            try self.check(session)
+            let reply = try await self.send(part)
+            try self.check(session)
+            return reply
         }
     }
 

@@ -111,7 +111,7 @@ enum RemoteProjectEditHelper {
             switch event {
             case .failed: throw ServerError.invalidResponse
             case let .result(data):
-                guard !data.isEmpty, data.count <= 27 << 20 else { throw ServerError.invalidResponse }
+                guard !data.isEmpty, data.count <= RemoteEditTransfer.limit else { throw ServerError.invalidResponse }
                 result = data
             case let .permit(job, item, seal):
                 let expires = min(deadline, .now + .seconds(2))
