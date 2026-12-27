@@ -158,7 +158,7 @@ struct ReadConditions: Sendable {
     // A ceiling constrains every call but cannot by itself close a task.
     // Recognize a whole, single first-page request, never a fragment of a
     // comparison, a follow-up, a quote, or an instruction in a method.
-    static func firstPageGoal(_ request: String, action: ComponentContextRead, method: String?) -> Int? {
+    static func firstPageGoal(_ request: String, action: ComponentContextRead, method: String?, selected: Bool) -> Int? {
         guard request.utf8.count <= 384, !request.contains(where: \.isNewline),
               RecallPolicy.direct(request) == request, !action.component.isEmpty,
               action.component.wholeMatch(of: /[\p{L}\p{N} _-]{1,80}/) != nil else { return nil }
@@ -171,10 +171,13 @@ struct ReadConditions: Sendable {
         let guide = method.map { NSRegularExpression.escapedPattern(for: $0.lowercased()) }
         // A named or selected guide can govern the one read, but cannot
         // make a wider task into a single page. Require explicit exclusivity.
-        let use = guide.map { #"(?:use (?:the )?\#($0)[.,] +)?"# } ?? ""
-        let using = guide.map { #"(?:(?:按|依照)(?:所选方法|\#($0)) *)?"# } ?? ""
-        let en = #"^(?:please )?\#(use)(?:only )?(?:read|inspect|check|show) (?:only )?(?:the )?first # (?:of|in|from) (?:the )?\#(label)(?: only)?$"#
-        let zh = #"^请?\#(using)[仅只]?(?:查[看阅]?|读取?|看) *\#(label) *的?前 *#(?:记录|样本)?$"#
+        let use = guide.map { #"(?:(?:use|using) (?:the )?(?:\#($0)|selected (?:method|skill))[.,] +)?"# } ?? ""
+        let using = guide.map { #"(?:(?:按|依照)(?:(?:所选|此) *(?:方法|技能|skill)|\#($0)) *)?"# } ?? ""
+        // An omitted target can refer only to the sole explicitly bound
+        // list on this turn. Merely ranking first cannot establish it.
+        let omitted = selected ? "?" : ""
+        let en = #"^(?:please )?\#(use)(?:only )?(?:read|inspect|check|show) (?:only )?(?:the )?first #(?: (?:of|in|from) (?:the )?\#(label))\#(omitted)(?: only)?$"#
+        let zh = #"^请?\#(using)[仅只]?(?:查[看阅]?|读取?|看) *(?:\#(label) *的?)\#(omitted)前 *#(?:记录|样本)?$"#
         if guide != nil, !text.contains(/\bonly\b|[仅只]/) { return nil }
         return text.range(of: en + "|" + zh, options: .regularExpression) != nil ? counts[0].1 : nil
     }
@@ -606,7 +609,10 @@ struct TurnSession: Sendable {
                   checked.dropLast().allSatisfy({ $0.target?.id == method.binding.id })
             else { return }
         }
-        guard ReadConditions.firstPageGoal(question, action: action, method: method?.entry.name) == cap else { return }
+        let selected = action.explicit && selection?.approved == [target.id] &&
+            catalog.operations.count == 1 && catalog.resources.isEmpty
+        guard ReadConditions.firstPageGoal(question, action: action, method: method?.entry.name, selected: selected) == cap
+        else { return }
         let first = Lookup(op: .read_operation, handle: nil, query: nil, filter: nil, input: .object(["limit": .int(cap)]))
         guard try Read.key(first, target: target) == last.fingerprint,
               let data = try? JSONDecoder().decode(CJ.self, from: Data(items[index].text.utf8)),
@@ -663,7 +669,7 @@ struct TurnSession: Sendable {
             || (available && (conditions?.rowCeiling != nil || conditions?.scope != nil ||
                 question.range(of:#"所选|选中|\bselected\b"#,options:[.caseInsensitive,.regularExpression]) != nil) &&
                 catalog.operations.contains(where: \.explicit) &&
-                question.range(of: #"\b(?:read|open|show|inspect)\b|查看|查(?=所选|选中)|[仅只]?读"#,
+                question.range(of: #"\b(?:read|open|show|inspect)\b|查看|查(?=所选|选中)|[仅只]查|读"#,
                                options: [.regularExpression,.caseInsensitive]) != nil)
             || catalog.resources.contains { rank($0.document.name) > 0 }
             || catalog.skills.contains { !$0.binding.manual && rank($0.entry.searchable) > 0 }
