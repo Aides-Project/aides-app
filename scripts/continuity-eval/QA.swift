@@ -15,10 +15,12 @@ struct OfflineQAProbe {
         let questions: [String]
         let maxOutput: Int
         let thinking: String
+        let greedy: Bool?
     }
 
     private struct Observation: Encodable {
         let index: Int
+        let greedy: Bool
         var result: String?
         var inputTokens: Int?
         var outputTokens: Int?
@@ -45,9 +47,10 @@ struct OfflineQAProbe {
                                    currentMessage: .init(role: .user, text: batch.questions[index]))
         let request = ModelRequest(provider: .mlx, endpoint: model.directory, model: model.modelID,
                                    context: context, maxOutputTokens: batch.maxOutput, localModel: model,
+                                   greedyLocalDecoding: batch.greedy ?? false,
                                    prefersDirectLocalResponse: batch.thinking == "off")
         let first = FirstText()
-        var row = Observation(index: index)
+        var row = Observation(index: index, greedy: request.greedyLocalDecoding)
         let start = ContinuousClock.now
         do {
             try request.validate()

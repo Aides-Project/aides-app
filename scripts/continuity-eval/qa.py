@@ -37,6 +37,9 @@ def main():
     parser.add_argument("--max-output", type=int, default=48)
     parser.add_argument("--system", default="", help="Fixed application instructions for every question")
     parser.add_argument("--thinking", choices=("production", "off"), default="production")
+    parser.add_argument("--greedy", action="store_true",
+                        help="Offline QA only. Set MLX temperature to zero and record greedy=true in each result. "
+                             "Default uses normal model sampling (greedy=false), independent of --thinking.")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if not 1 <= args.max_output <= 131072:
@@ -50,6 +53,7 @@ def main():
         directory = Path(tmp)
         # IDs and answer keys cannot enter the test runner or the model.
         save(directory / "input.json", dict(variant=args.variant, system=args.system, thinking=args.thinking,
+                                          greedy=args.greedy,
                                           maxOutput=args.max_output, questions=[row["ask"] for row in rows]))
         run_probe(args, repo, directory, "OfflineQAProbe", (HERE / "QA.swift").read_text(), mlx)
         variant = (directory / "variant").read_text()
@@ -59,12 +63,15 @@ def main():
             observations = [json.loads(line) for line in stream]
         if [row["index"] for row in observations] != list(range(len(rows))):
             raise SystemExit("Missing or out-of-order QA observations.")
+        if any(item.get("greedy", False) is not args.greedy for item in observations):
+            raise SystemExit("Unexpected MLX decoding mode in QA observations.")
         fields = ("result", "inputTokens", "outputTokens", "ms", "ttft", "peakBytes", "error")
         with args.out.open("x") as out:
             for question, observation in zip(rows, observations):
                 sample = {key: observation.get(key) for key in fields}
                 sample.update(id=question["id"], variant=variant, contextLength=mlx["window"],
                               maxOutput=args.max_output, thinking=args.thinking,
+                              greedy=args.greedy,
                               modelRevision=mlx["revision"], revision=revision)
                 print(json.dumps(sample, ensure_ascii=False), file=out)
 
