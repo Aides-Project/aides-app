@@ -56,6 +56,24 @@ struct ReceiptDecisionTests {
 }
 
 extension ReceiptDecisionTests {
+    @Test(arguments: ["Keep the name cedar.md.", "例句是“请把报告改为 spruce.md。”沿用原要求。"])
+    func retainingTheOriginalTargetDoesNotWithdrawIt(_ wording: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let store = f.service.store
+        let binding = try #require(await store.snapshot().chatState.projects.first?.checkBinding)
+        let intent = ProjectIntent(binding: binding.id, policy: nil, runCheck: true, report: "cedar.md")
+        let input = NewMessage(text: "Run check.sh and create cedar.md", modelID: f.model.id,
+            approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, operation: intent)
+        _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.owner)
+        let parent = try #require(try await store.claimQueuedReply())
+        try await f.sendFollowUp(to: parent, mode: .steer, wording)
+        let request = try #require(await store.snapshot().context.requests[parent.run.id])
+        #expect(!request.steering.blocks(.createReport))
+        #expect(request.projectWork?.intent.report == "cedar.md")
+    }
+
     @Test(arguments: [false, true])
     func anAlternateReportCannotUseAnOldApproval(_ voted: Bool) async throws {
         let f = try await OperationFixture()

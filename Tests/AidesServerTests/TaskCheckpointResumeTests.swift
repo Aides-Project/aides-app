@@ -136,6 +136,13 @@ extension TaskCheckpointResumeTests {
             missing: 3, checkpoint: .init(claim: claim, step: 2), operation: result)
         let delivered = try await store.operationBook(claim)
         #expect(delivered.entries.first?.goalSequence == update.sequence)
+        let active = try #require(await store.snapshot().context.requests[claim.run.id])
+        let facts = try delivered.observation(for: plan, updates: active.steering)
+        #expect(facts.contains("after user update 1") && !facts.contains("after user update 2"))
+        #expect(!facts.contains("private-file.md"))
+        var old = delivered
+        old.entries[0].goalSequence = nil
+        #expect(try old.observation(for: plan, updates: active.steering).contains("Unversioned receipt"))
         let checkpoint = try await store.inspect { state, tx in
             try TaskLedger(tx).resumeCheckpoint(claim, in: state)
         }
