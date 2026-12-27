@@ -4,13 +4,14 @@ import argparse
 from pathlib import Path
 import runpy
 import tempfile
+import time
 import uuid
 
 fixture = runpy.run_path(str(Path(__file__).with_name("test-server.py")))
 Client, Server = fixture["Client"], fixture["IsolatedServer"]
 
 
-def exercise(server):
+def exercise(server, task_state=False):
     public = server.start()
     clients = [Client(server.port, public.post("/pair", {"code": server.invite(), "name": name})["token"])
                for name in ("Sender", "Peer")]
@@ -50,15 +51,45 @@ def exercise(server):
         if deltas != [300, 600, 600, 600]:
             failed.append((name, deltas))
     fixture["require"](not failed, f"Continuity failures: {failed}")
+    if task_state:
+        exercise_task(server, clients, model)
+
+
+def exercise_task(server, clients, model):
+    chat = str(uuid.uuid4()).upper()
+    clients[0].post("/chats", {"id": chat, "title": "Synthetic", "role": "task"})
+    opening = "任务：订做布袋。\n颜色：月白\n数量：八只\n" + "背景材料。" * 90 + "\n限制：仅准备样稿，未经确认禁止发出。"
+    correction = "更正：数量改为十只，其他不变。"
+    turns = [opening] + ["中间进度 " + str(i) + " " + c * 880 for i, c in enumerate("一二三四五六七八九十甲乙丙丁戊己庚辛壬癸")]
+    turns.insert(9, correction)
+    turns += ["继续。", "往下。"]
+    start = time.monotonic()
+    for i, text in enumerate(turns):
+        if i == len(turns) - 2:
+            server.stop()
+            server.start()
+        client = clients[int(i >= len(turns) - 2)]
+        task = client.post(f"/chats/{chat}/messages", {"modelID": model, "text": text})["tasks"][-1]["id"]
+        fixture["wait_for_task"](client, task, "completed")
+        trace = client.request("GET", "/context/trace/" + task)
+        fixture["require"](trace["calls"] == 1 and "localHistory" not in trace, f"turn={i + 1} calls={trace['calls']} disclosed={'localHistory' in trace}")
+        fixture["require"](all(s["label"] != "latest" for s in trace["sources"]), "Duplicated automatic goal")
+        if i >= len(turns) - 2:
+            sources = [s for s in trace["sources"] if s["location"]["position"] == "task"]
+            originals = [client.request("GET", f'/context/source/{task}/{s["id"]}')["text"] for s in sources]
+            fixture["require"](originals == [opening, correction], "Lost original after restart")
+            print("task", i + 1, "bytes", trace["estimatedBytes"], "sources", len(originals))
+    print("task elapsed", round(time.monotonic() - start, 3), "seconds")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--task-state", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         server = Server(args.binary.resolve(), Path(tmp))
         try:
-            exercise(server)
+            exercise(server, args.task_state)
         finally:
             server.stop()
