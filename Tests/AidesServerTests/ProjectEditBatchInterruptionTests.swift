@@ -45,11 +45,55 @@ struct ProjectEditBatchInterruptionTests {
             let url = f.folder.appending(path: item.name)
             if item.status == .verified {
                 #expect(try Data(contentsOf: url) == Data(text.utf8))
-                #expect(try ComponentFilePin.choose(url, directory: false) == batch.receipts[item.id]?.pin)
+                let version = try #require(batch.receipts[item.id]?.pin?.version)
+                #expect(try ComponentFilePin.choose(url, directory: false).version == version)
             } else {
                 #expect([.failed, .conflict, .skipped].contains(item.status))
                 #expect(!FileManager.default.fileExists(atPath: url.path))
             }
+        }
+    }
+
+    @Test func cancellationDuringApprovedWriteDoesNotResumeOrReplay() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let names = (0..<16).map { "chapter\($0).md" }
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create " + names.joined(separator: ", "),
+                                                            mode: .ask)
+        let commands = try names.map { try tool.edit($0, String(repeating: "x", count: 16_384), new: true) }
+        await #expect(throws: ApprovalWait.self) { try await tool.execute(commands) }
+        let run = tool.claim.run.id
+        let store = f.service.store
+        let pending = try await store.editResult(run, device: f.owner).summary
+        let review = try #require(pending.reviews.first)
+        let decision = ProjectEditReviewRequest(revision: pending.revision, id: review.id,
+                                                fingerprint: review.fingerprint, sequence: review.sequence,
+                                                selected: review.selected)
+        let running = Task {
+            try await store.routedEditResult(run, device: f.owner, command: .decide(decision)).summary
+        }
+        do {
+            try await interrupt(tool, names: names, with: .cancel)
+        } catch {
+            running.cancel()
+            _ = await running.result
+            throw error
+        }
+        let summary = try await running.value
+        let verified = summary.files.filter { $0.status == .verified }
+        try #require((1..<names.count).contains(verified.count))
+        #expect(verified.allSatisfy(\.canUndo))
+        #expect(summary.reviews.isEmpty)
+        let batch = try await tool.batch()
+        #expect(batch.receipts.count == verified.count)
+        #expect(batch.plan.items[verified.count].reason == "cancelled")
+        let replay = try await store.routedEditResult(run, device: f.owner, command: .decide(decision)).summary
+        #expect(replay.revision == summary.revision)
+        #expect(try await tool.batch() == batch)
+        #expect(await store.snapshot().runs.first { $0.id == run }?.status == .cancelled)
+        for file in summary.files {
+            let path = f.folder.appending(path: file.name).path
+            #expect(FileManager.default.fileExists(atPath: path) == (file.status == .verified))
         }
     }
 

@@ -76,17 +76,18 @@ struct ProjectEditResultResponse: Sendable {
 }
 
 extension StateStore where State == ServerState {
-    /// The only lease under which a result can change. Never suspend between
-    /// checking a revision, validating live authority and publishing a receipt.
+    /// Keep the decision and its receipts under one journal lease. Recheck
+    /// scope after contention and before projecting results to a caller.
     func editResult(_ run: UUID, device: UUID, page: (revision: Int, file: UUID, offset: Int)? = nil,
-                    command: ProjectEditResultCommand? = nil) throws -> ProjectEditResultResponse {
-        let state = snapshot()
+                    command: ProjectEditResultCommand? = nil) async throws -> ProjectEditResultResponse {
         let gateway = OperationGateway(registry: ComponentRegistry(workspace: storageDirectory))
-        let scope = try ProjectEditResultScope(run: run, device: device, state: state, gateway: gateway)
-        let grant = scope.grant
+        let grant = try ProjectEditResultScope(run: run, device: device, state: snapshot(), gateway: gateway).grant
         guard grant.remoteSelection == nil else { throw Abort(.forbidden) }
-        let result = try ProjectEditJournal.access(directory: storageDirectory, workspace: grant.workspace,
-                                                    create: false) { journal -> ProjectEditResultResponse in
+        let result = try await ProjectEditJournal.withHostLease(directory: storageDirectory, workspace: grant.workspace,
+                                                               create: false) { journal -> ProjectEditResultResponse in
+            var state = snapshot()
+            var scope = try ProjectEditResultScope(run: run, device: device, state: state, gateway: gateway)
+            guard scope.grant == grant else { throw Abort(.forbidden) }
             var batches = try journal.batches(project: grant.project).filter { $0.grant == grant }
             guard batches.contains(where: scope.contains),
                   batches.allSatisfy({ $0.plan.run != run || scope.contains($0) }) else { throw Abort(.notFound) }
@@ -96,7 +97,11 @@ extension StateStore where State == ServerState {
             }
             batches.sort { $0.revision < $1.revision }
             if let command {
-                try command.perform(scope, batches: batches, device: device, state: state, journal: journal, gateway: gateway)
+                try await command.perform(scope, batches: batches, device: device, store: self,
+                                          journal: journal, gateway: gateway)
+                state = snapshot()
+                scope = try ProjectEditResultScope(run: run, device: device, state: state, gateway: gateway)
+                guard scope.grant == grant else { throw Abort(.forbidden) }
                 batches = try journal.batches(project: grant.project).filter { $0.grant == grant }
                 guard batches.allSatisfy({ $0.plan.run != run || scope.contains($0) }) else { throw Abort(.conflict) }
             }

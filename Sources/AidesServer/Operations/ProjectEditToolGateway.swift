@@ -52,6 +52,16 @@ extension OperationGateway {
     /// the ability to decide an unrelated or cancelled operation.
     func decideRunEdits(_ batch: inout ProjectEditBatch, decision: ProjectEditDecision,
                         device: UUID, state: ServerState, journal: ProjectEditJournal) throws {
+        guard let validate = try prepareRunDecision(batch, decision: decision, device: device,
+                                                    state: state, journal: journal) else { return }
+        try executeBatch(&batch, decision: decision, device: device, state: state, journal: journal) {
+            try validate(state)
+        }
+    }
+
+    func prepareRunDecision(_ batch: ProjectEditBatch, decision: ProjectEditDecision,
+                            device: UUID, state: ServerState, journal: ProjectEditJournal) throws
+        -> (@Sendable (ServerState) throws -> Void)? {
         try state.requirePairedDevice(device)
         guard batch.action == .apply, batch.grant.workspace == journal.workspace, batch.grant.remoteSelection == nil,
               batch.plan.id == (try state.waitingEditID(batch.plan.run)),
@@ -61,7 +71,7 @@ extension OperationGateway {
         try scope.validate(batch)
         if let prior = batch.decision {
             guard prior == decision, batch.approver == device else { throw ProjectIO.changed }
-            return
+            return nil
         }
         guard batch.selected == nil else { throw ProjectIO.changed }
         if !decision.selected.isEmpty {
@@ -73,8 +83,9 @@ extension OperationGateway {
             guard try policy.editRule(grant: scope.grant, setting: scope.intent.setting,
                                       items: items, prior: prior, risk: risk) != .blocked else { throw ProjectIO.changed }
         }
-        try executeBatch(&batch, decision: decision, device: device, state: state, journal: journal) {
-            _ = try toolScope(claim, model, state, status: .waiting)
+        return { live in
+            guard decision.id == (try live.waitingEditID(claim.run.id)) else { throw ProjectIO.changed }
+            _ = try self.toolScope(claim, model, live, status: .waiting)
         }
     }
 }
