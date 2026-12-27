@@ -611,13 +611,13 @@ struct ChatView: View {
         do {
             if let selected = try await ChatFilePicker.select(
                 keeping: draftAttachments, supportsImages: selectedModel?.acceptsLocalImages == true,
-                contentSize: typography.contentSize, current: { captured == turnTarget && canPickFiles }
+                contentSize: typography.contentSize, query: draft, current: { captured == turnTarget && canPickFiles }
             ), captured == turnTarget, canPickFiles {
                 draftAttachments = selected
             }
         } catch {
             guard captured == turnTarget, canPickFiles else { return }
-            workspace.error = error.localizedDescription
+            workspace.error = L10n.lookup(error.localizedDescription)
         }
     }
 

@@ -6,7 +6,7 @@ import Vision
 
 @MainActor
 enum ChatFilePicker {
-    static func select(keeping existing: [ChatFileAttachment], supportsImages: Bool, contentSize: CGFloat,
+    static func select(keeping existing: [ChatFileAttachment], supportsImages: Bool, contentSize: CGFloat, query: String = "",
                        current: @MainActor () -> Bool = { true }) async throws -> [ChatFileAttachment]? {
         guard existing.count < ChatFileAttachment.maximumCount else { throw ChatAttachmentError.count }
 
@@ -15,9 +15,7 @@ enum ChatFilePicker {
         panel.canCreateDirectories = false
         panel.title = L10n.text("Attach images or files")
         panel.prompt = L10n.text("Attach")
-        panel.message = supportsImages
-            ? L10n.text("Select images, UTF-8 text files or folders. A folder shares only its immediate file and folder names.")
-            : L10n.text("Choose text files, small PDFs, or folders. You can review recognized image text before attaching it.")
+        panel.message = L10n.text("Review pages or lines from PDFs and long text. Folders share immediate names only.")
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
@@ -34,10 +32,37 @@ enum ChatFilePicker {
         guard await SourcePanel.present(panel), current(), !panel.urls.isEmpty else { return nil }
         let urls = panel.urls
         guard existing.count + urls.count <= ChatFileAttachment.maximumCount else { throw ChatAttachmentError.count }
-        var result = try await Task.detached(priority: .userInitiated) {
-            let selected = existing + (try urls.map(ChatFileSnapshot.read))
-            return supportsImages ? try ChatFileAttachment.fittingImages(selected, after: existing.count) : selected
-        }.value
+        var result = existing
+        var excerpts = Set<UUID>()
+        for url in urls {
+            guard current(), parent.isVisible, !Task.isCancelled else { return nil }
+            if try await Task.detached(priority: .userInitiated, operation: { try SelectedMaterial.needsReview(url) }).value {
+                guard let options = await chooseRange(url, query: query, supportsImages: supportsImages, parent: parent),
+                      current(), parent.isVisible, !Task.isCancelled,
+                      let review = try await prepare(url, options: options, parent: parent) else { return nil }
+                excerpts.formUnion(review.files.map(\.id))
+                result += review.files
+            } else {
+                result.append(try await Task.detached(priority: .userInitiated) { try ChatFileSnapshot.read(url) }.value)
+            }
+            guard result.count <= ChatFileAttachment.maximumCount else { throw ChatAttachmentError.count }
+        }
+        if supportsImages {
+            let files = result
+            result = try await Task.detached(priority: .userInitiated) {
+                try ChatFileAttachment.fittingImages(files, after: existing.count)
+            }.value
+        }
+        if !excerpts.isEmpty {
+            try ChatFileAttachment.validate(result)
+            for file in result where excerpts.contains(file.id) {
+                guard let text = file.text else { continue }
+                guard current(), !Task.isCancelled, parent.isVisible, parent.attachedSheet == nil,
+                      await approveOCR(name: file.name, text: text, parent: parent, contentSize: contentSize,
+                                       excerpt: true, photos: result.dropFirst(existing.count).filter { $0.image != nil })
+                else { return nil }
+            }
+        }
         guard current(), parent.isVisible, !Task.isCancelled else { return nil }
         if !supportsImages {
             guard let reviewed = try await reviewedText(result, after: existing.count, current: current,
@@ -93,11 +118,13 @@ enum ChatFilePicker {
         }.value
     }
 
-    private static func approveOCR(name: String, text: String, parent: NSWindow, contentSize: CGFloat) async -> Bool {
+    private static func approveOCR(name: String, text: String, parent: NSWindow, contentSize: CGFloat,
+                                   excerpt: Bool = false, photos: [ChatFileAttachment] = []) async -> Bool {
         let alert = NSAlert()
-        alert.messageText = L10n.text("Review recognized text")
-        alert.informativeText = name + "\n" +
-            L10n.text("This text-only model will receive the text below. Recognition may miss details. The image stays on this Mac.")
+        alert.messageText = excerpt ? L10n.text("Review selected excerpts") : L10n.text("Review recognized text")
+        alert.informativeText = name + "\n" + (excerpt
+            ? L10n.text("Check the included range and any images. Only reviewed excerpts and selected images go to the local model. Recognition may miss details.")
+            : L10n.text("This text-only model will receive the text below. Recognition may miss details. The image stays on this Mac."))
         let viewer = NSScrollView(frame: NSRect(x: 0, y: 0, width: 360, height: 180))
         viewer.hasVerticalScroller = true
         let view = NSTextView(frame: viewer.contentView.bounds)
@@ -108,8 +135,28 @@ enum ChatFilePicker {
         view.string = text
         view.font = .systemFont(ofSize: contentSize)
         viewer.documentView = view
-        alert.accessoryView = viewer
-        return await confirm(alert, in: parent, action: L10n.text("Attach text"))
+        if photos.isEmpty { alert.accessoryView = viewer }
+        else {
+            let stack = NSStackView()
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            viewer.widthAnchor.constraint(equalToConstant: 360).isActive = true
+            viewer.heightAnchor.constraint(equalToConstant: 180).isActive = true
+            stack.addArrangedSubview(viewer)
+            for photo in photos {
+                guard let bitmap = await replyThumbnail(photo, current: { parent.isVisible }) else { return false }
+                let preview = NSImageView(image: NSImage(cgImage: bitmap, size: .zero))
+                preview.imageScaling = .scaleProportionallyUpOrDown
+                preview.widthAnchor.constraint(equalToConstant: 72).isActive = true
+                preview.heightAnchor.constraint(equalToConstant: 72).isActive = true
+                let label = NSTextField(wrappingLabelWithString: photo.name)
+                label.widthAnchor.constraint(equalToConstant: 260).isActive = true
+                stack.addArrangedSubview(NSStackView(views: [preview,label]))
+            }
+            stack.setFrameSize(stack.fittingSize)
+            alert.accessoryView = stack
+        }
+        return await confirm(alert, in: parent, action: photos.isEmpty ? L10n.text("Attach text") : L10n.text("Attach"))
     }
 
     // Snapshot bytes are normalized JPEGs. Keep their previews local to this
@@ -151,6 +198,58 @@ enum ChatFilePicker {
         alert.accessoryView = stack
         guard await confirm(alert, in: parent, action: L10n.text("Attach")) else { return nil }
         return Set(choices.compactMap { $0.1.state == .on ? $0.0 : nil })
+    }
+
+    private static func chooseRange(_ url: URL, query: String, supportsImages: Bool,
+                                    parent: NSWindow) async -> MaterialOptions? {
+        let pdf = url.pathExtension.lowercased() == "pdf"
+        let alert = NSAlert()
+        alert.messageText = url.lastPathComponent
+        alert.informativeText = pdf
+            ? L10n.text("Choose up to 12 pages, for example 3,5-7. For a search preview, leave this blank and use your draft question.")
+            : L10n.text("Choose up to 200 lines, for example 3,5-7. Leave blank to search using your draft question.")
+        let range = NSTextField()
+        range.placeholderString = pdf ? L10n.text("PDF pages") : L10n.text("Line numbers")
+        range.setAccessibilityLabel(range.placeholderString)
+        range.widthAnchor.constraint(equalToConstant: 340).isActive = true
+        let photos = NSButton(checkboxWithTitle: L10n.text("Also include images of these pages (up to three)"), target: nil, action: nil)
+        photos.state = .off
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.addArrangedSubview(range)
+        if supportsImages && pdf { stack.addArrangedSubview(photos) }
+        stack.setFrameSize(stack.fittingSize)
+        alert.accessoryView = stack
+        alert.window.initialFirstResponder = range
+        guard await confirm(alert, in: parent, action: L10n.text("Review excerpts")) else { return nil }
+        return MaterialOptions(query: query, range: range.stringValue, pixels: supportsImages && pdf && photos.state == .on)
+    }
+
+    private static func prepare(_ url: URL, options: MaterialOptions, parent: NSWindow) async throws -> MaterialReview? {
+        let alert = NSAlert()
+        alert.messageText = L10n.text("Reading selected material on this Mac…")
+        alert.informativeText = url.lastPathComponent
+        let progress = NSProgressIndicator()
+        progress.isIndeterminate = true
+        progress.frame = NSRect(x: 0, y: 0, width: 300, height: 16)
+        progress.startAnimation(nil)
+        alert.accessoryView = progress
+        alert.addButton(withTitle: L10n.text("Cancel")).keyEquivalent = "\u{1b}"
+        let job = Task.detached(priority: .userInitiated) { try await SelectedMaterial.read(url, options: options) }
+        alert.beginSheetModal(for: parent) { _ in job.cancel() }
+        defer {
+            progress.stopAnimation(nil)
+            if alert.window.sheetParent === parent { parent.endSheet(alert.window) }
+        }
+        do {
+            let result = try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
+            guard !job.isCancelled, !Task.isCancelled, parent.isVisible else { return nil }
+            return result
+        } catch {
+            if job.isCancelled || Task.isCancelled { return nil }
+            throw error
+        }
     }
 
     private static func confirm(_ alert: NSAlert, in parent: NSWindow, action: String) async -> Bool {

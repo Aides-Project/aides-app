@@ -47,13 +47,14 @@ struct ChatCitation: Equatable {
         case .reference: break
         default: return label
         }
-        if let match = location.wholeMatch(of: /(?:p\. ([1-9][0-9]{0,6}) )?L([1-9][0-9]{0,8})–([1-9][0-9]{0,8}) · [1-9][0-9]{0,5}/) {
-            let suffix = " · " + location
+        if let match = location.wholeMatch(of: /(?:p\. ([1-9][0-9]{0,6}) )?L([1-9][0-9]{0,8})–([1-9][0-9]{0,8})(?: · OCR-[a-f0-9]{16})? · [1-9][0-9]{0,5}/) {
+            let recognized = location.contains(" · OCR-")
+            let suffix = " · " + location.replacingOccurrences(of: #" · OCR-[a-f0-9]{16} · "#, with:" · OCR · ", options:.regularExpression)
             let name = label.hasSuffix(suffix) ? String(label.dropLast(suffix.count)) : label
             let page = match.1.map { chinese ? "第 \($0) 页" : "p. \($0), " } ?? ""
             let range = match.2 == match.3 ? String(match.2) : "\(match.2)–\(match.3)"
             let lines = chinese ? "第 \(range) 行" : "L\(range)"
-            return name + "\n" + page + lines
+            return name + "\n" + page + lines + (recognized ? (chinese ? " · 识别文字" : " · OCR") : "")
         }
         if let match = location.wholeMatch(of: /records:(?:rows|count|sum|group):([0-9]{1,8}):(?:[0-9]+|all|none)/),
            let column = Int(match.1) {
