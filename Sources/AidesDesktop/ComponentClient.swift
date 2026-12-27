@@ -601,10 +601,10 @@ extension ComponentClient {
         let entry = package?["manifest"]?.items(page.text("kind") + "s").first { $0.fieldID == page.text("entry") }
         func display(_ details: [String] = [], review: Bool = false) -> ComponentPagePresentation {
             let names = [entryTitle(page, localized: false)] + details + [package?.sourceLabel].compactMap { $0 }
-            return ComponentPagePresentation(label: names.joined(separator: " · "), needsReview: review,
-                sourceSummary: details.joined(separator: " · "))
+            return ComponentPagePresentation(label: names.joined(separator: "\n"), needsReview: review,
+                sourceSummary: details.joined(separator: "\n"))
         }
-        if let issue = accountIssue(for:page) { return display([issue.label,issue.reason], review:true) }
+        if let issue = accountIssue(for:page) { return display([issue.displayLabel, issue.reason], review:true) }
         guard let id = page["connector"]?.stringValue else {
             return display(review: entry?.strings("requires").contains { $0.hasPrefix("connector:") } == true)
         }
@@ -637,17 +637,41 @@ extension ComponentClient {
            let source = RSSBinding.source(connector) { details.append(source) }
         if let id = connector["dataset"]?.stringValue {
             guard let dataset = datasets.first(where: { $0.fieldID == id }) else { return display(review: true) }
-            details.append(dataset.fieldName + " · " + String(id.prefix(8)))
+            let duplicate = datasets.contains { $0.fieldID != id && $0.fieldName == dataset.fieldName }
+            details.append(duplicate ? "\(dataset.fieldName) (\(id.prefix(8)))" : dataset.fieldName)
         }
-        details.append(entryTitle(connector, localized: false) + " · " + String(id.prefix(8)))
+        let title = entryTitle(connector, localized: false)
+        let duplicate = bindings.contains {
+            $0.text("kind") == "connector" && $0.fieldID != id &&
+                $0["installation"] == connector["installation"] && entryTitle($0, localized: false) == title
+        }
+        details.append(duplicate ? "\(title) (\(id.prefix(8)))" : title)
         return display(details)
     }
 }
 
 struct AreaDestination: Identifiable {
     let id: String
-    let name: String
+    let title: String
+    let qualifier: String?
     let source: String
+    let installation: ContextInstallation?
+    let epoch: UUID
+
+    var name: String { qualifier.map { "\(title) (\($0))" } ?? title }
+
+    /// Resolve only against the still-visible view in this Area. A sheet
+    /// rechecks the exact generation when its own directory arrives.
+    @MainActor func matches(_ client: ComponentClient, in area: UUID) -> Bool {
+        guard epoch == client.epoch, client.area == area, client.project == nil,
+              client.revision != nil else { return false }
+        let candidates = client.displayPages("view").filter { $0.fieldID == id }
+        guard candidates.count == 1, let page = candidates.first else { return false }
+        if let installation {
+            return installation.id == page.text("installation") && installation.resolve(in: client) != nil
+        }
+        return true
+    }
 }
 
 extension ComponentClient {
@@ -710,24 +734,33 @@ extension ComponentClient {
             let nickname = item["widgetLayout"]?.text("name").trimmed ?? ""
             return nickname.isEmpty ? entryTitle(item) : nickname
         }
-        let names = items.enumerated().map { index, item -> String in
+        let counts = Dictionary(grouping: titles, by: { $0 }).mapValues(\.count)
+        let qualifiers = items.enumerated().map { index, item -> String? in
             let title = titles[index]
-            guard titles.filter({ $0 == title }).count > 1 else { return title }
+            guard counts[title] != 1 else { return nil }
+            if let issue = accountIssue(for: item) { return issue.displayLabel }
             let connector = bindings.first { $0.fieldID == item.text("connector") }
             let account = connections.first { $0.fieldID == connector?.text("connection") }
             let data = datasets.first { $0.fieldID == connector?.text("dataset") }
-            let source = installations.first { $0.fieldID == item.text("installation") }
-            let suffix = [accountIssue(for:item)?.label ?? account.map(accountLabel), data?.fieldName, item["configuration"]?["resource"]?.stringValue,
-                          connector?.fieldName, source?.text("repository")].compactMap { $0 }
-                .first { !$0.isEmpty && $0 != title }
-            return suffix.map { title + " · " + $0 } ?? title
+            let source = installations.first { $0.fieldID == item.text("installation") && $0["manifest"] != nil }
+            let choices = [account.map(accountLabel), data?.fieldName, item["configuration"]?["resource"]?.stringValue,
+                           connector?.fieldName, source?.componentName]
+            return choices.compactMap { $0 }.first { !$0.isEmpty && $0 != title }
         }
         return items.enumerated().map { index, item in
-            var title = names[index]
-            if names.filter({ $0 == title }).count > 1 {
-                title += " · " + String(item.fieldID.prefix(8))
+            var qualifier = qualifiers[index]
+            if counts[titles[index]] != 1 {
+                let matches = items.indices.filter { titles[$0] == titles[index] && qualifiers[$0] == qualifier }
+                if matches.count > 1 {
+                    let short = String(item.fieldID.prefix(8))
+                    let key = matches.contains { $0 != index && items[$0].fieldID.hasPrefix(short) } ? item.fieldID : short
+                    qualifier = qualifier.map { "\($0) (\(key))" } ?? key
+                }
             }
-            return AreaDestination(id: item.fieldID, name: title, source: pagePresentation(item).label)
+            let package = installations.first { $0.fieldID == item.text("installation") }
+            let target = package.flatMap { isMember($0) ? ContextInstallation($0) : nil }
+            return AreaDestination(id: item.fieldID, title: titles[index], qualifier: qualifier,
+                                   source: pagePresentation(item).label, installation: target, epoch: epoch)
         }
     }
 }
