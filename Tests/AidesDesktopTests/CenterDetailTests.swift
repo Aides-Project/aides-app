@@ -8,7 +8,8 @@ struct CenterDetailTests {
     private let entry = ComponentJSON.object([
         "id": .string("example"), "repository": .string("Aides-Project/comp-example"),
         "ownerID": .number(368857922), "repositoryID": .number(7),
-        "minAidesVersion": .string("0.8.0"), "version": .string("1.0.10")
+        "minAidesVersion": .string("0.8.0"), "version": .string("1.0.10"),
+        "digest": .string(String(repeating: "a", count: 64))
     ])
 
     @MainActor @Test func aMissingBannerStillOccupiesItsReservedSlot() throws {
@@ -34,21 +35,90 @@ struct CenterDetailTests {
                  "language": .string("en"), "minAidesVersion": .string("0.7.3"), "releaseURL": .string(url)])
     }
 
-    @Test func numericPatchOrderWithInstalledAndSignedRecommendation() throws {
+    private let now = Date(timeIntervalSince1970: 1_735_689_600) // 2025-01-01 00:00 UTC
+
+    private var catalog: ComponentJSON {
+        .object(["schemaVersion": .number(1), "registryVersion": .number(2), "catalogRevision": .number(12),
+                 "cached": .bool(false), "entries": .array([entry]),
+                 "issuedAt": .string("2024-12-31T00:00:00Z"), "expiresAt": .string("2025-01-02T00:00:00Z")])
+    }
+
+    @Test func numericPatchOrderWithInstalledAndLatest() throws {
         let rows = [record("1.0.2"), record("1.0.10", url: release), record("1.0.9")]
         let installation: ComponentJSON = .object(["manifest": .object(["version": .string("1.0.2")])])
         let result = CenterDetailRelease.timeline(entry: entry, installation: installation,
-                                                  detail: .object(["locale": .string("zh"), "history": .array(rows)]))
+                                                  detail: .object(["locale": .string("zh"), "history": .array(rows)]),
+                                                  liveCatalog: catalog, now: now)
         #expect(result.map(\.id) == ["1.0.10", "1.0.9", "1.0.2"])
         let first = try #require(result.first)
-        #expect(first.recommended && !first.installed)
+        #expect(first.latest && !first.installed)
         #expect(first.minimum == "0.8.0") // Signed minimum takes precedence.
         #expect(first.url?.absoluteString == release)
         #expect(first.language == "en" && first.changes == "English release notes")
         let last = try #require(result.last)
-        #expect(!last.recommended && last.installed)
+        #expect(!last.latest && last.installed)
         #expect(last.minimum == "0.7.3")
         #expect(last.url == nil)
+    }
+
+    @Test func latestMatchesSignedVersionEvenWhenInstalledAndHistoryIsAhead() throws {
+        let installation = ComponentJSON.object(["manifest": .object(["version": .string("1.0.10")])])
+        let detail = ComponentJSON.object(["history": .array([record("1.0.11"), record("1.0.10"), record("1.0.9")])])
+        let rows = CenterDetailRelease.timeline(entry: entry, installation: installation, detail: detail,
+                                                liveCatalog: catalog, now: now)
+        #expect(rows.first?.id == "1.0.11")
+        #expect(rows.filter(\.latest).map(\.id) == ["1.0.10"])
+        #expect(rows.filter(\.installed).map(\.id) == ["1.0.10"])
+
+        let missing = CenterDetailRelease.timeline(entry: entry, installation: nil, detail: nil,
+                                                   liveCatalog: catalog, now: now)
+        let only = try #require(missing.first)
+        #expect(only.latest && !only.installed && only.changes.isEmpty && only.url == nil)
+    }
+
+    @Test func cacheWithdrawalExpiryAndLegacyCannotClaimLatest() {
+        let installation = ComponentJSON.object(["manifest": .object(["version": .string("1.0.10")])])
+        let detail = ComponentJSON.object(["history": .array([record("1.0.10")])])
+        let other = entry.updating("digest", .string(String(repeating: "b", count: 64)))
+        let stale: [ComponentJSON?] = [
+            nil, catalog.updating("registryVersion", nil), catalog.updating("registryVersion", .number(1)),
+            catalog.updating("cached", .bool(true)), catalog.updating("cached", nil),
+            catalog.updating("catalogRevision", .number(0)), catalog.updating("entries", .array([])),
+            catalog.updating("entries", .array([other])), catalog.updating("entries", .array([entry, other])),
+            catalog.updating("expiresAt", nil), catalog.updating("expiresAt", .string("2025-01-01T00:00:00Z")),
+            catalog.updating("issuedAt", .string("2025-01-01T00:05:01Z"))
+        ]
+        for index in stale {
+            let rows = CenterDetailRelease.timeline(entry: entry, installation: installation, detail: detail,
+                                                    liveCatalog: index, now: now)
+            #expect(rows.filter(\.latest).isEmpty)
+            #expect(rows.filter(\.installed).map(\.id) == ["1.0.10"])
+        }
+    }
+
+    @Test func prereleaseOrMissingDigestCannotPromoteHistory() {
+        let detail = ComponentJSON.object(["history": .array([record("1.0.10")])])
+        for row in [entry.updating("version", .string("1.0.11-beta")), entry.updating("digest", nil)] {
+            let index = catalog.updating("entries", .array([row]))
+            let rows = CenterDetailRelease.timeline(entry: row, installation: nil, detail: detail,
+                                                    liveCatalog: index, now: now)
+            #expect(rows.map(\.id) == ["1.0.10"])
+            #expect(rows.filter(\.latest).isEmpty)
+        }
+    }
+
+    @MainActor @Test func latestAndInstalledWrapAtLargeInterfaceSize() throws {
+        let release = CenterDetailRelease(id: "10.20.30", changes: "", language: "", minimum: "",
+                                          url: nil, installed: true, latest: true)
+        func height(_ width: CGFloat) throws -> Int {
+            let heading = CenterReleaseHeading(release: release)
+                .environment(\.desktopTypography, DesktopTypography(ui: 20))
+                .frame(width: width)
+            return try #require(ImageRenderer(content: heading).cgImage).height
+        }
+        let narrow = try height(170)
+        let wide = try height(500)
+        #expect(narrow > wide)
     }
 
     @Test func exactReleaseLinkOnly() {
@@ -77,6 +147,41 @@ struct CenterDetailTests {
         let fork = entry.updating("repository", .string("Another/comp-example"))
         #expect(CenterDetailRelease.timeline(entry: fork, installation: nil, detail: detail).isEmpty)
         #expect(CenterDetailRelease.timeline(entry: nil, installation: nil, detail: detail).isEmpty)
+    }
+
+    @MainActor @Test func latestSurvivesMissingNotesButNotAClientChange() async throws {
+        let workspace = Workspace(preview: true)
+        let device = UUID(), workspaceID = UUID()
+        workspace.deviceID = device
+        let client = ComponentClient(area: nil) { request in
+            var reply: ComponentClient.Payload = [
+                "workspaceID": .string(workspaceID.uuidString), "revision": .number(7)
+            ]
+            switch request["action"]?.stringValue {
+            case "catalog":
+                reply["memberships"] = .bool(true)
+                reply["installations"] = .array([])
+            case "index":
+                reply.merge(catalog.objectValue ?? [:]) { _, value in value }
+                reply["deviceID"] = .string(device.uuidString)
+                reply["centerVersion"] = .number(1)
+                reply["issuedAt"] = .string(Date().addingTimeInterval(-60).ISO8601Format())
+                reply["expiresAt"] = .string(Date().addingTimeInterval(3600).ISO8601Format())
+                reply["selections"] = .object(["example": .object(["status": .string("incompatible")])])
+            default: throw URLError(.resourceUnavailable)
+            }
+            return .object(reply)
+        }
+        let model = CenterModel(workspace: workspace, client: client, media: CenterMedia(useSeed: false))
+        await model.load()
+        let item = try #require(model.entries.first)
+        #expect(!item.actionable)
+        #expect(CenterDetailHistory.releases(for: item, detail: nil, in: model).first?.latest == true)
+        let conflict = CenterItem(entry: item.entry, installation: nil, copy: nil, update: nil,
+                                  status: "blocked", memberNames: [])
+        #expect(CenterDetailHistory.releases(for: conflict, detail: nil, in: model).first?.latest == false)
+        client.invalidate()
+        #expect(CenterDetailHistory.releases(for: item, detail: nil, in: model).first?.latest == false)
     }
 
     @Test func threeStaticDaysOrTextFallback() {
