@@ -568,11 +568,11 @@ extension HistoryEvidenceTests {
         let first = try await chat.reply(english ?
             "The quay exhibition uses tray P4C for cloth and tray W3A for glass." :
             "滨江小学上午上绘画课 P4C，下午上折纸课 W3A。", answer: english ? "OK." : "好的。")
-        for n in 1...2 { try await chat.reply("同步进度 \(n)", answer: String(repeating: "sync ", count: 1024)) }
+        for n in 1...5 { try await chat.reply("同步进度 \(n)", answer: String(repeating: "sync ", count: 1024)) }
         let instruction = english ? (reversed ? "Reverse the trays." : "Don't reverse the trays.") :
             (reversed ? "两堂课的内容互换。" : "两堂课的内容不要互换。")
         let decision = try await chat.reply(instruction, answer: "OK.")
-        for n in 3...8 { try await chat.reply("同步进度 \(n)", answer: String(repeating: "sync ", count: 1024)) }
+        for n in 6...11 { try await chat.reply("同步进度 \(n)", answer: String(repeating: "sync ", count: 1024)) }
         let claim = try await chat.submit(english ? "Which code does the quay exhibition use for cloth?" : "滨江小学上午是哪项？", peer: true)
         var plan = try await chat.plan(claim)
         var small = f.model
@@ -581,8 +581,31 @@ extension HistoryEvidenceTests {
         #expect(plan.trace.sources.map(\.location.id) == [first.claim.origin, decision.claim.origin])
         #expect(try plan.input.reviewableText().contains(instruction))
     }
-}
 
+    @Test(arguments: [true, false])
+    func skipRepeatedProgressOnlyUntilTheNextSubject(_ relevant: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let first = try await chat.reply("西山工坊周六的课讲装帧，周日的课讲刻印。", answer: "好的。")
+        for n in 1...5 { try await chat.reply("进展日志 \(n)", answer: String(repeating: "tick ", count: 1024)) }
+        if !relevant { try await chat.reply("新任务。北门书店也有培训。", answer: "OK.") }
+        let revision = try await chat.reply("这两节课的顺序别调，只调整场地。", answer: "好的。")
+        for n in 6...11 { try await chat.reply("进展日志 \(n)", answer: String(repeating: "tick ", count: 1024)) }
+        let claim = try await chat.submit("西山工坊周日要准备哪个主题？只答名称，不清楚就说没有记录。", peer: true)
+        var plan = try await chat.plan(claim)
+        for length in [65536,4096] {
+            var model = f.model
+            model.contextLength = length
+            while !ContextBudget(model: model, purpose: .reply).accommodates(plan.input) { try #require(try plan.trimOptional()) }
+            let ids = plan.trace.sources.map(\.location.id)
+            #expect(ids.contains(first.claim.origin))
+            #expect(ids.contains(revision.claim.origin) == relevant)
+            #expect(!plan.trace.sources.contains { $0.location.id == first.claim.run.id })
+            try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(await f.service.store.snapshot())
+        }
+    }
+}
 
 extension HistoryEvidenceTests {
     @Test(arguments: [true, false])
