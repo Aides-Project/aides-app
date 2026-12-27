@@ -303,7 +303,9 @@ struct ChatCardRecord: Codable, Sendable {
 
     func verify(in state: ServerState, request: ContextRequest, device: UUID, now: Date = .now) throws {
         let denied = ComponentAdapterError.denied
-        guard task == request.taskID, card.binding == source.id, records.count == card.rows.count,
+        // Display-only widget rows cannot be replayed through the durable
+        // Agent summary store, even if an imported row carries a valid shape.
+        guard card.reading == nil, task == request.taskID, card.binding == source.id, records.count == card.rows.count,
               expires == nil || (device == request.deviceID && (expires ?? .distantPast) > now),
               seal == (try Self.seal(card, rows: records, stamp: stamp, source: source, gitPin: gitPin)) else { throw denied }
         let grant = try Authority(state: state, request: request, source: source, operation: card.operation)

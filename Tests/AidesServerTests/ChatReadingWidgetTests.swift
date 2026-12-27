@@ -189,6 +189,12 @@ extension ChatReadingWidgetTests {
                 #expect(current["id"] == selection["record"] && current["version"] == selection["recordVersion"])
                 #expect(pane["data"]?["revision"] == selection["readingRevision"])
             }
+            let authority = try state.readingAuthority(task: task, id: id, device: f.owner)
+            let fabricated: CJ = .object(["items": .array([.object([
+                "title": .string("灯塔以南"), "language": .string("zh-Hans"), "progress": .int(44),
+                "updated": .string("2026-12-01T10:00:00Z")
+            ])])])
+            #expect(throws: (any Error).self) { try authority.project(fabricated, in: state) }
             let unchanged = await latest()
             #expect(unchanged.components.datasets[setup.dataset]?.revision == state.components.datasets[setup.dataset]?.revision)
             #expect(unchanged.components.receipts == state.components.receipts)
@@ -208,6 +214,17 @@ extension ChatReadingWidgetTests {
                 #expect(throws: (any Error).self) { try copy.readingAuthority(task: task, id: id, device: f.owner) }
                 let projected = copy.projectChatCards(original, device: f.owner)
                 #expect(projected.presentation?.blocks.contains(.componentChat(id)) != true)
+            }
+            try await service.store.update { changed in
+                changed.components.datasets[setup.dataset]?.records["books"] = []
+                changed.components.datasets[setup.dataset]?.revision += 1
+                changed.revise()
+            }
+            await #expect(throws: (any Error).self) {
+                try await service.visibleChatCard(task: task, id: id, device: f.owner, delivery: io)
+            }
+            await #expect(throws: (any Error).self) {
+                try await service.visibleChatCardDestination(task: task, id: id, device: f.peer, index: 0, delivery: io)
             }
         }
     }

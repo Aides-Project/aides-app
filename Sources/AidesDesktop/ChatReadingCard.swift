@@ -44,40 +44,48 @@ struct ChatReadingCard: View {
         .accessibilityIdentifier("chat-reading-widget")
     }
 
-    private var heading: some View {
-        Button {
-            if disclosed { disclosed = false; return }
-            guard !validating else { return }
-            validating = true
-            Task {
-                defer { validating = false }
-                if await verify() { disclosed = true }
-            }
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "book").desktopUIFont(.title3).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: component).desktopUIFont(.headline, weight: .medium)
-                    Text(ccText("Now reading", "在读书目")).desktopUIFont(.caption).foregroundStyle(.secondary)
-                }
-                if validating {
-                    ProgressView().controlSize(.small)
-                } else if !expanded {
-                    Image(systemName: disclosed ? "chevron.down" : "chevron.right")
-                        .desktopUIFont(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .contentShape(Rectangle())
+    @ViewBuilder private var heading: some View {
+        if expanded {
+            title
+        } else {
+            Button(action: toggle) { title }
+                .buttonStyle(.desktopFlat)
+                .disabled(validating)
+                .accessibilityValue(disclosed ? ccText("Expanded", "已展开") : ccText("Collapsed", "已折叠"))
+                .accessibilityIdentifier("chat-reading-toggle")
         }
-        .buttonStyle(.desktopFlat)
-        .disabled(expanded || validating)
-        .accessibilityValue(expanded || disclosed ? ccText("Expanded", "已展开") : ccText("Collapsed", "已折叠"))
-        .accessibilityIdentifier("chat-reading-toggle")
+    }
+
+    private func toggle() {
+        if disclosed { disclosed = false; return }
+        guard !validating else { return }
+        validating = true
+        Task {
+            defer { validating = false }
+            if await verify() { disclosed = true }
+        }
+    }
+
+    private var title: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "book").desktopUIFont(.title3).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: component).desktopUIFont(.headline, weight: .medium)
+                Text(ccText("Now reading", "在读书目")).desktopUIFont(.caption).foregroundStyle(.secondary)
+            }
+            if validating {
+                ProgressView().controlSize(.small)
+            } else if !expanded {
+                Image(systemName: disclosed ? "chevron.down" : "chevron.right")
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .contentShape(Rectangle())
     }
 
     @ViewBuilder private var link: some View {
         if let open, card.page != nil {
-            Button(singleLink ? ccText("Continue reading", "继续阅读") : ccText("Open Books", "打开图书")) {
+            Button(singleLink ? ccText("Continue reading", "继续阅读") : ccText("Open ", "打开") + component) {
                 open(ChatCardOpen(card, index: singleLink ? 0 : nil))
             }
             .desktopLink().accessibilityIdentifier("chat-reading-open")

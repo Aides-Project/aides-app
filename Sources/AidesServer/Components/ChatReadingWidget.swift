@@ -79,7 +79,7 @@ extension ServerState {
         let copy = package.definitions?["locales/" + tag + ".json"]
         let component = copy?["component.name"]?.stringValue ?? package.manifest.name
         let title = copy?["widget." + entry.id + ".name"]?.stringValue ?? entry.name
-        let detail = Self.datasetIDs(settings).first.flatMap { components.datasets[$0]?.name }
+        let detail = try grantedDataset(binding, execution: widget.list).name
         var parts = [String]()
         for label in [component, title, settings["name"]?.stringValue, detail].compactMap({ $0 }) {
             let text = label.trimmingCharacters(in: .whitespacesAndNewlines)
