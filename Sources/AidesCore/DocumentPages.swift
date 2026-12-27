@@ -156,7 +156,7 @@ package final class DocumentPages {
         let list = pages.map(String.init).joined(separator: ",")
         let selection = explicit.isEmpty ? (options.query.isEmpty ? "Sample" : "Search preview") : "Selected pages"
         draft.coverage = ["\(selection) · p. \(list) / \(count). Only listed pages included. OCR can miss or misread values.",
-            options.pixels ? "Images included for listed pages." :
+            options.pixels ? "Use only separate images with the matching version and page number." :
             "Text only. No pixels. Chart heights, colours and spatial relationships are unverified."]
         let compact = explicit.isEmpty && pages.count > 1
         if compact {

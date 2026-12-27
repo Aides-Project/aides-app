@@ -48,6 +48,15 @@ struct SelectedDocumentTests {
         #expect(other.digest != review.digest)
         #expect(other.files.count == 2 && other.files.last?.image != nil)
         #expect(other.files.first?.text?.contains("B23") == true)
+        let both = try await SelectedMaterial.read(file, options:.init(query:"",range:"1-2",pixels:true))
+        #expect(both.files.count == 3)
+        for item in both.files {
+            let left = item.removingReview(from: both.files + other.files)
+            #expect(left.map(\.id) == other.files.map(\.id))
+        }
+        let serialized = try JSONEncoder().encode(both.files)
+        #expect(!String(decoding:serialized,as:UTF8.self).contains("reviewGroup"))
+        #expect(try JSONDecoder().decode([ChatFileAttachment].self, from: serialized).allSatisfy { $0.reviewGroup == nil })
         #expect(throws: (any Error).self) { try Passage.parse(doc, bytes: updated) }
         for invalid in ["1,4","0","-1","2-1","1,,2","1-9999999999"] {
             await #expect(throws: (any Error).self) { try await SelectedMaterial.read(file, options: .init(query:"",range:invalid)) }

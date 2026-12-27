@@ -585,13 +585,13 @@ struct ChatView: View {
                             }
                         }
                         Button {
-                            draftAttachments.removeAll { $0.id == attachment.id }
+                            draftAttachments = attachment.removingReview(from: draftAttachments)
                         } label: {
                             Image(systemName: "xmark")
                         }
                         .buttonStyle(.plain)
-                        .help(L10n.text("Remove \(attachment.name)"))
-                        .accessibilityLabel(L10n.text("Remove \(attachment.name)"))
+                        .help(attachment.reviewGroup == nil ? L10n.text("Remove \(attachment.name)") : L10n.text("Remove this excerpt and its images"))
+                        .accessibilityLabel(attachment.reviewGroup == nil ? L10n.text("Remove \(attachment.name)") : L10n.text("Remove this excerpt and its images"))
                         .disabled(workspace.isWorking || isPickingFiles)
                     }
                     .desktopUIFont(.caption)

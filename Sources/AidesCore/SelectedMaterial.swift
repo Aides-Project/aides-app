@@ -57,6 +57,10 @@ struct MaterialDraft {
             files.append(ChatFileAttachment(name: "\(stem) \(version) \(location).jpg", image: image))
         }
         try ChatFileAttachment.validate(files)
+        if files.count > 1 {
+            let group = UUID()
+            for index in files.indices { files[index].reviewGroup = group }
+        }
         return .init(digest: digest, files: files, coverage: coverage, timing: timing)
     }
 }

@@ -30,6 +30,17 @@ public struct ChatFileAttachment: Codable, Identifiable, Sendable {
     package var keepSnapshot: Bool?
     package var showImageInReply: Bool?
 
+    // A preview and its pictures are one choice in the composer. This UI
+    // identity is never an authority, a wire field, or a stored reference.
+    package var reviewGroup: UUID?
+    private enum CodingKeys: String, CodingKey {
+        case id, name, kind, text, image, entries, truncated, keepSnapshot, showImageInReply
+    }
+
+    package func removingReview(from files: [Self]) -> [Self] {
+        files.filter { $0.id != id && (reviewGroup == nil || $0.reviewGroup != reviewGroup) }
+    }
+
     public init(name: String, text: String) {
         id = UUID()
         self.name = name
@@ -84,6 +95,7 @@ public struct ChatFileAttachment: Codable, Identifiable, Sendable {
             if bytes.count > budget {
                 let smaller = try ChatImageSnapshot.make(from: bytes, budget: budget)
                 result[index] = Self(name: item.name, image: smaller)
+                result[index].reviewGroup = item.reviewGroup
                 remaining -= smaller.count
             } else {
                 remaining -= bytes.count

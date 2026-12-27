@@ -59,7 +59,9 @@ enum ChatFilePicker {
                 guard let text = file.text else { continue }
                 guard current(), !Task.isCancelled, parent.isVisible, parent.attachedSheet == nil,
                       await approveOCR(name: file.name, text: text, parent: parent, contentSize: contentSize,
-                                       excerpt: true, photos: result.dropFirst(existing.count).filter { $0.image != nil })
+                                       excerpt: true, photos: result.dropFirst(existing.count).filter {
+                                           file.reviewGroup != nil && $0.reviewGroup == file.reviewGroup && $0.image != nil
+                                       })
                 else { return nil }
             }
         }
