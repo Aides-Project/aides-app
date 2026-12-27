@@ -81,6 +81,11 @@ struct MemorySections {
         showsSearch = !search.isEmpty || !empty
         noMatches = !query.isEmpty && empty
     }
+
+    /// Retain the user's filter unless it would hide the saved result.
+    func contains(_ id: UUID) -> Bool {
+        saved.contains { $0.id == id } || candidates.contains { $0.id == id } || instructions.contains { $0.id == id }
+    }
 }
 
 struct MemorySettingsEditor {

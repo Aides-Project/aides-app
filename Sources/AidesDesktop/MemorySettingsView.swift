@@ -69,6 +69,7 @@ private struct MemorySettingsPage: View {
     @Environment(\.desktopPalette) private var palette
     @ViewState private var editor: MemorySettingsEditor
     @ViewState private var search = ""
+    @FocusState private var creating: Bool
     @ViewState private var failure: String?
     @ViewState private var readFailure: String?
     @ViewState private var deletion: ContextNote?
@@ -165,7 +166,10 @@ private struct MemorySettingsPage: View {
                         .id("memory-top")
                     }
                     .onChange(of: editor.draft?.id) { _, id in
-                        if id != nil { proxy.scrollTo("memory-top", anchor: .top) }
+                        if id != nil {
+                            proxy.scrollTo("memory-top", anchor: .top)
+                            if editor.draft?.version == 0 && message == nil { creating = true }
+                        }
                     }
                 }
             } else {
@@ -289,7 +293,6 @@ private struct MemorySettingsPage: View {
     @ViewBuilder
     private func overview(_ settings: MemorySettings) -> some View {
         let groups = MemorySections(settings, scope: editor.scope, search: search)
-        let addingMemory = editor.draft?.version == 0 && editor.draft?.type == .fact
         DesktopSettingsGroup {
             VStack(alignment: .leading, spacing: 6) {
                 Toggle(L10n.text("Automatic chat memory"), isOn: Binding(
@@ -313,36 +316,15 @@ private struct MemorySettingsPage: View {
                 }
             }
         }
-        if groups.showsSearch {
-            VStack(alignment: .leading, spacing: 10) {
-                MemorySettingsSearch(search: $search)
-                if groups.noMatches {
-                    Text(L10n.text("No matching memories.")).foregroundStyle(palette.secondary.color)
-                }
-            }
-        }
-        if !groups.candidates.isEmpty {
-            DesktopSettingsGroup(L10n.text("Suggested memories")) {
-                ForEach(groups.candidates) { note in row(note) }
-            }
-        }
-        if !addingMemory || !groups.saved.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                SettingsPairLayout {
-                    DesktopSectionHeader(L10n.text("Saved memory"))
-                    if !addingMemory {
-                        Button(L10n.text("Add memory")) { navigate(.add(.fact)) }
-                            .buttonStyle(editor.draft == nil ? .desktopFlatProminent : .desktopFlat)
-                            .accessibilityIdentifier("memory-add")
-                    }
-                }
-                if !groups.saved.isEmpty {
-                    DesktopSettingsGroup {
-                        ForEach(groups.saved) { note in row(note) }
-                    }
-                }
-            }
-        }
+        // Keep the single instruction within reach above any growing list.
+        // In an empty scope, lead with the common Add memory action instead.
+        if groups.showsSearch { instructions(groups) }
+        memories(groups)
+        if !groups.showsSearch { instructions(groups) }
+    }
+
+    @ViewBuilder
+    private func instructions(_ groups: MemorySections) -> some View {
         if editor.supportsInstructions && editor.draft?.type != .instruction {
             if groups.instructions.isEmpty {
                 SettingsPairLayout {
@@ -358,25 +340,69 @@ private struct MemorySettingsPage: View {
         }
     }
 
+    @ViewBuilder
+    private func memories(_ groups: MemorySections) -> some View {
+        let adding = editor.draft?.version == 0 && editor.draft?.type == .fact
+        if !adding || groups.showsSearch {
+            VStack(alignment: .leading, spacing: 12) {
+                SettingsPairLayout {
+                    DesktopSectionHeader(groups.candidates.isEmpty ? L10n.text("Saved memory") : L10n.text("Memory"))
+                    if !adding {
+                        Button(L10n.text("Add memory")) { navigate(.add(.fact)) }
+                            .buttonStyle(editor.draft == nil ? .desktopFlatProminent : .desktopFlat)
+                            .accessibilityIdentifier("memory-add")
+                    }
+                }
+                if groups.showsSearch {
+                    MemorySettingsSearch(search: $search)
+                    if groups.noMatches {
+                        Text(L10n.text("No matching memories.")).foregroundStyle(palette.secondary.color)
+                    }
+                }
+                if !groups.candidates.isEmpty {
+                    DesktopSettingsGroup(L10n.text("Suggested memories")) {
+                        ForEach(groups.candidates) { note in row(note) }
+                    }
+                }
+                if !groups.saved.isEmpty {
+                    DesktopSettingsGroup(groups.candidates.isEmpty ? nil : L10n.text("Saved memory")) {
+                        ForEach(groups.saved) { note in row(note) }
+                    }
+                }
+            }
+        }
+    }
+
     private func row(_ note: ContextNote) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let long = note.value.count > 120 || note.value.filter(\.isNewline).count > 3
+        return VStack(alignment: .leading, spacing: 6) {
             if note.type != .instruction && !note.topic.isEmpty {
                 Text(verbatim: note.automatic && note.topic == "latest" ? L10n.text("Latest chat goal") : note.topic)
                     .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
             }
-            Text(verbatim: note.value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if editor.draft?.id != note.id {
-                SettingsActions {
-                    if note.status == .candidate {
-                        Button(L10n.text("Accept")) { submit(.save(note)) }
-                    }
-                    Button(L10n.text("Edit")) { navigate(.edit(note.id)) }
-                    Button(removalAction(note), role: .destructive) {
-                        deletion = note
-                    }
+            if long { noteActions(note) }
+            if long && note.type == .instruction {
+                MemoryInstructionText(value: note.value).id(note.version)
+            } else {
+                Text(verbatim: note.value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            if !long { noteActions(note) }
+        }.accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private func noteActions(_ note: ContextNote) -> some View {
+        if editor.draft?.id != note.id {
+            SettingsActions {
+                if note.status == .candidate {
+                    Button(L10n.text("Accept")) { submit(.save(note)) }
+                }
+                Button(L10n.text("Edit")) { navigate(.edit(note.id)) }
+                Button(removalAction(note), role: .destructive) {
+                    deletion = note
                 }
             }
-        }.accessibilityElement(children: .contain)
+        }
     }
 
     private func fields(_ draft: ContextNote) -> some View {
@@ -388,13 +414,29 @@ private struct MemorySettingsPage: View {
         else { title = draft.version == 0 ? L10n.text("Add memory") : L10n.text("Edit memory") }
         return DesktopSettingsGroup(title) {
             if draft.type != .instruction {
-                DesktopEditableField(L10n.text("Topic"), text: $editor.noteField(\.topic, for: draft))
-                    .accessibilityIdentifier("memory-topic")
+                if draft.version == 0 && message == nil {
+                    TextField(L10n.text("Topic"), text: $editor.noteField(\.topic, for: draft))
+                        .desktopInput(.regular, label: ccText("Topic (optional)", "主题（可选）"))
+                        .accessibilityIdentifier("memory-topic")
+                } else {
+                    DesktopEditableField(L10n.text("Topic"), text: $editor.noteField(\.topic, for: draft))
+                        .accessibilityIdentifier("memory-topic")
+                }
             }
             VStack(alignment: .leading, spacing: 6) {
-                DesktopEditableField(L10n.text("Content"), text: $editor.noteField(\.value, for: draft),
-                                     kind: .multiline, lines: 3...10)
-                    .accessibilityIdentifier("memory-content")
+                if draft.version == 0 && message == nil {
+                    Text(L10n.text("Content"))
+                    TextEditor(text: $editor.noteField(\.value, for: draft))
+                        .focused($creating)
+                        .frame(height: typography.uiSize * 6)
+                        .desktopInput(.multiline)
+                        .accessibilityLabel(L10n.text("Content"))
+                        .accessibilityIdentifier("memory-content")
+                } else {
+                    DesktopEditableField(L10n.text("Content"), text: $editor.noteField(\.value, for: draft),
+                                         kind: .multiline, lines: 3...10)
+                        .accessibilityIdentifier("memory-content")
+                }
                 if !editor.valid && !editor.conflict && !draft.value.isEmpty {
                     Text(L10n.text("Enter up to 2,000 characters for the memory and 100 for its topic."))
                         .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
@@ -473,11 +515,34 @@ private struct MemorySettingsPage: View {
                 let result: MemorySettings = try await workspace.authenticated().post(["context", "memory"], body: edit)
                 guard !Task.isCancelled, session == ChatSession(workspace), scopes.contains(editor.scope) else { return }
                 editor.receive(result, savedDraft: savingDraft)
+                if let savingDraft, !search.isEmpty {
+                    let shown = MemorySections(result, scope: editor.scope, search: search)
+                    if !shown.contains(savingDraft) { search = "" }
+                }
                 if message != nil, savingDraft != nil { dismiss() }
             } catch {
                 guard !Task.isCancelled, session == ChatSession(workspace) else { return }
                 failure = L10n.error(error.localizedDescription)
             }
+        }
+    }
+}
+
+private struct MemoryInstructionText: View {
+    let value: String
+    @ViewState private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button(expanded ? ccText("Collapse", "收起") : ccText("Read full instructions", "查看完整指令")) {
+                expanded.toggle()
+            }
+            .buttonStyle(.desktopFlat)
+            .accessibilityValue(expanded ? L10n.text("Expanded") : L10n.text("Collapsed"))
+            Text(verbatim: value)
+                .lineLimit(expanded ? nil : 3)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
         }
     }
 }
