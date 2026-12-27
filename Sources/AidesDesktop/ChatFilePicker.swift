@@ -181,10 +181,13 @@ final class ChatAttachmentHistory {
 
     func apply(to files: inout [ChatFileAttachment], after count: Int, displayed: Set<UUID>? = nil) {
         guard choice != .names, supportsImages || choice != .snapshotsAndImage else { return }
+        // The panel's direct action covers exactly one image. A group
+        // needs individual IDs from the completed review.
+        let single = files.dropFirst(count).count(where: { $0.image != nil }) == 1
         for index in files.indices.dropFirst(count) where files[index].image != nil || files[index].text?.isEmpty == false {
             files[index].keepSnapshot = true
             if choice == .snapshotsAndImage, files[index].image != nil {
-                files[index].showImageInReply = displayed?.contains(files[index].id) ?? true
+                files[index].showImageInReply = displayed?.contains(files[index].id) ?? single
             }
         }
     }

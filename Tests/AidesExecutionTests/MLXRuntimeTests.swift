@@ -1,7 +1,11 @@
 import AidesCore
 @testable import AidesExecution
+import CoreGraphics
+import CoreImage
 import Foundation
+import ImageIO
 import Testing
+import UniformTypeIdentifiers
 
 @Test func templateOverflowRequiresAReselectedPlanBeforeDispatch() throws {
     #expect(try MLXRuntime.generationLimit(promptTokens: 6_144, contextLength: 8_192, requested: 2_048) == 2_048)
@@ -64,10 +68,6 @@ import Testing
         #expect(throws: ModelExecutionError.inputLimit) { try input(vision: true, images: invalid).validate() }
     }
 }
-
-import CoreGraphics
-import ImageIO
-import UniformTypeIdentifiers
 
 @Test func visionGroupReachesOnlyTheLocalCurrentTurnAndFitsAsAWhole() throws {
     let endpoint = URL(fileURLWithPath: "/private/tmp/aides-model-fixture")

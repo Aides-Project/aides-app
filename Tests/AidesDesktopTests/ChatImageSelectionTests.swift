@@ -21,6 +21,9 @@ struct ChatImageSelectionTests {
         #expect(selection[0].keepSnapshot == nil)
         #expect(selection.dropFirst().allSatisfy { $0.keepSnapshot == true })
         #expect(selection.map(\.showImageInReply) == [nil, false, true, false])
+        var missingReview = files
+        history.apply(to: &missingReview, after: 1)
+        #expect(missingReview.allSatisfy { $0.showImageInReply != true })
         var next = files
         history.apply(to: &next, after: 1, displayed: shown)
         #expect(next.allSatisfy { $0.showImageInReply != true })
