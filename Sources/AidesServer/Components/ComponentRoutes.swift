@@ -593,7 +593,8 @@ extension OperationGateway {
                     try registry.verifyContents(package)
                 }
                 if let id = raw["id"]?.uuid { revoked = current.suspendComponentWork([id]) }
-                try current.saveBinding(raw,registry:registry,device:device,github:github)
+                let id = try current.saveBinding(raw, registry: registry, device: device, github: github)
+                if raw["id"] == nil { try current.initializeBoundWidget(id) }
             case "removeRSS":
                 let generation = state.bindings?.first { $0.id == p["binding"]?.uuid }?.generation
                 revoked = try current.removeRSS(p, originalGeneration: generation)

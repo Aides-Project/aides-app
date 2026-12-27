@@ -67,7 +67,16 @@ struct LegacyCalendarFixture {
             card["connector"] = .id(binding.id)
             _ = try await Self.send("bind", ["binding": .object(card)], registry, fixture.service, fixture.peer)
             let configured = await fixture.service.store.snapshot()
-            widget = try #require(configured.bindings?.first { $0.kind == .widget })
+            let legacy = try #require(configured.bindings?.first { $0.kind == .widget })
+            // Today's bind route initializes new cards as hidden. Reproduce the
+            // pre-layout store for upgrade tests without changing live behavior.
+            try #require(configured.components.widgetLayout?[legacy.id]?["hidden"] == .bool(true))
+            try await fixture.service.store.update { state in
+                state.components.widgetLayout = connected.components.widgetLayout
+                state.components.widgetRevision = connected.components.widgetRevision
+                state.components.widgetAreaRevisions = connected.components.widgetAreaRevisions
+            }
+            widget = legacy
         } catch {
             fixture.cleanup()
             throw error
