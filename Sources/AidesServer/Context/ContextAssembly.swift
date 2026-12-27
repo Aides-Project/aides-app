@@ -167,7 +167,7 @@ extension TurnSession {
                 if item.kind == .history && favored.contains(item.source) { priority.insert(key) }
             }
         }
-        var instructions = lookup ? Lookup.rules : base.applicationInstructions
+        var instructions = lookup ? lookupInstructions : base.applicationInstructions
         if plainLocal && !favored.isEmpty {
             instructions += "\nEarlier excerpts are chronological and precede the recent dialogue. They can omit intervening changes. If the requested version is unclear, ask."
         }

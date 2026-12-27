@@ -283,7 +283,8 @@ struct TurnSession: Sendable {
     private mutating func expose(_ op: ComponentContextRead) {
         if issued.insert(op.handle).inserted {
             displayed.insert(op.directory)
-            directory.append(op.handle + actionSuffix + " " + op.title + " [" + op.effects + "] input {" + op.parameters + "}")
+            let status = !catalog.unambiguous(op) ? " (blocked: select a single binding)" : op.explicit ? " (selected)" : ""
+            directory.append(op.handle + actionSuffix + " " + op.title + " [" + op.effects + "] input {" + op.parameters + "}" + status)
         }
     }
 
@@ -308,6 +309,23 @@ struct TurnSession: Sendable {
             guard let use = provenance[item.source] else { throw StorageError("Missing evidence identity.") }
             return use
         }
+    }
+
+    var lookupInstructions: String {
+        var instructions = Lookup.rules
+        if !usedWorkspace, !catalog.operations.isEmpty, componentStore != nil {
+            instructions += """
+
+            For a listed read operation use {"requests":[{"op":"read_operation","handle":"<o-handle>","input":{"<field>":1}}]}.
+            Replace input with the declared fields and types. Omit optional fields you do not need. Use {} for no fields.
+            An o-handle is for a component only. Do not search for a listed operation. read_workspace accepts w-handles only.
+            If a target is blocked or ambiguous, stop. A proposal is never proof of success.
+            """
+        }
+        if !catalog.skills.isEmpty {
+            instructions += "\nFor a needed listed method use {\"requests\":[{\"op\":\"load_skill\",\"handle\":\"<s-handle>\"}]}. Selected or loaded methods need no reload. Use read_resource with an a-handle for a needed supplement. Methods guide parameters only. They never authorize actions."
+        }
+        return instructions
     }
 
     mutating func planningItems() throws -> [ContextItem] {
@@ -354,7 +372,35 @@ struct TurnSession: Sendable {
                 remaining -= result.text.utf8.count
             }
         }
-        let projected = Set(fileResults.map(\.source))
+        var projected = Set(fileResults.map(\.source))
+        // Loaded local guidance is separate from the six ordinary previews.
+        // Entries and supplements keep their existing grants and digests.
+        // Mark incomplete methods rather than silently dropping exceptions.
+        if local && !usedWorkspace && mailSources.isEmpty {
+            var space = min(6144, max(1024, (request.contextLength ?? 65536) / 2))
+            let methods = items.filter { item in
+                if case .skill = provenance[item.source] { return true }
+                return false
+            }.sorted { $0.required && !$1.required }
+            for item in methods {
+                projected.insert(item.source)
+                displayed.insert(try dependency(of: item))
+                let label = (item.required ? "Selected" : "Loaded") + " guidance · " + item.label
+                if item.text.utf8.count <= space {
+                    evidence.append(label + "\n" + item.text)
+                    space -= item.text.utf8.count
+                } else {
+                    evidence.append(label + " is incomplete. Stop and ask before relying on it.")
+                    if space > 384 {
+                        let end = String(item.text.suffix(space / 4))
+                        if end.utf8.count <= space {
+                            evidence.append("… " + end)
+                            space -= end.utf8.count
+                        }
+                    }
+                }
+            }
+        }
         for item in items.filter({ ($0.kind == .reference || $0.kind == .skill) && $0.source.id != selection?.reference &&
             !projected.contains($0.source) }).prefix(6) {
             displayed.insert(try dependency(of: item))
