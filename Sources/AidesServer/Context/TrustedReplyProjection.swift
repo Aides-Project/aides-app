@@ -6,8 +6,9 @@ import Foundation
 /// fitted host blocks, never model prose or reconstructed tool calls.
 struct TrustedReplyProjection: Sendable {
     private struct Source: Sendable {
-        let key: String
-        let location: SourceLocation
+        let identity: ChatSourceIdentity
+        var key: String { identity.key }
+        var location: SourceLocation { identity.location }
         let table: VerifiedReplyTable?
         let origin: ArtifactSource?
     }
@@ -18,6 +19,7 @@ struct TrustedReplyProjection: Sendable {
     private let requestedSourceChart: String?
     private let offer: PresentationOffer?
     private var sources = [Source]()
+    private var photoDigest: String?
     private var canvasInput: CanvasInputGrant?
     private(set) var verifiedTotal: String?
     private(set) var totalUnavailable: String?
@@ -37,15 +39,19 @@ struct TrustedReplyProjection: Sendable {
         } else {
             requestedSourceChart = nil
         }
-        guard plan.purpose == .reply, !plan.dependencies.mail, plan.input.attachments.isEmpty,
+        guard plan.purpose == .reply, !plan.dependencies.mail, state.matchesReplyPhotos(claim, plan),
               plan.dependencies.taskID == owner.taskID, plan.dependencies.attemptID == owner.attemptID,
               let request = state.context.requests[owner.taskID], request.origin == claim.origin,
               request.scope.chatID == claim.chatID, request.attemptID == owner.attemptID,
-              let basis = request.basis, !plan.trace.sources.isEmpty,
-              let question = state.app.chats.first(where: { $0.id == claim.chatID })?.messages.first(where: { $0.id == claim.origin }),
+              let basis = request.basis, let turn = request.turnIdentity, turn.taskID == owner.taskID,
+              turn.workspaceID == owner.workspaceID,
+              let chat = state.app.chats.first(where: { $0.id == turn.chatID && $0.archivedAt == nil }),
+              let scope = try? state.resolve(chat), request.accepts(scope),
+              let question = chat.messages.first(where: { $0.id == claim.origin }),
               question.role == .user, question.text.utf8.elementsEqual(plan.input.currentMessage.text.utf8),
               (try? claim.index(in: state)) != nil, state.context.mail[owner.taskID] == nil,
-              state.pendingChatAttachments?[owner.taskID] == nil, !Task.isCancelled else { return }
+              !Task.isCancelled else { return }
+        photoDigest = basis.attachmentDigest
         if let grant = plan.canvasInput, grant.matches(request.selection), state.hasCanvasInput(request) {
             canvasInput = grant
         }
@@ -101,7 +107,8 @@ struct TrustedReplyProjection: Sendable {
                 guard location == SourceLocation(id,version:version,position:name) else { continue }
             default: continue // Includes private and one-turn record references.
             }
-            sources.append(Source(key: key, location: location, table: table, origin: origin))
+            let identity = ChatSourceIdentity(turn: turn, key: key, location: location)
+            sources.append(Source(identity: identity, table: table, origin: origin))
         }
         // Calculation and display use exactly the same digest-checked rows.
         // Never combine documents, partial evidence, or a second tool result.
@@ -142,8 +149,14 @@ struct TrustedReplyProjection: Sendable {
     /// snapshot. Recheck the identity of each projected artifact at adoption.
     func isCurrent(claim: ClaimedReply, trace: ContextTrace, state: ServerState) -> Bool {
         guard owner == claim.owner, (try? claim.index(in: state)) != nil, !Task.isCancelled,
-              state.context.mail[owner.taskID] == nil, state.pendingChatAttachments?[owner.taskID] == nil,
-              trace.attachmentLabels?.isEmpty != false else { return false }
+              state.context.mail[owner.taskID] == nil else { return false }
+        if let photoDigest {
+            guard let pending = state.pendingChatAttachments?[owner.taskID],
+                  (try? TaskBasis.fingerprint(pending)) == photoDigest,
+                  trace.attachmentLabels?.count == pending.files.count else { return false }
+        } else if state.pendingChatAttachments?[owner.taskID] != nil || trace.attachmentLabels?.isEmpty == false {
+            return false
+        }
         if sources.isEmpty { return true }
         guard let request = state.context.requests[owner.taskID],
               request.attemptID == owner.attemptID, request.origin == claim.origin,
@@ -152,7 +165,7 @@ struct TrustedReplyProjection: Sendable {
         if let canvasInput, !canvasInput.matches(request.selection) || !state.hasCanvasInput(request) { return false }
         for source in sources {
             let current = trace.sources.filter { $0.id == source.key }
-            guard current.count == 1, current.first?.kind == .reference,
+            guard source.identity.turn == request.turnIdentity, current.count == 1, current.first?.kind == .reference,
                   current.first?.location == source.location else { return false }
             switch source.origin {
             case .document:

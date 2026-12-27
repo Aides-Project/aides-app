@@ -18,11 +18,12 @@ struct PresentationSelection {
     static func select(_ plan: ContextPlan, model: ModelProfile) -> Self? {
         let input = plan.input
         guard plan.purpose == .reply, model.kind.supportsChat, model.kind != .mock,
-              input.currentMessage.role == .user, input.attachments.isEmpty, input.excerpts.isEmpty,
+              input.currentMessage.role == .user, input.excerpts.isEmpty,
+              input.attachments.isEmpty || (model.kind.isLocal && plan.includesOnlyReplyPhotos),
               !plan.dependencies.mail, !plan.dependencies.deviceOperation,
               model.kind.isLocal || (!input.localOnly && input.currentMessage.localOnly != true
                 && !input.history.contains { $0.localOnly == true }) else { return nil }
-        if plan.canvasInput == nil, let edits = ProjectEditCandidates.selection(for: plan) { return edits }
+        if input.attachments.isEmpty, plan.canvasInput == nil, let edits = ProjectEditCandidates.selection(for: plan) { return edits }
         let visible = intent(in: input.currentMessage.text)
         guard visible != nil || !plan.trace.sources.isEmpty else { return nil }
         let references = Set(plan.trace.sources.lazy.filter { $0.kind == .reference }.map(\.id))

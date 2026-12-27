@@ -82,8 +82,7 @@ extension ServerState {
     private func presentationEligible(_ claim: ClaimedReply, _ plan: ContextPlan) -> Bool {
         let id = claim.run.id
         return plan.purpose == .reply && !plan.dependencies.mail && context.mail[id] == nil &&
-            pendingChatAttachments?[id] == nil && plan.input.attachments.isEmpty &&
-            plan.trace.attachmentLabels?.isEmpty != false && !Task.isCancelled
+            matchesReplyPhotos(claim, plan) && !Task.isCancelled
     }
 
     /// Parse once against the final offer. No artifact is staged until the
@@ -222,16 +221,14 @@ extension ServerState {
         }
         guard ChatProjection.available, context.mail[id] == nil,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        if pendingChatAttachments?[id] != nil {
-            return snapshotReply(claim, text: text)
-        }
+        let snapshots = snapshotReply(claim, text: text)
         let current = prepared?.projection?.isCurrent(claim: claim, trace: trace, state: self) == true
         let blocks = current ? prepared?.blocks ?? [] : []
-        guard !blocks.isEmpty || !cards.isEmpty else { return nil }
+        if blocks.isEmpty, cards.isEmpty { return snapshots }
         let body = blocks.isEmpty ? [Self.summaryBlock(text)] : blocks
-        let withCards = cards.isEmpty ? nil : MessagePresentation(blocks: body + cards).validated
-        guard let presentation = withCards ?? MessagePresentation(blocks: body).validated else { return nil }
-
+        // Snapshot references are already indexed under the user's message.
+        // Only newly staged, host-owned objects enter the artifact index.
+        guard let presentation = MessagePresentation(blocks: body).validated else { return snapshots }
         let refs = presentation.blocks.compactMap(\.artifact)
         if !refs.isEmpty {
             guard let prepared, current, refs.count == prepared.objects.count,
@@ -250,7 +247,9 @@ extension ServerState {
             } catch { return nil }
             artifacts = index
         }
-        adoptedCards = withCards != nil
-        return presentation
+        let photos = snapshots?.blocks.filter { $0.kind == "gallery" } ?? []
+        guard let combined = ReplyComposition.merge(body, photos: photos, cards: cards) else { return presentation }
+        adoptedCards = cards.allSatisfy { combined.blocks.contains($0) }
+        return combined
     }
 }
