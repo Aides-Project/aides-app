@@ -34,11 +34,11 @@ struct DocumentAnalysisTests {
     enum Scenario: CaseIterable {
         case complete, local, partial, timeout, cancel, revoke, retry, exhausted, ordinary
         case failedProvider, cancelSecond, solo, triple
-        case localDirect, localSpoof, localChanged, localCancel
+        case localDirect, localSpoof, localChanged, localCancel, localLimit
 
         var localModel: Bool {
             switch self {
-            case .local, .localDirect, .localSpoof, .localChanged, .localCancel: true
+            case .local, .localDirect, .localSpoof, .localChanged, .localCancel, .localLimit: true
             default: false
             }
         }
@@ -166,6 +166,7 @@ struct DocumentAnalysisTests {
                 #expect(request.maxOutputTokens <= ContextPurpose.lookup.outputLimit)
                 #expect(wire.contains("Gate: West") == (n == 1))
                 #expect(wire.contains("Gate: East") == (n == 2))
+                if n == 2 && scenario == .localLimit { throw ModelExecutionError.inputLimit }
                 if n == 2 && scenario == .localChanged {
                     // The first assignment already returned. Replacing its bytes
                     // must stop synthesis even though the second input is valid.
@@ -243,6 +244,7 @@ struct DocumentAnalysisTests {
                 return
             }
             let direct = scenario == .localDirect
+            let secondFailed = scenario == .localSpoof || scenario == .localLimit
             try #require(first == .completed && sent.count == (direct ? 1 : 3))
             let final = try #require(sent.last)
             #expect(Set(audit.opened) == Set(documents.prefix(2)))
@@ -262,15 +264,15 @@ struct DocumentAnalysisTests {
                 // copy of a value or let a note masquerade as a citation.
                 #expect(final.components(separatedBy: gate).count == 2)
                 let pointer = source.id + " line " + (firstSource ? "2" : "3")
-                #expect(final.contains(pointer) == (!direct && (firstSource || scenario != .localSpoof)))
+                #expect(final.contains(pointer) == (!direct && (firstSource || !secondFailed)))
             }
             if direct {
                 #expect(summary.workers == nil)
                 return
             }
             #expect(final.contains("different values") == (scenario == .local))
-            #expect(summary.missing == (scenario == .localSpoof ? 1 : 0))
-            #expect(summary.workers?.map(\.stage) == [.completed, scenario == .localSpoof ? .failed : .completed])
+            #expect(summary.missing == (secondFailed ? 1 : 0))
+            #expect(summary.workers?.map(\.stage) == [.completed, secondFailed ? .failed : .completed])
             let encoded = String(decoding: try AppJSON.encoder().encode(page), as: UTF8.self)
             #expect(!encoded.contains("PrivateNote") && !encoded.contains("Gate:"))
             var revoked = result
