@@ -67,6 +67,79 @@ private final class RemovalFixture {
 }
 
 @MainActor struct AreaComponentRemovalTests {
+    #if DEBUG
+    @Test func summarySeparatesSavedSettingsFromEffectiveAccessInBothLanguages() async throws {
+        let f = RemovalFixture()
+        let item: ComponentJSON = .object([
+            "id": .string(f.installation), "manifest": .object(["name": .string("Calendar")]),
+            "memberAreas": .array([.string(f.area.id.uuidString)])
+        ])
+        func setting(_ kind: String, _ name: String, _ configured: Bool?, _ effective: Bool?) -> ComponentJSON {
+            var fields: ComponentClient.Payload = [
+                "id": .string(UUID().uuidString), "kind": .string(kind), "name": .string(name),
+                "entry": .string("calendar"), "area": .string(f.area.id.uuidString), "installation": .string(f.installation)
+            ]
+            if let configured { fields["configuredEnabled"] = .bool(configured) }
+            if let effective { fields["enabled"] = .bool(effective) }
+            return .object(fields)
+        }
+        let entries = [
+            setting("connector", "Calendar", true, true), setting("view", "Calendar", false, false),
+            setting("widget", "Upcoming events", true, false), setting("skill", "Agenda", nil, nil),
+            setting("view", "Another Area", true, true).updating("area", .string(f.other.uuidString)),
+            setting("view", "Other install", false, false).updating("installation", .string(UUID().uuidString))
+        ]
+        let client = ComponentClient(area: f.area.id) { payload in
+            guard payload["action"] == .string("catalog") else { throw ServerError.invalidResponse }
+            return .object(["workspaceID": .string(f.workspace.uuidString), "revision": .number(9),
+                            "memberships": .bool(true), "areaEnabled": .bool(true),
+                            "installations": .array([item]), "bindings": .array(entries)])
+        }
+        await client.refresh()
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let local = DesktopLocalization(preferences: defaults)
+        try DesktopLocalization.$shared.withValue(local) {
+            local.language = .english
+            let english = try f.review(client).summary
+            #expect(english.contains("Saved settings to remove (4)"))
+            #expect(!english.contains("Access to remove"))
+            #expect(english.contains("Page: Calendar (already disabled)"))
+            #expect(english.contains("Widget: Upcoming events (inactive)"))
+            #expect(english.contains("Skill: Agenda (status unknown)"))
+            #expect(!english.contains("Another Area") && !english.contains("Other install"))
+            #expect(!english.contains("mail drafts"))
+            local.language = .simplifiedChinese
+            let chinese = try f.review(client).summary
+            #expect(chinese.contains("将移除 4 项已保存的配置"))
+            #expect(!chinese.contains("4 项访问权限"))
+            #expect(chinese.contains("页面：Calendar（已停用）"))
+            #expect(chinese.contains("小组件：Upcoming events（当前未生效）"))
+            #expect(chinese.contains("技能：Agenda（状态未核实）"))
+            #expect(!chinese.contains("邮件草稿"))
+        }
+    }
+
+    @Test func pausedMailStillWarnsAboutDraftsWithoutCountingActiveGrants() async throws {
+        let f = RemovalFixture()
+        let client = ComponentClient(area: f.area.id) { _ in
+            let entry: ComponentJSON = .object(["kind": .string("connector"), "entry": .string("smtp"),
+                "configuredEnabled": .bool(true), "enabled": .bool(false), "name": .string("Outbox"),
+                "area": .string(f.area.id.uuidString), "installation": .string(f.installation)])
+            let package: ComponentJSON = .object(["id": .string(f.installation),
+                "memberAreas": .array([.string(f.area.id.uuidString)])])
+            return .object(["workspaceID": .string(f.workspace.uuidString), "revision": .number(9),
+                            "memberships": .bool(true), "areaEnabled": .bool(false),
+                            "installations": .array([package]), "bindings": .array([entry])])
+        }
+        await client.refresh()
+        let summary = try f.review(client).summary
+        #expect(summary.contains(ccText("Outbox (paused)", "Outbox（已暂停）")))
+        #expect(summary.contains(ccText("local mail drafts", "本地邮件草稿")))
+    }
+    #endif
+
     @Test func pausedBrokenMemberOnlyLeavesSelectedAreaAfterConfirmation() async throws {
         let f = RemovalFixture()
         let client = await f.directory()

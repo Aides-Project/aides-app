@@ -45,6 +45,29 @@ struct AreaComponentRemoval {
         self.summary = Self.summary(item: item, area: area, hostName: hostName, client: client)
     }
 
+    // The host retires every saved entry, including choices the user already
+    // disabled. An inactive projection alone does not mean the user turned it off.
+    private static func setting(_ binding: ComponentJSON, item: ComponentJSON, client: ComponentClient) -> String {
+        let title = client.entryTitle(binding)
+        let entry: String = switch binding.text("kind") {
+        case "view": ccText("Page: ", "页面：") + title
+        case "skill": ccText("Skill: ", "技能：") + title
+        case "widget": ccText("Widget: ", "小组件：") + title
+        default: title
+        }
+        if binding["configuredEnabled"] == .bool(false) {
+            return entry + ccText(" (already disabled)", "（已停用）")
+        }
+        if client.catalog?["areaEnabled"] == .bool(false) || client.isPaused(item) {
+            return entry + ccText(" (paused)", "（已暂停）")
+        }
+        switch binding["enabled"]?.boolValue {
+        case true: return entry
+        case false: return entry + ccText(" (inactive)", "（当前未生效）")
+        case nil: return entry + ccText(" (status unknown)", "（状态未核实）")
+        }
+    }
+
     static func summary(item: ComponentJSON, area: Area, hostName: String?, client: ComponentClient?) -> String {
         var lines = [ccText("Remove “\(item.componentName)” from “\(area.name)”?",
                             "从「\(area.name)」移除「\(item.componentName)」？")]
@@ -58,9 +81,9 @@ struct AreaComponentRemoval {
             let grants = Set(bindings.map(\.fieldID))
             let rules = client.rules.filter { grants.contains($0.text("binding")) }
             if !bindings.isEmpty {
-                lines.append(ccText("Access to remove (\(bindings.count))", "将移除 \(bindings.count) 项访问权限"))
+                lines.append(ccText("Saved settings to remove (\(bindings.count))", "将移除 \(bindings.count) 项已保存的配置"))
                 for binding in bindings {
-                    let entry = client.entryTitle(binding)
+                    let entry = setting(binding, item: item, client: client)
                     let selected = Set(binding.strings("operations"))
                     let definitions = item["connectors"]?[binding.text("entry")]?.items("operations") ?? []
                     let actions = definitions.compactMap { operation -> String? in
@@ -74,6 +97,14 @@ struct AreaComponentRemoval {
                     if !label.isEmpty { lines.append(label) }
                 }
             }
+            if bindings.contains(where: { binding in
+                let entry = binding.text("entry")
+                return binding.text("kind") == "connector" &&
+                    (MailConsent(rawValue: entry) != nil || ComponentMailProfile(rawValue: entry) != nil)
+            }) {
+                lines.append(ccText("Any local mail drafts linked to these settings will be deleted.",
+                                    "与这些配置关联的本地邮件草稿将被删除。"))
+            }
             if !rules.isEmpty {
                 let titles = rules.map { $0.text("name") }.filter { !$0.isEmpty }.sorted()
                 lines.append(ccText("Automations to remove (\(rules.count))", "将删除 \(rules.count) 条自动化"))
@@ -81,8 +112,8 @@ struct AreaComponentRemoval {
             }
         }
         lines.append(ccText(
-            "This Area and its projects lose access. Aides removes the component’s settings, permissions and related automations here, cancels pending approvals and clears any linked local mail drafts.",
-            "此领域和下属项目将失去访问权限。此组件在这里的设置、权限、相关自动化和关联的本地邮件草稿将被清除，待审批请求将取消。"))
+            "Aides removes this component’s settings, permissions and automations for this Area and its projects, and cancels pending approvals.",
+            "此组件在本领域和下属项目中的配置、权限与自动化将被移除，待审批请求将取消。"))
         lines.append(ccText(
             "The workspace installation, accounts, saved datasets, original files and other Areas are kept.",
             "工作区安装、账户、已保存的数据集、原文件和其他领域均保留。"))
