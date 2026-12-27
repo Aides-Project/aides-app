@@ -5,7 +5,7 @@ import SwiftUI
 /// An isolated, read-only AppKit text view gives the native contextual menu
 /// the exact UTF-16 selection. No global event monitor or clipboard polling.
 struct SelectionText: View {
-    enum Style { case body, content, message, code }
+    enum Style { case body, content, message, code, bubble }
     let text: String
     let rich: AttributedString?
     let headingSize: CGFloat?
@@ -13,6 +13,11 @@ struct SelectionText: View {
     var style: Style
     let foreground: Color?
     let emphasis: String?
+    var weight: NSFont.Weight?
+    var lineHeight: CGFloat?
+    var numeric = false
+    var alignment: NSTextAlignment = .left
+    var canCopy: @MainActor () -> Bool = { true }
     var formulas: [Int: ChatInlineFormula] = [:]
     @Environment(\.chatMemoryEntry) private var memory
     @Environment(\.selectionContext) private var context
@@ -32,27 +37,47 @@ struct SelectionText: View {
     }
 
     init(rich: AttributedString, headingSize: CGFloat? = nil, bold: Bool = false, style: Style = .message,
-         formulas: [Int: ChatInlineFormula] = [:]) {
+         formulas: [Int: ChatInlineFormula] = [:], weight: NSFont.Weight? = nil,
+         lineHeight: CGFloat? = nil, foreground: Color? = nil, numeric: Bool = false,
+         alignment: NSTextAlignment = .left, canCopy: @escaping @MainActor () -> Bool = { true }) {
+        self.weight = weight
+        self.lineHeight = lineHeight
+        self.numeric = numeric
+        self.alignment = alignment
+        self.canCopy = canCopy
         self.formulas = formulas
         self.rich = rich
         self.text = String(rich.characters)
         self.headingSize = headingSize
         self.bold = bold || headingSize != nil
         self.style = style
-        self.foreground = nil
+        self.foreground = foreground
         self.emphasis = nil
     }
 
     var body: some View {
         let size = switch style {
         case .body: typography.uiSize
-        case .content, .message: typography.contentSize
+        case .content, .message, .bubble: typography.contentSize
         case .code: typography.codeSize
         }
-        let font: NSFont = style == .code ? .monospacedSystemFont(ofSize:size,weight:.regular) :
-            .systemFont(ofSize:headingSize ?? size,weight:bold ? .semibold : .regular)
-        let baseline = ceil(font.ascender)
-        SelectionTextField(text:text,rich:rich,codeSize:typography.codeSize,font:font,spacing:style == .message ? size * 0.30 : 0,
+        let metrics = ChatReadingMetrics(typography)
+        let target: CGFloat = switch style {
+        case .body, .content: 0
+        case .bubble: metrics.bubbleLineHeight
+        case .message: headingSize.map { $0 * 1.42 } ?? metrics.bodyLineHeight
+        case .code: metrics.codeLineHeight
+        }
+        let face = weight ?? (bold ? .semibold : .regular)
+        let font: NSFont = switch style {
+        case .code: .monospacedSystemFont(ofSize: size, weight: .regular)
+        default: numeric ? .monospacedDigitSystemFont(ofSize: headingSize ?? size, weight: face)
+                         : .systemFont(ofSize: headingSize ?? size, weight: face)
+        }
+        let height = lineHeight ?? target
+        let baseline = ceil(font.ascender + ChatReadingMetrics.extraLineSpacing(font: font, target: height) / 2)
+        SelectionTextField(text: text, rich: rich, codeSize: style == .message ? metrics.inlineCodeSize : typography.codeSize,
+            font: font, lineHeight: height, alignment: alignment, canCopy: canCopy,
             color:NSColor(foreground ?? palette.text.color), emphasis:emphasis, codeColors:style == .code,
             highlight:NSColor(palette.selection.background), formulas:formulas,
             actions:SelectionMenu(context:context,source:source,present:{ request = $0 },memory:memory))
@@ -67,6 +92,36 @@ struct SelectionText: View {
 
 final class SelectionTextView: NSTextView {
     var actions: SelectionMenu?
+    var canCopy: @MainActor () -> Bool = { true }
+    var footnote: ((URL) -> Void)?
+    var inlineBackground: NSColor?
+
+    override func clicked(onLink link: Any, at charIndex: Int) {
+        if let url = link as? URL, url.scheme == "aides-footnote" {
+            footnote?(url)
+            return
+        }
+        super.clicked(onLink: link, at: charIndex)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if let inlineBackground, let storage = textStorage, let manager = layoutManager, let container = textContainer {
+            let visible = manager.glyphRange(forBoundingRect: dirtyRect, in: container)
+            let range = manager.characterRange(forGlyphRange: visible, actualGlyphRange: nil)
+            storage.enumerateAttribute(.readingCode, in: range) { value, part, _ in
+                guard let padding = value as? CGFloat else { return }
+                let glyphs = manager.glyphRange(forCharacterRange: part, actualCharacterRange: nil)
+                manager.enumerateEnclosingRects(forGlyphRange: glyphs,
+                    withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container) { rect, _ in
+                    let pill = rect.insetBy(dx: -padding / 2, dy: min(rect.height * 0.08, 3))
+                    inlineBackground.setFill()
+                    NSBezierPath(roundedRect: pill, xRadius: 5, yRadius: 5).fill()
+                }
+            }
+        }
+        super.draw(dirtyRect)
+    }
+
     var hasMath = false
     var selectedMathSource: String? {
         guard hasMath, selectedRanges.count == 1, let textStorage else { return nil }
@@ -74,17 +129,23 @@ final class SelectionTextView: NSTextView {
     }
 
     override func copy(_ sender: Any?) {
+        guard canCopy(), actions?.context?.active() != false else { return }
         guard let source = selectedMathSource else { super.copy(sender); return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(source, forType: .string)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        if let actions, SelectionMenu.excerpt(self) != nil {
-            return actions.menu(nil,in:self)
-        }
-        return super.menu(for:event)
+        guard canCopy() else { return nil }
+        let base: NSMenu?
+        if let actions, SelectionMenu.excerpt(self) != nil { base = actions.menu(nil, in: self) }
+        else { base = super.menu(for: event) }
+        return hasMath ? ChatMathSelection.menu(for: event, in: self, base: base) : base
     }
+}
+
+private extension NSAttributedString.Key {
+    static let readingCode = Self("aides.chat.inline-code")
 }
 
 private struct SelectionTextField: NSViewRepresentable {
@@ -92,7 +153,9 @@ private struct SelectionTextField: NSViewRepresentable {
     let rich: AttributedString?
     let codeSize: CGFloat
     let font: NSFont
-    let spacing: CGFloat
+    let lineHeight: CGFloat
+    let alignment: NSTextAlignment
+    let canCopy: @MainActor () -> Bool
     let color: NSColor
     let emphasis: String?
     let codeColors: Bool
@@ -123,11 +186,21 @@ private struct SelectionTextField: NSViewRepresentable {
             actions.memory?.fields.add(view)
         }
         view.actions = actions
+        view.canCopy = canCopy
+        let openURL = context.environment.openURL
+        view.footnote = { url in openURL(url) }
         let palette = context.environment.desktopPalette
         view.linkTextAttributes = [.foregroundColor: NSColor(palette.link),
                                    .underlineStyle: NSUnderlineStyle.single.rawValue]
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = spacing
+        paragraph.minimumLineHeight = lineHeight
+        paragraph.alignment = alignment
+        if codeColors {
+            paragraph.lineBreakMode = .byCharWrapping
+            paragraph.tabStops = []
+            paragraph.defaultTabInterval = ("    " as NSString).size(withAttributes: [.font: font]).width
+        }
+        view.inlineBackground = nil
         let value = NSMutableAttributedString(string:text,attributes:[
             .font:font,.foregroundColor:color,.paragraphStyle:paragraph
         ])
@@ -146,16 +219,29 @@ private struct SelectionTextField: NSViewRepresentable {
                 if codeColors, let tokenColor = run.swiftUI.foregroundColor {
                     value.addAttribute(.foregroundColor,value:NSColor(tokenColor),range:range)
                 }
-                if let url = run.link, ["http","https","mailto"].contains(url.scheme?.lowercased() ?? "") {
+                if !codeColors, let url = run.link, ["http","https","mailto","aides-footnote"].contains(url.scheme?.lowercased() ?? "") {
                     value.addAttribute(.link,value:url,range:range)
                 }
                 guard let inline = run.inlinePresentationIntent else { continue }
                 var face = font
                 if inline.contains(.code) {
                     face = .monospacedSystemFont(ofSize:codeSize,weight:.regular)
-                    value.addAttribute(.backgroundColor,value:NSColor(palette.shade.color),range:range)
+                    let padding = codeSize * 0.31
+                    view.inlineBackground = NSColor(palette.shade.color)
+                    value.addAttribute(.readingCode, value: padding, range: range)
+                    // Advance adjacent glyphs without inserting any characters.
+                    if range.location > 0 {
+                        let before = (text as NSString).rangeOfComposedCharacterSequence(at: range.location - 1)
+                        value.addAttribute(.kern, value: padding, range: before)
+                    }
+                    if NSMaxRange(range) < value.length, range.length > 0 {
+                        let end = (text as NSString).rangeOfComposedCharacterSequence(at: NSMaxRange(range) - 1)
+                        value.addAttribute(.kern, value: padding, range: end)
+                    }
                 }
-                if inline.contains(.stronglyEmphasized) { face = NSFontManager.shared.convert(face,toHaveTrait:.boldFontMask) }
+                if inline.contains(.stronglyEmphasized), !inline.contains(.code) {
+                    face = .systemFont(ofSize: face.pointSize, weight: .semibold)
+                }
                 if inline.contains(.emphasized) { face = NSFontManager.shared.convert(face,toHaveTrait:.italicFontMask) }
                 if inline.contains(.strikethrough) { value.addAttribute(.strikethroughStyle,value:1,range:range) }
                 value.addAttribute(.font,value:face,range:range)
@@ -172,15 +258,50 @@ private struct SelectionTextField: NSViewRepresentable {
         }
         view.hasMath = !replacements.isEmpty
         guard !view.attributedString().isEqual(to:value) else { return }
-        let previous = view.string == value.string ? view.selectedRange() : NSRange(location:0,length:0)
+        let previous = view.string.utf8.elementsEqual(value.string.utf8) ? view.selectedRange() : NSRange(location:0,length:0)
         view.textStorage?.setAttributedString(value)
+        context.coordinator.set(value)
         view.setSelectedRange(previous)
     }
 
+    func makeCoordinator() -> ChatTextMeasurement { ChatTextMeasurement() }
+
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: SelectionTextView, context: Context) -> CGSize? {
         let limit = max(1, min(proposal.width ?? 1_000_000, 1_000_000))
-        let size = view.attributedString().boundingRect(with:CGSize(width:limit,height:.greatestFiniteMagnitude),
-            options:[.usesLineFragmentOrigin,.usesFontLeading]).size
-        return CGSize(width:min(limit,ceil(size.width)),height:max(ceil(font.ascender - font.descender),ceil(size.height)))
+        let size = context.coordinator.measure(width: limit)
+        let width = codeColors || alignment != .left ? limit : min(limit, ceil(size.width))
+        return CGSize(width: width, height: max(lineHeight, ceil(font.ascender - font.descender), ceil(size.height)))
+    }
+}
+
+/// A private TextKit stack measures the same runs, attachment bounds and
+/// fallback fonts without disturbing the live text container or its selection.
+@MainActor
+final class ChatTextMeasurement {
+    private let storage = NSTextStorage()
+    private let manager = NSLayoutManager()
+    private let container = NSTextContainer()
+    private var sizes: [CGFloat: CGSize] = [:]
+
+    init() {
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+    }
+
+    func set(_ text: NSAttributedString) {
+        sizes.removeAll(keepingCapacity: true)
+        storage.setAttributedString(text)
+    }
+
+    func measure(width: CGFloat) -> CGSize {
+        if let cached = sizes[width] { return cached }
+        container.containerSize = CGSize(width: width, height: .greatestFiniteMagnitude)
+        manager.ensureLayout(for: container)
+        let bounds = manager.usedRect(for: container)
+        let size = CGSize(width: bounds.maxX, height: bounds.maxY)
+        if sizes.count >= 4 { sizes.removeAll(keepingCapacity: true) }
+        sizes[width] = size
+        return size
     }
 }
