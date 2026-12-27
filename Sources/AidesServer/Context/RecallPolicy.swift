@@ -140,7 +140,7 @@ enum RecallPolicy: String, Codable, Sendable {
         func matches(_ pattern: String, in value: String) -> Bool {
             value.range(of:pattern,options:[.caseInsensitive,.regularExpression]) != nil
         }
-        let subject = #"(?:记忆|过去的?信息|以前的记录|历史记录|聊天记录|(?:之前|上次|先前|以前|过去)的?(?:聊天|对话)|\b(?:memor(?:y|ies)|(?:(?:my|saved) notes?|saved facts?)|(?:prior|earlier|previous|past) (?:information|context|notes?|chats?|conversations?)|history)\b)"#
+        let subject = #"(?:记忆|过去的?信息|以前的记录|历史记录|\b(?:memor(?:y|ies)|(?:(?:my|saved) notes?|saved facts?)|(?:prior|earlier|previous|past) (?:information|context|notes?)|history)\b)"#
         let veto = #"(?:不要|不许|不用|不必|禁止|请勿|别|无需|忽略|不使用|\b(?:do not|don['’]t|never|without|no|ignore)\b)"#
         let material = #"\s*(?:(?:这[份个些张]|本次|本|我发的|以下)\s*)?(?:(?:所选|选[择中])的?(?:材料|资料|附件|文档|文件)|附件|文档|文件)(?!名)"#
         let english = #"(?:documents?|files?|attachments?|selection|selected (?:material|sources?))\b"#
@@ -149,6 +149,14 @@ enum RecallPolicy: String, Codable, Sendable {
             english + #"|"# + english + #"\s+(?:only|alone|in isolation|as (?:the )?(?:sole|only) source)\b)"#
         let compare = #"(?:结合|沿用|对照|根据|参照)(?:本?项目的?|我[们的]*)?(?:记忆|上次|之前|以往|已保存)|\b(?:using|use|apply|against|with|compare to)\s+(?:(?:my|our|the|project)\s+)*(?:saved|prior|previous|last|memor(?:y|ies))\b"#
         let direct = Self.direct(text)
+        // Apply the exclusion to the whole chat only when the chat itself
+        // is the object, not a topic within it or a quoted instruction.
+        // The user may put the object before the prohibition in Chinese.
+        let conversation = #"(?:上文|聊天记录|(?:以上|前面|之前|上次|先前|以前|过去)的?(?:(?:任何|所有|全部)的?)?(?:聊天|对话|消息)|\b(?:(?:prior|earlier|previous|past) (?:messages?|chats?|conversations?)|what (?:I|we) (?:said|wrote) (?:earlier|previously))\b)"#
+        let negative = #"(?:忽略|(?:不要?|请勿|别|无需|不许|禁止)(?:再)?(?:参考|使用|考虑|查看|结合|查阅?|搜索)|\b(?:ignore|disregard|(?:do not|don['’]t|never|without) (?:use|rely on|refer to|search|consult|read|using|referring to|relying on))\b)"#
+        let whole = #"(?:^|[，。！？,;；.!?\n])\s*(?:请|这条消息|本次回答|please\s+)?(?:"# +
+            negative + #"\s*(?:(?:all|the|my|our|any|of)\s+)*"# + conversation + "|" +
+            conversation + #"(?:都|全部)?\s*"# + negative + #")(?=\s*(?:$|[，。！？,;；.!?\n]|\band\b))"#
         // Scope belongs to a direct positive clause. "Do not only use
         // the attachment" is a comparison, not a restriction.
         let affirmative = direct.replacingOccurrences(
@@ -157,7 +165,7 @@ enum RecallPolicy: String, Codable, Sendable {
         let help = #"^\s*(?:(?:请问)?(?:如何|怎样|怎么)\s*(?:只|仅)|how (?:can|do|would) (?:i|we) (?:use only|only use)\b)"#
         if matches(only,in:affirmative) && !matches(help,in:affirmative) {
             self = .selectedOnly
-        } else if matches(veto + #"[^，。！？,;.!?\n]{0,40}"# + subject,in:direct) {
+        } else if matches(veto + #"[^，。！？,;.!?\n]{0,40}"# + subject,in:direct) || matches(whole,in:direct) {
             self = .excluded
         } else if direct.utf8.count <= 2048, matches(compare,in:direct) {
             self = .compare
