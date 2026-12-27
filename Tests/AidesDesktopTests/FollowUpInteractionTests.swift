@@ -11,6 +11,17 @@ import Testing
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["AIDES_FOLLOW_UP_RENDER"] == "1"))
 struct FollowUpInteractionTests {
     @Test func sidebarSwitchPreservesDraftAndDeliveryIdentity() async throws {
+        try await sidebarDraft(.lostFollowUp)
+    }
+
+    enum DraftChange: Sendable { case lostFollowUp, same, replacement, nextAttempt, finished, fromIdle }
+
+    @Test(arguments: [DraftChange.same, .replacement, .nextAttempt, .finished, .fromIdle])
+    func sidebarDraftDoesNotFollowAnotherTask(_ change: DraftChange) async throws {
+        try await sidebarDraft(change)
+    }
+
+    private func sidebarDraft(_ change: DraftChange) async throws {
         _ = NSApplication.shared
         let suite = "AidesDesktopTests.follow-up-navigation." + UUID().uuidString
         let preferences = try #require(UserDefaults(suiteName:suite))
@@ -21,6 +32,7 @@ struct FollowUpInteractionTests {
         other.modelID = peer.model.id
         other.messages = [Message("Read yesterday's card.",role:.user)]
         peer.state.chats.append(other)
+        if change == .fromIdle { peer.complete("Done.") }
         peer.publish()
 
         let root = WorkspaceView(canvasWorkspace:peer.workspace,updates:DesktopUpdates(),location:.home,
@@ -62,6 +74,36 @@ struct FollowUpInteractionTests {
         field.insertText(draft,replacementRange:NSRange(location:0,length:0))
         try await wait { field.string == draft }
         try #require(!shell.isKeyWindow && !shell.isMainWindow)
+        if change != .lostFollowUp {
+            try await choose(other)
+            try await wait { editor(in:host)?.string == "" }
+            switch change {
+            case .replacement, .fromIdle:
+                if change == .replacement { peer.complete("Done.") }
+                peer.beginNext("Another client started a different task.")
+                peer.publish()
+            case .nextAttempt:
+                peer.state.tasks[0].followUpAttemptID = UUID()
+                peer.publish()
+            case .finished: peer.complete("Done.")
+            case .same, .lostFollowUp: break
+            }
+            try await choose(peer.chat)
+            try await wait { editor(in:host)?.string == draft }
+            let restored = try #require(editor(in:host))
+            try pressReturn(restored)
+            if change == .same {
+                try await wait { restored.string.isEmpty && !peer.workspace.isWorking }
+                #expect(peer.attempts.map(\.taskID) == [peer.task.id])
+            } else {
+                try await wait { !peer.workspace.isWorking }
+                #expect(peer.attempts.isEmpty)
+                #expect(restored.string == draft)
+                #expect(peer.workspace.state.chats[0].messages.count == peer.chat.messages.count)
+                #expect(peer.cancellations.isEmpty)
+            }
+            return
+        }
         peer.loseAcknowledgement = true
         peer.offlineReadback = true
         try pressReturn(field)
@@ -92,6 +134,41 @@ struct FollowUpInteractionTests {
 
     private func hasElement(_ id:String, in view:ChatTimelineFixture) -> Bool {
         element(in:view.host) { $0.accessibilityIdentifier?() == id }
+    }
+
+    @Test func lostInitialReceiptDoesNotResendAsFollowUp() async throws {
+        let peer = try FollowWindowPeer()
+        defer { peer.close() }
+        peer.state.chats[0].messages = []
+        peer.state.tasks = []
+        peer.loseAcknowledgement = true
+        peer.offlineReadback = true
+        let workspace = Workspace()
+        workspace.testingAppleRegistry = { AppleServiceRegistry([]) }
+        defer { workspace.stopTestPeer() }
+        try await ServerClient.$testSession.withValue(peer.session) {
+            try workspace.activateTestPeer(.init(state:peer.state,cursor:peer.cursor,progress:[]), device:peer.device)
+            workspace.files.stop()
+            let view = ChatTimelineFixture(workspace:workspace,chat:peer.chat)
+            defer { view.window.close() }
+            try await view.settle { view.find(ComposerTextView.self).count == 1 }
+            let draft = "Compare both notes."
+            let editor = try await type(draft,in:view)
+            try pressReturn(editor)
+            try await view.settle { peer.initialSubmissions.count == 1 && peer.readFailures > 0 && !workspace.isWorking }
+            #expect(editor.string == draft)
+            workspace.error = nil
+            peer.offlineReadback = false
+            workspace.state = peer.state
+            try await view.settle { view.find(SelectionTextView.self).contains { $0.string == draft } }
+            let restored = try #require(view.find(ComposerTextView.self).first)
+            try pressReturn(restored)
+            try await view.settle { !workspace.isWorking }
+            #expect(peer.initialSubmissions.count == 1)
+            #expect(peer.attempts.isEmpty)
+            #expect(peer.state.chatFollowUps.isEmpty)
+            #expect(peer.state.tasks.count == 1)
+        }
     }
 
     private func element(in host:NSView, matching condition:(AnyObject) -> Bool) -> Bool {
@@ -650,7 +727,7 @@ struct FollowUpInteractionTests {
 
 /// This is a scripted desktop peer, not a second implementation of the
 /// scheduler. Only address this test's URLProtocol, even for a retry.
-@MainActor private final class FollowWindowPeer {
+@MainActor final class FollowWindowPeer {
     let cursor = SyncCursor(workspaceID:UUID(),generation:UUID(),position:0)
     let device = UUID()
     let origin = Message("Compare the two field notes. Verify the dates before summarizing.",role:.user)
@@ -659,6 +736,7 @@ struct FollowUpInteractionTests {
     let session: URLSession
     var state = AppState()
     var attempts = [ChatFollowUpRequest]()
+    var initialSubmissions = [UUID]()
     var cancellations = [UUID]()
     var withdrawals = [UUID]()
     var rejectOnce = false
@@ -726,6 +804,14 @@ struct FollowUpInteractionTests {
         publish()
     }
 
+    func beginNext(_ text:String, messageID: UUID = UUID()) {
+        state.chats[0].messages.append(Message(text,role:.user,id:messageID))
+        var next = RunSummary(title:"New task",chatID:chat.id,modelID:model.id,inputMessageID:messageID)
+        next.status = .running
+        next.followUpAttemptID = UUID()
+        state.tasks.append(next)
+    }
+
     func startQueue(at row:Int) throws {
         let queued = state.chatFollowUps[row]
         let i = try #require(state.tasks.firstIndex { $0.id == queued.queuedTaskID })
@@ -743,9 +829,11 @@ struct FollowUpInteractionTests {
 
     func receive(_ command: ChatFollowUpRequest) throws -> Int {
         attempts.append(command)
+        guard let task = state.tasks.first(where: { $0.chatID == chat.id && [.running, .queued, .waiting].contains($0.status) })
+        else { return 409 }
         guard command.workspaceID == cursor.workspaceID, command.taskID == task.id,
               command.attemptID == task.followUpAttemptID, command.chatID == chat.id,
-              command.originMessageID == origin.id, command.expectedRoute.modelID == model.id,
+              command.originMessageID == task.inputMessageID, command.expectedRoute.modelID == model.id,
               command.approveCloud == !model.kind.isLocal,
               command.cloudPreferenceRevision == (model.kind.isLocal ? nil : state.settings.preferenceRevision)
         else { return 409 }
@@ -757,7 +845,7 @@ struct FollowUpInteractionTests {
         let id = ChatSubmission.messageID(device:device,chat:chat.id,request:command.requestID)
         if !state.chatFollowUps.contains(where: { $0.id == id }) {
             let child = command.mode == .queue ? UUID() : nil
-            let receipt = ChatFollowUp(id:id,chatID:chat.id,taskID:task.id,originMessageID:origin.id,
+            let receipt = ChatFollowUp(id:id,chatID:chat.id,taskID:task.id,originMessageID:command.originMessageID,
                 attemptID:task.followUpAttemptID,mode:command.mode,text:command.text,
                 sequence:state.chatFollowUps.count+1,status:child == nil ? .received : .queued,queuedTaskID:child)
             if let child {
@@ -807,12 +895,25 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
     }
 
     @MainActor private func deliver() throws {
-        guard let peer = Self.peer, let url = request.url, url.host == "127.0.0.1", url.port == 51439,
+        guard let peer = Self.peer, let url = request.url,
+              (url.host == "127.0.0.1" && url.port == 51439) ||
+              url.host?.lowercased() == peer.device.uuidString.lowercased() + ".example.invalid",
               request.value(forHTTPHeaderField:"Authorization") == "Bearer synthetic"
         else { throw ServerError.invalidAddress }
         let decoder = AppJSON.decoder()
         var status = 200
         switch (request.httpMethod,url.lastPathComponent) {
+        case ("POST","messages") where url.deletingLastPathComponent().lastPathComponent == peer.chat.id.uuidString:
+            struct Submission: Decodable { let text: String; let requestID: UUID }
+            let input = try decoder.decode(Submission.self, from:body())
+            peer.initialSubmissions.append(input.requestID)
+            let message = ChatSubmission.messageID(device: peer.device, chat: peer.chat.id, request: input.requestID)
+            peer.beginNext(input.text, messageID: message)
+            peer.state.revision += 1
+            if peer.loseAcknowledgement {
+                peer.loseAcknowledgement = false
+                throw URLError(.networkConnectionLost)
+            }
         case ("GET","state"):
             if peer.offlineReadback {
                 peer.readFailures += 1
@@ -826,7 +927,10 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
             peer.cancellations.append(peer.task.id)
             peer.state.tasks[0].status = .cancelled
             peer.state.revision += 1
-        default: throw ServerError.invalidAddress
+        default:
+            // Isolated subscription polls remain pending until fixture teardown.
+            if url.host?.hasSuffix(".example.invalid") == true { return }
+            throw ServerError.invalidAddress
         }
         let headers = [ChatPresentationProtocol.header:ChatPresentationProtocol.version,
                        ChatPresentationProtocol.turnHeader:ChatPresentationProtocol.turnVersion,
