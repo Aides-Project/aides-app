@@ -53,6 +53,29 @@ struct AreaCollectionTests {
         #expect(AreaCollection.list(project).isEmpty)
     }
 
+    @MainActor @Test func currentManagerIsNamedOnlyWhenNeededAndMembershipIsNeverInferred() async throws {
+        let area = UUID()
+        let row = ComponentJSON.object(["id": .string("events"), "name": .string("Calendar"),
+                                        "manager": .string("package"), "area": .string(area.uuidString)])
+        let manager = ComponentJSON.object(["id": .string("package"), "manifest": .object(["name": .string("Calendar")])])
+        let workspace = UUID().uuidString
+        let client = ComponentClient(area: area) { _ in
+            .object(["revision": .number(1), "memberships": .bool(true), "workspaceID": .string(workspace),
+                     "installations": .array([manager]), "datasets": .array([row])])
+        }
+        await client.refresh()
+        let inactive = try #require(AreaCollection.list(client).first)
+        let notice = try #require(inactive.managerNotice(in: client))
+        #expect(!notice.contains("Calendar"))
+        let joined = manager.updating("memberAreas", .array([.string(area.uuidString)]))
+        let normal = AreaCollection(dataset: row, title: "Calendar", manager: joined, copies: [])
+        #expect(normal.managerNotice(in: client) == nil)
+        let linked = row.updating("sourceBound", .bool(true)).updating("name", .string("Work"))
+        let restricted = AreaCollection(dataset: linked, title: "Work", manager: joined, copies: [])
+        #expect(restricted.managerNotice(in: client)?.contains("Calendar") == true)
+        #expect(!restricted.canOpen && restricted.managers(in: [manager]).isEmpty)
+    }
+
     @Test func changeManagerKeepsCompatibleTargetsAndAdjacentMigrations() {
         let source = ComponentJSON.object(["id": .string("events"), "version": .number(1)])
         let next = source.updating("version", .number(2)).updating("migration",

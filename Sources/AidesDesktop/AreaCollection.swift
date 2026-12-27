@@ -29,6 +29,28 @@ struct AreaCollection: Identifiable {
     var id: String { dataset.fieldID }
     var documents: Bool { dataset.flag("documents") }
     var paused: Bool { dataset.flag("quarantined") }
+    var sourceBound: Bool { dataset.flag("sourceBound") }
+    var canOpen: Bool { !paused && !sourceBound }
+
+    /// Distinguish a saved manager from a component joined to this Area.
+    /// Older hosts only project bindings, so absence cannot prove removal.
+    @MainActor func managerNotice(in client: ComponentClient) -> String? {
+        guard !dataset.text("manager").isEmpty else {
+            return documents ? nil : L10n.text("No managing component")
+        }
+        guard let manager, !manager.flag("invalid") else {
+            return ccText("Managing component unavailable. Check installed components.",
+                          "管理组件不可用，请检查已安装的组件。")
+        }
+        let different = manager.componentName != dataset.fieldName
+        if client.supportsMembership && !client.isMember(manager) {
+            return different
+                ? ccText("\(manager.componentName) hasn’t been added to this Area.", "此领域尚未加入\(manager.componentName)。")
+                : ccText("The managing component hasn’t been added to this Area.", "此领域尚未加入管理组件。")
+        }
+        guard different else { return nil }
+        return ccText("Managed by \(manager.componentName)", "由\(manager.componentName)管理")
+    }
 
     @MainActor static func list(_ client: ComponentClient) -> [Self] {
         guard client.area != nil, client.project == nil else { return [] }
@@ -43,7 +65,7 @@ struct AreaCollection: Identifiable {
             let manager = managerID.isEmpty ? nil : installations.first { $0.fieldID == managerID }
             let title = Self.distinct(set.fieldName, id: set.fieldID, matches: names[set.fieldName] ?? [])
             return Self(dataset: set, title: title, manager: manager,
-                        copies: set.flag("documents") && !set.flag("quarantined") ? copies[set.fieldID] ?? [] : [])
+                        copies: set.flag("documents") && !set.flag("quarantined") && !set.flag("sourceBound") ? copies[set.fieldID] ?? [] : [])
         }
     }
 
@@ -57,7 +79,7 @@ struct AreaCollection: Identifiable {
     /// Narrow the list to matching declarations and adjacent migrations.
     /// The server still has to approve and reproduce the exact preview.
     func managers(in installations: [ComponentJSON]) -> [ComponentJSON] {
-        guard !paused else { return [] }
+        guard canOpen else { return [] }
         return installations.filter { item in
             guard !item.flag("invalid"), item.fieldID != dataset.text("manager") else { return false }
             // Older catalogs may not advertise connector definitions.

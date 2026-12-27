@@ -11,7 +11,9 @@ struct ComponentDataSettings: View {
     @Binding var error: String?
     @ViewState private var detail: DatasetDetail?
     @ViewState private var loading = false
-    @ViewState private var name = ""
+    @ViewState private var exportedFile: String?
+    @ViewState private var draft = AreaCollectionDraft()
+    @FocusState private var editingName: Bool
     @ViewState private var owner = WorkspacePresentation()
 
     private struct DatasetDetail {
@@ -23,44 +25,28 @@ struct ComponentDataSettings: View {
 
     private var scope: AreaDataScope? { AreaDataScope(workspace, client: client, revision: revision) }
     private var areaName: String { workspace.state.areas.first { $0.id == client.area }?.name ?? "" }
-    private var datasets: [ComponentJSON] {
-        client.datasets.sorted { $0.fieldName == $1.fieldName ? $0.fieldID < $1.fieldID :
-            $0.fieldName.localizedStandardCompare($1.fieldName) == .orderedAscending }
-    }
+    private var canCreate: Bool { client.catalog?["copies"]?.arrayValue != nil }
+    private var supportsImport: Bool { workspace.isLocalMode || client.catalog?["copyImportVersion"]?.intValue == 1 }
 
     var body: some View {
+        let rows = AreaCollection.list(client)
         ZStack {
             Form {
-                Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if client.datasets.isEmpty {
-                            Text(L10n.text("Create a document collection or restore a dataset from a JSON backup."))
-                                .foregroundStyle(DesktopSecondary())
+                if scope != nil {
+                    Section {
+                        if draft.isEditing {
+                            newCollection
+                        } else {
+                            collectionActions(empty: rows.isEmpty)
                         }
-                        if client.catalog?["copies"] != nil {
-                            DesktopEditableField(L10n.text("Collection name"), text: $name, kind: .name)
-                                .accessibilityIdentifier("area-collection-name")
-                            if name.trimmed.count > 120 {
-                                Text(L10n.text("Use up to 120 characters.")).foregroundStyle(DesktopWarning())
-                            }
-                        }
-                        SettingsActions {
-                            if client.catalog?["copies"] != nil {
-                                Button(L10n.text("New collection"), action: create)
-                                    .disabled(!(1...120).contains(name.trimmed.count))
-                                    .accessibilityIdentifier("area-collection-create")
-                            }
-                            Button(L10n.text("Restore from JSON…"), action: restore)
-                                .accessibilityIdentifier("area-data-restore")
+                        ForEach(rows) { row in
+                            collection(row)
                         }
                     }
-                } header: { DesktopSectionHeader(areaName.isEmpty ? L10n.text("Area data") : areaName) }
-                ForEach(datasets, id: \.fieldID) { dataset in
-                    collection(dataset)
                 }
             }
             .formStyle(.desktopSettings)
-            .disabled(loading || detail != nil)
+            .disabled(loading || detail != nil || scope == nil)
             .opacity(detail == nil ? 1 : 0)
             .accessibilityHidden(detail != nil)
             .managementFocusRestore(coveredBy: detail != nil)
@@ -69,14 +55,101 @@ struct ComponentDataSettings: View {
         .background { WorkspaceWindowAnchor(owner: owner) }
         .safeAreaInset(edge: .top) {
             if loading { ProgressView().controlSize(.small).padding(8).accessibilityLabel(L10n.text("Loading")) }
-            else if let error {
-                Text(verbatim: error).foregroundStyle(DesktopWarning()).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true).padding(12)
+            else if error != nil || scope == nil {
+                SettingsPairLayout {
+                    Text(verbatim: error ?? L10n.text("Reload before saving."))
+                        .foregroundStyle(DesktopWarning()).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(L10n.text("Reload")) {
+                        guard !loading, !client.busy, confirmation == nil else { return }
+                        loading = true
+                        error = nil
+                        Task {
+                            defer { loading = false }
+                            await client.refresh(force: true)
+                        }
+                    }
+                    .buttonStyle(.desktopFlat)
+                    .accessibilityIdentifier("area-data-reload")
+                }.padding(12)
+            } else if let exportedFile {
+                SettingsPairLayout {
+                    Text(verbatim: ccText("Saved \(exportedFile) on this Mac.", "已将“\(exportedFile)”保存到这台 Mac。"))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(L10n.text("Close")) { self.exportedFile = nil }
+                        .buttonStyle(.desktopFlat)
+                }.padding(12)
             }
         }
-        .onChange(of: scope) { detail = nil }
+        .onChange(of: scope) { previous, current in
+            detail = nil
+            exportedFile = nil
+            if previous?.session != current?.session || previous?.workspaceID != current?.workspaceID ||
+                previous?.area != current?.area || !canCreate {
+                draft.cancel()
+            }
+        }
         .preference(key: SettingsBusyKey.self, value: loading)
-        .preference(key: SettingsDraftKey.self, value: !name.isEmpty)
+        .preference(key: SettingsDraftKey.self, value: !draft.name.isEmpty)
+    }
+
+    private func collectionActions(empty: Bool) -> some View {
+        SettingsPairLayout {
+            VStack(alignment: .leading, spacing: 4) {
+                DesktopSectionHeader(ccText("Collections", "集合"))
+                if empty {
+                    Text(verbatim: ccText("No collections in this Area.", "此领域还没有集合。"))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                }
+            }
+            SettingsActions {
+                if canCreate {
+                    Button {
+                        error = nil
+                        exportedFile = nil
+                        draft.begin()
+                    } label: {
+                        Label(ccText("New collection", "新建集合"), systemImage: "plus")
+                    }
+                    .buttonStyle(.desktopFlatProminent)
+                    .accessibilityIdentifier("area-collection-new")
+                }
+                Button(L10n.text("Restore from JSON…"), action: restore)
+                    .buttonStyle(.desktopFlat)
+                    .accessibilityIdentifier("area-data-restore")
+            }
+        }
+    }
+
+    private var newCollection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L10n.text("Collection name"))
+            if !workspace.isLocalMode {
+                SettingsDetail(L10n.text("Workspace host"), value: workspace.deviceLabel(workspace.files.board.host, includeHost: false))
+            }
+            TextField(L10n.text("Collection name"), text: $draft.name)
+                .labelsHidden()
+                .desktopInput(.name)
+                .focused($editingName)
+                .onAppear { editingName = true }
+                .onSubmit(create)
+                .accessibilityIdentifier("area-collection-name")
+            if draft.tooLong {
+                Text(L10n.text("Use up to 120 characters.")).foregroundStyle(DesktopWarning())
+            }
+            SettingsActions(alignment: .trailing) {
+                Button(L10n.text("Cancel")) {
+                    error = nil
+                    draft.cancel()
+                }
+                .buttonStyle(.desktopFlat)
+                .accessibilityIdentifier("area-collection-cancel")
+                Button(L10n.text("Create"), action: create)
+                    .buttonStyle(.desktopFlatProminent)
+                    .disabled(draft.title == nil || !canCreate)
+                    .accessibilityIdentifier("area-collection-create")
+            }
+        }
     }
 
     private func reader(_ page: DatasetDetail) -> some View {
@@ -84,6 +157,7 @@ struct ComponentDataSettings: View {
             Button { detail = nil } label: {
                 Label(L10n.text("Area data"), systemImage: "chevron.left")
             }
+            .buttonStyle(.desktopFlat)
             .accessibilityIdentifier("area-data-back")
             Divider()
             ScrollView {
@@ -98,89 +172,172 @@ struct ComponentDataSettings: View {
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Divider()
-            SettingsActions(alignment: .trailing) {
-                Button(L10n.text("Done")) { detail = nil }
-            }
         }
         .padding(16)
         .onExitCommand { detail = nil }
         .accessibilityIdentifier("area-data-preview")
     }
 
-    private func collection(_ dataset: ComponentJSON) -> some View {
-        let documents = dataset.flag("documents")
-        let rows = client.catalog?.items("copies").filter { $0.text("binding") == dataset.fieldID } ?? []
-        let managers = client.installations.filter { !$0.flag("invalid") && $0.fieldID != dataset.text("manager") }
-        return Section {
-            VStack(alignment: .leading, spacing: 8) {
-                if let manager = client.installations.first(where: { $0.fieldID == dataset.text("manager") }) {
-                    ComponentLabel(item: manager)
-                } else {
-                    Text(L10n.text("No managing component")).foregroundStyle(DesktopSecondary())
+    private func collection(_ row: AreaCollection) -> some View {
+        let dataset = row.dataset
+        return VStack(alignment: .leading, spacing: 8) {
+            SettingsPairLayout {
+                HStack(spacing: 8) {
+                    if let manager = row.manager {
+                        InstalledComponentIcon(item: manager, size: 24, kind: "color")
+                            .accessibilityHidden(true)
+                    } else {
+                        Image(systemName: row.documents ? "folder" : "tray")
+                            .desktopUIFont(.title3).foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        DesktopSectionHeader(row.title)
+                        if row.paused {
+                            Text(L10n.text("Copy verification failed. Access is paused until the collection can be verified on restart."))
+                                .foregroundStyle(DesktopWarning())
+                        } else {
+                            collectionStatus(row)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                if dataset.flag("quarantined") {
-                    Text(L10n.text("Copy verification failed. Access is paused until the collection can be verified on restart."))
-                        .foregroundStyle(DesktopWarning())
-                } else {
+                if row.canOpen {
                     SettingsActions {
-                        if documents {
+                        if row.documents && supportsImport {
                             Button(L10n.text("Import copies…")) {
                                 error = nil
+                                exportedFile = nil
                                 workspace.chooseDocumentCopies(client: client, target: dataset, library: false, revision: revision,
-                                    existing: rows, confirmation: $confirmation, error: $error, busy: $loading, window: owner.window)
-                            }.accessibilityIdentifier("area-data-import-" + dataset.fieldID)
-                        } else {
+                                    existing: row.copies, confirmation: $confirmation, error: $error, busy: $loading, window: owner.window)
+                            }.accessibilityIdentifier("area-data-import-" + row.id)
+                        } else if !row.documents {
                             Button(L10n.text("View")) { export(dataset, preview: true) }
-                                .accessibilityIdentifier("area-data-open-" + dataset.fieldID)
+                                .accessibilityIdentifier("area-data-open-" + row.id)
                         }
-                        Menu(L10n.text("Export")) {
-                            Button("JSON") { export(dataset) }
-                            if !documents { Button("CSV") { export(dataset, format: .csv) } }
-                        }.desktopSelectionControl()
-                        if !managers.isEmpty {
-                            Menu(L10n.text("Change manager")) {
-                                ForEach(managers, id: \.fieldID) { item in
-                                    Button { reviewTransfer(dataset, to: item) } label: { ComponentLabel(item: item) }
-                                }
-                            }.desktopSelectionControl()
-                        }
-                        Button(L10n.text("Delete…"), role: .destructive) { delete(dataset) }
-                            .accessibilityIdentifier("area-data-delete-" + dataset.fieldID)
-                    }
-                }
-                DisclosureGroup(L10n.text("Details")) {
-                    Text(verbatim: dataset.fieldID + " · v" + (dataset["revision"]?.printable ?? "–"))
-                        .desktopUIFont(.caption).textSelection(.enabled)
-                }
-            }
-            if documents && !dataset.flag("quarantined") {
-                if rows.isEmpty {
-                    Text(L10n.text("No documents imported.")).foregroundStyle(DesktopSecondary())
-                }
-                ForEach(rows, id: \.fieldID) { row in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(verbatim: row.fieldName + " · v" + (row["version"]?.printable ?? "–"))
-                            .fixedSize(horizontal: false, vertical: true)
-                        SettingsActions {
-                            Button(L10n.text("View")) { read(row, set: dataset, save: false) }
-                            Button(L10n.text("Export")) { read(row, set: dataset, save: true) }
-                            Button(L10n.text("Remove copy"), role: .destructive) { remove(row, set: dataset) }
+                        if row.documents {
+                            Button(L10n.text("Export")) { export(dataset) }
+                        } else {
+                            DesktopActionMenu(L10n.text("Export")) {
+                                Button("JSON") { export(dataset) }
+                                Button("CSV") { export(dataset, format: .csv) }
+                            }
                         }
                     }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("area-data-copy-" + row.fieldID)
                 }
             }
-        } header: {
-            DesktopSectionHeader(ComponentConfiguration.choiceLabel(dataset, in: client.datasets))
+            if !row.copies.isEmpty {
+                DisclosureGroup(ccText("View copies (\(row.copies.count))", "查看副本（\(row.copies.count)）")) {
+                    ForEach(row.copies, id: \.fieldID) { copy in
+                        copyRow(copy, dataset: dataset)
+                    }
+                }
+            }
+            collectionDetails(row)
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("area-data-collection-" + row.id)
+    }
+
+    private func collectionStatus(_ row: AreaCollection) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if let notice = row.managerNotice(in: client) { Text(verbatim: notice) }
+            if row.sourceBound {
+                Text(verbatim: ccText("View this data in its source component. It can’t be exported or transferred.",
+                                      "请在来源组件中查看。此集合不能导出或移交。"))
+            } else if row.documents {
+                if client.catalog?["copies"]?.arrayValue == nil {
+                    Text(verbatim: ccText("Update the App Server to list copies.", "请更新 App Server 后查看副本。"))
+                } else if !supportsImport {
+                    Text(L10n.text("Update the App Server to import copies from this Mac."))
+                } else if row.copies.isEmpty {
+                    Text(L10n.text("No documents imported."))
+                }
+            } else if let count = row.dataset["recordCount"]?.intValue, count >= 0 {
+                Text(verbatim: ccText(count == 1 ? "1 record" : "\(count) records", "\(count) 条记录"))
+            }
+        }
+        .desktopUIFont(.callout)
+        .foregroundStyle(DesktopSecondary())
+    }
+
+    private func collectionDetails(_ row: AreaCollection) -> some View {
+        let managers = row.managers(in: client.installations)
+        return DisclosureGroup(row.paused ? L10n.text("Details") : ccText("Manage collection", "管理集合")) {
+            VStack(alignment: .leading, spacing: 12) {
+                if !row.paused {
+                    SettingsPairLayout {
+                        if !managers.isEmpty {
+                            DesktopActionMenu(L10n.text("Change manager")) {
+                                ForEach(managers, id: \.fieldID) { item in
+                                    let title = AreaCollection.distinct(item.componentName, id: item.fieldID,
+                                        matches: managers.filter { $0.componentName == item.componentName })
+                                    Button { reviewTransfer(row.dataset, to: item) } label: {
+                                        ComponentLabel(item: item, title: title)
+                                    }
+                                }
+                            }
+                        } else if !row.sourceBound {
+                            Text(verbatim: ccText("No other installed component can manage this collection.",
+                                                  "没有其他已安装的组件可接管此集合。"))
+                                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                        }
+                        Button(ccText("Delete collection…", "删除集合…"), role: .destructive) { delete(row.dataset) }
+                            .buttonStyle(.desktopFlat)
+                            .accessibilityIdentifier("area-data-delete-" + row.id)
+                    }
+                }
+                SettingsDetail(ccText("Dataset ID", "数据集 ID"), value: row.id)
+                if let revision = row.dataset["revision"]?.intValue {
+                    SettingsDetail(ccText("Revision", "修订号"), value: String(revision))
+                }
+                if let manager = row.manager {
+                    if manager.componentName != row.dataset.fieldName {
+                        SettingsDetail(ccText("Managing component", "管理组件"), value: manager.componentName)
+                    }
+                    if let version = manager["manifest"]?["version"]?.stringValue {
+                        SettingsDetail(L10n.text("Version"), value: version)
+                    }
+                    let source = manager.isOfficial ? L10n.text("Official") :
+                        (manager.text("source") == "local" ? L10n.text("Local") : L10n.text("Community"))
+                    SettingsDetail(L10n.text("Source"), value: source)
+                    if !manager.text("repository").isEmpty {
+                        SettingsDetail(L10n.text("Repository"), value: manager.text("repository"))
+                    }
+                    SettingsDetail(L10n.text("Installation"), value: manager.fieldID)
+                }
+            }
+            .padding(.vertical, 6)
+        }
+        .accessibilityIdentifier("area-data-manage-" + row.id)
+    }
+
+    private func copyRow(_ row: ComponentJSON, dataset: ComponentJSON) -> some View {
+        SettingsPairLayout {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: row.fieldName)
+                if let version = row["version"]?.intValue {
+                    Text(verbatim: AreaDataReview.field(L10n.text("Version"), String(version)))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            SettingsActions {
+                Button(L10n.text("View")) { read(row, set: dataset, save: false) }
+                Button(L10n.text("Export")) { read(row, set: dataset, save: true) }
+                Button(L10n.text("Remove copy"), role: .destructive) { remove(row, set: dataset) }
+                    .buttonStyle(.desktopFlat)
+            }
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("area-data-copy-" + row.fieldID)
     }
 
     private func perform(_ action: @escaping @MainActor (AreaDataScope) async throws -> Void) {
         guard !loading, !client.busy, confirmation == nil, let scope else { return }
         loading = true
         error = nil
+        exportedFile = nil
         Task {
             defer { loading = false }
             do {
@@ -202,11 +359,10 @@ struct ComponentDataSettings: View {
     }
 
     private func create() {
-        let title = name.trimmed
-        guard (1...120).contains(title.count) else { return }
+        guard canCreate, let title = draft.title else { return }
         perform { pin in
             try await client.changeData("createCollection", ["area": .string(pin.area.uuidString), "name": .string(title)], at: revision)
-            if pin.session == ChatSession(workspace), name.trimmed == title { name = "" }
+            if pin.session == ChatSession(workspace) { draft.created(title) }
         }
     }
 
@@ -254,6 +410,10 @@ struct ComponentDataSettings: View {
                 lines.append(AreaDataReview.field(ccText("Current manager", "当前管理组件"), previous.componentName))
             }
             lines += AreaDataReview.manager(item)
+            if client.supportsMembership && !client.isMember(item) {
+                lines.append(ccText("The new manager still needs to be added to this Area.",
+                                    "移交后仍需将新管理组件加入此领域。"))
+            }
             if let migration {
                 guard let from = migration["from"]?.intValue, let to = migration["to"]?.intValue,
                       !migration.strings("changes").isEmpty else { throw ServerError.invalidResponse }
@@ -299,21 +459,33 @@ struct ComponentDataSettings: View {
 
     private func export(_ dataset: ComponentJSON, format: AreaDatasetFormat = .json, preview: Bool = false) {
         perform { scope in
-            let result = try await client.requestData("export", ["dataset": .string(dataset.fieldID), "format": .string(format.rawValue)])
+            let result: ComponentJSON
+            do {
+                result = try await client.requestData("export", ["dataset": .string(dataset.fieldID), "format": .string(format.rawValue)])
+            } catch ServerError.response(403, _) {
+                throw StorageError(ccText("Access to \(dataset.fieldName) was denied. Check access in the source component.",
+                                          "无权访问“\(dataset.fieldName)”，请检查来源组件中的访问权限。"))
+            }
             guard let value = result["data"] else { throw ServerError.invalidResponse }
             try scope.check(workspace, client: client)
             if preview {
-                let text = await Task.detached { value.updating("attachments", nil).updating("files", nil).prettyJSON }.value
+                let text = await Task.detached {
+                    (value["records"] ?? value.updating("attachments", nil).updating("files", nil)).prettyJSON
+                }.value
                 try scope.check(workspace, client: client)
                 let limit = 200_000
                 let hint = text.count > limit ? "\n\n" + L10n.text("Preview shortened. Export to see all records.") : ""
                 detail = DatasetDetail(title: dataset.fieldName, text: String(text.prefix(limit)) + hint, code: true, scope: scope)
                 return
             }
-            guard let url = try await choose(format.exportPanel(dataset: dataset), scope) else { return }
+            let panel = format.exportPanel(dataset: dataset)
+            panel.message = ccText("Save on this Mac. Replacing a file overwrites its contents.",
+                                   "保存到这台 Mac。替换已有文件会覆盖其内容。")
+            guard let url = try await choose(panel, scope) else { return }
             let data = try await Task.detached { try format.encode(value) }.value
             try scope.check(workspace, client: client)
             try data.write(to: url, options: .atomic)
+            exportedFile = url.lastPathComponent
         }
     }
 
@@ -330,12 +502,14 @@ struct ComponentDataSettings: View {
             let bytes = try AreaCopyExport.verifiedBytes(result, for: row)
             let panel = NSSavePanel()
             panel.nameFieldStringValue = row.fieldName
-            panel.message = L10n.text("Choose a new file name. Existing files cannot be replaced.")
+            panel.message = ccText("Save on this Mac.", "保存到这台 Mac。") + "\n" +
+                L10n.text("Choose a new file name. Existing files cannot be replaced.")
             if let type = UTType(filenameExtension: (row.fieldName as NSString).pathExtension) {
                 panel.allowedContentTypes = [type]
             }
             guard let url = try await choose(panel, scope) else { return }
             try AreaCopyExport.write(bytes, to: url)
+            exportedFile = url.lastPathComponent
         }
     }
 }
