@@ -109,6 +109,8 @@ extension ServerState {
         try validateWorkspaceSource(source)
         let adapter = try WorkspaceAdapters.adapter(for: source)
         guard request.scope.workspaceID == workspaceID, let basis = request.basis,
+              basis.workspaceRead?.fileLocation.map({ source.kind == .file && source.id == $0.item &&
+                  source.area == $0.area && source.project == nil }) != false,
               !basis.blocksDiscovery || request.selection?.workspaceSources?.contains(source) == true,
               let frozen = basis.workspaceRead?.frozen(for: adapter),
               basis.target.provider.isLocal || (basis.approvedCloud && !source.localOnly &&

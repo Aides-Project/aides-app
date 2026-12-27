@@ -27,6 +27,7 @@ struct WorkspaceOriginals: FileLocationServing {
         var roots = Set<Root>()
         for page in access.state.bindings ?? [] where page.kind == .view && page.enabled &&
             access.includes(.file, area: page.area) {
+            if let file = access.request?.basis?.workspaceRead?.fileLocation, page.id != file.page { continue }
             guard let id = access.state.components.settings[page.id]?["connector"]?.uuid,
                   let settings = access.state.components.settings[id],
                   settings["fileGrants"]?["source"] != nil ||
@@ -47,6 +48,8 @@ struct WorkspaceOriginals: FileLocationServing {
                 project: root.project, device: access.device, desktops: desktops)
             for location in available where [.host, .apple].contains(location.provider) &&
                 (root.project == nil || !location.page.projects.isEmpty) {
+                if let file = access.request?.basis?.workspaceRead?.fileLocation,
+                   location.page.id != file.page || location.provider != .host { continue }
                 let status = location.location.status
                 guard status == .available else {
                     results.issues.append(.init(kind: .file, reason: status == .offline ? .offline : .unauthorized,
@@ -185,6 +188,8 @@ struct WorkspaceOriginals: FileLocationServing {
             try Task.checkCancellation()
             let item = try tickets.resolve(ticket.id, reference: ref, device: access.device)
             guard item.kind == "file", CloudBoundary.classify(item.name) != .credential else { continue }
+            if let file = access.request?.basis?.workspaceRead?.fileLocation,
+               try grant.source(workspace:ref.workspace,name:item.name,version:"").id != file.item { continue }
             if let query, item.name.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) == nil { continue }
             let version: String
             if root.provider == .host {

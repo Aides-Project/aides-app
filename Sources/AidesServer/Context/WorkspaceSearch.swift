@@ -100,7 +100,13 @@ extension OperationGateway {
             throw Abort(.forbidden, reason: "The query contains restricted material.")
         }
         var results = WorkspaceCandidates()
+        let file = reader.request?.basis?.workspaceRead?.fileLocation
+        if let file {
+            guard reader.local, search.kind == nil || search.kind == .file,
+                  search.area == nil || search.area == file.area else { throw Denied() }
+        }
         for adapter in WorkspaceAdapters.all {
+            if file != nil && !(adapter is DocumentWorkspaceAdapter) { continue }
             if let kind = search.kind, !adapter.kinds.contains(kind) { continue }
             // A broad search may still have legitimate non-history targets.
             if reader.request?.basis?.recall?.excludesHistory == true,
@@ -110,7 +116,7 @@ extension OperationGateway {
             try reader.recheck(caller, gateway: self, in: current)
             try current.requireWorkspaceOwner(area: search.area, project: nil, chat: nil)
             let access = try reader.access(adapter, in: current, gateway: self, host: host, store: store,
-                                           area: search.area, kind: search.kind)
+                                           area: file?.area ?? search.area, kind: file == nil ? search.kind : .file)
             do {
                 // A local query may itself be private. It cannot be forwarded
                 // to a third party as a search string.

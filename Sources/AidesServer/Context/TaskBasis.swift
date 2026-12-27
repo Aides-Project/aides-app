@@ -165,6 +165,7 @@ extension ContextRequest {
         // Resolve a restrictive request against names only. Never use the
         // forbidden clause, an index hit, or a model proposal to expand it.
         var namedIDs = Set<UUID>()
+        var location: WorkspaceReadBasis?
         var namedFile: TaskBasis.NamedFile?
         let requestedMethod = lookup.permitsMethod ? intent.namedMethod : nil
         if lookup.canDiscover, literal {
@@ -181,13 +182,17 @@ extension ContextRequest {
                     namedFile = TaskBasis.NamedFile(name, in: message.text)
                 }
             } else if !intent.conflictingNames && intent.filenames.count <= LookupLimits.prefetchReads {
+                if local, !work.approvedCloud, selection == nil, intent.filenames.count == 1,
+                   let name = intent.filenames.first {
+                    location = try WorkspaceReadBasis(locating:name,question:message.text,in:state)
+                }
                 let matches = (state.documents ?? []).filter { doc in
                     intent.filenames.contains(doc.name.lowercased()) && state.bindings?.contains(where:{
                         $0.id == doc.binding && $0.area == scope.areaID &&
                         ($0.projects.isEmpty || $0.projects.contains(where: { $0 == scope.projectID }))
                     }) == true
                 }
-                if matches.count == intent.filenames.count,
+                if location == nil, matches.count == intent.filenames.count,
                    Set(matches.map { $0.name.lowercased() }) == intent.filenames,
                    local || matches.allSatisfy({ selection?.approved.contains($0.id) == true }) {
                     namedIDs = Set(matches.map(\.id))
@@ -355,6 +360,7 @@ extension ContextRequest {
         }
         basis?.lookupScope = lookup
         basis?.namedFile = namedFile
+        basis?.workspaceRead = location
         if !allowDocuments { basis?.suppressAutomaticDocuments = true }
         basis?.recall = recall
         basis?.scopedRecall = true
@@ -385,8 +391,12 @@ extension ContextRequest {
                       Set(grants.keys) == Set(ids.map(\.uuidString)), Set(basis.bindings.keys) == Set(grants.keys)
                 else { throw StorageError("Invalid selected folder authorization.") }
             } else if basis.selectedConnectors != nil { throw StorageError("Missing folder authorization.") }
-            guard basis.recall == .excluded, basis.notes.isEmpty,
-                  basis.reference == nil, basis.workspaceRead == nil,
+            if let location = basis.workspaceRead {
+                guard basis.target.provider.isLocal, !basis.approvedCloud, selection == nil,
+                      basis.lookupScope == .namedDocument, basis.operationGrants == nil, basis.bindings.isEmpty,
+                      basis.documents.isEmpty, location.onlyNamedFile else { throw StorageError("Invalid file locator.") }
+            }
+            guard basis.recall == .excluded, basis.notes.isEmpty, basis.reference == nil,
                   selection == nil || ((basis.target.provider.isLocal || selection?.lookup == true) && selection?.documents.isEmpty == true &&
                         selection?.selectedOnly != true && selection?.skill == nil && selection?.workspaceSources?.isEmpty != false),
                   basis.documents.count <= (basis.lookupScope == .namedList ? LookupLimits.prefetchReads :
