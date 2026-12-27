@@ -7,6 +7,7 @@ struct ProjectOperationRow: View {
     let origin: UUID
     let event: TaskProgress?
     let archived: Bool
+    var turn: ChatTurnIdentity? = nil
     @ViewState private var opened: Key?
     @ViewState private var loaded: Load?
     @ViewState private var refresh = 0
@@ -21,6 +22,7 @@ struct ProjectOperationRow: View {
         let status: WorkStatus
         let updated: Date
         let sequence: Int?
+        let attemptID: UUID?
         let binding: UUID?
         let approval: UUID?
         let refresh: Int
@@ -38,9 +40,14 @@ struct ProjectOperationRow: View {
               let chat = workspace.state.chats.first(where: { $0.id == task.chatID }) else { return nil }
         guard task.isReply(in: chat.id, to: origin),
               chat.messages.contains(where: { $0.id == origin && $0.role == .user }) else { return nil }
+        if let turn {
+            guard turn.workspaceID == workspace.currentWorkspaceID, turn.chatID == chat.id,
+                  turn.taskID == task.id, turn.originMessageID == origin, event?.isResult(for: turn) == true,
+                  chat.messages.contains(where: { $0.id == task.id && $0.turnIdentity == turn }) else { return nil }
+        }
         return Key(run: task.id, origin: origin, revision: workspace.state.revision,
                    session: session, status: task.status,
-                   updated: task.updatedAt, sequence: event?.sequence,
+                   updated: task.updatedAt, sequence: event?.sequence, attemptID: event?.attemptID,
                    binding: workspace.project(for: chat)?.checkBinding?.id,
                    approval: chat.approval?.version, refresh: refresh)
     }
@@ -52,8 +59,8 @@ struct ProjectOperationRow: View {
 
     var body: some View {
         let expanded = opened != nil && opened == key
-        // This row is mounted only when the parent plan is open (or the
-        // server predates task progress). A summary never requests a review.
+        // The visible plan uses the read-only summary. Fetch targets, maps
+        // and command output only after the user explicitly opens details.
         let fetchPlan = workspace.replyOrigins?[task.id] == origin || task.status == .waiting || task.status == .failed
         let request = expanded || fetchPlan ? key.map { Fetch(key: $0, expanded: expanded) } : nil
         VStack(alignment: .leading, spacing: 8) {
@@ -128,6 +135,9 @@ struct ProjectOperationRow: View {
                 guard request.key == key else { return }
                 if task.status == .waiting, let sequence = request.key.sequence, details.sequence != sequence {
                     throw ServerError.response(status: 409, message: "")
+                }
+                if let turn, !details.belongsToAnswer(turn, event: event) {
+                    throw ServerError.invalidResponse
                 }
                 if let plan = details.plan,
                    !plan.matches(task: task, origin: origin, workspace: workspace.currentWorkspaceID,

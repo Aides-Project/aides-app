@@ -202,7 +202,9 @@ struct ChatView: View {
         let preview = workspace.replyPreview(for: chat.id)
         let messages = ChatReplyRows.inserting(preview, in: chat.messages)
         let hasPreview = messages.count != chat.messages.count
-        let replies = ChatReplyRows(chat: chat, tasks: workspace.state.tasks, origins: workspace.replyOrigins)
+        let replies = ChatReplyRows(chat: chat, tasks: workspace.state.tasks, origins: workspace.replyOrigins,
+                                    workspaceID: ChatPresentationMode.enabled ? workspace.currentWorkspaceID : nil,
+                                    project: workspace.state.projects.first { $0.id == chat.projectID })
         let isWaiting = preview == nil && replies.hasDetachedPending
         let turns = ChatTimelineTurns(chat.messages)
 
@@ -215,6 +217,7 @@ struct ChatView: View {
                                 let streaming = hasPreview && message.id == preview?.id
                                 ChatTranscriptMessage(workspace: workspace, chat: chat, message: message,
                                                       streaming: streaming, target: menu,
+                                                      results: streaming ? nil : results(for: message, in: replies),
                                                       canReference: selectedModel?.kind.isLocal == true && chat.archivedAt == nil,
                                                       canReview: turnTarget != nil && !workspace.isWorking,
                                                       reference: { reviewContext(reference: message) }) { review in
@@ -260,6 +263,18 @@ struct ChatView: View {
                 lastMessageID: chat.messages.last?.id, tail: ChatReplyTail(messages.last), headerHeight: headerHeight
             ))
         }
+    }
+
+    private func results(for message: Message, in rows: ChatReplyRows) -> ChatReplyResultSlot? {
+        guard ChatPresentationMode.enabled, message.role == .assistant,
+              let turn = message.turnIdentity, message.privateReplyExpiry == nil, message.handoff == nil else { return nil }
+        let progress = rows.byAnswer[message.id].map { task in
+            ReplyProgressView(workspace: workspace, task: task, origin: turn.originMessageID,
+                              streaming: false, archived: chat.archivedAt != nil,
+                              canReview: turnTarget != nil && !workspace.isWorking,
+                              review: { reviewContext() }, turn: turn)
+        }
+        return ChatReplyResultSlot(workspace: workspace, chat: chat, message: message, progress: progress)
     }
 
     private struct ServiceRunKey: Hashable { let task: UUID; let session: ChatSession }
@@ -834,6 +849,7 @@ private struct ChatTranscriptMessage: View {
     let message: Message
     let streaming: Bool
     let target: ChatMenuTarget
+    let results: ChatReplyResultSlot?
     let canReference: Bool
     let canReview: Bool
     let reference: () -> Void
@@ -853,7 +869,7 @@ private struct ChatTranscriptMessage: View {
     var body: some View {
         let metrics = ChatReadingMetrics(typography)
         ChatReadingStack(metrics: metrics) {
-            ChatMessageView(workspace: workspace, chat: chat, message: message, isPreview: streaming)
+            ChatMessageView(workspace: workspace, chat: chat, message: message, isPreview: streaming, results: results)
         }
         .environment(\.chatMemoryEntry, memory)
         .chatSelectionGroup(message.id)
@@ -897,6 +913,7 @@ private struct ChatMessageView: View {
     let chat: Chat
     let message: Message
     let isPreview: Bool
+    let results: ChatReplyResultSlot?
 
     @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopTypography) private var typography
@@ -937,11 +954,13 @@ private struct ChatMessageView: View {
                 case .markdown(let source, let transient):
                     // Drafts and private messages never enter a block renderer or shared cache.
                     ChatMarkdownView(source: source, streaming: transient)
+                    if !transient, let results { results }
                     if !isPreview, let expiry = message.privateReplyExpiry, expiry > .now {
                         ChatPrivateComponentCards(workspace: workspace, chat: chat, message: message)
                     }
                 case .blocks(let presentation):
-                    ChatMessageBlocks(workspace: workspace, chat: chat, message: message, presentation: presentation)
+                    ChatMessageBlocks(workspace: workspace, chat: chat, message: message, presentation: presentation,
+                                      results: results)
                 }
             } else {
                 SelectionText(systemMessageText,style:.message)

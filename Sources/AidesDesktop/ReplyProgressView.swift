@@ -11,7 +11,10 @@ struct ReplyProgressView: View {
     let archived: Bool
     let canReview: Bool
     let review: () -> Void
+    var turn: ChatTurnIdentity? = nil
 
+    @Environment(\.desktopTypography) private var typography
+    @ViewState private var archiveSummary: TaskProgress?
     @ViewState private var disclosureOverride: Bool?
     private var expanded: Bool { disclosureOverride ?? (task.status == .waiting || task.status == .failed) }
     @ViewState private var headline = ReplyHeadline()
@@ -25,21 +28,30 @@ struct ReplyProgressView: View {
         let status: WorkStatus
         let origin: UUID
         let retryID: Int
+        let summaryOnly: Bool
+        let turn: ChatTurnIdentity?
     }
 
     private func verified(_ event: TaskProgress?) -> TaskProgress? {
-        event?.belongs(to: task, workspace: workspace.currentWorkspaceID, origin: origin) == true ? event : nil
+        guard let event, event.belongs(to: task, workspace: workspace.currentWorkspaceID, origin: origin) else { return nil }
+        if let turn, !event.isResult(for: turn) { return nil }
+        return event
     }
 
     var body: some View {
         let session = ChatSession(workspace)
         let current = verified(workspace.taskProgress?[task.id])
-        let resolved = current ?? (task.status.isTerminal ? verified(history.events.last) : nil)
+        let resolved = current ?? (task.status.isTerminal ? verified(archiveSummary ?? history.events.last) : nil)
         let active = task.isPendingReply
         let project = task.hasOperations == true || resolved?.operation != nil
         let hasHistory = workspace.replyOrigins?[task.id] == origin
-        let request = expanded && hasHistory ? session.map {
-            Request(session: $0, sequence: current?.sequence ?? 0, status: task.status, origin: origin, retryID: retryID)
+        // A restored workspace carries a compact origin index. Only a visible
+        // result needs its terminal summary. Do not page through the journal
+        // until the user actually expands the recorded steps.
+        let restore = turn != nil && resolved == nil
+        let request = (expanded || restore) && hasHistory ? session.map {
+            Request(session: $0, sequence: current?.sequence ?? 0, status: task.status, origin: origin,
+                    retryID: retryID, summaryOnly: !expanded, turn: turn)
         } : nil
 
         VStack(alignment: .leading, spacing: 6) {
@@ -74,37 +86,50 @@ struct ReplyProgressView: View {
                         }
                     }
                 }
-            } else if hasHistory {
+            } else if turn == nil, hasHistory {
                 disclosure(resolved)
             }
             if session != nil {
-                ChatAgentProgress(workspace: workspace, task: task, event: resolved)
-                if project {
-                    if expanded || !hasHistory {
-                        ProjectOperationRow(workspace: workspace, task: task, origin: origin,
-                                            event: resolved, archived: archived)
-                    }
-                } else if !active {
-                    ReplyRecovery(workspace: workspace, task: task, event: resolved,
-                                  archived: archived, canReview: canReview, review: review)
-                }
-                if expanded && hasHistory {
-                    if project {
-                        DisclosureGroup(L10n.text("Recorded steps")) { steps }
+                if restore {
+                    if unavailable || !hasHistory {
+                        retrySteps
                     } else {
-                        steps
+                        ProgressView().controlSize(.small).accessibilityLabel(L10n.text("Loading steps"))
+                    }
+                } else {
+                    if project {
+                        if turn != nil || expanded || !hasHistory || task.status == .waiting {
+                            ProjectOperationRow(workspace: workspace, task: task, origin: origin,
+                                                event: resolved, archived: archived, turn: turn)
+                        }
+                    } else if !active {
+                        ReplyRecovery(workspace: workspace, task: task, event: resolved,
+                                      archived: archived, canReview: canReview, review: review)
+                    }
+                    ChatAgentProgress(workspace: workspace, task: task, event: resolved)
+                    if turn != nil, hasHistory {
+                        disclosure(resolved)
+                    }
+                    if expanded && hasHistory {
+                        if project && turn == nil {
+                            DisclosureGroup(L10n.text("Recorded steps")) { steps }
+                        } else {
+                            steps
+                        }
                     }
                 }
-            } else if expanded {
+            } else if expanded || turn != nil {
                 Text(ccText("Connect to the workspace to check progress.", "请连接工作区以核对进度。"))
             }
         }
         .desktopUIFont(.callout)
         .foregroundStyle(DesktopSecondary())
-        .padding(.top, streaming && current?.hasStep != true ? 0 : 12)
+        .padding(.top, turn != nil || (streaming && current?.hasStep != true) ? 0 : ChatReadingMetrics(typography).replyGap)
         .onChange(of: task.status) { _, _ in disclosureOverride = nil }
         .onChange(of: session) { _, _ in
             history = ReplyHistory()
+            archiveSummary = nil
+            unavailable = false
             headline = ReplyHeadline()
             disclosureOverride = nil
         }
@@ -134,7 +159,9 @@ struct ReplyProgressView: View {
 
     private func disclosure(_ event: TaskProgress?) -> some View {
         let title: String
-        if task.status == .completed, task.hasOperations == true || event?.operation != nil {
+        if turn != nil, task.hasOperations == true || event?.operation != nil || event?.workers?.isEmpty == false {
+            title = L10n.text("Recorded steps")
+        } else if task.status == .completed, task.hasOperations == true || event?.operation != nil {
             title = L10n.text("Task plan and results")
         } else if task.status == .completed, let final = event,
            final.verified > 0 || final.missing > 0 {
@@ -173,6 +200,11 @@ struct ReplyProgressView: View {
         }
     }
 
+    @ViewBuilder private var retrySteps: some View {
+        Text(ccText("Couldn’t load the steps.", "未能读取执行步骤。")).foregroundStyle(DesktopWarning())
+        Button(L10n.text("Retry")) { retryID += 1 }.desktopLink()
+    }
+
     private var steps: some View {
         VStack(alignment: .leading, spacing: 6) {
             if history.truncated {
@@ -195,8 +227,7 @@ struct ReplyProgressView: View {
                 .accessibilityElement(children: .combine)
             }
             if unavailable {
-                Text(ccText("Couldn’t load the steps.", "未能读取执行步骤。")).foregroundStyle(DesktopWarning())
-                Button(L10n.text("Retry")) { retryID += 1 }.desktopLink()
+                retrySteps
             } else if history.events.isEmpty {
                 ProgressView().controlSize(.small).accessibilityLabel(L10n.text("Loading steps"))
             }
@@ -218,7 +249,15 @@ struct ReplyProgressView: View {
                       request.sequence == 0 || request.sequence == summary.sequence else {
                     throw ServerError.invalidResponse
                 }
-                try loaded.append(page, for: task, origin: origin)
+                try loaded.append(page, for: task, origin: origin, turn: request.turn)
+                if let expected = archiveSummary, request.turn != nil, expected != summary {
+                    throw ServerError.invalidResponse
+                }
+                if request.summaryOnly {
+                    archiveSummary = summary
+                    if !page.hasMore { history = loaded }
+                    return
+                }
                 if page.reset || !page.hasMore { break }
             }
             history = loaded

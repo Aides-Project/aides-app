@@ -8,6 +8,16 @@ struct ChatPlanBlock: View {
     var body: some View { context.fallback }
 }
 
+extension OperationDetails {
+    func belongsToAnswer(_ turn: ChatTurnIdentity, event: TaskProgress?) -> Bool {
+        guard let event, event.isResult(for: turn), let result = ChatResultIdentity(event, turn: turn),
+              sequence == result.sequence else { return false }
+        // Component approvals have a task receipt but no project plan.
+        guard let plan else { return entries.isEmpty && event.operation == nil }
+        return result.matches(plan) && plan.status == event.status
+    }
+}
+
 extension OperationPlan {
     func matches(task: RunSummary, origin: UUID, workspace: UUID?, event: TaskProgress?,
                  page: OperationDetails, reviewing: Bool) -> Bool {

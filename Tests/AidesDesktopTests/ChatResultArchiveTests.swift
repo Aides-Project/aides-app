@@ -43,6 +43,26 @@ struct ChatResultArchiveTests {
         }
     }
 
+    @Test func operationDetailsMustMatchTheExactTerminalJournalPosition() {
+        func event(_ seq: Int, _ id: UUID) -> TaskProgress {
+            var result = TaskProgress(workspaceID: work, taskID: taskID, chatID: chatID, originMessageID: user.id,
+                                      attemptID: id, sequence: seq, status: .completed, phase: .completed,
+                                      verified: 0, missing: 0, date: .now)
+            result.operation = .validate
+            return result
+        }
+        let current = event(9, attempt)
+        var details = OperationDetails(entries: [], sequence: 9)
+        #expect(!details.belongsToAnswer(owner, event: current))
+        details.plan = OperationPlan(event: current, steps: [.init(id: UUID(), action: .validate, status: .verified)])
+        #expect(details.belongsToAnswer(owner, event: current))
+        for stale in [event(8, attempt), event(9, UUID())] {
+            #expect(!details.belongsToAnswer(owner, event: stale))
+            details.plan = OperationPlan(event: stale, steps: [.init(id: UUID(), action: .validate, status: .verified)])
+            #expect(!details.belongsToAnswer(owner, event: current))
+        }
+    }
+
     @Test func aDelayedAttemptCannotReplaceResultsEvenThroughAReset() throws {
         func event(_ attempt: UUID, _ seq: Int) -> TaskProgress {
             TaskProgress(workspaceID: work, taskID: taskID, chatID: chatID, originMessageID: user.id,

@@ -37,7 +37,7 @@ struct ChatReplyRows {
             let needsOrigin = task.hasOperations == true || (origins == nil && task.status != .completed)
             let origin = origins?[task.id] ?? (needsOrigin ? task.inputMessageID : nil)
             guard task.isReply(in: chat.id, to: origin) else { continue }
-            if task.status == .completed, let turn = turns[task.id] {
+            if task.status == .completed, origins?[task.id] != nil, let turn = turns[task.id] {
                 guard let origin, users.contains(origin), task.inputMessageID == origin,
                       turn.originMessageID == origin, turn.taskID == task.id,
                       turn.chatID == chat.id, turn.workspaceID == workspaceID,
