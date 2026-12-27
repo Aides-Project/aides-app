@@ -44,6 +44,10 @@ private struct MLXExperiment {
     init(options: Options, root: URL) throws {
         let source = URL(fileURLWithPath: options.directory, isDirectory: true)
         let matching = LocalModelCatalog.artifacts.values.filter { $0.revision == options.revision }
+        guard let capacity = try root.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity,
+              capacity >= 4 * 1024 * 1024 * 1024 else {
+            throw StorageError("Less than 4 GiB free for the private MLX snapshot.")
+        }
         guard matching.count == 1, let item = matching.first,
               (512...item.variant.contextLength).contains(options.window),
               LocalModelDownload.isComplete(item, in: source) else {
@@ -81,7 +85,8 @@ private struct MLXExperiment {
         let local = LocalModelLibrary(directory: catalog, store: store, artifacts: [variant.id: artifact],
             transfer: { _, _, _, _ in throw StorageError("The planning probe is offline.") })
         try await local.restoreProfiles()
-        let model = try #require(await store.snapshot().app.models.first { $0.id == profile.id && $0.canRun })
+        let state = await store.snapshot()
+        let model = try #require(state.app.models.first { $0.id == profile.id && $0.canRun })
         let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
                                    localModels: local, client: ModelClient())
         return (model, gateway)
@@ -135,9 +140,19 @@ struct OfflinePlanningProbe {
         var fallbackReads: Int?
         var verified = 0
         var elapsedMS = 0
+        var mlx: Inference?
         var loaded = false
         var visible = [String:String]()
         var receipts = [ResultRow]()
+    }
+    struct Inference: Encodable {
+        var callMS = 0
+        var remainingMS = 0
+        var refits = 0
+        var dispatched = false
+        var received = false
+        var inputTokens: Int?
+        var outputTokens: Int?
     }
     struct ResultRow: Encodable {
         let account: String
@@ -152,6 +167,12 @@ struct OfflinePlanningProbe {
         var reads = 0
         var calls = 0
         var revisions = [Int]()
+        var unavailable: String?
+    }
+
+    private func milliseconds(_ duration: Duration) -> Int {
+        let time = duration.components
+        return max(0, Int(time.seconds * 1000 + time.attoseconds / 1_000_000_000_000_000))
     }
 
     func prepare(_ row: Row, in f: OperationFixture) async throws -> UUID? {
@@ -235,20 +256,23 @@ struct OfflinePlanningProbe {
         }
     }
 
-    private func exercise(_ row: Row, script: [CJ]?) async throws -> Sample {
+    private func exercise(_ row: Row, script: [CJ]?, mlx: MLXExperiment?) async throws -> Sample {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let id = try await prepare(row, in: f)
         let store = f.service.store
         let chat = ContinuityConversation(fixture: f)
+        let route = try await mlx?.gateway(f)
+        let model = route?.0 ?? f.model
         for pair in row.turns {
             let file = pair.count == 3 ? ChatFileAttachment(name: "temporary.txt", text: pair[2]) : nil
-            try await chat.reply(pair[0], file: file, answer: pair[1])
+            if let mlx { try await mlx.seed(pair, file: file, chat: chat, model: model) }
+            else { try await chat.reply(pair[0], file: file, answer: pair[1]) }
         }
         var selection: TurnSelection?
         if row.selected == true || row.binding != nil {
             var chosen = TurnSelection(revision: await store.snapshot().contextRevision ?? 0)
-            chosen.modelID = f.model.id
+            chosen.modelID = model.id
             if row.selected == true {
                 guard let id else { throw StorageError("Missing synthetic skill.") }
                 chosen.skill = id
@@ -273,9 +297,9 @@ struct OfflinePlanningProbe {
         }
         let state = await store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
-        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
         let latest: @Sendable () async -> ServerState = { await store.snapshot() }
-        var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
+        var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: model,
             registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
         var loop = AgentLoop()
         var sample = Sample(id: row.id)
@@ -283,16 +307,9 @@ struct OfflinePlanningProbe {
             let name = state.components.settings[binding]?["name"]?.text
             return (row.accounts ?? ["Maple"]).first { $0 + " ledger" == name }
         }
-        while case let .lookup(deadline) = loop.next(eligible: turn.needsLookup, consumed: turn.calls,
-            reads: turn.reads, now: .now, deadline: turn.deadline) {
-            let plan = try turn.plan(.lookup, model: f.model)
-            var policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
-            policy.lookupDeadline = deadline
-            try policy.validate(await latest())
-            let start = Date()
+        func describe(_ plan: ContextPlan) throws -> Step {
             var step = Step(input: try plan.input.reviewableText(), bytes: plan.trace.estimatedBytes)
             step.loaded = turn.items.contains { $0.kind == .skill }
-            let before = Set((await latest()).components.receipts.keys)
             // A prior receipt may repeat an expired handle. Only the offers
             // on this step count. Retain the pre-offer layout for old exports.
             let menu = try plan.input.blocks.filter { $0.kind == .progress && $0.label.hasSuffix(" · catalog") }
@@ -311,6 +328,23 @@ struct OfflinePlanningProbe {
                     step.visible[operation.id == "cards" ? name + ".cards" : name] = String(menu[range])
                 }
             }
+            return step
+        }
+        while case let .lookup(deadline) = loop.next(eligible: turn.needsLookup, consumed: turn.calls,
+            reads: turn.reads, now: .now, deadline: turn.deadline) {
+            var plan: ContextPlan
+            do { plan = try turn.plan(.lookup, model: model) }
+            catch ModelExecutionError.inputLimit where mlx != nil {
+                sample.unavailable = "lookupInputLimit"
+                break
+            }
+            var policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: chat.registry)
+            policy.lookupDeadline = deadline
+            let prior = await latest()
+            try policy.validate(prior)
+            let start = ContinuousClock.now
+            var step = try describe(plan)
+            let before = Set(prior.components.receipts.keys)
             do {
                 if let script {
                     // Only explicit scripted runs translate a display name to this attempt's handle.
@@ -320,6 +354,35 @@ struct OfflinePlanningProbe {
                         output = output.replacingOccurrences(of: "\"@" + name + "\"",with:"\"" + handle + "\"")
                     }
                     step.output = output
+                } else if let gateway = route?.1 {
+                    let runner = TurnPreparation(claim: claim, gateway: gateway, registry: chat.registry,
+                                                 clock: LookupClock(), useLoop: true)
+                    let began = ContinuousClock.now
+                    var timing = Inference(remainingMS: milliseconds(began.duration(to: deadline)))
+                    defer {
+                        timing.callMS = milliseconds(began.duration(to: .now))
+                        step.mlx = timing
+                    }
+                    // Real MLX template and handoff. Only a pre-dispatch
+                    // overflow can refit the same plan under the same clock.
+                    while true {
+                        try policy.checkDeadline()
+                        do {
+                            let result = try await runner.lookup(policy, deadline: deadline)
+                            try await gateway.account(result, owner: claim.owner)
+                            step.output = result.output.text
+                            break
+                        } catch MLXRuntimeError.contextExceeded {
+                            let live = await latest()
+                            guard live.consumedLookups(for: claim.run.id) == prior.consumedLookups(for: claim.run.id),
+                                  try plan.trimOptional() else { throw MLXRuntimeError.contextExceeded }
+                            timing.refits += 1
+                            step = try describe(plan)
+                            policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: chat.registry)
+                            policy.lookupDeadline = deadline
+                            try policy.validate(live)
+                        }
+                    }
                 } else if #available(macOS 27.0, *) {
                     guard case .available = SystemLanguageModel.default.availability else {
                         step.status = "unavailable"
@@ -347,13 +410,36 @@ struct OfflinePlanningProbe {
                     try await turn.fallback(latest:latest)
                     step.fallbackReads = turn.reads - prior
                 }
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
-                if step.status == "started" { step.status = "observerError " + String(describing: type(of: error)) }
+                if error is MLXRuntimeError || error is ModelExecutionError {
+                    step.status = "modelError " + String(describing: error)
+                } else if step.status == "started" {
+                    step.status = "observerError " + String(describing: type(of: error))
+                }
             }
-            step.elapsedMS = Int(Date().timeIntervalSince(start) * 1000)
+            step.elapsedMS = milliseconds(start.duration(to: .now))
+            let after = await latest()
+            if step.mlx != nil {
+                let calls = after.context.calls.filter { id, call in
+                    prior.context.calls[id] == nil && call.taskID == claim.run.id &&
+                    call.attemptID == claim.owner.attemptID && call.purpose == .lookup && call.modelID == model.id
+                }
+                try #require(calls.count <= 1)
+                if let record = calls.values.first {
+                    step.mlx?.dispatched = record.dispatchedAt != nil
+                    step.mlx?.received = record.receivedAt != nil
+                    step.mlx?.inputTokens = record.inputTokens
+                    step.mlx?.outputTokens = record.outputTokens
+                }
+                if step.accepted {
+                    try #require(step.mlx?.dispatched == true && step.mlx?.received == true)
+                }
+            }
             // A reply may echo a sample identifier from history. Count only
             // newly created host excerpts for this task and exact binding.
-            for (id,receipt) in (await latest()).components.receipts where !before.contains(id) &&
+            for (id,receipt) in after.components.receipts where !before.contains(id) &&
                 receipt["source"] == .string("agent") && receipt["task"]?.uuid == claim.run.id &&
                 receipt["status"] == .string("excerpt") {
                 let binding = try #require(receipt["binding"]?.uuid)
@@ -366,9 +452,21 @@ struct OfflinePlanningProbe {
             sample.steps.append(step)
             if !step.accepted { break }
         }
-        let final = try turn.plan(.reply, model: f.model)
         let end = await latest()
-        try DispatchPolicy(claim: claim, model: f.model, plan: final, registry: chat.registry).validate(end)
+        sample.calls = mlx == nil ? turn.calls : end.consumedLookups(for: claim.run.id)
+        sample.reads = turn.reads
+        sample.revisions = end.components.datasets.values.map(\.revision).sorted()
+        #expect(sample.revisions == state.components.datasets.values.map(\.revision).sorted())
+        if sample.unavailable != nil { return sample }
+        let final: ContextPlan
+        do { final = try turn.plan(.reply, model: model) }
+        catch ModelExecutionError.inputLimit where mlx != nil {
+            sample.unavailable = "replyInputLimit"
+            return sample
+        }
+        let delivery = DispatchPolicy(claim: claim, model: model, plan: final, registry: chat.registry)
+        try delivery.validate(end)
+        if mlx != nil { try delivery.validateMaterial(end) }
         sample.reply = try final.input.reviewableText()
         for cite in final.trace.sources where cite.kind == .reference &&
             cite.location.position.hasPrefix("operation/") {
@@ -376,15 +474,19 @@ struct OfflinePlanningProbe {
             let block = try #require(final.input.blocks.first { $0.citation == cite.id })
             sample.delivered.append(.init(account:binding,text:block.text))
         }
-        sample.calls = turn.calls
-        sample.reads = turn.reads
-        sample.revisions = end.components.datasets.values.map(\.revision).sorted()
-        #expect(sample.revisions == state.components.datasets.values.map(\.revision).sorted())
         return sample
     }
 
     @Test func syntheticProtocolOnly() async throws {
-        let root = URL(fileURLWithPath: __SYNTHETIC_DIRECTORY__)
+        let root = URL(fileURLWithPath: __SYNTHETIC_DIRECTORY__).resolvingSymlinksInPath()
+        let configuration = root.appending(path: "mlx.json")
+        let mlx: MLXExperiment?
+        if FileManager.default.fileExists(atPath: configuration.path) {
+            try #require(!FileManager.default.fileExists(atPath: root.appending(path:"script.json").path))
+            if try MLXExperiment.relaunchIfNeeded(in: root) { return }
+            let options = try JSONDecoder().decode(MLXExperiment.Options.self, from: Data(contentsOf: configuration))
+            mlx = try MLXExperiment(options: options, root: root)
+        } else { mlx = nil }
         let rows = try JSONDecoder().decode([Row].self, from: Data(contentsOf: root.appending(path:"input.json")))
         let commands = root.appending(path:"script.json")
         let script = try FileManager.default.fileExists(atPath: commands.path) ?
@@ -392,7 +494,12 @@ struct OfflinePlanningProbe {
         var samples = [Sample]()
         for row in rows {
             if let script { try #require(script[row.id] != nil) }
-            let sample = try await exercise(row, script: script?[row.id])
+            let sample: Sample
+            do {
+                sample = try await exercise(row, script: script?[row.id], mlx: mlx)
+            } catch ModelExecutionError.inputLimit where mlx != nil {
+                sample = Sample(id: row.id, unavailable: "assemblyInputLimit")
+            }
             print("plan \(row.id) \(sample.steps.map(\.status))")
             samples.append(sample)
         }

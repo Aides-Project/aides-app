@@ -9,6 +9,7 @@ from pathlib import Path
 import platform
 import random
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -40,6 +41,37 @@ def expand(row):
         else:
             turns.append(["Background. " * 36 + "\n" + item["tail"], "Noted."])
     return dict(row, turns=turns)
+
+
+def mlx_options(args, repo):
+    if args.mlx_dir is None:
+        if args.mlx_metal is not None or args.mlx_window is not None:
+            raise SystemExit("--mlx-metal and --mlx-window require --mlx-dir.")
+        return None
+    if args.mlx_metal is None:
+        raise SystemExit("Pass the existing mlx.metallib with --mlx-metal.")
+    model = args.mlx_dir.resolve(strict=True)
+    marker = model / ".aides-ready"
+    metal = args.mlx_metal.resolve(strict=True)
+    temporary = Path(tempfile.gettempdir()).resolve()
+    if any(path == model or model in path.parents for path in (repo, temporary, args.out.resolve())):
+        raise SystemExit("Keep the package, temporary files and output outside the model directory.")
+    if (not model.is_dir() or marker.is_symlink() or not marker.is_file()
+            or marker.stat().st_size != 40 or not re.fullmatch(rb"[a-f0-9]{40}", marker.read_bytes())):
+        raise SystemExit("Use an installed Aides catalog snapshot with its original .aides-ready marker.")
+    if not metal.is_file():
+        raise SystemExit("Missing mlx.metallib.")
+    with metal.open("rb") as stream:
+        if stream.read(4) != b"MTLB":
+            raise SystemExit("Expected a compiled Metal library.")
+    window = 8192 if args.mlx_window is None else args.mlx_window
+    if not 512 <= window <= 262144:
+        raise SystemExit("Unsupported MLX context length.")
+    if temporary.stat().st_dev != model.stat().st_dev:
+        raise SystemExit("MLX needs same-volume temporary storage for clonefile.")
+    if min(shutil.disk_usage(path).free for path in (temporary, repo)) < 4 << 30:
+        raise SystemExit("Less than 4 GiB free for this isolated MLX run.")
+    return dict(directory=str(model), revision=marker.read_text(), window=window)
 
 
 def export(args):
@@ -76,6 +108,7 @@ def export(args):
         if not path.exists() or path.resolve() != path:
             raise SystemExit("Missing or redirected Aides package path: " + child)
     lock = args.lock.resolve(strict=True)
+    mlx = mlx_options(args, repo) if planning else None
     cases = load(args.cases)
     if materials:
         fixtures = args.synthetic_dir.resolve(strict=True)
@@ -100,6 +133,12 @@ def export(args):
             save(directory / "root.json", str(fixtures))
         if planning and args.script:
             save(directory / "script.json", load(args.script))
+        environment = dict(os.environ, AIDES_ENABLE_MLX="0")
+        if mlx:
+            save(directory / "mlx.json", mlx)
+            (directory / "mlx.metallib").symlink_to(args.mlx_metal.resolve(strict=True))
+            environment.update(AIDES_ENABLE_MLX="1", GIT_ALLOW_PROTOCOL="file",
+                               HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
         body = src.replace("__SYNTHETIC_DIRECTORY__", json.dumps(tmp, ensure_ascii=False))
         with target.open("x") as output:
             identity = os.fstat(output.fileno())
@@ -107,11 +146,13 @@ def export(args):
         try:
             subprocess.run([lock, "swift", "test", "--disable-automatic-resolution", "-j", "6",
                             "--no-parallel", "--filter", probe], cwd=repo, check=True,
-                           env=dict(os.environ, AIDES_ENABLE_MLX="0"))
+                           env=environment)
             samples = load(directory / "samples.json")
             assert len(samples) == len(cases) * (1 if planning else 2)
             extra = {} if not planning else {"mode": "script" if args.script else "device",
                     "date": time.strftime("%Y-%m-%d %H:%M:%S %Z"), "os": platform.mac_ver()[0]}
+            if mlx:
+                extra.update(mode="mlx", modelRevision=mlx["revision"], contextLength=mlx["window"])
             if materials and not args.classic:
                 extra["previewWindow"] = args.preview_window
             save(args.out, {**extra, "cases": hashlib.sha256((directory / "input.json").read_bytes()).hexdigest(),
@@ -226,7 +267,11 @@ def main():
             x.add_argument("--classic", action="store_true", help="Use pre-04b file selection")
             x.add_argument("--preview-window", type=int, help="Use the selected model's context length in the pre-send review")
         if mode == "plan":
-            x.add_argument("--script", type=Path, help="Use fixed protocol replies instead of the on-device model")
+            route = x.add_mutually_exclusive_group()
+            route.add_argument("--script", type=Path, help="Use fixed protocol replies instead of the on-device model")
+            route.add_argument("--mlx-dir", type=Path, help="Explicit installed Aides model directory for local MLX")
+            x.add_argument("--mlx-metal", type=Path, help="Existing mlx.metallib from the matching Aides build")
+            x.add_argument("--mlx-window", type=int, help="MLX context length, default 8192, capped by model")
         x.add_argument("--out", type=Path, required=True)
         x.set_defaults(run=export)
     for mode, action in (("observe", observe), ("score", score)):
