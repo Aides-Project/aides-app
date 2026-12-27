@@ -208,6 +208,9 @@ struct ChatView: View {
                                     project: workspace.state.projects.first { $0.id == chat.projectID })
         let isWaiting = preview == nil && replies.hasDetachedPending
         let turns = ChatTimelineTurns(chat.messages)
+        // Include the final margin in the last message's scroll target. A
+        // lazy transcript's estimated bottom can be well past that message.
+        let bottomTarget = isWaiting || !replies.legacyErrors.isEmpty ? nil : messages.last?.id
 
         return ScrollViewReader { scroll in
             ScrollView {
@@ -235,6 +238,7 @@ struct ChatView: View {
                             }
                             .padding(.top, messages.first?.id == message.id ? 0 :
                                 (message.isUser ? metrics.turnGap : metrics.replyGap))
+                            .padding(.bottom, message.id == bottomTarget ? ChatReadingSpace.inset : 0)
                             .id(message.id)
                         }
                         if isWaiting {
@@ -255,13 +259,15 @@ struct ChatView: View {
                 }
                 .frame(maxWidth: metrics.columnWidth)
                 .padding(.horizontal, 16)
-                .padding(.vertical, ChatReadingSpace.inset)
+                .padding(.top, ChatReadingSpace.inset)
+                .padding(.bottom, bottomTarget == nil ? ChatReadingSpace.inset : 0)
                 .frame(maxWidth: .infinity)
                 .coordinateSpace(name: ChatReadingSpace.transcript)
             }
             .modifier(ChatTimelineScrolling(
                 scroll: scroll, chat: chat.id, jump: chatJump, turns: turns, preview: hasPreview ? preview : nil,
-                lastMessageID: chat.messages.last?.id, tail: ChatReplyTail(messages.last), headerHeight: headerHeight
+                bottomTarget: bottomTarget, lastMessageID: chat.messages.last?.id,
+                tail: ChatReplyTail(messages.last), headerHeight: headerHeight
             ))
         }
     }
@@ -704,6 +710,7 @@ private struct ChatTimelineScrolling: ViewModifier {
     @Binding var jump: ChatMessageJump?
     let turns: ChatTimelineTurns
     let preview: ReplyPreview?
+    let bottomTarget: UUID?
     let lastMessageID: UUID?
     let tail: ChatReplyTail
     let headerHeight: CGFloat
@@ -766,11 +773,15 @@ private struct ChatTimelineScrolling: ViewModifier {
                     // Keyboard, AX and direct clip-view scrolling can change
                     // the offset without delivering a gesture phase.
                     if current.nearEnd {
+                        if !followsLatestReply, !isScrollingManually, let bottomTarget,
+                           !visibleMessages.contains(bottomTarget) {
+                            scrollPosition.scrollTo(id: bottomTarget, anchor: .bottom)
+                        }
                         followsLatestReply = true
                     } else {
-                        // Replace the edge with the actual point before an
-                        // offscreen block's new height can drag it back.
-                        if !isScrollingManually, scrollPosition.edge == .bottom {
+                        // A direct jump to the beginning must displace the
+                        // pinned edge. Elsewhere leave native offsets alone.
+                        if !isScrollingManually, current.offset <= headerHeight, scrollPosition.edge == .bottom {
                             scrollPosition.scrollTo(y: current.offset)
                         }
                         stopFollowing()
@@ -781,6 +792,9 @@ private struct ChatTimelineScrolling: ViewModifier {
                 if scrollableHeight != current.height {
                     scrollableHeight = current.height
                     if followsLatestReply, !isScrollingManually, current.height > 0 {
+                        // Keep an explicit last-row target through asynchronous
+                        // measurements instead of reverting to an estimate.
+                        if let bottomTarget, scrollPosition.viewID(type: UUID.self) == bottomTarget { return }
                         scrollPosition.scrollTo(edge: .bottom)
                     }
                 }
@@ -833,7 +847,10 @@ private struct ChatTimelineScrolling: ViewModifier {
                 }
             }
             .onChange(of: tail) { _, _ in
-                if followsLatestReply, !isScrollingManually {
+                guard followsLatestReply, !isScrollingManually else { return }
+                if let bottomTarget, !visibleMessages.contains(bottomTarget) {
+                    scrollPosition.scrollTo(id: bottomTarget, anchor: .bottom)
+                } else {
                     scrollPosition.scrollTo(edge: .bottom)
                 }
             }
