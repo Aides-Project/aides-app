@@ -15,16 +15,17 @@ struct ChatMarkdownView: View {
     private var codeSize: CGFloat { typography.codeSize }
 
     var body: some View {
-        if !streaming, source.utf8.count > 4_096 {
-            ChatLongMarkdown(source: source, render: render).id(source)
+        if streaming || source.utf8.count > 4_096 {
+            ChatLongMarkdown(source: source, streaming: streaming, render: render)
         } else {
-            render(streaming ? ChatMarkdownDocument(source) : cache.document(for: source))
+            render(cache.document(for: source))
         }
     }
 
     private func render(_ document: ChatMarkdownDocument) -> some View {
         let sections = ForEach(document.sections.indices, id: \.self) { index in
             sectionView(document.sections[index])
+                .chatReadingSection(index)
                 .padding(.top, spacing(before: index, in: document))
         }
         return Group {
@@ -201,38 +202,6 @@ struct ChatMarkdownView: View {
     }
 }
 
-/// Parse long durable answers away from the main actor. The selection,
-/// original text and copy action still belong to the message. A recycled
-/// view cannot publish an earlier task's result into a replacement message.
-private struct ChatLongMarkdown<BodyView: View>: View {
-    let source: String
-    let render: (ChatMarkdownDocument) -> BodyView
-    @ViewState private var result: ChatMarkdownDocument?
-    @ViewState private var height: CGFloat?
-    @ViewState private var visible = false
-
-    var body: some View {
-        Group {
-            if let result {
-                render(result)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured in
-                        if measured > 0 && measured.isFinite { height = measured }
-                    }
-            } else {
-                Color.clear.frame(height: height ?? 280)
-                    .overlay { ProgressView().controlSize(.small) }
-            }
-        }
-        .onScrollVisibilityChange(threshold: 0.001) { visible = $0 }
-        .task(id: visible) {
-            guard visible else { result = nil; return }
-            guard result == nil else { return }
-            let document = await ChatMarkdownDocument.parse(source)
-            if !Task.isCancelled { result = document }
-        }
-    }
-}
-
 /// Bound both dimensions. Very wide tables page across the columns of the
 /// same row range first. Every page repeats the original formatted header.
 struct ChatMarkdownPage {
@@ -256,7 +225,7 @@ struct ChatMarkdownPage {
     }
 }
 
-private struct ChatMarkdownPages<PageView: View>: View {
+struct ChatMarkdownPages<PageView: View>: View {
     let table: ChatMarkdownDocument.Table
     @ViewBuilder let content: (ChatMarkdownPage) -> PageView
     @ViewState private var index = 0
@@ -295,7 +264,7 @@ private final class ChatMarkdownCache {
     private var entry: (source: String, document: ChatMarkdownDocument)?
 
     func document(for source: String) -> ChatMarkdownDocument {
-        if let entry, entry.source == source { return entry.document }
+        if let entry, entry.source.utf8.elementsEqual(source.utf8) { return entry.document }
         let document = ChatMarkdownDocument(source)
         entry = (source, document)
         return document
