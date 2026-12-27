@@ -37,3 +37,31 @@ struct ProjectEditResultsTests {
         #expect(throws: (any Error).self) { try reverse((0...ProjectEditBudget.hardItems).map { _ in UUID() }) }
     }
 }
+
+extension ProjectEditResultsTests {
+    @Test func pagedDiffKeepsUTF8BoundariesAndShowsEveryLogicalLine() throws {
+        let long = String(repeating: "英😀", count: 24_000)
+        let input = long + "\r\n" + String(repeating: "sample\r", count: 1024) + "tail"
+        var rows = [ProjectEditLine]()
+        var cursor: Int? = 0
+        let file = UUID()
+        while let offset = cursor {
+            let page = try ProjectLineDiff.page(before: nil, after: input, file: file, revision: 12, offset: offset)
+            #expect(page.file == file && page.revision == 12)
+            #expect(page.rows.first?.id == offset && page.rows.count <= 512)
+            #expect(page.next == nil || (page.next ?? 0) > offset)
+            rows += page.rows
+            cursor = page.next
+        }
+        #expect(rows.filter { $0.new == 1 }.map(\.text).joined() == long)
+        #expect(rows.last(where: { $0.new == 1 })?.ending == "CRLF")
+        #expect(rows.filter { !$0.continued }.compactMap(\.new) == Array(1...1026))
+        #expect(rows.filter { $0.ending == "CR" }.count == 1024)
+        #expect(rows.last?.ending == "" && rows.last?.text == "tail")
+        for invalid in [-1, 1, .max] {
+            #expect(throws: (any Error).self) {
+                try ProjectLineDiff.page(before: nil, after: input, file: file, revision: 12, offset: invalid)
+            }
+        }
+    }
+}
