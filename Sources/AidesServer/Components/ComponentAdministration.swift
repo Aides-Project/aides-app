@@ -248,6 +248,7 @@ extension ServerState {
             return .object((row.objectValue ?? [:]).filter { ["id","name","entry","origin","installation"].contains($0.key) })
         }
         var catalog: [String:CJ] = ["hostCapabilities":HostCapability.advertisement, "activationVersion":.int(1),
+                        "featureSwitchVersion":ActivationPlanner.featureSwitchVersion,
                         "workspaceID":workspaceID.map(CJ.id) ?? .null, "memberships":.bool(true),"backgroundUpdates":.bool(true),
                         "areaEnabled":.bool(area.map(componentsEnabled) ?? true),"componentPause":.int(1),
                         "revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),

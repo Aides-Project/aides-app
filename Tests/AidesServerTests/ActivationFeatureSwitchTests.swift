@@ -103,6 +103,32 @@ struct ActivationFeatureSwitchTests {
         }
     }
 
+    @Test func targetedEditSupportComesFromTheHostInBothCatalogAndReview() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let w = try await Review(f)
+        try await w.save()
+        let gateway = OperationGateway(registry: w.registry)
+        let state = await f.service.store.snapshot()
+        let request = w.request(state, operations: ["list"])
+        let area = try #require(w.base["area"])
+        for device in [f.owner, f.peer] {
+            let catalog = try await gateway.manage(.object(["action": .string("catalog"), "area": area]),
+                                                   device: device, service: f.service)
+            let plan = try await gateway.manage(request, device: device, service: f.service)
+            #expect(catalog["activationVersion"] == .int(1))
+            #expect(catalog["featureSwitchVersion"] == .int(1))
+            #expect(plan["featureSwitchVersion"] == .int(1))
+            var forged = try #require(request.objectValue)
+            forged["featureSwitchVersion"] = .int(1)
+            await #expect(throws: (any Error).self) {
+                try await gateway.manage(.object(forged), device: device, service: f.service)
+            }
+        }
+        let after = await f.service.store.snapshot()
+        #expect(after.contextRevision == state.contextRevision)
+    }
+
     @Test func finalOperationOffAndExplicitResumePreservesDataAndRechecksTheLinkedPage() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

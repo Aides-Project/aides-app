@@ -44,6 +44,7 @@ extension ServerState {
                                         workspace: workspaceID, area: area, installation: installation, device: device)
         let rows = try planner.entries()
         var result: [String:CJ] = ["activationVersion": .int(1), "revision": .int(contextRevision ?? 0),
+                                  "featureSwitchVersion": ActivationPlanner.featureSwitchVersion,
                                   "entries": .array(rows), "workspaceID": .id(workspaceID), "area": .id(area),
                                   "installation": .id(installation), "generation": .id(generation)]
         let input = (request.objectValue ?? [:]).filter { !["action", "requestID", "digest"].contains($0.key) }
@@ -56,6 +57,10 @@ extension ServerState {
 }
 
 struct ActivationPlanner {
+    // Early v1 hosts repair the whole package on a single operation edit.
+    // Advertise targeted edits separately and bind the capability to review.
+    static let featureSwitchVersion = CJ.int(1)
+
     let state: ServerState
     let request: CJ
     let intent: CJ
