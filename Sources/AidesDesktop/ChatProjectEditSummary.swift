@@ -99,6 +99,8 @@ private struct EditResultReader: View {
             guard scope.matches(next) else { throw ServerError.invalidResponse }
             if result?.binding != next.binding || result?.target != next.target {
                 disclosure = EditDisclosure()
+                let reading = EditReading(next.files)
+                if reading.directoryOnly && !reading.fullyUndone { disclosure.toggleAll(reading) }
             } else if result?.revision != next.revision {
                 disclosure.reconcile(EditReading(next.files))
             }
@@ -151,8 +153,8 @@ private struct EditSummaryCard: View {
                 if reading.unknown > 0 || reading.conflicts > 0 {
                     HStack {
                         if reading.conflicts > 0 {
-                            Text(ccText("Later changes in \(reading.conflicts) files",
-                                        "\(reading.conflicts) 个文件有后续修改"))
+                            Text(ccText("\(reading.conflicts) changed since this edit",
+                                        "\(reading.conflicts) 项有后续修改"))
                         }
                         Button(ccText("Check again", "重新核对"), action: refresh).desktopLink()
                     }.foregroundStyle(DesktopWarning()).padding(.horizontal, gutter).padding(.vertical, 5)
@@ -176,7 +178,7 @@ private struct EditSummaryCard: View {
     private var header: some View {
         EditHeaderLayout(gap: 10 * scale) {
             HStack(spacing: 11 * scale) {
-                Image(systemName: "doc.text")
+                Image(systemName: reading.directoryOnly ? "folder" : "doc.text")
                     .font(.system(size: 21 * scale, weight: .regular))
                     .foregroundStyle(DesktopSecondary())
                     .frame(width: 40 * scale, height: 40 * scale)
@@ -240,8 +242,15 @@ private struct EditSummaryCard: View {
                 disclosure.toggle(file.id)
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 11 * scale) {
+                    if file.directoryPaths != nil {
+                        Image(systemName: "folder").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
+                    }
                     VStack(alignment: .leading, spacing: 3) {
-                        path(file.name)
+                        if file.directoryPaths != nil, open {
+                            Text(kind)
+                        } else {
+                            path(file.name)
+                        }
                         if let destination = file.destination {
                             HStack(alignment: .firstTextBaseline) { Text("→"); path(destination) }
                         }
@@ -262,12 +271,21 @@ private struct EditSummaryCard: View {
             .accessibilityIdentifier("edit-file-\(file.id)")
             .accessibilityValue(open ? ccText("Expanded", "已展开") : ccText("Collapsed", "已收起"))
             .accessibilityHint(kind)
-            if open {
+            if open, let paths = file.directoryPaths {
+                ChatProjectEditDirectory(paths: paths).padding(.horizontal, gutter)
+                if reading.files.count > 1 {
+                    actions(file).padding(.horizontal, gutter)
+                }
+            }
+            if open, file.directoryPaths == nil {
                 EditHeaderLayout(gap: 6 * scale) {
                     Text(kind).foregroundStyle(DesktopSecondary())
                     actions(file)
                 }
                 .font(.system(size: 14.2 * scale)).padding(.horizontal, gutter).padding(.vertical, 6)
+                if file.status == .unknown {
+                    ChatProjectEditOriginal(workspace: workspace, results: results, file: file, refresh: refresh)
+                }
                 ChatProjectEditDiff(workspace: workspace, results: results, file: file, refresh: refresh)
                     .id(results.revision)
             }
@@ -284,8 +302,14 @@ private struct EditSummaryCard: View {
 
     private var more: some View {
         let count = reading.files.count - 3
-        let title = disclosure.more ? ccText("Show fewer files", "收起其余文件") :
-            ccText(count == 1 ? "Show 1 more file" : "Show \(count) more files", "展开其余 \(count) 个文件")
+        let title: String
+        if reading.hasDirectories {
+            title = disclosure.more ? ccText("Show fewer", "收起其余项") :
+                ccText(count == 1 ? "Show 1 more item" : "Show \(count) more items", "展开其余 \(count) 项")
+        } else {
+            title = disclosure.more ? ccText("Show fewer files", "收起其余文件") :
+                ccText(count == 1 ? "Show 1 more file" : "Show \(count) more files", "展开其余 \(count) 个文件")
+        }
         return Button {
             disclosure.toggleMore(reading)
         } label: {

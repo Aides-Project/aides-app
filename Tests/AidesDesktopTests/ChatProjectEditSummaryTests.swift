@@ -134,13 +134,8 @@ struct ChatProjectEditSummaryTests {
     }
 
     private func capture(_ workspace: Workspace, chat: Chat, path: String, narrow: Bool) async throws {
-        let suite = "test.edit.reading." + UUID().uuidString
-        let prefs = try #require(UserDefaults(suiteName: suite))
-        defer { prefs.removePersistentDomain(forName: suite) }
-        let locale = DesktopLocalization(preferences: prefs)
-        locale.language = narrow ? .english : .simplifiedChinese
         let folder = URL(fileURLWithPath: path, isDirectory: true)
-        try await DesktopLocalization.$shared.withValue(locale) {
+        try await ReadingBaselineWindowTests.withLanguage(narrow ? .english : .simplifiedChinese) {
             let width: CGFloat = narrow ? 452 : 864
             let label = narrow ? "en-452-dark" : "zh-864-light"
             let type = DesktopTypography(ui: narrow ? 16 : 13, code: narrow ? 15 : 13, content: narrow ? 20 : 16)
