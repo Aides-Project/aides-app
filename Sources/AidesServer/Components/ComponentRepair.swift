@@ -232,7 +232,7 @@ extension ServerState {
         raw["manual"] = .bool(old.manual)
         raw["eligible"] = .bool(old.eligible)
         raw["projects"] = .array(old.projects.map(CJ.id))
-        revoke(try suspendComponentWork([id], retirePages: false))
+        revoke(suspendComponentWork([id]))
         try saveBinding(.object(raw), registry: registry, device: device)
         guard let saved = bindings?.first(where: { $0.id == id }), saved.version == old.version + 1,
               saved.generation != old.generation, saved.enabled, saved.projects == old.projects,

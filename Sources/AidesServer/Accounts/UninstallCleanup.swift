@@ -34,11 +34,12 @@ extension ServerState {
 
 extension OperationGateway {
     func applyComponentEdit(_ edit: ComponentEdit, device: UUID,
-                            state: inout ServerState) throws -> ([URL], UUID?) {
+                            state: inout ServerState) throws -> ([URL], UUID?, Set<UUID>) {
         let previous = state.components.connections
-        let files = try apply(edit,device:device,state:&state)
-        guard case .uninstall(let installation, _) = edit.change else { return (files,nil) }
-        return (files,try state.journalUninstall(installation,previous:previous))
+        var revoked = Set<UUID>()
+        let files = try apply(edit,device:device,state:&state) { revoked.formUnion($0) }
+        guard case .uninstall(let installation, _) = edit.change else { return (files,nil,revoked) }
+        return (files,try state.journalUninstall(installation,previous:previous),revoked)
     }
 }
 

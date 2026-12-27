@@ -19,12 +19,13 @@ struct ComponentAdministration: ~Copyable {
 }
 
 extension OperationGateway {
-    func apply(_ edit: ComponentEdit, device: UUID, state: inout ServerState) throws -> [URL] {
+    func apply(_ edit: ComponentEdit, device: UUID, state: inout ServerState,
+               revoke: (Set<UUID>) -> Void = { _ in }) throws -> [URL] {
         let scope = try policy.page(device, in: state)
         return try observed("component_edit", scope: scope, key: TaskBasis.fingerprint(edit)) {
             let grant = ComponentAdministration(workspace: registry.workspace, identity: scope.workspace,
                                                 device: device, expiry: .now + .seconds(30))
-            return try registry.apply(edit, device: device, state: &state, using: grant)
+            return try registry.apply(edit, device: device, state: &state, using: grant, revoke: revoke)
         }
     }
 
@@ -72,12 +73,13 @@ extension ComponentRegistry {
     }
 
     fileprivate func apply(_ edit: ComponentEdit, device: UUID, state: inout ServerState,
-                           using grant: borrowing ComponentAdministration) throws -> [URL] {
+                           using grant: borrowing ComponentAdministration,
+                           revoke: (Set<UUID>) -> Void) throws -> [URL] {
         try grant.check(self, in: state)
-        try state.editContext(edit.revision, device: device)
+        try state.beginContextEdit(edit.revision, device: device)
         var deleted = [URL]()
         func removeLibraries(_ bindings: Set<UUID>, state: inout ServerState) {
-            state.detach(bindings)
+            revoke(state.detach(bindings))
             state.bindings?.removeAll { bindings.contains($0.id) }
         }
         switch edit.change {
@@ -90,7 +92,7 @@ extension ComponentRegistry {
             #endif
         case .uninstall(let id, let areas):
             guard UUID(uuidString:id) != nil, let installed = state.installed?[id], Set(areas) == Set(state.componentMembership.compactMap { $0.value.contains(id) ? $0.key : nil }) else { throw Abort(.conflict) }
-            state.uninstallComponent(id)
+            revoke(state.uninstallComponent(id))
             deleted.append(root.appending(path: installed.directoryName))
         case .bind(var binding):
             if UUID(uuidString:binding.component) == nil {
@@ -112,6 +114,7 @@ extension ComponentRegistry {
                       slots.values.first?["dataset"]?.uuid == collection.id,
                       !binding.enabled || collection.copiesVerified == true else { throw Abort(.conflict) }
                 if binding.enabled, let installed = state.installed?[binding.component] { try verifyContents(installed) }
+                revoke(state.suspendComponentWork([binding.id]))
                 try state.bind(binding)
                 break
             }
@@ -119,6 +122,9 @@ extension ComponentRegistry {
                   state.documents?.contains(where:{ $0.binding == binding.id }) != true || state.bindings?.contains(where:{$0.id == binding.id}) == true
             else { throw Abort(.conflict) }
             if binding.enabled, let installed = state.installed?[binding.component] { try verifyContents(installed) }
+            if state.bindings?.contains(where: { $0.id == binding.id }) == true {
+                revoke(state.suspendComponentWork([binding.id]))
+            }
             try state.bind(binding)
         case .remove(let id): removeLibraries([id], state: &state)
         case .deleteDocument(let id), .deleteCopy(_,let id,_):
@@ -183,6 +189,7 @@ extension ComponentRegistry {
                 throw error
             }
         }
+        state.revise()
         return deleted
     }
 }
@@ -218,7 +225,7 @@ func registerComponentRoutes(_ api: RoutesBuilder, service: AidesService) {
         let device = try await service.authenticatedDevice(request)
         let edit = try decode(ComponentEdit.self, request)
         do {
-            let (removed, cleanup) = try await service.store.update { state in
+            let (removed, cleanup, revoked) = try await service.store.update { state in
                 // Only a desktop proven local can redeem a workspace-local
                 // staging token. Paired devices submit explicit copies instead.
                 switch edit.change {
@@ -230,6 +237,7 @@ func registerComponentRoutes(_ api: RoutesBuilder, service: AidesService) {
                 }
                 return try gateway.applyComponentEdit(edit,device:device,state:&state)
             }
+            if !revoked.isEmpty { await ServiceApprovals.shared.invalidate(service.store, operations: revoked) }
             try await service.finishUninstallCleanup(cleanup)
             for url in removed where url.deletingLastPathComponent().resolvingSymlinksInPath().path == url.deletingLastPathComponent().path {
                 try? FileManager.default.removeItem(at: url)
@@ -491,26 +499,22 @@ extension OperationGateway {
         let github = try await gitHubSelection(p,state:state,device:device,service:service)
         let source = action == "install" ? try await prepareInstallation(p, service: service, scope: principal,
             state: state, distribution: distribution) : nil
-        let result = try await service.store.checkedUpdate(check: { current, tx in
+        let (result, revoked) = try await service.store.checkedUpdate(check: { current, tx in
             try source?.checkCommit(p, state: current, tx: tx)
-        }) { current -> CJ in
+        }) { current -> (CJ, Set<UUID>) in
             let grant = ComponentAdministration(workspace:registry.workspace,identity:principal.workspace,device:device,expiry:.now + .seconds(30))
             try grant.check(registry,in:current)
             if action == "widgetLayout" {
                 try current.saveWidgetLayout(p, device: device)
-                return .object([:])
+                return (.object([:]), [])
             }
             if action == "pauseRule" {
                 try manage(p, device: device, state: &current)
-                return .object([:])
+                return (.object([:]), [])
             }
-            if ["join", "leave", "areaEnabled", "componentEnabled"].contains(action) {
-                try current.beginContextEdit(revision, device: device)
-                let revoked = try current.editAreaComponents(p, registry: registry)
-                current.revise()
-                return .array(revoked.map(CJ.id))
-            }
-            try current.editContext(revision,device:device)
+            try current.beginContextEdit(revision, device: device)
+            var revoked = Set<UUID>()
+            var result = CJ.object([:])
             switch action {
             case "install":
                 guard let source else { throw Abort(.badRequest) }
@@ -522,7 +526,9 @@ extension OperationGateway {
                 guard let instance = record.installation, let generation = record.generation else {
                     throw Abort(.conflict)
                 }
-                return .object(["installation": .id(instance), "generation": .id(generation)])
+                result = .object(["installation": .id(instance), "generation": .id(generation)])
+            case "join", "leave", "areaEnabled", "componentEnabled":
+                revoked = try current.editAreaComponents(p, registry: registry)
             case "policy":
                 let key = try p.identifier("installation").uuidString
                 let mode = try p.field("updatePolicy")
@@ -532,9 +538,9 @@ extension OperationGateway {
                 let key = try p.identifier("installation").uuidString
                 guard current.installed?[key] != nil else { throw Abort(.notFound) }
                 let previous = current.components.connections
-                current.uninstallComponent(key)
+                revoked = current.uninstallComponent(key)
                 if let id = try current.journalUninstall(key,previous:previous) {
-                    return .object(["cleanup":.id(id)])
+                    result = .object(["cleanup":.id(id)])
                 }
             case "bind":
                 guard let raw = p["binding"] else { throw Abort(.badRequest) }
@@ -544,13 +550,14 @@ extension OperationGateway {
                     try package.requireClient(p)
                     try registry.verifyContents(package)
                 }
+                if let id = raw["id"]?.uuid { revoked = current.suspendComponentWork([id]) }
                 try current.saveBinding(raw,registry:registry,device:device,github:github)
             case "removeRSS":
                 let generation = state.bindings?.first { $0.id == p["binding"]?.uuid }?.generation
-                try current.removeRSS(p, originalGeneration: generation)
+                revoked = try current.removeRSS(p, originalGeneration: generation)
             case "remove":
                 let id = try p.identifier("binding")
-                current.detach([id])
+                revoked = current.detach([id])
                 current.bindings?.removeAll { $0.id == id }
             case "automate","removeRule":
                 if action == "automate" {
@@ -558,17 +565,13 @@ extension OperationGateway {
                     try current.installed?[binding.component]?.requireClient(p)
                 }
                 try current.editAutomation(p,device:device)
-            default: return try current.editDataset(p,in:registry)
+            default: result = try current.editDataset(p,in:registry)
             }
-            return .object([:])
+            current.revise()
+            return (result, revoked)
         }
-        if ["join", "leave", "areaEnabled", "componentEnabled"].contains(action) {
-            // Internal operation IDs never leave the host.
-            let revoked = Set(result.list.compactMap(\.uuid))
-            if !revoked.isEmpty { await ServiceApprovals.shared.invalidate(service.store, operations: revoked) }
-            guard try policy.page(device, in: await service.store.snapshot()) == principal else { throw Abort(.forbidden) }
-            return .object([:])
-        }
+        // Never serialize host-only approval IDs in either management protocol.
+        if !revoked.isEmpty { await ServiceApprovals.shared.invalidate(service.store, operations: revoked) }
         let response = action == "uninstall" ? try await service.finishUninstallCleanup(result["cleanup"]?.uuid) : result
         let latest = await service.store.snapshot()
         if action == "deleteDataset" {

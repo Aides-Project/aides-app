@@ -141,7 +141,7 @@ extension ServerState {
             if !slots.isEmpty { fields["slots"] = .object(slots) }
             raw = try activationBinding(.object(fields), request:tx.request, device:tx.device, registry:registry)
         } else { raw = .object(fields) }
-        if let prior = row["binding"]?.uuid { revoke(try suspendComponentWork([prior], retirePages: false)) }
+        if let prior = row["binding"]?.uuid { revoke(suspendComponentWork([prior])) }
         let id = try saveBinding(raw, registry:registry, device:tx.device, github:proof)
         guard row["binding"] == nil || row["binding"]?.uuid == id else { throw Abort(.conflict) }
         return try activeBinding(id)
@@ -163,7 +163,7 @@ extension ServerState {
                 $0.binding == id && $0.disabledGeneration == binding.generation && $0.suspendedSelection == true
             }) == true else { throw Abort(.conflict) }
         }
-        revoke(try suspendComponentWork([id], retirePages: false))
+        revoke(suspendComponentWork([id]))
         binding.enabled = false
         if kind == .connector, var settings = components.settings[id]?.objectValue {
             settings["operations"] = .array([])

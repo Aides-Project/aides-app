@@ -125,13 +125,14 @@ extension ServerState {
         case "leave":
             guard joined else { return [] }
             let ids = Set((bindings ?? []).filter { $0.area == area && $0.component == key }.map(\.id))
-            detach(ids)
+            let revoked = detach(ids)
             bindings?.removeAll { ids.contains($0.id) }
             removeMember(key, from: area)
             // Source-selection tickets can predate a binding. Keep a fresh
             // fence while the installation exists, including after rejoin.
             if components.memberPauses == nil { components.memberPauses = [:] }
             components.memberPauses?[area, default: [:]][key] = .init(paused: false, epoch: UUID())
+            return revoked
         default: throw Abort(.badRequest)
         }
         return []
@@ -166,7 +167,8 @@ extension ServerState {
             }
         }
         let ids = Set((bindings ?? []).filter { $0.area == area && (member == nil || $0.component == member) }.map(\.id))
-        let revoked: Set<UUID> = enabled ? [] : try suspendComponentWork(ids, retirePages: true)
+        let retired = enabled ? [:] : try retireComponentPages(ids)
+        let revoked: Set<UUID> = enabled ? [] : suspendComponentWork(ids, retired: retired)
         // Keep rule configuration and the deduplication ledger. Do not dispatch
         // old queued events, catch up missed dates or re-emit a dataset update.
         for (id, raw) in components.rules where raw["area"]?.uuid == area &&
@@ -193,18 +195,21 @@ extension ServerState {
         return revoked
     }
 
-    mutating func suspendComponentWork(_ ids: Set<UUID>, retirePages: Bool) throws -> Set<UUID> {
-        // A pause must retire open pages. A binding edit already rotates its
-        // own version and must still match the reviewed generation.
+    /// A pause must retire open pages. Binding edits already rotate their
+    /// own versions and must still match the reviewed generations.
+    private mutating func retireComponentPages(_ ids: Set<UUID>) throws -> [UUID:ComponentBinding] {
         var retired = [UUID:ComponentBinding]()
-        if retirePages {
-            for i in (bindings ?? []).indices {
-                guard let b = bindings?[i], ids.contains(b.id), b.kind == .view || b.kind == .widget else { continue }
-                guard b.version < Int.max else { throw Abort(.conflict) }
-                retired[b.id] = b
-                bindings?[i].version += 1
-            }
+        for i in (bindings ?? []).indices {
+            guard let b = bindings?[i], ids.contains(b.id), b.kind == .view || b.kind == .widget else { continue }
+            guard b.version < Int.max else { throw Abort(.conflict) }
+            retired[b.id] = b
+            bindings?[i].version += 1
         }
+        return retired
+    }
+
+    mutating func suspendComponentWork(_ ids: Set<UUID>, retired: [UUID:ComponentBinding] = [:]) -> Set<UUID> {
+        guard !ids.isEmpty else { return [] }
         var revoked = Set<UUID>()
         var waiting = Set<UUID>()
         for (id, row) in components.receipts where row["binding"]?.uuid.map(ids.contains) == true ||

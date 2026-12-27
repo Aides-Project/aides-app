@@ -66,7 +66,8 @@ struct ComponentDataset: Codable, Sendable {
 extension ServerState {
     /// Both management protocols must revoke the same grants. The caller
     /// removes the retired credential files only after the database commits.
-    mutating func uninstallComponent(_ key: String) {
+    @discardableResult
+    mutating func uninstallComponent(_ key: String) -> Set<UUID> {
         // Resolve ownership before detach removes connector settings. This
         // includes legacy Gmail records from no-longer-present Areas.
         let connections = Set(components.connections.compactMap {
@@ -77,14 +78,17 @@ extension ServerState {
         let recoveries = Set(accounts.links.compactMap {
             $0.value.recovery?["row"]?["installation"]?.text == key ? $0.key : nil
         })
+        // Account cleanup redacts tickets. Capture waiting runs and in-flight
+        // operations first so their status cannot be lost during removal.
+        let ids = Set((bindings ?? []).filter { $0.component == key }.map(\.id))
+        let revoked = suspendComponentWork(ids)
         purgeConnectionContent(connections.union(recoveries))
         for id in connections.union(recoveries) { accounts.links[id] = nil }
         let memberAreas = Set(components.areaMembers?.keys ?? [:].keys)
         for area in memberAreas.union(components.memberPauses?.keys ?? [:].keys) {
             removeMember(key, from: area)
         }
-        let ids = Set((bindings ?? []).filter { $0.component == key }.map(\.id))
-        detach(ids)
+        detachResources(ids)
         components.activationChoices?.removeAll { $0.installation.uuidString == key }
         components.activationReceipts = components.activationReceipts?.filter { $0.value["result"]?["installation"]?.text != key }
         bindings?.removeAll { ids.contains($0.id) }
@@ -101,11 +105,18 @@ extension ServerState {
             components.datasets[id]?.ordinaryRecordScope = nil
             components.datasets[id]?.manager = nil
         }
+        return revoked
     }
 
-    mutating func detach(_ ids: Set<UUID>) {
+    @discardableResult
+    mutating func detach(_ ids: Set<UUID>) -> Set<UUID> {
+        let revoked = suspendComponentWork(ids)
+        detachResources(ids)
+        return revoked
+    }
+
+    private mutating func detachResources(_ ids: Set<UUID>) {
         purgeDetachedContent(ids)
-        cancelComponentReviews(ids)
         for binding in bindings ?? [] where ids.contains(binding.id) {
             markActivationRemoved(binding)
             let docs = (documents ?? []).filter { $0.binding == binding.id }

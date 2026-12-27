@@ -6,7 +6,8 @@ extension ServerState {
     /// The gateway checks the paired device and context revision in this same
     /// transaction. The client's visible version and the server-only generation
     /// both have to match before any destructive change is staged.
-    mutating func removeRSS(_ request: CJ, originalGeneration: UUID?) throws {
+    @discardableResult
+    mutating func removeRSS(_ request: CJ, originalGeneration: UUID?) throws -> Set<UUID> {
         try request.fields("action revision hostCapabilities workspaceID area installation generation binding version source erase", "removeRSS")
         guard let workspaceID, request["workspaceID"]?.uuid == workspaceID,
               let installation = request["installation"]?.uuid, let generation = request["generation"]?.uuid,
@@ -66,7 +67,8 @@ extension ServerState {
         }
         // Cancels pending reviews, removes schedules and H5 snapshots. Dependent
         // pages lose authority immediately, but their layout is retained.
-        detach([id])
+        let revoked = detach([id])
         bindings?.removeAll { $0.id == id }
+        return revoked
     }
 }
