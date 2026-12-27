@@ -74,3 +74,49 @@ capabilities depend on signing and system authorization.
   the current client and requested scopes before use and verifies what was
   actually granted. Retired-client cleanup can only use pinned original
   credentials and the adapter's fixed revocation route.
+
+## Google and Microsoft test reservations
+
+The public desktop IDs for the first six tests are reserved in
+`TrustedOAuth.TestClient.reserved`. A reservation restricts a future review.
+It cannot enable a provider, issue a grant or supply any review checks.
+Preflight compares both catalogs against the reservations, rejects project
+reuse and checks that the compiled release catalog excludes the test IDs.
+An inactive row is expected until a reviewer supplies the evidence in step 1.
+Never copy a synthetic review, tool digest or acquisition time into a catalog.
+
+| Service | Initial local selection | Business scope |
+|---|---|---|
+| Gmail | mail.list | gmail.readonly |
+| Gmail Agent | mail.agent, mail.list, mail.local | gmail.messages.readonly |
+| Google Drive | drive.list | drive.file |
+| Google Drive Agent | drive.agent, drive.list, drive.local | drive.file |
+| Outlook | mail.list | Mail.ReadBasic |
+| OneDrive | drive.read | Files.Read |
+
+Google login includes openid. Each separately approved Drive Picker requests
+only drive.file. Microsoft login includes openid, offline_access and User.Read.
+The reserved Google clients use a seven-day upper bound starting at browser
+handoff. Renewal can shorten this window but cannot extend it. Respect earlier
+provider rejection and require new consent on expiry. A later test of message
+bodies or file contents needs a separate change to the local ceiling, even
+when the business scope stays the same.
+
+Run the registration checks and the ordinary Debug tests first. In the Aides
+workspace use the lock wrapper for each command.
+
+```sh
+../with-aides-lock bash scripts/check-oauth-registrations.sh
+../with-aides-lock python3 scripts/test-oauth-registrations.py
+AIDES_ENABLE_MLX=0 ../with-aides-lock swift test --filter 'TrustedOAuth|Gmail|GoogleDrive|Outlook|OneDrive|Entra|OAuthIdentityChoice|MailConsent|ComponentBrowserSignIn'
+```
+
+The loopback tests bind actual random ports, send synthetic callbacks and
+check the PKCE verifier and identical redirect at a local TLS peer. They do
+not prove that Microsoft accepts a runtime port or that Google permits
+secretless exchange. Before any live test, obtain dedicated accounts with
+synthetic content and a scoped test review. Build the dedicated debug host
+from step 3. Confirm preflight shows only the intended active test rows.
+Repeat both Entra routes with two distinct ports and personal and organizational
+identities. Record only service, scope names, port, path and outcome. Remove
+the review and rebuild to stop new use. Independently revoke existing grants.
