@@ -77,22 +77,22 @@ struct StripeTile: View {
             let base = name.isEmpty ? client.entryTitle(binding) : name
             let safeTitle = title == base && !base.contains("acct_") ? title :
                 copy.message("widget.overdue.name") ?? label("Stripe overdue invoices","Stripe 逾期发票")
-            if let grant, let report, linked {
-                Button { open(grant,report:report) } label: {
-                    Label(safeTitle,systemImage:"arrow.up.forward.square").desktopUIFont(.title3,weight:.semibold)
-                }.buttonStyle(.plain).accessibilityIdentifier("stripe-overdue-open")
-                    .help(label("Open overdue invoices for the same period","打开同一期间的逾期发票"))
-            } else {
-                Text(verbatim:safeTitle).desktopUIFont(.title3,weight:.semibold)
-            }
+            Text(verbatim:safeTitle).desktopUIFont(.title3,weight:.semibold)
             if !online {
                 Text(ExternalServiceState.offline.message).foregroundStyle(DesktopSecondary())
             } else if let grant {
-                Text(verbatim:label("Sandbox · Created in the last 30 UTC days, including today",
-                                    "沙箱 · 最近 30 天内创建，按 UTC 计算，含今天"))
-                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                Text(label("Stripe sandbox", "Stripe 沙箱")).desktopUIFont(.callout)
+                if report == nil {
+                    Text(label("Created in the last 30 UTC days, including today", "最近 30 天内创建，按 UTC 计算，含今天"))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                }
                 if let report {
                     StripeTileSummary(report:report,chinese:copy.controlLanguage == .simplifiedChinese)
+                    if linked {
+                        Button(label("Open overdue invoices for these dates","打开同一期间的逾期发票")) {
+                            open(grant,report:report)
+                        }.buttonStyle(.desktopFlat).accessibilityIdentifier("stripe-overdue-open")
+                    }
                     if missingView || !linked {
                         Text(verbatim:label("Enable the invoice view for the same account in Area Settings.",
                                             "请在领域设置中为同一账号启用发票详情和读取权限。"))
@@ -108,7 +108,7 @@ struct StripeTile: View {
                         Text(verbatim:label("Retry after \(retry) seconds.","请在 \(retry) 秒后重试。")).desktopUIFont(.caption)
                     }
                 }
-                HStack {
+                NativeReportLine {
                     if work == nil {
                         Button(copy.message("tile.check") ?? label("Check overdue invoices","查询逾期发票")) { read(grant) }
                             .accessibilityIdentifier("stripe-overdue-read")
@@ -166,8 +166,10 @@ struct StripeTileSummary: View {
                 let count = row.count.formatted(.number.locale(locale))
                 let balance = row.remaining.formatted(.number.locale(locale))
                 VStack(alignment:.leading,spacing:2) {
-                    Text(verbatim:row.id + " · " + (chinese ? "逾期 \(count) 笔" : "Overdue \(count)"))
-                        .desktopUIFont(.headline)
+                    NativeReportLine {
+                        Text(verbatim:row.id)
+                        Text(verbatim:chinese ? "逾期 \(count) 笔" : "Overdue \(count)")
+                    }.desktopUIFont(.headline)
                     Text(verbatim:chinese ? "未付余额 \(balance)（最小货币单位）" : "Balance \(balance) minor units")
                         .desktopUIFont(.callout)
                 }.monospacedDigit().accessibilityElement(children:.combine)

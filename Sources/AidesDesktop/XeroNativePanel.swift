@@ -13,6 +13,7 @@ struct XeroNativePanel: View {
     @Binding var form: ComponentActionForm
     let perform: (XeroNativeRequest) -> Void
 
+    @ViewState private var reviewUnavailable = false
     @ViewState private var editing: XeroOrganisationReview?
     @ViewState private var selectedOrganisation: ComponentJSON?
     private var tenant: String { form.fields.text("resource") }
@@ -33,14 +34,19 @@ struct XeroNativePanel: View {
                     .accessibilityIdentifier("xero-organisations")
             }
             if access.tenants.isEmpty {
-                Text(text("Load connected organisations. Review access for a demo company, choose the actions you want and save.",
-                          "载入已连接的组织。为演示公司复核访问权限，选择所需操作并保存。"))
+                if access.allowed.contains("organisations") {
+                    Text(text("Load organisations, then review access for the one you want to use.",
+                              "载入组织后，请为要使用的组织复核访问权限。"))
+                } else {
+                    Text(text("Check organisation access for this account in Area Settings.",
+                              "请在领域设置中核对此账户的组织访问权限。"))
+                }
             } else {
                 DesktopPicker(text("Organisation","组织"), selection: selection("resource"), options: [
                     DesktopOption("", text("Choose an organisation","选择组织"))
                 ] + access.tenants.map { id in
                     let name = selectedOrganisation?.fieldID == id ? selectedOrganisation?.fieldName : nil
-                    return DesktopOption(id, name.map { $0 + " · " + id } ?? id)
+                    return DesktopOption(id, name ?? id, detail: name == nil ? nil : id)
                 })
                 if access.tenants.contains(tenant) {
                     controls
@@ -50,12 +56,17 @@ struct XeroNativePanel: View {
                result.operation == "organisations" || access.tenants.contains(tenant) {
                 Divider()
                 if result.operation == "organisations" {
+                    if reviewUnavailable {
+                        Text(text("Access has changed. Reload organisations.", "权限已变更，请重新载入组织。"))
+                            .foregroundStyle(DesktopWarning())
+                    }
                     organisations(result)
                 }
                 XeroNativeRows(result:result,chinese:chinese,allowed:access.allowed,perform:perform,
                                useWeek:{ selectWeek(result) })
             }
         }
+        .buttonStyle(.desktopFlat)
         .frame(maxWidth:.infinity,alignment:.leading)
         .fixedSize(horizontal:false,vertical:true)
         .sheet(item:$editing) { review in
@@ -70,6 +81,7 @@ struct XeroNativePanel: View {
         }
         .onChange(of:client.epoch) { selectedOrganisation = nil; editing = nil }
         .onChange(of:form.result) {
+            reviewUnavailable = false
             if form.result?.text("status") == "disconnected" || form.actionID == "organisations" {
                 selectedOrganisation = nil
             }
@@ -101,7 +113,7 @@ struct XeroNativePanel: View {
     private var controls: some View {
         VStack(alignment:.leading,spacing:10) {
             if !access.allowed.isDisjoint(with:["invoices","payables","profit"]) {
-                Text(text("Inclusive dates · UTC","起止日期均含当天 · UTC")).desktopUIFont(.headline)
+                Text(text("Inclusive dates (UTC)","起止日期均含当天（UTC）")).desktopUIFont(.headline)
                 VStack(alignment:.leading) {
                     DatePicker(text("From","开始"),selection:date("from"),displayedComponents:.date)
                     DatePicker(text("Through","结束"),selection:date("to"),displayedComponents:.date)
@@ -122,14 +134,14 @@ struct XeroNativePanel: View {
                 Button(text("View invoices","查看发票")) { perform(.read("invoices")) }.disabled(!periodValid)
             }
             if access.allowed.contains("payables") {
-                Button(text("Outstanding bills · top three per currency","未清应付 · 各币种前三笔")) {
+                Button(text("Top three outstanding bills per currency","查看各币种前三笔未清应付")) {
                     perform(.read("payables"))
                 }.disabled(!periodValid)
                 Text(text("Move the start date back to include earlier overdue bills.",
                           "如需纳入更早逾期的账单，请提前开始日期。")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             if access.allowed.contains("week") {
-                Button(text("Bills due this week · Mon–Sun UTC","本周到期未清应付 · UTC 周一至周日")) { perform(.read("week")) }
+                Button(text("Bills due this week (Mon–Sun UTC)","本周到期未清应付（UTC 周一至周日）")) { perform(.read("week")) }
             }
             if access.allowed.contains("profit") {
                 DesktopPicker(text("Accounting basis","会计口径"), selection: selection("basis"), options: [
@@ -156,7 +168,13 @@ struct XeroNativePanel: View {
         ForEach(result.rows,id:\.fieldID) { row in
             VStack(alignment:.leading,spacing:5) {
                 Text(verbatim:row.fieldName).desktopUIFont(.headline)
-                Text(verbatim:row.fieldID).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                if result.rows.contains(where: { $0.fieldID != row.fieldID && $0.fieldName == row.fieldName }) {
+                    Text(verbatim:row.fieldID).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                } else {
+                    DisclosureGroup(text("Organisation ID","组织 ID")) {
+                        Text(verbatim:row.fieldID).desktopUIFont(.caption).textSelection(.enabled)
+                    }
+                }
                 if access.tenants.contains(row.fieldID) {
                     Button(text("Choose organisation","选择此组织")) {
                         guard current, result.value == form.result else { return }
@@ -164,10 +182,11 @@ struct XeroNativePanel: View {
                         selection("resource").wrappedValue = row.fieldID
                     }
                 }
-                if client.chatProject == nil && client.project == nil {
+                if result.status == "ok", client.chatProject == nil && client.project == nil {
                     Button(text("Review access","复核访问权限")) {
                         guard current, result.value == form.result else { return }
                         editing = XeroOrganisationReview(client:client,binding:binding,form:form,row:row)
+                        reviewUnavailable = editing == nil
                     }
                 }
             }

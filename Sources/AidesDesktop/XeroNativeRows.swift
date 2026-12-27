@@ -15,6 +15,10 @@ struct XeroNativeRows: View {
         case "ok":
             return result.next == nil ? text("Complete","完整") : text("More pages available","还有下一页")
         case "empty": return text("No matching records","没有符合条件的记录")
+        case "partial" where result.operation == "organisations":
+            return text("Incomplete list. Reload organisations before reviewing access.","组织列表不完整，请重新载入后再复核访问权限。")
+        case "partial" where result.operation == "week":
+            return text("Incomplete results. The bill count is unknown.", "结果不完整，应付笔数未知。")
         case "partial": return text("Incomplete. Narrow the period before relying on totals.","结果不完整。请缩短查询期间后再核对汇总。")
         case "forbidden":
             if result.operation == "profit" {
@@ -35,16 +39,17 @@ struct XeroNativeRows: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
-            Text(verbatim:"Xero · " + result.value.text("fetched")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             Text(verbatim:status).desktopUIFont(.callout,weight:.medium)
+            Text(verbatim:text("Checked ", "查询时间 ") + result.value.text("fetched"))
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             if ["ok","empty","partial"].contains(result.status) {
                 if !result.value.text("from").isEmpty {
-                    Text(verbatim:result.value.text("from") + " – " + result.value.text("to") + " · UTC")
+                    Text(verbatim:result.value.text("from") + " – " + result.value.text("to") + " UTC")
                         .desktopUIFont(.callout).monospacedDigit()
                 }
                 content
                 if ["invoices","profit"].contains(result.operation) {
-                    HStack {
+                    NativeReportLine {
                         Button(text("Previous","上一页")) { perform(.turn(result.page - 1)) }.disabled(result.page < 2)
                         Text(verbatim:text("Page \(result.page)","第 \(result.page) 页"))
                         Button(text("Next","下一页")) { if let next = result.next { perform(.turn(next)) } }
@@ -59,7 +64,7 @@ struct XeroNativeRows: View {
         switch result.operation {
         case "invoices","invoice":
             if result.operation == "invoice" {
-                Text(text("Original invoice · read again from Xero","发票原件 · 已从 Xero 重新读取")).desktopUIFont(.headline)
+                Text(text("Original invoice retrieved from Xero","已从 Xero 重新读取发票原件")).desktopUIFont(.headline)
             }
             ForEach(result.rows,id:\.fieldID) { row in invoice(row) }
         case "profit":
@@ -73,8 +78,10 @@ struct XeroNativeRows: View {
                 let group = result.rows[index]
                 let currency = group.text("currency")
                 let count = group["count"]?.intValue.map(String.init) ?? "—"
-                Text(verbatim:currency + " " + group.text("balance") + text(" · \(count) outstanding"," · \(count) 笔未清"))
-                    .desktopUIFont(.headline).monospacedDigit()
+                NativeReportLine {
+                    Text(verbatim:currency + " " + group.text("balance")).desktopUIFont(.headline)
+                    Text(text("\(count) outstanding","\(count) 笔未清"))
+                }.monospacedDigit()
                 Text(text("Largest balances","余额最高的账单")).desktopUIFont(.callout)
                 ForEach(group.items("top"),id:\.fieldID) { row in invoice(row) }
             }
@@ -101,12 +108,17 @@ struct XeroNativeRows: View {
         }
         return VStack(alignment:.leading,spacing:4) {
             Divider()
-            Text(verbatim:[row.text("number"),side,state].filter { !$0.isEmpty }.joined(separator:" · "))
-                .desktopUIFont(.headline)
-            Text(verbatim:row.fieldID).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            NativeReportLine {
+                Text(verbatim:row.text("number").isEmpty ? row.fieldID : row.text("number")).desktopUIFont(.headline)
+                Text(side)
+                Text(state)
+            }
             LabeledContent(text("Due","到期日")) { Text(verbatim:row.text("due")) }
             amount(row,"balance",text("Balance","未清余额"))
             DisclosureGroup(text("Amounts in original currency","原币明细")) {
+                if !row.text("number").isEmpty {
+                    Text(verbatim:row.fieldID).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                }
                 amount(row,"total",text("Total","总额"))
                 amount(row,"tax",text("Tax","税额"))
                 amount(row,"paid",text("Paid","已付"))

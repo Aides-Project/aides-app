@@ -13,8 +13,8 @@ enum XeroConsent {
     }
 
     static var revocation: String {
-        ccText("Revoking Xero access disconnects every organisation linked by this user to this app, even in other workspaces. To stop using one organisation here, remove its tenant ID from the Area settings instead.",
-               "撤销 Xero 授权会断开此用户在本应用中连接的所有组织，包括其他工作区使用的组织。如只需在本地停用一个组织，请在领域设置中移除其租户 ID。")
+        ccText("Revoking Xero access disconnects every organisation this user linked to Aides, including those used in other workspaces. To stop using just one organisation in this Area, remove it from the Xero source in Area Settings.",
+               "撤销 Xero 授权会断开此用户与 Aides 连接的所有组织，包括其他工作区使用的组织。如只需在此领域停用一个组织，请在领域设置的 Xero 来源中移除该组织。")
     }
 
     static func permission(_ scope: String) -> String? {

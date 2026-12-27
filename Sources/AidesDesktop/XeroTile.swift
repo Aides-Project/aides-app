@@ -74,9 +74,9 @@ struct XeroTile: View {
             } else if let grant {
                 Text(verbatim:grant.accountLabel).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 let tenant = String(grant.tenant.suffix(8))
-                Text(verbatim:chinese ? "Xero · 组织 …\(tenant)" : "Xero · Organisation …\(tenant)")
+                Text(verbatim:chinese ? "Xero 组织 …\(tenant)" : "Xero organisation …\(tenant)")
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                    .accessibilityLabel(Text(verbatim:"Xero · " + grant.tenant))
+                    .accessibilityLabel(Text(verbatim:(chinese ? "Xero 组织 " : "Xero organisation ") + grant.tenant))
                     .help(grant.tenant)
                 if session.busy {
                     ProgressView().controlSize(.small).accessibilityLabel(Text(verbatim:chinese ? "读取本周应付" : "Checking bills"))
@@ -103,6 +103,7 @@ struct XeroTile: View {
                     .foregroundStyle(DesktopSecondary())
             }
         }
+        .buttonStyle(.desktopFlat)
         .privacySensitive()
         .fixedSize(horizontal:false,vertical:true)
         .frame(maxWidth:.infinity,alignment:.leading)

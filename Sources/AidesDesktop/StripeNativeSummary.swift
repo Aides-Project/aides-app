@@ -50,11 +50,13 @@ struct StripeNativeSummary: View {
     @ViewBuilder private var reconciliation: some View {
         if result.operation == "allocations", let code = value["currency"]?.stringValue {
             Divider()
-            Text(verbatim:copy("Invoice · " + code + " minor units", "发票核对 · " + code + " 最小货币单位"))
-                .desktopUIFont(.headline)
+            NativeReportLine {
+                Text(copy("Invoice reconciliation", "发票核对")).desktopUIFont(.headline)
+                Text(verbatim:copy(code + " minor units", code + " 最小货币单位"))
+            }
             amount(copy("Paid on invoice","发票已付"),"invoicePaid")
             amount(copy("Outstanding","未付余额"),"remaining")
-            amount(copy("Paid allocations · all pages","全部页面的已付分摊合计"),"allocated")
+            amount(copy("Paid allocations across all pages","全部页面的已付分摊合计"),"allocated")
             if let matched = value["matched"]?.boolValue {
                 if matched {
                     Label(copy("Allocations match the paid amount","分摊合计与发票已付金额一致"),systemImage:"checkmark.circle")
@@ -71,14 +73,14 @@ struct StripeNativeSummary: View {
 
     @ViewBuilder private var controls: some View {
         if let page = result.page, result.completeScan || result.status == "partial" {
-            HStack {
+            NativeReportLine {
                 if page > 1 {
                     Button(copy("Previous","上一页")) { select(.turn(page - 1)) }
                         .accessibilityIdentifier("stripe-previous")
                 }
                 Text(verbatim:copy("Page \(page)", "第 \(page) 页")).monospacedDigit()
                 if let next = result.next {
-                    Button(copy("Next · \(next)", "下一页 · \(next)")) { select(.turn(next)) }
+                    Button(copy("Next page", "下一页")) { select(.turn(next)) }
                         .accessibilityIdentifier("stripe-next")
                 }
             }
@@ -90,7 +92,8 @@ struct StripeNativeSummary: View {
                                 : copy("Fill payment ID for charge attempts","为扣款尝试填入支付 ID")
             DesktopPicker(label, selection: Binding(
                 get: { "" }, set: { select(.prefill($0)) }),
-                options: result.rows.map { DesktopOption($0.fieldID, $0.fieldID) }, showsLabel: false)
+                options: result.rows.map { DesktopOption($0.fieldID, $0.fieldID) },
+                placeholder: copy("Choose an ID", "选择 ID"))
             .accessibilityIdentifier("stripe-prefill")
         }
     }
@@ -106,10 +109,12 @@ struct StripeNativeSummary: View {
                 Text(verbatim:copy("Retry after \(seconds) seconds.", "请在 \(seconds) 秒后重试。"))
             }
             if let start = value["from"]?.stringValue, let end = value["to"]?.stringValue {
-                Text(verbatim:copy("Created · UTC ", "创建时间 · UTC ") + start + " – " + end)
+                Text(verbatim:copy("Created ", "创建时间 ") + start + " – " + end + " UTC")
             }
-            Text(verbatim:copy("Stripe sandbox · Checked ", "Stripe 沙箱 · 查询于 ") + value.text("fetched"))
-                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            NativeReportLine {
+                Text(copy("Stripe sandbox", "Stripe 沙箱"))
+                Text(verbatim:copy("Checked ", "查询时间 ") + value.text("fetched"))
+            }.desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             reconciliation
             controls
         }
