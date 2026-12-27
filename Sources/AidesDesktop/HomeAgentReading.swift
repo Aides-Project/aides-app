@@ -141,7 +141,9 @@ extension HomeAgentItem {
             }
             return L10n.text("The linked event moved to \(time)")
         case .approval: return L10n.text("An operation needs your approval")
-        case .waiting: return L10n.text("A task is waiting for you")
+        case .waiting:
+            if interrupted == true { return L10n.text("The reply was interrupted when the service stopped") }
+            return L10n.text("A task is waiting for you")
         case .connection:
             if count == 1 { return L10n.text("An automation needs a connection restored") }
             return L10n.text("\(count) automations need the same connection restored")
@@ -173,7 +175,9 @@ extension HomeAgentItem {
         switch kind {
         case .meeting: L10n.text("The related operation still needs your approval. Review it now?")
         case .approval: L10n.text("Review the requested action before deciding.")
-        case .waiting: L10n.text("Open the task to see what it needs to continue.")
+        case .waiting:
+            interrupted == true ? L10n.text("Review the original task before deciding whether to continue.")
+                : L10n.text("Open the task to see what it needs to continue.")
         case .connection: L10n.text("Review the connection in account settings. Check each automation after reconnecting.")
         case .automation: L10n.text("Check its latest result before trying again.")
         case .dependency: L10n.text("The pause was confirmed. Return to the original task to decide what comes next?")
@@ -210,7 +214,11 @@ extension HomeAgentItem {
             }
             return L10n.text("The linked event changed while this approval was pending.")
         case .approval: return L10n.text("The original request is awaiting a decision. Reading it here won’t approve it.")
-        case .waiting: return L10n.text("The task is paused for your input. Reading it here won’t resume it.")
+        case .waiting:
+            if interrupted == true {
+                return L10n.text("The service stopped before the reply finished. Opening the task won’t restart it.")
+            }
+            return L10n.text("The task is paused for your input. Reading it here won’t resume it.")
         case .connection: return L10n.text("The connection needs authorization again. The affected automations share this connection.")
         case .automation: return L10n.text("The workspace recorded an issue. Open Activity to check the result.")
         case .dependency:
