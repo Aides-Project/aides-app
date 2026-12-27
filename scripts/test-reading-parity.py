@@ -267,6 +267,88 @@ def batch(clients, folder, chat, model):
           [r["revision"] for r in (receipt, undo, redo, partial)])
 
 
+def approval(clients, proxy, folder, chat, model):
+    a, b, c = clients
+    file = folder / "docs/A.md"
+    before = file.read_bytes()
+    baseline = b("/sync/bootstrap")
+    cursor = "/sync/changes?after={workspaceID}.{generation}.{position}".format(**baseline["cursor"])
+    path = send(c, b, chat, model, "Ask first. Please replace before in docs/A.md with after.", expected="waiting")
+    run = path.split("/")[2]
+    pending = a(path)
+    assert pending == b(path) == c(path) and file.read_bytes() == before
+    assert len(pending["files"]) == 1 and pending["files"][0]["status"] == "pending"
+    choice = decide(pending)
+    b(path + "/decision", choice, 426, legacy=True)
+    assert file.read_bytes() == before
+    proxy.drop = "/api/v1" + cursor
+    b(cursor, status=0)
+    assert proxy.drop is None
+    accepted = contest((a, b), path + "/decision", [choice, choice])
+    wait(c, run)
+    verify(clients, path, accepted)
+    assert file.read_bytes() == before.replace(b"before", b"after")
+    commits = b(cursor)["commits"]
+    patches = [patch["message"] for commit in commits for patch in commit["patches"] if "message" in patch]
+    assert len([m for m in patches if m.get("id") == run and m["role"] == "assistant"]) == 1
+    assert "Unrelated text" not in str(commits)
+    assert not any(r["status"] != "completed" for r in a("/state")["tasks"] if r["id"] == run)
+    print("PASS simultaneous approval, dropped sync page, one durable answer and one write. A/B/C revisions",
+          [pending["revision"], accepted["revision"]])
+
+
+def revoke(root, server, proxy, clients, endpoint, area, binding, history, redone, chat, model, folder):
+    a, b, c = clients
+    foreign_path = root / "Other"
+    foreign_path.mkdir()
+    foreign = tls["Server"](server.binary, foreign_path)
+    try:
+        foreign.start()
+        proxy.upstream = foreign.port
+        a("/sync/bootstrap", status=401)
+        b(history, status=401)
+        c(history + "/reverse", reverse(redone), 401)
+    finally:
+        proxy.upstream = server.port
+        foreign.stop()
+    verify(clients, history, redone)
+    untouched = folder / "docs/week/2.md"
+    same = stamp(untouched)
+    b("/devices/" + c.device, method="DELETE")
+    c(history, status=401)
+    c(history + "/reverse", reverse(redone), 401)
+    with peer(root, proxy, server) as d:
+        assert d.workspace == a.workspace and d.device != c.device
+        assert d(history) == a(history) == redone
+        ask = dict(area=area, target=a.device, previous=binding, access=access("ask"), remove=False)
+        updated = d(endpoint, ask)["binding"]["revision"]
+        a(endpoint, ask, 409)
+        a(history + "/reverse", reverse(redone), 404)
+        assert updated != binding and stamp(untouched) == same
+        file = folder / "docs/review.md"
+        file.write_bytes(b"Project\nbefore\nKeep\n")
+        original = stamp(file)
+        prompt = "Please replace before in docs/review.md with after."
+        waiting = send(b, d, chat, model, prompt, expected="waiting")
+        choice = decide(a(waiting))
+        assert stamp(file) == original
+        removed = d(endpoint, dict(area=area, target=a.device, previous=updated, remove=True))
+        assert not removed["available"] and "binding" not in removed
+        a(waiting + "/decision", choice, 403)
+        b(waiting, status=403)
+        assert stamp(file) == original
+        # A deliberately fresh selection cannot revive the retired permission.
+        _, fresh = bind(server, (a, b, d), area, endpoint.split("/")[2], folder)
+        assert fresh not in (binding, updated)
+        d(waiting + "/decision", choice, 404)
+        b(history + "/reverse", reverse(redone), 404)
+        changed = b(endpoint, dict(ask, previous=fresh, access=access("readOnly")))
+        assert changed["binding"]["access"]["mode"] == "readOnly"
+        send(a, d, chat, model, prompt)
+        assert stamp(file) == original and stamp(untouched) == same
+    print("PASS workspace isolation, device revocation, re-pair, ask mode, unbind during approval, fresh binding and read-only.")
+
+
 def exercise(binary):
     with fixture(binary) as (root, server, proxy, clients):
         a, b, c = clients
@@ -297,6 +379,8 @@ def exercise(binary):
 
         history, redone = rotation(clients, server, proxy, folder, chat, model, revision)
         batch(clients, folder, chat, model)
+        approval(clients, proxy, folder, chat, model)
+        revoke(root, server, proxy, clients, endpoint, area, revision, history, redone, chat, model, folder)
 
 
 if __name__ == "__main__":
