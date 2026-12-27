@@ -39,7 +39,9 @@ extension RunFollowUp {
     func repeatsRequirement(_ user: Message, in pin: ContextRequest) -> Bool {
         guard user.id == pin.origin, user.role == .user, pin.selection == nil,
               pin.basis?.attachmentDigest == nil, (pin.lookupCount ?? 0) == 0,
-              pin.followUps?.allSatisfy({ $0.display.mode == .queue || $0.display.id == display.id }) == true,
+              pin.followUps?.allSatisfy({
+                  $0.display.mode == .queue || $0.display.id == display.id || $0.hostProgressOnly
+              }) == true,
               let basis = pin.basis, (try? TaskBasis.fingerprint(user)) == basis.originDigest,
               let change = separateRequest?.change else { return false }
         return Self.alreadyRequired(change, in: user.text)
