@@ -123,6 +123,63 @@ struct HistoryEvidenceTests {
 }
 
 extension HistoryEvidenceTests {
+    @Test func rankedQuotesKeepMessageOrderAndInterveningRevisions() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let a = try await chat.reply("南门寄存处暂订甲区 A19。", answer: "收到")
+        try await shift(chat, 0)
+        let b = try await chat.reply("刚接到电话，寄存处挪到北侧 B21。", answer: "了解")
+        let c = try await chat.reply("最后通知，南门寄存处改用 C67。", answer: "收到")
+        try await shift(chat, 10)
+        let claim = try await chat.submit("南门寄存处最终那次之前一版是哪区？")
+        var plan = try await chat.plan(claim)
+        var small = f.model
+        small.contextLength = 4096
+        let budget = ContextBudget(model: small, purpose: .reply)
+        while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
+        let ids = [a.claim.origin, b.claim.origin, c.claim.origin]
+        #expect(plan.trace.sources.map(\.location.id).filter { ids.contains($0) } == ids)
+        let text = try plan.input.reviewableText()
+        #expect(text.contains("挪到北侧 B21") && text.contains("改用 C67"))
+        let current = await chat.service.store.snapshot()
+        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+        try policy.validate(current)
+        var changed = current
+        changed.context.traces[b.claim.run.id] = nil
+        #expect(throws: ApprovalExpired.self) { try policy.validate(changed) }
+    }
+
+    @Test func repeatedProgressCannotReplaceAdjacentOriginalChoice() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let menu = try await chat.reply("给我三个展览方案。", answer: "甲是远航 T11，乙是桥梁 G22，丙是灯光 P33。")
+        let select = try await chat.reply("就中间那版，给我留着。", answer: "好。")
+        for n in 0..<13 {
+            try await chat.reply("中间记录 \(n)", answer: String(repeating: "sample ", count: 740) + String(n))
+        }
+        let claim = try await chat.submit("展览最后定的哪一个？没有记录就说不知道。")
+        var plan = try await chat.plan(claim)
+        var small = f.model
+        small.contextLength = 4096
+        let budget = ContextBudget(model: small, purpose: .reply)
+        while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
+        let ids = [menu.claim.origin, menu.claim.run.id, select.claim.origin]
+        #expect(plan.trace.sources.map(\.location.id).filter { ids.contains($0) } == ids)
+        let text = try plan.input.reviewableText()
+        #expect(text.contains("乙是桥梁 G22") && text.contains("就中间那版"))
+        #expect(plan.trace.sources.contains { $0.location.id == menu.claim.run.id && $0.label.contains("assistant") })
+        try await chat.complete(claim, plan)
+        let state = await chat.service.store.snapshot()
+        for cite in plan.trace.sources where ids.contains(cite.location.id) {
+            guard case .text = try state.citation(claim.run.id, key: cite.id) else {
+                Issue.record("missing citation")
+                continue
+            }
+        }
+    }
+
     @Test func identifiersRolesAndOffsetsAreStableOverTwentyRebuilds() throws {
         let request = HistoryQuery("运输清单 VX-194 承重 kg")
         let header = "Product | Owner | Maximum kg"
