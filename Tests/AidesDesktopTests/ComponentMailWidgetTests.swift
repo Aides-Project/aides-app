@@ -68,11 +68,19 @@ struct ComponentMailWidgetTests {
         }
     }
 
-    @Test func translatedOptionalGrantDescriptionsAreDistinct() {
-        let strings = ["Important · starred or flagged", "Pending reply · starred or flagged and unread",
-                       "Received today · schedule time zone"]
-        let translated = strings.map { L10n.lookup($0,language:.simplifiedChinese) }
-        #expect(translated == ["重要邮件 · 已加星标或旗标","待回复 · 已加星标或旗标且未读","今日收件 · 按计划时区"])
+    @Test func translatedOptionalGrantDescriptionsAreDistinct() throws {
+        let name = "aides.mail.counter." + UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: name))
+        defer { preferences.removePersistentDomain(forName: name) }
+        let locale = DesktopLocalization(preferences: preferences)
+        DesktopLocalization.$shared.withValue(locale) {
+            let options = [Counter.important, .pending, .today]
+            locale.language = .simplifiedChinese
+            #expect(options.map(\.label) == ["重要邮件（已加星标或旗标）", "待回复（已加星标或旗标且未读）", "按计划时区统计今日收件"])
+            locale.language = .english
+            #expect(options.map(\.label) == ["Important (starred or flagged)", "Pending reply (unread and starred or flagged)",
+                                             "Received today in the schedule’s time zone"])
+        }
     }
 }
 
