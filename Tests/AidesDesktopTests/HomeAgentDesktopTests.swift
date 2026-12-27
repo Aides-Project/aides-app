@@ -123,3 +123,42 @@ extension HomeAgentDesktopTests {
         #expect(choices.first { $0.value == unavailable }?.disabled == true)
     }
 }
+
+extension HomeAgentDesktopTests {
+    @Test @MainActor func snoozeOnlyOffersTimesBeforeTheFirstDeadline() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var item = HomeAgentItem(id: "timed", version: "active", kind: .meeting)
+        item.expiresAt = now.addingTimeInterval(300)
+        #expect(HomeAgentRow.snoozeDates(for: item, now: now) == [60,120].map { now.addingTimeInterval($0) })
+        item.eventDate = now.addingTimeInterval(120)
+        #expect(HomeAgentRow.snoozeDates(for: item, now: now) == [now.addingTimeInterval(60)])
+        #expect(HomeAgentRow.snoozeDates(for: item, now: now.addingTimeInterval(60)).isEmpty)
+    }
+
+    #if DEBUG
+    @Test @MainActor func originalReviewOnlyOpensTheLiveVersion() {
+        let workspace = Workspace(preview: true)
+        let review = HomeAgentReview()
+        var item = HomeAgentItem(id: "approval", version: "first", kind: .approval)
+        item.receiptID = UUID()
+        var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 2)
+        snapshot.items = [item]
+        workspace.home.preview(snapshot)
+        review.request(item)
+        #expect(review.target(in: workspace) == item)
+        var later = HomeAgentItem(id: item.id, version: "revised", kind: .approval)
+        later.receiptID = item.receiptID
+        snapshot.items = [later]
+        workspace.home.preview(snapshot)
+        #expect(review.target(in: workspace) == nil)
+        item.expiresAt = .distantPast
+        snapshot.items = [item]
+        workspace.home.preview(snapshot)
+        #expect(review.target(in: workspace) == nil)
+        review.clear()
+        snapshot.items = [later]
+        workspace.home.preview(snapshot)
+        #expect(review.target(in: workspace) == nil)
+    }
+    #endif
+}
