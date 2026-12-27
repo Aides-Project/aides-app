@@ -53,7 +53,8 @@ struct XeroRetirementNotice: View {
     var body: some View {
         if let grants = impact.xero {
             ForEach(grants, id: \.connection) { grant in
-                Text(verbatim: "Xero · " + grant.name + " · " + grant.connection.accountTag)
+                let duplicate = grants.contains { $0.connection != grant.connection && $0.name == grant.name }
+                SettingsDetail("Xero", value: grant.name + (duplicate ? " #" + grant.connection.accountTag : ""))
             }
             Text(XeroConsent.revocation)
                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)

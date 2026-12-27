@@ -22,6 +22,19 @@ struct AccountRetirementRequest: Identifiable {
         }
     }
 
+    /// Retain only the reviewed titles for the immediate confirmation. A
+    /// historical receipt must never borrow names from a later authorization.
+    func receiptLabels(_ receipt: AccountActionReceipt) -> [UUID: String] {
+        let targets = Set(receipt.results.map(\.connection))
+        let accountName = account.managementLabel(in: directory.accounts)
+        var labels = [UUID: String]()
+        for row in choices where targets.contains(row.id) {
+            let connectionName = row.reviewLabel(in: account.connections)
+            labels[row.id] = accountName == connectionName ? accountName : accountName + "\n" + connectionName
+        }
+        return labels
+    }
+
     func scope(selection: Set<UUID>) -> AccountActionScope? {
         let ids: [UUID]?
         switch target {
@@ -48,7 +61,8 @@ struct AccountReviewSheet: View {
     @ViewState private var review: AccountActionReview?
     @ViewState private var xeroRevocationPreview: UUID?
     @ViewState private var working = false
-    @ViewState private var failed = false
+    private enum Failure { case preview, submission }
+    @ViewState private var failure: Failure?
 
     private var title: String {
         if request.remove {
@@ -73,7 +87,7 @@ struct AccountReviewSheet: View {
                     if let devices {
                         Text(verbatim: devices).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
-                    if case .installation = request.target, review == nil, !failed {
+                    if case .installation = request.target, review == nil, failure == nil {
                         Text(L10n.text("Select connections to disconnect. Other installations and accounts stay connected."))
                         ForEach(request.choices) { row in
                             Toggle(isOn: Binding(get: { selection.contains(row.id) }, set: { enabled in
@@ -97,8 +111,10 @@ struct AccountReviewSheet: View {
                             Text(ccText("After disconnecting locally, Aides will ask Nextcloud to revoke these separate app passwords.",
                                         "在本地断开后，Aides 会请求 Nextcloud 撤销以下独立应用密码。"))
                             ForEach(passwords, id: \.connection) { password in
-                                Text(verbatim: [NextcloudCopy.title(password.entry), password.name, password.connection.accountTag]
-                                    .joined(separator: " · "))
+                                let duplicate = passwords.contains { $0.connection != password.connection &&
+                                    $0.name == password.name && $0.entry == password.entry && $0.name == password.name }
+                                SettingsDetail(NextcloudCopy.title(password.entry),
+                                               value: password.name + (duplicate ? " #" + password.connection.accountTag : ""))
                             }
                             Text(ccText("If Nextcloud cannot confirm revocation, remove the app password in its Security settings.",
                                         "若 Nextcloud 未确认撤销，请到其安全设置中移除对应的应用密码。"))
@@ -108,7 +124,11 @@ struct AccountReviewSheet: View {
                         AccountImpactSummary(impact: review.impact, remove: request.remove)
                         if selected.contains(where: { MicrosoftGrant($0) != nil }) { MicrosoftAccountNotice() }
                     }
-                    if failed {
+                    if failure == .preview {
+                        Text(ccText("Could not verify the affected connections. No change was submitted. Close and reload the account.",
+                                    "无法核实受影响的连接。未提交更改，请关闭窗口并重新加载账户。"))
+                            .foregroundStyle(DesktopWarning())
+                    } else if failure == .submission {
                         Text(L10n.text("This action could not be confirmed. Close this window, reload and check recent receipts before trying again."))
                             .foregroundStyle(DesktopWarning())
                     }
@@ -117,16 +137,22 @@ struct AccountReviewSheet: View {
             Divider()
             SettingsActions(alignment: .trailing) {
                 if working { ProgressView().controlSize(.small) }
-                Button(failed ? L10n.text("Close") : L10n.text("Cancel")) { dismiss() }
+                Button(failure != nil ? L10n.text("Close") : L10n.text("Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction).disabled(working)
                     .accessibilityIdentifier("account-retirement-cancel")
-                if !failed, let review {
+                if failure == nil, let review {
+                    if case .installation = request.target {
+                        Button(ccText("Change selection", "重新选择")) {
+                            self.review = nil
+                            xeroRevocationPreview = nil
+                        }.disabled(working)
+                    }
                     Button(request.remove ? L10n.text("Remove permanently") : L10n.text("Disconnect"), role: .destructive) {
                         confirm(review)
                     }
                     .disabled(working)
                     .accessibilityIdentifier("account-confirm-retirement")
-                } else if !failed, case .installation = request.target {
+                } else if failure == nil, case .installation = request.target {
                     Button(L10n.text("Review changes")) { Task { await preview() } }
                         .disabled(working || selection.isEmpty)
                         .buttonStyle(.desktopFlatProminent)
@@ -170,31 +196,43 @@ struct AccountReviewSheet: View {
             let affected = result.impact.nextcloud ?? []
             guard Set(expected.map(\.id)) == Set(affected.map(\.connection)),
                   affected.allSatisfy({ password in
-                      expected.contains { $0.id == password.connection && $0.entry == password.entry }
+                      expected.contains { $0.id == password.connection && $0.entry == password.entry && $0.name == password.name }
                   }) else { throw ServerError.invalidResponse }
             guard result.impact.matchesXero(selected, connections: client.connections) else {
                 throw ServerError.invalidResponse
             }
             xeroRevocationPreview = nil
             review = result
-        } catch { failed = true }
+        } catch { failure = .preview }
     }
 
     private func confirm(_ reviewed: AccountActionReview) {
-        guard !working, !failed else { return }
+        guard !working, failure == nil else { return }
         let consent = xeroRevocationPreview
         working = true
         Task {
             defer { working = false }
             do {
                 let result = try await client.confirm(reviewed, xeroRevocationPreview: consent)
+                let targets = request.choices.filter { reviewed.scope.connections?.contains($0.id) ?? true }
+                guard Set(result.results.map(\.connection)) == Set(targets.map(\.id)) else { throw ServerError.invalidResponse }
                 completion(result)
                 dismiss()
             } catch {
                 review = nil
-                failed = true
+                failure = .submission
             }
         }
+    }
+}
+
+extension AccountImpact {
+    var cleanupCounts: [(title: String, count: Int)] {
+        [(ccText("Local drafts", "本地草稿"), drafts),
+         (ccText("Remote draft references", "远端草稿引用"), remoteReferences),
+         (ccText("Submission records", "提交记录"), submissions),
+         (ccText("Sync checkpoints", "同步检查点"), checkpoints),
+         (ccText("Pending approvals", "待处理审批"), reviews)].filter { $0.1 > 0 }
     }
 }
 
@@ -207,15 +245,25 @@ struct AccountImpactSummary: View {
             Text(remove
                 ? L10n.text("Access stops. Aides will permanently delete the selected configuration and credentials.")
                 : L10n.text("Access stops. Aides will clear the credentials and keep eligible settings for reconnection."))
-            Text(L10n.text("Components (\(impact.components.count))") + " · " + names(impact.components))
-            Text(L10n.text("Areas (\(impact.areas.count))") + " · " + names(impact.areas))
-            Text(L10n.text("Connections \(impact.connections) · Bindings \(impact.bindings) · Automations \(impact.plans)"))
-            Text(L10n.text("Data to clear")).desktopUIFont(.body, weight: .semibold)
-            Text(L10n.text("Local drafts \(impact.drafts) · Remote draft references \(impact.remoteReferences) · Submission records \(impact.submissions) · Sync checkpoints \(impact.checkpoints) · Pending approvals \(impact.reviews)"))
-            Text(L10n.text("Independent workspace data and redacted receipts are kept. Provider accounts and cloud originals are not deleted."))
+            SettingsDetail(L10n.text("Components (\(impact.components.count))"), value: names(impact.components))
+            SettingsDetail(L10n.text("Areas (\(impact.areas.count))"), value: names(impact.areas))
+            SettingsDetail(ccText("Connections", "连接"), value: String(impact.connections))
+            SettingsDetail(ccText("Area bindings", "领域绑定"), value: String(impact.bindings))
+            SettingsDetail(ccText("Automations", "自动化"), value: String(impact.plans))
             if let count = impact.resourceSelections, count > 0 {
-                Text(L10n.text("Bindings that will need a new resource selection · \(count)"))
+                SettingsDetail(ccText("Bindings losing resource selections", "将清除资源选择的绑定"), value: String(count))
             }
+            Text(L10n.text("Data to clear")).desktopUIFont(.body, weight: .semibold)
+            let counts = impact.cleanupCounts
+            if counts.isEmpty {
+                Text(ccText("No draft, submission, sync or approval records to clear.", "没有要清理的草稿、提交、同步或审批记录。"))
+                    .foregroundStyle(DesktopSecondary())
+            } else {
+                ForEach(counts.indices, id: \.self) { i in
+                    SettingsDetail(counts[i].title, value: String(counts[i].count))
+                }
+            }
+            Text(L10n.text("Independent workspace data and redacted receipts are kept. Provider accounts and cloud originals are not deleted."))
             if impact.oauth > 0 {
                 Text(L10n.text("Revoking access with the provider can also affect other grants from that provider."))
                     .foregroundStyle(DesktopWarning())
@@ -235,6 +283,7 @@ struct AccountImpactSummary: View {
 
 struct AccountReceiptView: View {
     let receipt: AccountActionReceipt
+    var labels: [UUID: String] = [:]
     let retry: () -> Void
 
     var body: some View {
@@ -242,8 +291,12 @@ struct AccountReceiptView: View {
             Text(receipt.local == .removed ? L10n.text("Removed from Aides.") : L10n.text("Disconnected on the workspace host."))
                 .desktopUIFont(.body, weight: .medium)
             ForEach(receipt.results, id: \.connection) { result in
-                Text(verbatim: result.connection.accountTag + " · " + result.revocationLabel)
-                    .desktopUIFont(.callout)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: labels[result.connection] ??
+                        ccText("Connection #\(result.connection.accountTag)", "连接 #\(result.connection.accountTag)"))
+                        .desktopUIFont(.callout, weight: .medium)
+                    Text(verbatim: result.revocationLabel).desktopUIFont(.callout)
+                }.accessibilityElement(children: .combine)
             }
             if receipt.cleanupPending {
                 Text(L10n.text("Credential cleanup is incomplete. Access is blocked.")).foregroundStyle(DesktopWarning())

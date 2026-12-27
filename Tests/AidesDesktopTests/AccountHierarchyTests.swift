@@ -52,3 +52,28 @@ struct AccountHierarchyTests {
         #expect(!account.connectionSummary.contains(" · "))
     }
 }
+
+extension AccountHierarchyTests {
+    @Test func retirementNamesOnlyTheReviewedConnectionsAndListsAffectedData() {
+        func connection() -> AccountConnectionSummary {
+            .init(id: UUID(), installation: UUID(), component: "Mail", entry: "mail", declaration: "account",
+                  method: "oauth", name: "Work", scopes: [], owner: nil, paused: false, status: .active, bindings: [])
+        }
+        let a = connection(), b = connection()
+        let owner = WorkspaceAccountSummary(id: UUID(), provider: "Example", name: "School", paused: false,
+            category: nil, expectedExpiry: nil, reminderEnabled: false, connections: [a, b])
+        let request = AccountRetirementRequest(directory: .init(workspaceID: UUID(), revision: 5, accounts: [owner]),
+            account: owner, target: .connection(a.id), remove: true)
+        let receipt = AccountActionReceipt(id: UUID(), local: .removed, cleanupPending: false,
+            results: [.init(connection: a.id, provider: .unconfirmed)])
+        let titles = request.receiptLabels(receipt)
+        #expect(titles[a.id]?.contains(a.id.accountTag) == true)
+        #expect(titles[a.id]?.contains(owner.name) == true)
+        #expect(titles[b.id] == nil)
+        let impact = AccountImpact(preview: UUID(), connections: 1, components: ["Mail"], areas: ["Work"],
+            resourceSelections: 2, bindings: 2, plans: 0, drafts: 3, remoteReferences: 0, submissions: 0,
+            checkpoints: 1, reviews: 5, oauth: 1, manual: 0)
+        #expect(impact.cleanupCounts.map(\.count) == [3, 1, 5])
+        #expect(impact.cleanupCounts.allSatisfy { !$0.title.contains(" · ") })
+    }
+}
