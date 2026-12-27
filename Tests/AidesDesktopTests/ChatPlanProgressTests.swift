@@ -1,5 +1,6 @@
 import AidesCore
 import Foundation
+import SwiftUI
 import Testing
 @testable import AidesDesktop
 
@@ -30,5 +31,21 @@ struct ChatPlanProgressTests {
         let complete = PlanProgress(plan(.completed, [.verified, .verified]))
         #expect(complete.total == 2 && complete.verified == 2)
         #expect(complete.current == nil)
+    }
+
+    @MainActor @Test func narrowPlanExpandsForTheInterfaceFontInBothAppearances() throws {
+        let waiting = plan(.waiting, [.verified, .pending, nil])
+        for scheme in [ColorScheme.light, .dark] {
+            var previousHeight = 0
+            for ui in [13, 20] {
+                let view = TaskOperationPlan(plan: waiting)
+                    .frame(width: 176)
+                    .environment(\.colorScheme, scheme)
+                    .environment(\.desktopTypography, DesktopTypography(ui: ui))
+                let image = try #require(ImageRenderer(content: view).cgImage)
+                #expect(image.width == 176 && image.height > previousHeight)
+                previousHeight = image.height
+            }
+        }
     }
 }

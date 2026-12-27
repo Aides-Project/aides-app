@@ -57,18 +57,32 @@ struct ProjectOperationRow: View {
         let expanded: Bool
     }
 
+    private func detailTitle(plan: OperationPlan?, expanded: Bool) -> String {
+        if task.status == .waiting && !expanded { return L10n.text("Review task details…") }
+        if !archived, plan?.steps.contains(where: {
+            $0.action == .validate && ($0.status == .verified || $0.status == .failed || $0.status == .unknown)
+        }) == true {
+            return ccText("Command and test details", "命令与测试详情")
+        }
+        return L10n.text("Task operation details")
+    }
+
     var body: some View {
         let expanded = opened != nil && opened == key
         // The visible plan uses the read-only summary. Fetch targets, maps
         // and command output only after the user explicitly opens details.
         let fetchPlan = workspace.replyOrigins?[task.id] == origin || task.status == .waiting || task.status == .failed
         let request = expanded || fetchPlan ? key.map { Fetch(key: $0, expanded: expanded) } : nil
+        let plan = loaded?.key == request?.key && loaded?.expanded == expanded ? loaded?.details?.plan : nil
         VStack(alignment: .leading, spacing: 8) {
+            if let plan {
+                TaskOperationPlan(plan: plan)
+            }
             Button {
                 opened = expanded ? nil : key
             } label: {
-                Label(task.status == .waiting && !expanded ? L10n.text("Review task details…") :
-                    L10n.text("Task operation details"), systemImage: expanded ? "chevron.down" : "chevron.right")
+                Label(detailTitle(plan: plan, expanded: expanded),
+                      systemImage: expanded ? "chevron.down" : "chevron.right")
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("review-task-operation")
@@ -77,9 +91,7 @@ struct ProjectOperationRow: View {
                 if let loaded, loaded.key == request.key, loaded.expanded == expanded {
                     if let details = loaded.details {
                         DecisionLabels(lines: details.devices.labels(in: workspace, reviewing: expanded && task.status == .waiting))
-                        if let plan = details.plan {
-                            TaskOperationPlan(plan: plan)
-                        } else if let status = details.displayStatus {
+                        if details.plan == nil, let status = details.displayStatus {
                             Text(status).fontWeight(.medium)
                         }
                         if expanded {
