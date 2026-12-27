@@ -65,12 +65,14 @@ struct HistoryQuery {
 
     var hasIdentifier: Bool { terms.values.contains(512) }
 
-    func matchesIdentifier(in text: String) -> Bool {
-        guard hasIdentifier else { return false }
-        var found = false
-        Self.enumerate(text.lowercased()) { if terms[$0] == 512 { found = true } }
-        return found
+    func identifierSupport(in text: String) -> Int? {
+        var hits = [String]()
+        _ = score(text,matches:&hits)
+        guard hits.contains(where:{ terms[$0] == 512 }) else { return nil }
+        return hits.reduce(0) { $0 + (terms[$1] == 512 ? 0 : terms[$1] ?? 0) }
     }
+
+    func coversSubject(_ hits: [String]) -> Bool { hits.count >= 2 && hits.count * 2 >= terms.count }
 
     /// An explicitly named subject outranks incidental matches inside a
     /// body. A lone generic word in a multi-term query cannot select facts.

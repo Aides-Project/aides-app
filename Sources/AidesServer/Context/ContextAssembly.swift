@@ -86,13 +86,35 @@ extension TurnSession {
                 gap = history.previousUnavailable
             }
             let direct = calls == 0 && consulted.isEmpty && (request.lookupCount ?? 0) == 0
+            let key = direct ? history.keyed : nil
+            if let key, key.range != 0..<Int.max {
+                // Apply the same verified task boundary to ordinary search,
+                // derived user originals, and complete recent pairs.
+                func inside(_ id: UUID) -> Bool { history.order[id].map(key.range.contains) == true }
+                candidates.removeAll { $0.kind == .history && !inside($0.source.id) }
+                recent.removeAll { $0.sourceMessageID.map(inside) != true }
+            }
             let ranked = candidates.filter { $0.kind == .history }.map { $0.source.id }
             let recentIDs = Set(recent.compactMap(\.sourceMessageID))
             var task = TaskContext.select(question, turns: direct ? history.taskTurns : [],
                 recent: recentIDs, hits: Set(ranked), gap: gap)
             plainLocal = direct
             if direct {
-                task.recoverLocalHit(question, in: history, recent: recentIDs, ranked: ranked, related: relatedOriginals)
+                let updates = key?.originals.filter { history.localPairs[$0.id]?.derived == true } ?? []
+                if !gap, !updates.isEmpty || key.map({ $0.range != 0..<Int.max }) == true {
+                    // Field parsing may recognize an older edit but not a
+                    // later paraphrase. Keep the original sequence instead.
+                    task = TaskContext()
+                    for user in updates {
+                        if recentIDs.contains(user.id) { task.retained.insert(user.id) }
+                        else { task.quotes.append(.init(original:user,text:user.text,score:9,position:"task/key")) }
+                    }
+                    if updates.isEmpty && ranked.isEmpty && key?.originals.isEmpty == true {
+                        trace.omissions.append("No matching original in the selected conversation segment.")
+                    }
+                } else {
+                    task.recoverLocalHit(question, in: history, recent: recentIDs, ranked: ranked, related: relatedOriginals)
+                }
                 retained = task.retained.union(TaskContext.compactPairs(history.recent).intersection(recentIDs))
             }
             candidates.removeAll { $0.kind == .history && task.suppressed.contains($0.source.id) }

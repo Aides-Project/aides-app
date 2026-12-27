@@ -33,7 +33,7 @@ enum LocalHistoryHint {
                 // A quote is not evidence of the user's own choice.
                 var words = [String]()
                 _ = match.score(user.text,matches:&words)
-                if words.count >= 2, !user.text.contains(where: { "“「『\">".contains($0) }) { return [] }
+                if match.coversSubject(words), !user.text.contains(where: { "“「『\">".contains($0) }) { return [] }
             } else if !recent.contains(user.id) {
                 originals.append(user)
             }

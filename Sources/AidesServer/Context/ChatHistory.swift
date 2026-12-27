@@ -23,7 +23,7 @@ struct ChatHistory {
     let taskTurns: ArraySlice<[Message]>
     /// Bounded exact-code matches among original user messages whose
     /// assistant reply depended on other sources. Never in the tool catalog.
-    let keyedUpdates: [Message]
+    let keyed: KeyedHistory?
     private let planningTail: [(Int, [Message])]
     var planningTurns: [[Message]] { planningTail.map(\.1) }
 
@@ -32,7 +32,7 @@ struct ChatHistory {
     func taskSource(_ location: SourceLocation) -> (message: Message, choice: UUID?)? {
         guard let pair = localPairs[location.id], pair.revision == location.version else { return nil }
         if location.position == "task/key" {
-            guard pair.derived, let user = keyedUpdates.first(where:{ $0.id == location.id }) else { return nil }
+            guard pair.derived, let user = keyed?.originals.first(where:{ $0.id == location.id }) else { return nil }
             return (user,nil)
         }
         guard let index = taskTurns.firstIndex(where: { $0.last?.id == pair.reply }),
@@ -140,14 +140,11 @@ struct ChatHistory {
                 (try? state.resolve(chat))?.path == pin.scope.path ? pin : nil
         }
         let localRequest = planningRequest?.selection == nil ? planningRequest : nil
-        let key: HistoryQuery? = {
-            guard localRequest != nil, index > 0, chat.messages.indices.contains(index),
-                  chat.messages[index].id == work.inputMessageID, chat.messages[index].role == .user,
-                  chat.messages[index].text.utf8.count <= 1024 else { return nil }
-            let query = HistoryQuery(chat.messages[index].text)
-            return query.hasIdentifier ? query : nil
-        }()
-        var updates = [Message]()
+        var key: KeyedHistory?
+        if localRequest != nil, chat.messages.indices.contains(index),
+           chat.messages[index].id == work.inputMessageID, chat.messages[index].role == .user {
+            key = KeyedHistory(chat.messages[index].text)
+        }
         var tail = [(Int, [Message])]()
         var positions = [UUID: Int]()
         var turns = [[Message]]()
@@ -164,18 +161,9 @@ struct ChatHistory {
                 // Neither side of a gap may supply a definition for the other.
                 if turns.count == before || pairs[user.id] == nil {
                     start = turns.count
-                    updates.removeAll(keepingCapacity:true)
-                } else if let key {
-                    // Reuse this pass over verified originals. No lookups
-                    // through a gap, new topic, or expired parent chain.
-                    if !updates.isEmpty && TaskContext.endsScope(user.text) {
-                        updates.removeAll(keepingCapacity:true)
-                    }
-                    if pairs[user.id]?.derived == true, user.text.utf8.count <= 768,
-                       key.matchesIdentifier(in:user.text) {
-                        if updates.count == 3 { updates.removeFirst() }
-                        updates.append(user)
-                    }
+                    key?.gap(at:i + 2)
+                } else {
+                    key?.consider(user,at:i)
                 }
                 if turns.count == before, localRequest != nil || !local, let next, next.role == .assistant,
                    let trace = state.context.traces[next.id], trace.restricted || !included,
@@ -253,7 +241,7 @@ struct ChatHistory {
         }
         recentSinceGap = lastGap.map { min(count, turns.count - $0) * 2 }
         localPairs = pairs
-        keyedUpdates = updates
+        keyed = key
         taskTurns = localRequest == nil ? [] : turns[start...].suffix(TaskContext.limit)
         recent = turns.suffix(count).flatMap { $0 }
         // Explicit reads never use the final reply's task-only exception.

@@ -29,6 +29,10 @@ struct TaskContext {
         matches(text, #"^\s*(?:请)?(?:换个?话题|换题|取消|撤回|结束任务|任务已完成|不做了|新任务|(?:cancel|revoke|new (?:task|topic)|switch to|task complete)\b)"#)
     }
 
+    static func startsScope(_ text: String) -> Bool {
+        endsScope(text) || matches(text, #"^\s*(?:任务|目标|账户|账号|对象|task|goal|account|object)\s*[:：]"#)
+    }
+
     private static func choice(_ text: String) -> Bool {
         matches(text, #"第\s*[一二三四五六七八九十\d]+\s*[个项款种条套]|\b(?:first|second|third|option (?:one|two|\d+))\b"#)
     }
@@ -327,11 +331,6 @@ extension TaskContext {
             guard text.utf8.count <= space else { return }
             space -= text.utf8.count
             quotes.append(Quote(original: message, text: text, score: 8, position: position))
-        }
-        if !Self.historical(question) {
-            for user in history.keyedUpdates.reversed() {
-                keep(user,position:"task/key")
-            }
         }
         for i in anchors {
             let user = window[i][0], answer = window[i][1]
