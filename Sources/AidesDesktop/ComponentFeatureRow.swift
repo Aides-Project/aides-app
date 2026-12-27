@@ -8,6 +8,24 @@ struct ComponentFeaturesReadyKey: PreferenceKey {
     }
 }
 
+extension ComponentCapabilitySummary {
+    /// Mixed sources may have a common account or service warning. A checked
+    /// switch under that heading must not imply that every action is blocked.
+    func operationNote(_ row: ComponentJSON, option: ComponentJSON) -> String? {
+        let shared = group(for: row)
+        if let limit = group(for: row, option: option) {
+            return limit.id == shared?.id ? nil : limit.title
+        }
+        guard row.strings("selected").contains(option.fieldID) else { return nil }
+        guard option.flag("selected"), option.flag("available"), row.strings("operations").contains(option.fieldID)
+        else { return L10n.text("Unknown") }
+        guard shared != nil else { return nil }
+        if active.contains(row) { return ccText("Enabled in this Area", "已在此领域启用") }
+        if ready.contains(row) { return ccText("Selected for review", "已选，待确认") }
+        return L10n.text("Unknown")
+    }
+}
+
 /// The switches control the user's reviewed selection. A checked switch
 /// alone never represents access to a service or permission to run a task.
 struct ComponentFeatureRow: View {
@@ -25,11 +43,11 @@ struct ComponentFeatureRow: View {
             ForEach(choices.filtered(query), id: \.fieldID) { option in
                 let limit = summary.group(for: row, option: option)
                 let selected = choices.selected.contains(option.fieldID)
-                let reason = limit?.id == group?.id ? nil : limit?.title
+                let reason = summary.operationNote(row, option: option)
                 let editable = choices.editable && limit?.serviceBlocked != true
                 feature(choices.label(option), reason: reason, enabled: editable, selected: selected,
                         identifier: "activation-" + row.activationKey + "-" + option.fieldID,
-                        hint: limit?.title) { on in
+                        hint: reason == nil ? limit?.title : nil) { on in
                     update("operations", row.text("entry"), choices.selecting(option, enabled: on))
                 }
             }
