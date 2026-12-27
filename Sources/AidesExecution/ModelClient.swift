@@ -1,5 +1,20 @@
 import Foundation
 
+#if DEBUG
+/// Timestamp-only markers for serial runs of scripts/test-context-latency.py.
+package enum ContextFixtureTiming: String {
+    case prepare, dispatch, text
+
+    static let enabled = ProcessInfo.processInfo.environment["AIDES_TEST_CONTEXT_LATENCY"] == "1"
+
+    package func record(_ model: String) {
+        guard Self.enabled, model == "context-fixture" || model == "context-stream-fixture" else { return }
+        let ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        try? FileHandle.standardError.write(contentsOf: Data("AIDES_LATENCY \(rawValue) \(ns)\n".utf8))
+    }
+}
+#endif
+
 public struct ModelClient: Sendable {
     typealias Exchange = @Sendable (URLRequest) async throws -> HTTPPayload
 
@@ -65,6 +80,18 @@ public struct ModelClient: Sendable {
         case .stub:
             try await beforeDispatch()
             #if DEBUG
+            ContextFixtureTiming.dispatch.record(request.model)
+            if ContextFixtureTiming.enabled, request.model == "context-stream-fixture", let onText {
+                let first = "We begin at noon."
+                let rest = " We finish at two."
+                try await Task.sleep(for: .milliseconds(30))
+                ContextFixtureTiming.text.record(request.model)
+                await onText(first)
+                // The paired preview endpoint can be asleep for 160 ms.
+                try await Task.sleep(for: .milliseconds(450))
+                await onText(rest)
+                return ModelOutput(text: first + rest, inputTokens: nil, outputTokens: nil)
+            }
             if request.model == "translation-fixture" { return try translationFixture(request) }
             if request.model == "reading-fixture", request.requiresCompleteOutput,
                request.context.applicationInstructions.hasPrefix("AIDES-PROJECT-EDITS/1 "),

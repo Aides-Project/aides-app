@@ -55,6 +55,9 @@ actor AgentRuntime {
                 outcome = .completed
             } else {
                 if try await !preparation.routeAreaHandoff(model, state: state) {
+                    #if DEBUG
+                    if model.kind == .mock { ContextFixtureTiming.prepare.record(model.model) }
+                    #endif
                     let plan = try await preparation.prepare(model, state: state)
                     try await reply(model, plan: plan)
                 }
