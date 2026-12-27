@@ -1033,7 +1033,8 @@ struct ComponentPanel: View {
                                     ? form.stagedMailRow(page) : nil, locationContext:locationContext, openMeteo:credit,
                                   comparison: comparison, serviceLinks: serviceLinks, metSelection: metSelection,
                                   userEdited: serviceDraft == nil ? nil : { form.userEdited($0) }, cardAccess: cardAccess,
-                                  currentSources: issues.isEmpty ? continuationSources : [])
+                                  currentSources: issues.isEmpty ? continuationSources : [],
+                                  readSummary: readSummary(page))
                     .disabled(busy || waiting != nil || uncertain)
                 if let cardOffer, cardOffer.read.expires != nil, form.actionID == "emails",
                    form.result != nil, form.submittedFields == form.fields, cardOffer.read.source.page == binding {
@@ -2273,6 +2274,16 @@ struct ComponentPanel: View {
                 : "Check administrator approval, reconnect HubSpot and choose one authorized portal in Area Settings.")
                 .foregroundStyle(DesktopSecondary())
         }
+    }
+
+    private func readSummary(_ page: ComponentPage) -> ServiceReadSummary? {
+        guard let id = form.actionID, cardReceipt == nil, let action = page.action(id),
+              let result = form.result, form.submittedFields == form.fields,
+              page.controls.contains(where: {
+                  $0.text("type") == "result" && $0.text("action") == id &&
+                  $0.text("itemsKey") == "items" && $0["visibleWhen"] == nil
+              }), let operation = client.nativeHostOperation(action,page:binding) else { return nil }
+        return ExternalServiceState.notice(result,for:operation)
     }
 
     private func displayedResult(_ page: ComponentPage) -> ComponentJSON? {

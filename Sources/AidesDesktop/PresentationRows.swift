@@ -261,13 +261,14 @@ struct PresentationResult: View {
     let query: String
     let reference: ((ComponentJSON) -> (() -> Void)?)?
     var serviceLinks: ComponentServiceLinks?
+    var readSummary: ServiceReadSummary? = nil
 
     var body: some View {
         let items = ComponentPage.rows(node["itemsKey"] == nil ? result : result[node.text("itemsKey")])
         VStack(alignment:.leading,spacing:10) {
             if !title.isEmpty { Text(title).desktopUIFont(.headline) }
-            if let issue = Self.notice(result: result, itemsKey: node["itemsKey"]?.stringValue) {
-                Text(issue.message).foregroundStyle(DesktopWarning())
+            if let warning = Self.warning(result:result,itemsKey:node["itemsKey"]?.stringValue,summary:readSummary) {
+                Text(verbatim:warning).foregroundStyle(DesktopWarning()).fixedSize(horizontal:false,vertical:true)
             } else if items.isEmpty {
                 Text(messages?.message("ui.no_results") ?? L10n.text("No results")).foregroundStyle(DesktopSecondary())
             }
@@ -292,6 +293,11 @@ struct PresentationResult: View {
         }
         .padding(14).frame(maxWidth:.infinity,alignment:.leading)
         .background(palette.shade.color,in:RoundedRectangle(cornerRadius:10))
+    }
+
+    static func warning(result: ComponentJSON, itemsKey: String?, summary: ServiceReadSummary?) -> String? {
+        if itemsKey == "items", let summary { return summary.message }
+        return notice(result:result,itemsKey:itemsKey)?.message
     }
 
     static func notice(result: ComponentJSON, itemsKey: String?) -> ExternalServiceState? {

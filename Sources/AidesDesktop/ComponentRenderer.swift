@@ -71,6 +71,7 @@ struct ComponentRenderer: View {
     var stripe: StripeNativeControls?
     var cardAccess: CardDAVAccess?
     var currentSources: Set<String> = []
+    var readSummary: ServiceReadSummary? = nil
     private var cards: CardDAVAccess? { cardAccess ?? (isCardDAV ? .closed : nil) }
     struct Replacement {
         let action: String?
@@ -628,8 +629,16 @@ struct ComponentRenderer: View {
             if let templates, action == "templates" {
                 return AnyView(IWorkTemplateRows(title: title, controls: templates))
             }
-            return AnyView(PresentationResult(node:node,title:title,result:result,columns:columns,
-                query:state.text(node.text("highlight")),reference:useReference(node), serviceLinks: serviceLinks))
+            // The paired items block carries the outcome. Keep any independent
+            // facts in the summary (e.g. attribution and the actual check time).
+            var displayed = columns
+            if let readSummary, node.text("itemsKey") == "summary" {
+                displayed.removeAll { $0.key == readSummary.field || $0.key == "retryAfter" }
+                if displayed.isEmpty { return AnyView(EmptyView()) }
+            }
+            return AnyView(PresentationResult(node:node,title:title,result:result,columns:displayed,
+                query:state.text(node.text("highlight")),reference:useReference(node),serviceLinks:serviceLinks,
+                readSummary:node.text("itemsKey") == "items" ? readSummary : nil))
         case "image":
             if let value = page.assets[node.text("asset")]?.stringValue, value.utf8.count <= 700_000,
                let bytes = Data(base64Encoded: value), bytes.starts(with: [137,80,78,71,13,10,26,10]),
