@@ -21,7 +21,7 @@ struct ProjectEditToolPlan {
             guard !input.model, (input.text?.utf8.count ?? 0) <= ProjectEditBudget.hardFileBytes,
                   size <= ProjectEditBudget.hardTotalBytes else { throw ProjectIO.changed }
             inputs.append(try TaskBasis.fingerprint([
-                input.kind.rawValue, input.name, input.destination ?? "",
+                input.kind.rawValue, input.name, TaskBasis.fingerprint(input.destination),
                 TaskBasis.fingerprint(input.text), TaskBasis.fingerprint(command.source),
                 TaskBasis.fingerprint(command.destination)
             ]))
@@ -33,7 +33,7 @@ struct ProjectEditToolPlan {
     }
 
     func prepare(_ commands: [ProjectToolEdit], operation: UUID,
-                 history: [ProjectEditBatch]) throws -> (ProjectEditBatch, OperationRule) {
+                 history: [ProjectEditBatch]) throws -> (batch: ProjectEditBatch, rule: OperationRule) {
         let seal = try fingerprint(commands)
         let names = commands.flatMap { [$0.input.name, $0.input.destination].compactMap { $0 } }
         guard intent.covers(names), Set(try names.map { try ProjectRelativePath($0).key }).count == names.count,

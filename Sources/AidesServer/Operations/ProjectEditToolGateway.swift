@@ -80,8 +80,9 @@ extension StateStore where State == ServerState {
         let state = snapshot()
         let scope = try gateway.toolScope(claim, model, state)
         let workspace = scope.grant.workspace
+        var submitted = false
         let result = try ProjectEditJournal.access(directory: storageDirectory, workspace: workspace,
-                                                    create: commands != nil) { journal -> ProjectEditBatch? in
+                                                   create: commands != nil) { journal -> ProjectEditBatch? in
             let history = try gateway.editBatches(project: scope.grant.project, state: state, journal: journal)
             if let existing = history.first(where: { $0.plan.id == operation }) {
                 try scope.validate(existing)
@@ -89,11 +90,12 @@ extension StateStore where State == ServerState {
                 return existing
             }
             guard let commands else { return nil }
-            let prepared = try scope.prepare(commands, operation: operation, history: history)
-            var batch = prepared.0
+            let proposal = try scope.prepare(commands, operation: operation, history: history)
+            var batch = proposal.batch
             _ = try gateway.toolScope(claim, model, state)
             try journal.saveBatch(&batch)
-            if prepared.1 == .routine && !batch.plan.items.isEmpty {
+            submitted = true
+            if proposal.rule == .routine && !batch.plan.items.isEmpty {
                 try gateway.executeBatch(&batch, decision: nil, device: scope.intent.device, state: state,
                                          journal: journal) {
                     _ = try gateway.toolScope(claim, model, state)
@@ -101,7 +103,7 @@ extension StateStore where State == ServerState {
             }
             return batch
         }
-        guard let batch = result ?? nil else { return nil }
+        guard let result, let batch = result else { return nil }
         if batch.selected == nil {
             guard batch.plan.expires > .now else { throw ProjectIO.changed }
             // A crash after saving a proposal but before recording dispatch
@@ -112,7 +114,7 @@ extension StateStore where State == ServerState {
             }
             throw ApprovalWait()
         }
-        if commands != nil && !batch.plan.items.isEmpty {
+        if submitted && !batch.plan.items.isEmpty {
             try update { live in
                 _ = try claim.index(in: live)
                 live.revise()

@@ -81,10 +81,12 @@ struct ProjectEditToolGatewayTests {
         #expect(try String(contentsOf: nested.appending(path: "new.md"), encoding: .utf8) == "一周阅读手记")
         let saved = try await tool.batch()
         #expect(saved.automatic && saved.approver == nil && saved.requester == f.peer)
+        let revision = await f.service.store.snapshot().app.revision
         #expect(try await tool.execute(nil) == saved.plan)
         #expect(try await tool.execute(commands) == saved.plan)
         await #expect(throws: (any Error).self) { try await tool.execute(altered) }
         #expect(try await tool.batch().revision == saved.revision)
+        #expect(await f.service.store.snapshot().app.revision == revision)
     }
 
     @Test func largeProposalWaitsForExactPeerDecisionAndResumesFromReceipt() async throws {
@@ -144,5 +146,45 @@ struct ProjectEditToolGatewayTests {
         _ = try await f.service.store.update { try $0.cancelReply(plan.run) }
         await #expect(throws: (any Error).self) { try await tool.batch(yes) }
         #expect(try Data(contentsOf: target) == Data("user changed".utf8))
+    }
+
+    @Test func executableTargetsWaitEvenWithDirectAccessAndRejectingNeverWrites() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let path = f.folder.appending(path: "report.py")
+        let before = Data("print(1)".utf8)
+        try before.write(to: path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path.path)
+        let tool = try await Tool(f, prompt: "Edit report.py")
+        await #expect(throws: ApprovalWait.self) { try await tool.execute([tool.edit("report.py", "print(2)")]) }
+        let plan = try await tool.batch().plan
+        let no = ProjectEditDecision(id: plan.id, fingerprint: plan.fingerprint, sequence: 1, selected: [])
+        let result = try await tool.batch(no)
+        #expect(result.plan.items.first?.status == .denied && result.receipts.isEmpty)
+        #expect(try await tool.batch(no).revision == result.revision)
+        try await f.service.store.resumeRunEdits(result)
+        let next = try #require(try await f.service.store.claimQueuedReply())
+        #expect(try await tool.execute(nil, with: next)?.items.first?.status == .denied)
+        #expect(try Data(contentsOf: path) == before)
+    }
+
+    @Test func oldApprovalDoesNotReviveAfterDowngradeAndRestoration() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let tool = try await Tool(f, prompt: "Create notes.md", mode: .ask)
+        await #expect(throws: ApprovalWait.self) { try await tool.execute([tool.edit("notes.md", "example", new: true)]) }
+        let plan = try await tool.batch().plan
+        let yes = ProjectEditDecision(id: plan.id, fingerprint: plan.fingerprint, sequence: 1, selected: plan.items.map(\.id))
+        try await f.service.store.update { state in
+            for mode in [ProjectEditMode.readOnly, .ask] {
+                let previous = state.editFolders?[f.project.id]?.binding.revision
+                try state.setProjectEditAccess(project: f.project.id, device: f.owner, target: f.owner,
+                                               previous: previous, root: nil, access: .init(mode: mode, recursive: true),
+                                               workspace: f.service.host.directory)
+                state.revise()
+            }
+        }
+        await #expect(throws: (any Error).self) { try await tool.batch(yes) }
+        #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: "notes.md").path))
     }
 }
