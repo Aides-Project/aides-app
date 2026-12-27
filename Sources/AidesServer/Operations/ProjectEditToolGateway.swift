@@ -34,7 +34,9 @@ extension OperationGateway {
               request.attemptID == claim.owner.attemptID, request.needsNewApproval != true,
               state.context.mail[claim.run.id] == nil else { throw ProjectIO.changed }
         let grant = try intent.validate(request: request, run: claim.run, state: state, workspace: registry.workspace)
-        return ProjectEditToolPlan(grant: grant, intent: intent, run: claim.run)
+        let updates = request.steering
+        try updates.validateDevices(in: state)
+        return ProjectEditToolPlan(grant: grant, intent: try intent.reviewingDirectory(updates), run: claim.run)
     }
 
     private func waitingEdit(run id: UUID, workspace: UUID, state: ServerState) throws -> (ClaimedReply, ModelProfile?) {
@@ -80,7 +82,9 @@ extension OperationGateway {
               decision.id == batch.plan.id else { throw ProjectIO.changed }
         let (claim, model) = try waitingEdit(run: batch.plan.run, workspace: journal.workspace, state: state)
         let scope = try toolScope(claim, model, state, status: .waiting)
+        let planned = state.context.requests[claim.run.id]?.steering ?? .init()
         try state.checkEditSteering(claim.run.id)
+        guard try planned.editStamp() == batch.steeringStamp else { throw SteeringChanged() }
         try scope.validate(batch)
         if let prior = batch.decision {
             guard prior == decision, batch.approver == device else { throw ProjectIO.changed }
@@ -90,7 +94,16 @@ extension OperationGateway {
         if !decision.selected.isEmpty {
             let history = try journal.batches(project: scope.grant.project)
             try batch.rejectUnresolvedOverlap(history)
-            let prior = try ProjectEditStepDependency.recheck(batch, intent: scope.intent, history: history)
+            let prior: [ProjectEditItem]
+            if scope.intent.directoryPath != nil, !planned.entries.isEmpty {
+                // A replacement is a new proposal for the only item, not a
+                // dependent write. Every older proposal must still be unsent.
+                let active = try scope.directoryReview(history, updates: planned)
+                guard active == batch.plan.id else { throw ProjectIO.changed }
+                prior = []
+            } else {
+                prior = try ProjectEditStepDependency.recheck(batch, intent: scope.intent, history: history)
+            }
             let items = batch.plan.items
             let risk = ProjectEditRiskPolicy.risk(items, prior: prior)
             guard try policy.editRule(grant: scope.grant, setting: scope.intent.setting,
@@ -98,13 +111,30 @@ extension OperationGateway {
         }
         return { live in
             guard decision.id == (try live.waitingEditID(claim.run.id)) else { throw ProjectIO.changed }
-            try live.checkEditSteering(claim.run.id)
+            try live.checkEditSteering(claim.run.id, planned: planned)
             _ = try self.toolScope(claim, model, live, status: .waiting)
         }
     }
 }
 
 private extension ProjectEditToolPlan {
+    /// A new, bounded operation ID leaves the previous sealed proposal in
+    /// the journal. Never replace a decision, dispatch, or uncertain result.
+    func directoryReview(_ history: [ProjectEditBatch], updates: SteeringSnapshot) throws -> UUID {
+        let slot = updates.entries.count
+        let current = try ProjectToolEdit.operation(run: run.id, step: slot)
+        for item in history where item.plan.run == run.id && item.plan.id != current {
+            guard item.action == .apply, item.grant == grant, item.chat == intent.chat,
+                  item.origin == intent.origin, item.requester == intent.device,
+                  item.policy == intent.setting?.version, item.selected == nil, item.receipts.isEmpty,
+                  item.plan.items.count == 1, item.plan.items.first?.status == .pending,
+                  item.plan.items.first?.directoryPaths != nil,
+                  let previous = try ProjectToolEdit.step(run: run.id, operation: item.plan.id),
+                  previous < slot else { throw SteeringChanged() }
+        }
+        return current
+    }
+
     func validate(_ batch: ProjectEditBatch) throws {
         try run.weeklySave?.verify(batch.plan.items)
         guard batch.action == .apply, batch.grant == grant, batch.plan.run == run.id,
@@ -135,16 +165,22 @@ extension StateStore where State == ServerState {
             let scope = try gateway.toolScope(claim, model, state)
             guard scope.grant == grant else { throw ProjectIO.changed }
             let history = try gateway.editBatches(project: scope.grant.project, state: state, journal: journal)
-            if let existing = history.first(where: { $0.plan.id == operation }) {
+            let updates = state.context.requests[claim.run.id]?.steering ?? .init()
+            let replacement = scope.intent.directoryPath != nil && !updates.entries.isEmpty
+            guard !replacement || step == 0 else { throw ProjectIO.changed }
+            let active = try replacement ? scope.directoryReview(history, updates: updates) : operation
+            if let existing = history.first(where: { $0.plan.id == active }) {
+                if existing.selected == nil, try updates.editStamp() != existing.steeringStamp { throw SteeringChanged() }
                 try scope.validate(existing)
                 if let commands, existing.intent != (try scope.fingerprint(commands)) { throw ProjectIO.changed }
                 return existing
             }
             guard let commands else { return nil }
             try state.checkEditSteering(claim.run.id, planned: steering)
-            guard step > 0 || !history.contains(where: { $0.plan.run == claim.run.id }) else { throw ProjectIO.changed }
-            let proposal = try scope.prepare(commands, operation: operation, history: history, step: step)
+            guard replacement || step > 0 || !history.contains(where: { $0.plan.run == claim.run.id }) else { throw ProjectIO.changed }
+            let proposal = try scope.prepare(commands, operation: active, history: history, step: step)
             var batch = proposal.batch
+            if let stamp = try steering.editStamp() { try batch.bindSteering(stamp) }
             try claim.run.weeklySave?.verify(batch.plan.items)
             _ = try gateway.toolScope(claim, model, state)
             try journal.saveBatch(&batch)
@@ -152,7 +188,7 @@ extension StateStore where State == ServerState {
             if proposal.rule == .routine && !batch.plan.items.isEmpty {
                 try await executeHostBatch(&batch, decision: nil, device: scope.intent.device,
                                            gateway: gateway, journal: journal) { live in
-                    try live.checkEditSteering(claim.run.id)
+                    try live.checkEditSteering(claim.run.id, planned: steering)
                     _ = try gateway.toolScope(claim, model, live)
                 }
             }
@@ -170,8 +206,10 @@ extension StateStore where State == ServerState {
             try update { live in
                 _ = try gateway.toolScope(claim, model, live)
                 try live.checkEditSteering(claim.run.id)
+                guard try live.context.requests[claim.run.id]?.steering.editStamp() == batch.steeringStamp
+                else { throw SteeringChanged() }
                 try live.stopReply(claim, status: .waiting, reason: "projectEditApproval")
-                live.context.requests[claim.run.id]?.editWaitID = operation
+                live.context.requests[claim.run.id]?.editWaitID = batch.plan.id
             }
             throw ApprovalWait()
         }

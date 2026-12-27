@@ -71,6 +71,12 @@ extension TurnPreparation {
                 guard let prior = try await operations.runProjectEdits(claim: claim, model: model, store: gateway.store,
                     operation: operation, commands: nil, step: step) else { break }
                 existing.record(prior, local: local)
+            } catch is SteeringChanged {
+                existing.observation += " The previous review is no longer valid. No replacement was sent."
+                if !(await gateway.store.snapshot().context.requests[pin.taskID]?.steering.readOnly ?? true) {
+                    existing.observation += " Ask the user for a fresh edit request."
+                }
+                return existing
             } catch ProjectIO.changed where step > 0 {
                 // An older resource device may reject a statusStep query.
                 // Preserve the verified prefix but never infer completion or
@@ -124,7 +130,7 @@ extension TurnPreparation {
         } catch {
             throw ApprovalExpired(StorageError(ProjectEditPlanningIssue.unavailable.rawValue))
         }
-        if let directory = intent.directoryPath {
+        if let directory = try intent.reviewingDirectory(planned).directoryPath {
             try Task.checkCancellation()
             guard clock.now() < deadline else { throw CancellationError() }
             let command = try offer.directoryCommand(directory, operation: operation)

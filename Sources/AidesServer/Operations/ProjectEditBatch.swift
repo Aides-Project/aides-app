@@ -41,6 +41,14 @@ struct ProjectEditBatch: Codable, Equatable, Sendable {
     }
 
     private(set) var remoteAdmission: RemoteAdmission?
+    private(set) var steeringStamp: String?
+
+    mutating func bindSteering(_ stamp: String) throws {
+        guard revision == 0, action == .apply, remoteAdmission == nil, steeringStamp == nil
+        else { throw ProjectIO.changed }
+        steeringStamp = stamp
+        plan.fingerprint = try proposalSeal()
+    }
 
     mutating func bindRemote(_ admission: RemoteAdmission) throws {
         guard revision == 0, remoteAdmission == nil, action == .apply else { throw ProjectIO.changed }
@@ -162,6 +170,7 @@ struct ProjectEditBatch: Codable, Equatable, Sendable {
             TaskBasis.fingerprint(ids.map { predecessors[$0] }), TaskBasis.fingerprint(ids.map { incoming[$0] })
         ]
         if let remoteAdmission { fields.append(try TaskBasis.fingerprint(remoteAdmission)) }
+        if let steeringStamp { fields += ["steering", steeringStamp] }
         return try TaskBasis.fingerprint(fields)
     }
 

@@ -76,7 +76,14 @@ struct ProjectEditResultScope {
     }
 
     func permitsReview(_ batch: ProjectEditBatch, state: ServerState) -> Bool {
-        history.permitsReview(batch) && (try? state.requirePairedDevice(batch.requester)) != nil
+        if batch.action == .apply {
+            guard batch.plan.id == (try? state.waitingEditID(run.id)) else { return false }
+            if let pin = state.context.requests[run.id] {
+                do { guard try pin.steering.editStamp() == batch.steeringStamp else { return false } }
+                catch { return false }
+            }
+        }
+        return history.permitsReview(batch) && (try? state.requirePairedDevice(batch.requester)) != nil
     }
 
     func results(_ batches: [ProjectEditBatch], verified: [ProjectEditProjection], state: ServerState) throws

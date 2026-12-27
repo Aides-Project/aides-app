@@ -153,14 +153,17 @@ extension OperationGateway {
         async throws -> ProjectToolOffer {
         let state = await store.snapshot()
         try claim.validate(in: state, model: model)
-        guard let pin = state.context.requests[claim.run.id], let intent = pin.editIntent,
-              model.kind.isLocal || (!intent.needsDiscovery && pin.selection?.lookup == true) else { throw Denied() }
+        guard let pin = state.context.requests[claim.run.id], let original = pin.editIntent,
+              model.kind.isLocal || (!original.needsDiscovery && pin.selection?.lookup == true) else { throw Denied() }
+        let updates = pin.steering
+        let intent = try original.reviewingDirectory(updates)
         let scope = try policy.scope(for: pin, in: state)
         func current() async throws -> ProjectEditGrant {
             try Task.checkCancellation()
             let latest = await store.snapshot()
             try claim.validate(in: latest, model: model)
-            return try intent.validate(request: pin, run: claim.run, state: latest, workspace: registry.workspace)
+            if intent.directoryPath != nil { try latest.checkEditSteering(claim.run.id, planned: updates) }
+            return try original.validate(request: pin, run: claim.run, state: latest, workspace: registry.workspace)
         }
         func remote(_ grant: ProjectEditGrant) -> RemoteProjectTool? {
             guard grant.remoteSelection != nil else { return nil }

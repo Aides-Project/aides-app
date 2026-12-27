@@ -34,7 +34,7 @@ extension RunFollowUp {
 }
 
 struct SteeringSnapshot: Sendable, Equatable {
-    struct Entry: Sendable, Equatable {
+    struct Entry: Sendable, Equatable, Encodable {
         let id: UUID
         let device: UUID
         let sequence: Int
@@ -82,6 +82,12 @@ struct SteeringSnapshot: Sendable, Equatable {
             of: #"(?:不要|别|不再|不许|禁止|勿)(?:再)?(?:写|改|删|发|建|创建|保存|执行)|\b(?:no (?:writes?|edits?|changes?)|(?:do not|don['’]t|never|without) (?:save|delete|send|create|edit|run))\b"#,
             options: [.regularExpression, .caseInsensitive]) != nil
         return (noLookup, readOnly, excludesHistory)
+    }
+
+    /// Approvals bind exactly the supplementary user instructions used in
+    /// the plan. A queue entry or an answered status check changes neither.
+    func editStamp() throws -> String? {
+        entries.isEmpty ? nil : try TaskBasis.fingerprint(entries)
     }
 
     func blocks(_ action: ProjectAction) -> Bool {
@@ -189,10 +195,12 @@ extension ServerState {
                 latest.repeatsOriginal = true
             }
             context.requests[run.id]?.followUps?[latest.display.sequence - 1] = latest
-            return
+            if latest.steeringText == nil { return }
         }
-        guard run.status == .waiting, request.needsNewApproval != true,
-              steering.readOnly, pendingApproval else { return }
+        // A pending edit binds exact targets and bytes. Even an amendment
+        // permitting writes cannot transfer that review to a changed plan.
+        guard run.status == .waiting, request.needsNewApproval != true, pendingApproval,
+              steering.readOnly || run.error == "projectEditApproval" else { return }
         context.requests[run.id]?.editWaitID = nil
         transitionRun(at: index, to: .queued)
         runs[index].error = nil

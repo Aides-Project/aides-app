@@ -42,7 +42,31 @@ struct ProjectEditIntent: Codable, Equatable, Sendable {
     // never saw. Only an unversioned chat can safely match missing proof.
     private let observedApproval: UUID?
     private let submitDigest, grantDigest: String
-    private let directive: ProjectEditDirective
+    private var directive: ProjectEditDirective
+
+    /// Keep the stored intent and run seal unchanged. Only a complete, direct
+    /// sibling replacement can produce another directory proposal. It cannot
+    /// turn into a file edit, choose another parent, or waive human review.
+    func reviewingDirectory(_ updates: SteeringSnapshot) throws -> Self {
+        guard let original = directoryPath, !updates.entries.isEmpty else { return self }
+        guard !updates.readOnly, remoteHost == nil, updates.entries.count < ProjectToolEdit.maxSteps
+        else { throw SteeringChanged() }
+        let parent = original.lastIndex(of: "/").map { original[...$0] } ?? ""
+        var copy = self
+        for entry in updates.entries {
+            let text = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let pattern = #/(?i)(?:(?:请)?改为(?:创建|新建)(?:目录|文件夹)?\s*|(?:please\s+)?(?:instead\s+)?create\s+(?:the\s+)?(?:directory|folder)\s+)([\p{L}\p{N}_/-]+)(?:\s+instead)?[。.!！]?/#
+            guard entry.cloudModel == nil, entry.direct == entry.text, text.utf8.count < 1200,
+                  let path = text.wholeMatch(of: pattern)?.output.1,
+                  let command = ProjectEditDirective.parse("Create directory " + String(path)),
+                  let name = command.directoryPath, name.utf8.elementsEqual(path.utf8),
+                  name.utf8.starts(with: parent.utf8), !name.dropFirst(parent.count).contains("/"),
+                  command.requiresReview, ProjectEditRiskPolicy.target(name) != .blocked
+            else { throw SteeringChanged() }
+            copy.directive = command
+        }
+        return copy
+    }
 
     var directoryPath: String? { directive.directoryPath }
     var paths: [String] { directive.paths }
