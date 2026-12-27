@@ -50,7 +50,7 @@ final class PairedCenterWindows {
                 if let lease = owner.lease, lease.scope == scope,
                    let area = workspace.state.areas.first(where: { $0.id == owner.areaID }) {
                     VStack {
-                        AreaComponentsSection(workspace: workspace, area: area, client: lease.client, browse: {})
+                        AreaComponentsSection(workspace: workspace, area: area, client: lease.client) { _ in }
                         AreaDashboard(workspace: workspace, area: area, session: lease,
                                       selection: owner.navigation.page, show: { owner.navigation.show($0) },
                                       openChat: { _ in }, openSettings: {})
