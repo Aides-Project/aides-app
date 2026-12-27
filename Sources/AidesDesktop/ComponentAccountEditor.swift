@@ -516,7 +516,7 @@ struct ComponentAccountEditor: View {
                                       reservedEndpoint:blockedEndpoint, replacementLabel:replacementLabel)
                     expiration
                 } else if notion {
-                    ComponentNotionAccount(replacing: replacing, draft: $draft, secret: $secret)
+                    ComponentNotionAccount(replacing: replacing, draft: $draft, secret: $secret, replacementLabel: replacementLabel)
                     expiration
                 } else if cloudflare {
                     CloudflareAccountForm(replacing:replacing,recovery:reauthorizeConnection != nil || browserRequired,
