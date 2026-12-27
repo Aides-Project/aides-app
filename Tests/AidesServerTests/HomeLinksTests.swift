@@ -198,6 +198,17 @@ struct HomeLinksTests {
     @Test func rejectedLocatorsDoNotAttachOrAlterTheApproval() async throws {
         let f = try await Fixture()
         defer { f.approval.base.cleanup() }
+        let summary = try await f.service.operationDetails(f.target.task, device: f.owner, summaryOnly: true)
+        let automatic = try await f.service.operationDetails(f.target.task, device: f.owner, explicitReview: false)
+        #expect(summary.homeEvent == nil && automatic.homeEvent == nil)
+        let obsolete = HomeEventReference(workspace: f.target.workspace, task: f.target.task, receipt: f.target.receipt,
+            digest: f.target.digest, sequence: f.target.sequence - 1, linked: nil, eventVersion: nil, startsAt: nil)
+        await #expect(throws: (any Error).self) {
+            _ = try await f.service.homeEvents(.init(target: obsolete, query: "Presentation"), device: f.owner)
+        }
+        await #expect(throws: (any Error).self) {
+            _ = try await f.service.linkHomeEvent(.init(target: obsolete, change: .link(f.selected.source)), device: f.owner)
+        }
         let valid = HomeEventChange(target: f.target, change: .link(f.selected.source))
         let unsigned = HomeEventChange(target: f.target, change: .link(f.selected.source.unsigned))
         await #expect(throws: (any Error).self) { _ = try await f.service.linkHomeEvent(unsigned, device: f.owner) }
@@ -207,6 +218,42 @@ struct HomeLinksTests {
         let state = await f.service.store.snapshot()
         #expect(state.homeEventLinks == nil && state.components.receipts[f.target.receipt]?["approved"] == nil)
         #expect(f.projected(in: state, for: f.owner)?.kind == .approval)
+    }
+
+    @Test(arguments: ["sensitive", "hidden", "ambiguous", "local"])
+    func aLiveLinkLosesItsOriginalVisibility(_ cause: String) async throws {
+        let f = try await Fixture()
+        defer { f.approval.base.cleanup() }
+        let change = HomeEventChange(target: f.target, change: .link(f.selected.source))
+        _ = try await f.service.linkHomeEvent(change, device: f.owner)
+        try await f.move("pinned", time: "15:00")
+        let before = await f.service.store.snapshot()
+        #expect(f.projected(in: before, for: f.peer)?.kind == .meeting)
+        try await f.service.store.update { state in
+            let index = try #require(state.bindings?.firstIndex { $0.id == f.binding })
+            switch cause {
+            case "ambiguous":
+                let first = try #require(state.bindings?[index])
+                var second = ComponentBinding(area: first.area, component: first.component, kind: first.kind, entry: first.entry)
+                second.generation = UUID()
+                second.eligible = first.eligible
+                state.bindings?.append(second)
+                state.components.settings[second.id] = state.components.settings[first.id]
+            case "local":
+                state.bindings?[index].eligible = false
+            default:
+                var event = try #require(state.components.datasets[f.dataset]?.records["events"]?.last?.objectValue)
+                event["title"] = .string(cause == "sensitive" ? "Medical record" : "file:///tmp/calendar")
+                event["version"] = .int(3)
+                state.components.datasets[f.dataset]?.records["events"]?[1] = .object(event)
+                state.components.datasets[f.dataset]?.revision += 1
+            }
+            state.revise()
+        }
+        let after = await f.service.store.snapshot()
+        #expect(after.homeEventLinks == nil)
+        #expect(f.projected(in: after, for: f.owner)?.kind == .approval)
+        #expect(f.projected(in: after, for: f.peer)?.kind == .approval)
     }
 
     @Test(arguments: ["deleted", "rebound", "disabled", "readRevoked", "rolledBack", "unlinked"])
