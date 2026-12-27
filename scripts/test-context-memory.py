@@ -82,6 +82,43 @@ def run(server):
     require(plain not in snapshot(b).get("excluded",[]), "Exclusion did not clear")
     print("PASS full suggestion, confirmation, forget, exclusion, restart, retained chat and explicit restoration")
 
+    # Keep the first failure from hiding an independent test of the other path.
+    paper = dict(note,id=uid(),type="fact",topic="纸张代号",value="本项目的纸张代号是 HY14。")
+    edit(a,"save",paper)
+    question = "本项目的纸张代号是什么？"
+    old = ask(b,question)[2]
+    require(any(x["location"]["id"]==paper["id"] for x in old["sources"]), "Missing initial fact")
+    actual = fixtures["find"](snapshot(a)["notes"],id=paper["id"])
+    edit(b,"save",dict(actual,value="本项目的纸张代号是 WX18。"))
+    changed = ask(a,question)[2]
+    updated = any(x["location"]["id"]==paper["id"] and x["location"]["version"]==2 for x in changed["sources"])
+    print("Immediate corrected fact", updated, flush=True)
+    edit(b,"forget",paper["id"])
+
+    chat = uid()
+    a.post("/chats", {"id":chat, "title":"Board test", "role":"task", "projectID":project})
+    origin, key, trace = ask(a,"请记住，纸板编号是 QY73。")
+    entry = fixtures["find"](snapshot(b)["notes"], id=key)
+    require(entry is not None, "Missing direct candidate after " + str(trace["calls"]) + " calls")
+    edit(b,"save",dict(entry,status="confirmed"))
+    edit(b,"exclude",origin,True)
+    server.stop()
+    server.start()
+    workspace = a.request("GET", "/sync/bootstrap")["cursor"]["workspaceID"]
+    page = a.post("/context/search",{"workspace":workspace,"draft":{"id":chat,"project":project},"kind":"memory",
+                                      "query":"QY73","limit":10})
+    selected = next(x["source"] for x in page["hits"] if x["source"]["id"]==key)
+    selection = {"revision":snapshot(b)["revision"], "workspaceSources":[selected],
+                 "modelID":model,"documents":[],"approved":[],"lookup":False}
+    accepted = b.post("/chats/"+chat+"/messages",{"text":"Use this saved fact.", "modelID":model,"selection":selection})
+    task = accepted["tasks"][-1]["id"]
+    fixtures["wait_for_task"](a,task,"completed")
+    require(origin in snapshot(b)["excluded"],"Manual selection restored an exchange")
+    _, english, _ = ask(a,"Remember this project currently uses proofing board V47.")
+    require(fixtures["find"](snapshot(b)["notes"], id=english) is not None,"English reminder performed an empty lookup")
+    require(updated,"Re-asking after correction did not carry the current version")
+    print("PASS independent selected fact after exclusion and immediate direct question after correction")
+
 
 if __name__ == "__main__":
     os.umask(0o077)
