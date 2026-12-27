@@ -177,6 +177,16 @@ extension ComponentContextReadTests {
         let lookup = #"{"requests":[{"op":"read_operation","handle":"o1","input":{"limit":1}}]}"#
         let result = try await turn.evaluate(lookup, latest: latest)
         #expect(result.verified == 1)
+        // A verified sample is evidence, not proof the task is complete.
+        // The model can stop, or ask for another genuinely needed input.
+        var next = turn
+        let follow = try next.plan(.lookup, model: fixture.model).input
+        #expect(follow.applicationInstructions.contains(#"{"action":"answer"}"#))
+        #expect(follow.applicationInstructions.contains(#""requests""#))
+        #expect(follow.blocks.contains { $0.text.contains("returned 1, limit 1") })
+        #expect(!follow.blocks.contains { $0.text.contains("private-count-beta") })
+        let stopped = try await next.evaluate(#"{"action":"answer"}"#, latest: latest)
+        #expect(stopped.answer && next.reads == turn.reads)
         let plan = try turn.plan(.reply, model: fixture.model)
         #expect(!plan.input.blocks.contains { $0.text.contains("private-count-beta") })
         let location = SourceLocation(binding.id, version: binding.version, position: op)
