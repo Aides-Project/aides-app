@@ -28,14 +28,15 @@ struct AreaMemberDirectory {
             (workspaceID == nil || client.revision == nil || catalogID == workspaceID)
         let ready = matches && client.revision != nil
         let complete = ready && client.membershipProjectionComplete
-        members = ready && (complete || !client.supportsMembership) ? client.members : []
+        let visible = ready && (complete || !client.supportsMembership) ? client.members : []
+        members = visible
         loading = matches && client.revision == nil && client.message == nil
         canAdd = complete && client.areaEnabled && !client.busy
         if !matches {
             issue = L10n.text("Reload before saving.")
         } else if let error = client.message {
             issue = error
-        } else if ready && (!complete || !client.areaEnabled || members.contains(where: { client.isPaused($0) })) {
+        } else if ready && (!complete || !client.areaEnabled || visible.contains(where: { client.isPaused($0) })) {
             issue = ComponentClient.hostUpdateHint
         } else {
             issue = nil
@@ -51,6 +52,8 @@ struct AreaComponentsSection: View {
     let manage: (ComponentJSON) -> Void
 
     @ViewState private var presentingAdd = false
+    @ViewState private var addOwner: ComponentUpdateHost?
+    @ViewState private var listHeight: CGFloat = 0
     @FocusState private var addFocused: Bool
     @AccessibilityFocusState private var addAccessibilityFocused: Bool
 
@@ -65,6 +68,7 @@ struct AreaComponentsSection: View {
             Button {
                 guard !presentingAdd, host != nil, host == ComponentUpdateHost.current(workspace),
                       directory.canAdd else { return }
+                addOwner = host
                 presentingAdd = true
             } label: {
                 Text(ccText("Add installed components to this Area", "添加已安装组件到此区域"))
@@ -121,7 +125,12 @@ struct AreaComponentsSection: View {
                         }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                // The client drops old data before reading a newer revision.
+                // Retain only the scroll extent while it verifies the new grid.
+                .frame(maxWidth: .infinity, minHeight: current.loading ? listHeight : nil, alignment: .topLeading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    if !current.loading { listHeight = height }
+                }
                 .padding(.vertical, 3)
             }
             .scrollPosition(position)
@@ -132,11 +141,21 @@ struct AreaComponentsSection: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("context-area-members")
         .background { Color.clear.preference(key: SettingsBusyKey.self, value: client.busy) }
-        .onChange(of: host) { presentingAdd = false }
-        .onChange(of: area.id) { presentingAdd = false }
-        .sheet(isPresented: $presentingAdd, onDismiss: focusAdd) {
+        .onChange(of: host) { invalidatePresentation() }
+        .onChange(of: area.id) { invalidatePresentation() }
+        .sheet(isPresented: $presentingAdd, onDismiss: {
+            guard !presentingAdd, let owner = addOwner else { return }
+            addOwner = nil
+            if owner == ComponentUpdateHost.current(workspace) { focusAdd() }
+        }) {
             AreaAddSheet(workspace: workspace, area: area, client: client)
         }
+    }
+
+    private func invalidatePresentation() {
+        listHeight = 0
+        addOwner = nil
+        presentingAdd = false
     }
 
     private func focusAdd() {
