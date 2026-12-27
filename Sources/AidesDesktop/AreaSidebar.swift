@@ -171,8 +171,9 @@ struct AreaSidebar: View {
     }
 }
 
-private struct ProjectSidebarRow: View {
+struct ProjectSidebarRow: View {
     @Environment(\.desktopTypography) private var typography
+    @Environment(\.displayScale) private var displayScale
     let workspace: Workspace
     let project: Project
     let title: String
@@ -223,10 +224,15 @@ private struct ProjectSidebarRow: View {
                 }
                 ChatSidebarRows(chats: chats, selection: selection, canArchive: canEdit,
                                 archiveChat: archiveChat, openChat: openChat)
-                    .padding(.leading, typography.controlHeight(22))
+                    .padding(.leading, Self.chatIndent(typography: typography, displayScale: displayScale))
                     .transition(.opacity)
             }
         }
+    }
+
+    nonisolated static func chatIndent(typography: DesktopTypography, displayScale: CGFloat) -> CGFloat {
+        let scale = max(1, displayScale)
+        return (typography.controlHeight(22) * 0.5 * scale).rounded() / scale
     }
 
     private func toggleExpanded() {
