@@ -83,37 +83,20 @@ struct ComponentRules: View {
             $0.fieldName.localizedStandardCompare($1.fieldName) == .orderedAscending }
     }
 
+    private var verified: Bool { scope != nil && client.catalog?["rules"]?.arrayValue != nil }
+
     var body: some View {
-        let current = selected.flatMap { key in client.rules.first { $0.fieldID == key } }
+        let current = verified ? selected.flatMap { key in client.rules.first { $0.fieldID == key } } : nil
         let covered = adding != nil || current != nil
         ZStack {
             Form {
-                Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if !client.areaEnabled {
-                            Text(L10n.text("Components are paused in this Area.")).foregroundStyle(DesktopSecondary())
-                        } else if AreaRulePolicy.sources(in: client).isEmpty {
-                            Text(L10n.text("Enable a connector with an automation action in Components."))
-                                .foregroundStyle(DesktopSecondary())
-                        } else {
-                            Button(L10n.text("New automation…")) { error = nil; adding = scope }
-                                .accessibilityIdentifier("area-automation-new")
+                if verified {
+                    Section {
+                        actions
+                        ForEach(rules, id: \.fieldID) { rule in
+                            row(AutomationPresentation(rule, client: client))
                         }
-                        if rules.isEmpty { Text(L10n.text("No automations in this Area.")).foregroundStyle(DesktopSecondary()) }
                     }
-                } header: { DesktopSectionHeader(areaName.isEmpty ? L10n.text("Automations") : areaName) }
-                ForEach(rules, id: \.fieldID) { rule in
-                    Button { selected = rule.fieldID; error = nil } label: {
-                        HStack(alignment: .center) {
-                            summary(rule)
-                            Spacer(minLength: 4)
-                            Image(systemName: "chevron.right").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
-                        }.contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("area-automation-" + rule.fieldID)
-                    .focusable(true, interactions: .activate)
-                    .onKeyPress(.return) { selected = rule.fieldID; error = nil; return .handled }
                 }
             }
             .formStyle(.desktopSettings)
@@ -128,88 +111,223 @@ struct ComponentRules: View {
             }
         }
         .safeAreaInset(edge: .top) {
-            if let error {
-                Text(verbatim: error).foregroundStyle(DesktopWarning()).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true).padding(12)
+            if adding == nil, error != nil || !verified {
+                SettingsPairLayout {
+                    Text(verbatim: error ?? ccText("Couldn’t verify automations with the workspace host.",
+                                                    "无法向工作区主机核实自动化规则。"))
+                        .foregroundStyle(DesktopWarning()).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(L10n.text("Reload")) {
+                        error = nil
+                        Task { await client.refresh(force: true) }
+                    }.buttonStyle(.desktopFlat)
+                }.padding(12)
             }
         }
         .onChange(of: current?.fieldID) { if current == nil { selected = nil } }
         .onChange(of: ChatSession(workspace)) { adding = nil; selected = nil }
     }
 
-    private func summary(_ rule: ComponentJSON, compact: Bool = true) -> some View {
-        let binding = client.bindings.first { $0.fieldID == rule.text("binding") }
-        let status = L10n.lookup(rule.text("status").capitalized)
-        let issue = binding.flatMap { client.accountIssue(for: $0) }
-        let diagnostics = BackgroundReadDisclosure.status(rule)
-        let source = binding.flatMap { row in
-            row["version"] == rule["bindingVersion"] ? ComponentConfiguration.choiceLabel(row, in: client.bindings) : nil
-        } ?? L10n.text("Unavailable")
-        return VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: ComponentConfiguration.choiceLabel(rule, in: client.rules)).desktopUIFont(.body, weight: .regular)
-            Text(verbatim: [source, operationLabel(rule, compact: compact)].joined(separator: " · "))
-            Text(verbatim: AreaRulePolicy.schedule(rule) + " · " + status)
-                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-            if compact, let warning = issue?.reason ?? RuleDisclosure.notificationIssue(rule) {
-                Text(verbatim: warning).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+    private var actions: some View {
+        let canCreate = !AreaRulePolicy.sources(in: client).isEmpty
+        return SettingsPairLayout {
+            VStack(alignment: .leading, spacing: 4) {
+                DesktopSectionHeader(ccText("Rules", "规则"))
+                if !client.areaEnabled {
+                    Text(L10n.text("Components are paused in this Area.")).foregroundStyle(DesktopSecondary())
+                } else if !canCreate {
+                    Text(ccText("In Components, enable a source that supports automation.",
+                                "请在“组件”中启用支持自动化的来源。")).foregroundStyle(DesktopSecondary())
+                } else if rules.isEmpty {
+                    Text(L10n.text("No automations in this Area.")).foregroundStyle(DesktopSecondary())
+                }
             }
-            if let guidance = RecordRuleGuidance.message(rule) {
-                Text(guidance).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-            }
-            if !diagnostics.isEmpty {
-                Text(verbatim: diagnostics.joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            if canCreate {
+                Button(L10n.text("New automation…")) { error = nil; adding = scope }
+                    .buttonStyle(.desktopFlatProminent)
+                    .accessibilityIdentifier("area-automation-new")
             }
         }
+    }
+
+    private func title(_ rule: ComponentJSON) -> String {
+        ComponentConfiguration.choiceLabel(rule, in: client.rules)
+    }
+
+    private func row(_ display: AutomationPresentation) -> some View {
+        let rule = display.rule
+        return HStack(alignment: .top, spacing: 12) {
+            Button { selected = rule.fieldID; error = nil } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    summary(display, compact: true)
+                    Label(ccText("Results and history", "结果与运行记录"), systemImage: "chevron.right")
+                        .desktopUIFont(.callout)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("area-automation-" + rule.fieldID)
+            .focusable(true, interactions: .activate)
+            .onKeyPress(.return) { selected = rule.fieldID; error = nil; return .handled }
+            toggle(display, compact: true)
+        }.padding(.vertical, 4)
+    }
+
+    private func toggle(_ display: AutomationPresentation, compact: Bool) -> some View {
+        let rule = display.rule
+        return Toggle(L10n.text("Enabled"), isOn: Binding(
+            get: { AreaRulePolicy.configured(rule) },
+            set: { enabled in
+                guard enabled != AreaRulePolicy.configured(rule) else { return }
+                manage(rule, "pauseRule", enabled ? L10n.text("Resume") : L10n.text("Pause"))
+            }
+        ))
+        .toggleStyle(.switch)
+        .labelsHidden()
+        .accessibilityLabel(title(rule))
+        .accessibilityHint(AreaRulePolicy.configured(rule) ? L10n.text("Pause") : L10n.text("Resume"))
+        .disabled(!display.canToggle)
+        .accessibilityIdentifier(compact ? "area-automation-toggle-" + rule.fieldID : "area-automation-toggle")
+    }
+
+    private func summary(_ display: AutomationPresentation, compact: Bool) -> some View {
+        let rule = display.rule
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(verbatim: title(rule)).desktopUIFont(.body, weight: .semibold)
+            if ["failed", "interrupted", "revoked"].contains(rule.text("status")) {
+                Label(display.status, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(DesktopWarning())
+            } else {
+                Text(verbatim: display.status).foregroundStyle(DesktopSecondary())
+            }
+            if let issue = display.blockage, (compact || display.accountIssue == nil),
+               !compact || client.areaEnabled {
+                Text(verbatim: issue).foregroundStyle(DesktopWarning())
+            } else if let warning = RuleDisclosure.notificationIssue(rule) {
+                Text(verbatim: warning).foregroundStyle(DesktopWarning())
+            }
+            if rule.text("status") == "interrupted" {
+                Text(ccText("Check the last result before resuming. Interrupted work won’t be replayed.",
+                            "恢复前请核对上次结果。中断的任务不会补跑。"))
+                    .foregroundStyle(DesktopWarning())
+            }
+            if let guidance = RecordRuleGuidance.message(rule) {
+                Text(guidance).foregroundStyle(DesktopSecondary())
+            } else if !AreaRulePolicy.availableBudget(rule), !["revoked", "running", "queued"].contains(rule.text("status")) {
+                Text(ccText("Run limit reached. Authorize a new rule to continue.", "已用完运行次数。继续运行需授权新规则。"))
+                    .foregroundStyle(DesktopSecondary())
+            }
+            if let next = display.next {
+                Text(verbatim: ccText("Next run: ", "下次运行：") + next)
+            } else if compact {
+                Text(verbatim: AreaRulePolicy.schedule(rule)).foregroundStyle(DesktopSecondary())
+            }
+            if rule.flag("network") {
+                let warnings = BackgroundReadDisclosure.warnings(rule)
+                ForEach(warnings, id: \.self) { Text(verbatim: $0).foregroundStyle(DesktopWarning()) }
+            }
+        }
+        .desktopUIFont(.callout)
         .fixedSize(horizontal: false, vertical: true)
-        .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
     }
 
     func review(_ rule: ComponentJSON) -> some View {
-        let issue = client.bindings.first { $0.fieldID == rule.text("binding") }.flatMap { client.accountIssue(for: $0) }
-        let budget = (rule["spent"]?.printable ?? "0") + "/" + (rule["budget"]?.printable ?? "–")
+        let display = AutomationPresentation(rule, client: client)
         return VStack(alignment: .leading, spacing: 0) {
             Button { selected = nil } label: { Label(L10n.text("Automations"), systemImage: "chevron.left") }
+                .buttonStyle(.desktopFlat)
                 .padding(14).accessibilityIdentifier("area-automation-back")
             Form {
                 Section {
-                    summary(rule, compact: false)
-                    if let issue { AccountAccessNotice(workspace: workspace, issue: issue) }
-                    SettingsDetail(L10n.text("Runs used"), value: budget)
-                    if let status = rule["delivery"]?.stringValue {
-                        Text(L10n.lookup(status.capitalized)).foregroundStyle(DesktopSecondary())
+                    HStack(alignment: .top, spacing: 12) {
+                        summary(display, compact: false)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        toggle(display, compact: false)
                     }
-                    Text(verbatim: details(rule, includeSource: false)).textSelection(.enabled)
-                    if issue == nil, let result = rule["result"] {
-                        DisclosureGroup(L10n.text("Result")) {
-                            Text(verbatim: result.printable).textSelection(.enabled)
-                        }
+                    if let issue = display.accountIssue { AccountAccessNotice(workspace: workspace, issue: issue) }
+                    SettingsDetail(L10n.text("Trigger"), value: AreaRulePolicy.schedule(rule))
+                    SettingsDetail(L10n.text("Runs used"), value: budget(rule))
+                    if rule.text("trigger") != "record" {
+                        Button(L10n.text("Run now")) { manage(rule, "runRule", L10n.text("Run now")) }
+                            .buttonStyle(.desktopFlat)
+                            .disabled(!display.canRun)
+                            .accessibilityIdentifier("area-automation-run")
                     }
                 }
+                results(display)
                 Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Toggle(L10n.text("Enabled"), isOn: Binding(
-                            get: { AreaRulePolicy.configured(rule) },
-                            set: { enabled in manage(rule, "pauseRule", enabled ? L10n.text("Resume") : L10n.text("Pause")) }
-                        )).toggleStyle(.switch)
-                            .disabled(!AreaRulePolicy.canToggle(rule, area: client.areaEnabled, issue: issue != nil))
-                            .accessibilityIdentifier("area-automation-toggle")
-                        Text(L10n.text("Pausing clears queued runs. To change the source, action or schedule, authorize a new rule."))
-                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    if let binding = display.binding {
+                        SettingsDetail(L10n.text("Source"), value: ComponentConfiguration.choiceLabel(binding, in: client.bindings))
+                        SettingsDetail(L10n.text("Operation"), value: operationLabel(rule))
+                    } else {
+                        SettingsDetail(L10n.text("Source"), value: L10n.text("Unavailable"))
                     }
-                    SettingsActions {
-                        if rule.text("trigger") != "record" {
-                            Button(L10n.text("Run now")) { manage(rule, "runRule", L10n.text("Run now")) }
-                                .disabled(!AreaRulePolicy.canRun(rule, area: client.areaEnabled, issue: issue != nil))
-                                .accessibilityIdentifier("area-automation-run")
-                        }
-                        Button(L10n.text("Remove"), role: .destructive) { manage(rule, "removeRule", L10n.text("Remove")) }
-                            .accessibilityIdentifier("area-automation-remove")
-                    }
+                    Text(verbatim: details(rule, includeSource: false)).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(L10n.text("Pausing clears queued runs. To change the source, action or schedule, authorize a new rule."))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                } header: { DesktopSectionHeader(L10n.text("Background access")) }
+                Section {
+                    Button(ccText("Remove rule…", "移除规则…"), role: .destructive) { manage(rule, "removeRule", L10n.text("Remove")) }
+                        .buttonStyle(.desktopFlat)
+                        .accessibilityIdentifier("area-automation-remove")
                 }
             }.formStyle(.desktopSettings)
         }.onExitCommand { selected = nil }
     }
+
+    @ViewBuilder private func results(_ display: AutomationPresentation) -> some View {
+        let rule = display.rule
+        Section {
+            if let delivery = rule["delivery"]?.stringValue {
+                SettingsDetail(ccText("Notification", "通知"), value: L10n.lookup(delivery.capitalized))
+            }
+            if display.blockage == nil, rule.flag("enabled"), let result = rule["result"], result != .null {
+                if let text = result.stringValue, !text.isEmpty {
+                    Text(verbatim: text).textSelection(.enabled)
+                } else {
+                    DisclosureGroup(ccText("Raw result", "原始结果")) {
+                        Text(verbatim: result.prettyJSON).textSelection(.enabled)
+                    }
+                }
+            }
+            if rule.text("trigger") == "record", rule["delivery"] == nil {
+                Text(ccText("No delivery details are available.", "当前无法查看通知投递明细。"))
+                    .foregroundStyle(DesktopSecondary())
+            }
+            let runs = rule.items("recentRuns")
+            if !runs.isEmpty {
+                DisclosureGroup(ccText("Run history (\(runs.count))", "运行记录（\(runs.count)）")) {
+                    ForEach(runs.indices, id: \.self) { index in
+                        let run = runs[index]
+                        if let start = run["started"]?.intValue {
+                            SettingsDetail(AutomationPresentation.runStatus(run.text("status")),
+                                           value: AutomationPresentation.timestamp(start, zone: rule.text("timeZone")))
+                        }
+                    }
+                }
+                .accessibilityIdentifier("area-automation-history")
+            } else if rule.text("trigger") != "record" {
+                Text(rule["spent"]?.intValue == 0
+                    ? ccText("No runs yet.", "尚未运行。")
+                    : ccText("No detailed run history is available.", "当前无法查看运行明细。"))
+                    .foregroundStyle(DesktopSecondary())
+            }
+            let diagnostics = BackgroundReadDisclosure.progress(rule)
+            if !diagnostics.isEmpty {
+                DisclosureGroup(ccText("Sync details", "同步详情")) {
+                    ForEach(diagnostics, id: \.self) { Text(verbatim: $0).textSelection(.enabled) }
+                }
+            }
+        } header: { DesktopSectionHeader(ccText("Results and history", "结果与运行记录")) }
+    }
+
+    private func budget(_ rule: ComponentJSON) -> String {
+        (rule["spent"]?.printable ?? "–") + "/" + (rule["budget"]?.printable ?? "–")
+    }
+
     private func operationLabel(_ rule: ComponentJSON, compact: Bool = false) -> String {
         let id = rule.text("operation")
         guard let binding = client.bindings.first(where: { $0.fieldID == rule.text("binding") }),
@@ -220,48 +338,93 @@ struct ComponentRules: View {
     }
 
     private func details(_ rule: ComponentJSON, includeSource: Bool = true) -> String {
-        var lines = RuleDisclosure.devices(rule) { workspace.deviceLabel($0) }
+        var lines = RuleDisclosure.devices(rule, includeWarning: includeSource) { workspace.deviceLabel($0) }
+        if rule["executor"]?.stringValue == nil {
+            lines.append(AreaDataReview.field(L10n.text("Workspace host"), workspace.componentHostName))
+        }
         if let binding = client.bindings.first(where: { $0.fieldID == rule.text("binding") }),
            rule["bindingVersion"] == binding["version"] {
-            var scope = includeSource ? [binding.fieldName, operationLabel(rule)] : []
+            if includeSource {
+                let name = ComponentConfiguration.choiceLabel(binding, in: client.bindings)
+                lines.append(AreaDataReview.field(L10n.text("Source"), name))
+                lines.append(operationLabel(rule))
+            }
             if let account = client.connections.first(where: { $0.fieldID == binding.text("connection") }) {
-                scope += [client.accountLabel(account), account.text("origin")]
+                lines.append(AreaDataReview.field(L10n.text("Account"), client.accountLabel(account)))
+                lines.append(account.text("origin"))
             }
             if let dataset = client.datasets.first(where: { $0.fieldID == binding.text("dataset") }) {
-                scope.append(dataset.fieldName)
+                let name = ComponentConfiguration.choiceLabel(dataset, in: client.datasets)
+                lines.append(AreaDataReview.field(L10n.text("Dataset"), name))
             }
-            if let model = workspace.state.models.first(where: { $0.id.uuidString == rule.text("model") }) {
-                scope.append(L10n.text("Model") + " · " + model.name)
-            } else {
-                scope.append(L10n.text("Model") + " · " + (rule["model"] == nil ? L10n.text("None") : L10n.text("Unavailable")))
+            if let id = rule["model"]?.stringValue {
+                let name = workspace.state.models.first { $0.id.uuidString == id }?.name
+                lines.append(AreaDataReview.field(L10n.text("Model"), name ?? L10n.text("Unavailable")))
             }
-            scope += binding.strings("resources")
-            lines.append(scope.filter { !$0.isEmpty }.joined(separator:" · "))
+            lines += binding.strings("resources")
         }
-        return lines.joined(separator:"\n")
+        return lines.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     private func manage(_ rule: ComponentJSON, _ action: String, _ label: String) {
-        guard let scope, confirmation == nil, !client.busy else { return }
-        let detail = details(rule)
-        var lines = [areaName, AreaRulePolicy.schedule(rule), detail.isEmpty ? operationLabel(rule) : detail]
-        if action == "pauseRule" {
-            lines.append(AreaRulePolicy.configured(rule) ? L10n.text("Pausing clears queued runs.") :
-                L10n.text("Resuming authorizes background runs again."))
-        } else if action == "removeRule" {
-            lines.append(L10n.text("This removes the rule and its saved result."))
+        guard verified, let scope, confirmation == nil, !client.busy else { return }
+        let display = AutomationPresentation(rule, client: client)
+        var lines = [AreaDataReview.field(L10n.text("Area"), areaName),
+                     AreaRulePolicy.schedule(rule), AreaDataReview.field(L10n.text("Runs used"), budget(rule)),
+                     details(rule)]
+        switch action {
+        case "pauseRule" where display.canToggle:
+            lines.append(AreaRulePolicy.configured(rule)
+                ? ccText("Pausing keeps the rule and its run count. It clears queued runs and the saved result.",
+                         "暂停会保留规则和已用次数，清除排队任务和已保存的结果。")
+                : L10n.text("Resuming authorizes background runs again."))
+        case "removeRule":
+            lines.append(ccText("This permanently removes this rule, its queue, history and saved result on all devices.",
+                                "所有设备都将永久移除此规则、排队任务、运行记录和已保存的结果。"))
+        case "runRule" where display.canRun:
+            lines.append(ccText("Starting this run uses one of the remaining runs, even if it fails.",
+                                "本次任务开始运行后将消耗一次额度，即使运行失败。"))
+        default: return
         }
-        confirmation = .automation(name: rule.fieldName, detail: lines.joined(separator: "\n"),
+        if action == "runRule" || (action == "pauseRule" && !AreaRulePolicy.configured(rule)) {
+            lines.append(AreaDataReview.field(ccText("Confirmed by", "本次确认设备"), workspace.deviceLabel(workspace.deviceID)))
+        }
+        if rule.text("status") == "running" {
+            lines.append(ccText("Work already sent can’t be recalled.", "已经发出的操作无法撤回。"))
+        }
+        confirmation = .automation(name: AreaDataReview.field(L10n.text("Rule"), title(rule)),
+                                   detail: lines.joined(separator: "\n"),
                                    button: label, destructive: action == "removeRule") {
             try scope.check(workspace, client: client)
-            guard client.rules.contains(where: { $0.fieldID == rule.fieldID && $0["version"] == rule["version"] })
-            else { throw ServerError.response(status: 409, message: "Reload before saving.") }
+            guard client.rules.contains(rule) else { throw ServerError.response(status: 409, message: "Reload before saving.") }
             var payload: ComponentClient.Payload = ["rule": .string(rule.fieldID)]
             payload["ruleVersion"] = rule["version"]
             payload["workspaceID"] = client.catalog?["workspaceID"]
             if action == "runRule" { payload["requestID"] = .string(UUID().uuidString) }
-            if action == "pauseRule" { payload["enabled"] = .bool(!(rule["configuredEnabled"]?.boolValue ?? rule.flag("enabled"))) }
-            try await client.change(action, payload, at: revision)
+            if action == "pauseRule" { payload["enabled"] = .bool(!AreaRulePolicy.configured(rule)) }
+            let response: ComponentJSON
+            do {
+                response = try await client.change(action, payload, at: revision)
+            } catch {
+                guard scope.session == ChatSession(workspace) else { return }
+                throw ServerError.response(status: 409, message: L10n.error(error.localizedDescription) + "\n" +
+                    ccText("Check the current rule and run history before trying again.",
+                           "请先核对当前规则和运行记录，再决定是否重试。"))
+            }
+            guard scope.session == ChatSession(workspace), client.catalog?["rules"]?.arrayValue != nil else {
+                throw ServerError.invalidResponse
+            }
+            let current = client.rules.first { $0.fieldID == rule.fieldID }
+            switch action {
+            case "pauseRule":
+                guard let current, AreaRulePolicy.configured(current) != AreaRulePolicy.configured(rule) else {
+                    throw ServerError.invalidResponse
+                }
+            case "removeRule":
+                guard current == nil else { throw ServerError.invalidResponse }
+            default:
+                guard ["queued", "duplicate"].contains(response.text("status")) else { throw ServerError.invalidResponse }
+            }
         }
     }
 }
@@ -288,7 +451,7 @@ enum RuleDisclosure {
     }
 
     static func devices(_ rule: ComponentJSON, language: AppLanguage = DesktopLocalization.shared.language,
-                        label: (UUID) -> String) -> [String] {
+                        includeWarning: Bool = true, label: (UUID) -> String) -> [String] {
         func text(_ key: String) -> String { L10n.lookup(key, language:language) }
         var lines = [String]()
         for (field, title) in [("creator","Initiator"), ("approvedBy","Approved by"),
@@ -299,7 +462,7 @@ enum RuleDisclosure {
         }
         if rule.text("trigger") == "record" {
             if rule.flag("preview") { lines.append(text("Include record title in notifications")) }
-            if let warning = notificationIssue(rule, language: language) { lines.append(warning) }
+            if includeWarning, let warning = notificationIssue(rule, language: language) { lines.append(warning) }
         }
         return lines
     }
@@ -347,20 +510,34 @@ enum BackgroundReadDisclosure {
 
     static func status(_ rule: ComponentJSON, at now: Date = .now,
                        language: AppLanguage = DesktopLocalization.shared.language) -> [String] {
+        progress(rule, language: language) + warnings(rule, at: now, language: language)
+    }
+
+    static func progress(_ rule: ComponentJSON, language: AppLanguage = DesktopLocalization.shared.language) -> [String] {
         guard rule.flag("network") else { return [] }
-        func label(_ key: String) -> String { L10n.lookup(key, language:language) }
-        func date(_ timestamp: Int) -> String {
-            let locale = language == .system ? Locale.autoupdatingCurrent : Locale(identifier:language.rawValue)
-            return Date(timeIntervalSince1970:Double(timestamp)).formatted(
-                Date.FormatStyle(date:.abbreviated,time:.shortened).locale(locale))
-        }
+        func label(_ key: String) -> String { L10n.lookup(key, language: language) }
         var fields = [String]()
         if let stamp = rule["lastRefresh"]?.intValue {
-            fields.append(label("Last successful sync") + " " + date(stamp))
-            if rule.flag("stale") { fields.append(label("Snapshot may be outdated")) }
+            fields.append(label("Last successful sync") + " " + date(stamp, language))
         }
         if let pages = rule["pages"]?.intValue {
             fields.append(label(rule.flag("rebuilding") ? "Rebuilding snapshot" : "Pages saved") + (language.resolved == .simplifiedChinese ? "：" : ": ") + String(pages))
+        }
+        return fields
+    }
+
+    private static func date(_ timestamp: Int, _ language: AppLanguage) -> String {
+        let locale = language == .system ? Locale.autoupdatingCurrent : Locale(identifier: language.rawValue)
+        return AutomationPresentation.timestamp(timestamp, zone: TimeZone.current.identifier, locale: locale)
+    }
+
+    static func warnings(_ rule: ComponentJSON, at now: Date = .now,
+                         language: AppLanguage = DesktopLocalization.shared.language) -> [String] {
+        guard rule.flag("network") else { return [] }
+        func label(_ key: String) -> String { L10n.lookup(key, language: language) }
+        var fields = [String]()
+        if rule["lastRefresh"]?.intValue != nil, rule.flag("stale") {
+            fields.append(label("Snapshot may be outdated"))
         }
         let issue: String? = switch rule.text("issue") {
         case "conflict": "Sync conflict"
@@ -373,7 +550,7 @@ enum BackgroundReadDisclosure {
         }
         if let issue { fields.append(label(issue)) }
         if let retry = rule["retryAfter"]?.intValue, Double(retry) > now.timeIntervalSince1970 {
-            fields.append(label("Retry after") + " " + date(retry))
+            fields.append(label("Retry after") + " " + date(retry, language))
         }
         return fields
     }
