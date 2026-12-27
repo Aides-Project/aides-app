@@ -8,16 +8,22 @@ struct KeyedHistory {
     private struct Hit {
         let user: Message
         let score: Int
+        let named: Bool
         let tentative: Bool
         let linkedEdit: Bool
     }
     private struct Segment {
         var range = 0..<Int.max
         var hits = [Hit]()
-        var strength: Int { hits.map(\.score).max() ?? 0 }
+        // A question or a quoted example cannot win a return to a
+        // previous topic by copying the whole subject and field verbatim.
+        var strength: Int {
+            hits.lazy.filter { !$0.tentative }.map { $0.named ? Int.max : $0.score }.max() ?? 0
+        }
     }
     private let query: HistoryQuery
     private let returning: Bool
+    private let topic: HistoryQuery?
     private var current = Segment()
     private var previous: Segment?
 
@@ -26,8 +32,15 @@ struct KeyedHistory {
         query = HistoryQuery(question)
         guard query.hasIdentifier, !TaskContext.historical(question),
               !TaskContext.continues(question), !TaskContext.endsScope(question) else { return nil }
-        returning = question.range(of:#"回到|回头看|\b(?:back to|return to|revisit)\b"#,
-                                    options:[.regularExpression,.caseInsensitive]) != nil
+        let direct = RecallPolicy.direct(question)
+        let marker = direct.range(of:#"回到|回头看|\b(?:back to|return to|revisit)\b"#,
+                                  options:[.regularExpression,.caseInsensitive])
+        returning = marker != nil
+        topic = marker.flatMap { part in
+            let name = direct[part.upperBound...].prefix { !".。,，!！:：?？\n".contains($0) }
+            let query = HistoryQuery(String(name))
+            return query.hasIdentifier || query.searchTerms.isEmpty ? nil : query
+        }
     }
 
     mutating func gap(at index: Int) {
@@ -66,11 +79,16 @@ struct KeyedHistory {
             current = Segment(range:index..<Int.max)
         }
         guard text.utf8.count <= 768, let score = query.identifierSupport(in:text) else { return }
+        let direct = RecallPolicy.direct(text)
         let tentative = text.contains(where: { "？?“「『\"".contains($0) }) ||
+            (direct != text && query.identifierSupport(in:direct) == nil) ||
             text.range(of:#"^\s*(?:假设|如果|举例|(?:if|suppose|example|quote)\b)"#,
                        options:[.caseInsensitive,.regularExpression]) != nil
         let linked = score == 0 && !tentative && linksEdit(text)
-        current.hits.append(Hit(user:user,score:score,tentative:tentative,linkedEdit:linked))
+        var shared = [String]()
+        if !tentative { _ = topic?.score(direct, matches: &shared) }
+        let named = topic.map { Set($0.searchTerms).isSubset(of:shared) } ?? false
+        current.hits.append(Hit(user:user,score:score,named:named,tentative:tentative,linkedEdit:linked))
         // A string of questions or examples must not evict the last
         // statement. A later short correction can still share only the ID.
         if current.hits.count > 3 {
