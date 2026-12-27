@@ -5,6 +5,23 @@ import Testing
 @testable import AidesServer
 
 struct HistoryPrecisionTests {
+    @Test func recentTranslationOnlyCompetesForAnUnresolvedBudget() {
+        let explanation = String(repeating:"The bend carries suspended sediment downstream. ",count:14)
+        let short: [Message] = [.init("Change the meeting to gate F42.",role:.user),
+                                .init("收到。",role:.assistant)]
+        let topics = (0..<12).flatMap { i in
+            [Message("河道图 \(i) 为什么会改变？",role:.user),Message(explanation,role:.assistant)]
+        }
+        let compact = short + topics
+        #expect(compact.reduce(0) { $0 + $1.text.utf8.count } > 2500)
+        #expect(!LocalHistoryHint.recentCompetition(compact))
+        let decisions = (0..<20).flatMap { i in
+            [Message("Meeting \(i). " + String(repeating:"Make room for everyone. ",count:6),role:.user),
+             Message("好。",role:.assistant)]
+        }
+        #expect(LocalHistoryHint.recentCompetition(decisions))
+    }
+
     @Test func translatedCluesPreferIndependentConstraintsAndNoWeakGapMatches() {
         let dock = Message("Monday afternoon. Boat passes at the northern dock.",role:.user)
         let sold = Message("Monday morning all boat passes sold out.",role:.user)
