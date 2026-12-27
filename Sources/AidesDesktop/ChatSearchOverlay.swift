@@ -8,11 +8,8 @@ struct ChatSearchButton: View {
         Button(action: action) {
             Image(systemName: "magnifyingglass")
                 .desktopUIFont(.title3)
-                .foregroundStyle(.secondary)
-                .frame(width: 29, height: 29)
-                .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DesktopIconButtonStyle())
         .help(L10n.text("Search chats"))
         .accessibilityLabel(L10n.text("Search chats"))
         .accessibilityIdentifier("open-chat-search")
@@ -60,11 +57,8 @@ struct ChatSearchOverlay: View {
                         }
                         Button(action: close) {
                             Image(systemName: "xmark")
-                                .foregroundStyle(.secondary)
-                                .frame(width: 25, height: 25)
-                                .contentShape(.rect)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(DesktopIconButtonStyle())
                         .accessibilityLabel(L10n.text("Close search"))
                     }
                     .padding(.horizontal, 14).padding(.top, 12)
@@ -104,6 +98,7 @@ struct ChatSearchOverlay: View {
     }
 
     private func chatResults(_ results: [Chat], current: Chat?, compact: Bool) -> some View {
+        let context = ChatSearchContext(chats: results, projects: workspace.state.projects)
         let arrangement = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
                                   : AnyLayout(HStackLayout(spacing: 10))
         return VStack(spacing: 0) {
@@ -148,16 +143,18 @@ struct ChatSearchOverlay: View {
                 ScrollView {
                     LazyVStack(spacing: 4) {
                         if results.isEmpty {
-                            Text(L10n.text(query.trimmed.isEmpty ? "No chats yet." : "No matching chats"))
-                                .desktopUIFont(.callout)
-                                .foregroundStyle(DesktopSecondary())
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(10)
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(L10n.text(query.trimmed.isEmpty ? "No chats yet." : "No matching chats"))
+                                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                                if !query.trimmed.isEmpty {
+                                    Button(L10n.text("Clear search")) { query = ""; searchFocused = true }
+                                        .desktopLink()
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
                         }
                         ForEach(results) { chat in
-                            ChatSidebarRow(chat: chat, selected: chat.id == current?.id, icon: chat.icon) {
-                                openChat(chat.id)
-                            }.id(chat.id)
+                            searchRow(chat, detail: context[chat], selected: chat.id == current?.id)
+                                .id(chat.id)
                         }
                     }
                     .padding(8)
@@ -165,7 +162,26 @@ struct ChatSearchOverlay: View {
                 .defaultScrollAnchor(.top)
                 .id(query)
                 .onChange(of: query) { selected = nil }
-                .onChange(of: selected) { if let selected { proxy.scrollTo(selected) } }
+                .onChange(of: selected, initial: true) { if let selected { proxy.scrollTo(selected) } }
+            }
+        }
+    }
+
+    private func searchRow(_ chat: Chat, detail: String?, selected: Bool) -> some View {
+        let title = chatTitle(chat)
+        return SidebarListRow(selected: selected, rowActions: nil,
+                              labelHelp: [title, detail].compactMap { $0 }.joined(separator: "\n"),
+                              action: { openChat(chat.id) }) {
+            Label {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: title).lineLimit(2)
+                    if let detail {
+                        Text(verbatim: detail).desktopUIFont(.callout)
+                            .foregroundStyle(DesktopSecondary()).lineLimit(nil)
+                    }
+                }
+            } icon: {
+                Image(systemName: chat.icon)
             }
         }
     }
