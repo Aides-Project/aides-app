@@ -144,4 +144,80 @@ struct TurnSourceBoundaryTests {
         #expect(sent.contains("VR37") == original)
         #expect(plan.input.applicationInstructions.contains("preceding exchange is unavailable") == !original)
     }
+
+    // Optional independent synthetic fixtures. Each row gets a fresh host.
+    // Observe the actual local model input, including any planning request.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_SOURCE_SCOPE_CASES"] != nil))
+    func frozenSourceScopes() async throws {
+        struct Samples: Decodable {
+            let zh, en, cases: [[String]]
+            let file: String
+        }
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_SOURCE_SCOPE_CASES"])
+        let samples = try JSONDecoder().decode(Samples.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+        try #require(!samples.cases.isEmpty)
+        for row in samples.cases {
+            try #require(row.count == 3 && ["zh", "en"].contains(row[1]))
+            let label = row[0]
+            let file = label.hasPrefix("file")
+            let keep = label.hasPrefix("keep")
+            try #require(file || keep || label.hasPrefix("block"))
+            let f = try await OperationFixture()
+            defer { f.cleanup() }
+            let store = f.service.store
+            let library = try await ReviewTestLibrary(root: f.root, store: store)
+            let model = try #require(await store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
+            func submit(_ text: String, answer: String? = nil, attached: Bool = false) async throws {
+                let files = attached ? [ChatFileAttachment(name: "meeting.txt", text: samples.file)] : nil
+                let input = NewMessage(text: text, modelID: model.id, approveCloud: false,
+                    cloudPreferenceRevision: nil, computerObservation: nil, attachments: files,
+                    toolkitResourceID: nil, toolkitMailAccountID: nil, requestID: UUID())
+                _ = try await f.service.message(in: f.chat.id, input: input, deviceID: answer == nil ? f.peer : f.owner)
+                let claim = try #require(try await store.claimQueuedReply())
+                let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
+                    exchangeLines: { _, _ in throw ModelExecutionError.unavailable },
+                    localGenerate: { request, _, _ in
+                        let context = request.context
+                        let lookup = context.blocks.contains { $0.label.hasPrefix("Lookup ") && $0.label.hasSuffix(" · catalog") }
+                        if answer == nil {
+                            let sent = try context.reviewableText()
+                            #expect(!file || !lookup, "Unexpected file lookup in \(label)")
+                            if !keep {
+                                #expect(context.history.isEmpty && !sent.contains("QH37"), "History in \(label)")
+                            }
+                            if !lookup {
+                                #expect(context.currentMessage.text == text)
+                                #expect(sent.contains("QH37") == keep, "Meeting source in \(label)")
+                                #expect(sent.contains("LX68") == file, "Attachment source in \(label)")
+                            }
+                        }
+                        return ModelOutput(text: lookup ? #"{"action":"answer"}"# : (answer ?? "OK"), inputTokens: 9, outputTokens: 2)
+                    })
+                let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
+                                           localModels: library.library, client: client)
+                let result = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                    registry: .init(workspace: f.service.host.directory), useLoop: true).run()
+                try #require(result == .completed, "Failed to finish \(label)")
+                if answer == nil {
+                    let trace = try #require(await store.snapshot().context.traces[claim.run.id])
+                    #expect(trace.calls > 0 && (!file || trace.calls == 1), "Calls in \(label)")
+                    #expect(keep || trace.sources.isEmpty, "Extra sources in \(label)")
+                    print("scope \(label) calls=\(trace.calls) sources=\(trace.sources.count)")
+                }
+            }
+            for pair in row[1] == "zh" ? samples.zh : samples.en {
+                try #require(pair.count == 2)
+                try await submit(pair[0], answer: pair[1])
+            }
+            if file {
+                do {
+                    try await submit(row[2])
+                    Issue.record("Missing attachment accepted in \(label)")
+                } catch let error as Abort {
+                    #expect(error.status == .badRequest, "Missing attachment in \(label)")
+                }
+            }
+            try await submit(row[2], attached: file)
+        }
+    }
 }
