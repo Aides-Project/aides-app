@@ -38,14 +38,14 @@ struct DesktopSettingsButtonTests {
 
     @Test func managementSheetRestoresTheStyleOutsideSettingsGroups() throws {
         let palette = DesktopTheme.study.palette(dark: false)
-        let root = button
+        let root = destructiveButton
             .managementSheetSize(.init(width: 240, height: 240))
             .background(palette.surface.color)
             .buttonStyle(.automatic)
             .environment(\.desktopAccent, DesktopAccent(theme: .study))
             .environment(\.colorScheme, .light)
         let actual = try color(render(root), x: 120, y: 120)
-        let expected = palette.action(prominent: false).fill
+        let expected = palette.action(prominent: false, destructive: true).ink
         #expect(abs(actual.r - expected.r) < 0.015 && abs(actual.g - expected.g) < 0.015
                 && abs(actual.b - expected.b) < 0.015)
     }
@@ -55,9 +55,7 @@ struct DesktopSettingsButtonTests {
             let palette = DesktopTheme.study.palette(dark: dark)
             let root = SettingsActions {
                 button.buttonStyle(.desktopFlatProminent)
-                Button(role: .destructive) {} label: {
-                    Rectangle().frame(width: 56, height: 10)
-                }
+                destructiveButton
                 button.disabled(true)
             }
             .frame(width: 240, height: 240, alignment: .topLeading)
@@ -115,6 +113,14 @@ struct DesktopSettingsButtonTests {
 
     private var button: some View {
         Button {} label: { Color.clear.frame(width: 56, height: 10) }
+    }
+
+    // Sample an opaque foreground so similar neutral fills can't mask a
+    // regression to a system button on a different macOS appearance.
+    private var destructiveButton: some View {
+        Button(role: .destructive) {} label: {
+            Rectangle().frame(width: 56, height: 10)
+        }
     }
 
     private func render(_ content: some View) throws -> NSBitmapImageRep {
