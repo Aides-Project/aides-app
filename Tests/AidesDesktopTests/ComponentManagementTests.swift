@@ -4,7 +4,7 @@ import SwiftUI
 import Testing
 @testable import AidesDesktop
 
-@MainActor private final class ManagementHost {
+@MainActor final class ManagementHost {
     let workspace = UUID(), device = UUID()
     let area = Area(name: "Field notes", icon: .book, sortOrder: 0)
     var revision = 10
@@ -281,6 +281,7 @@ extension ComponentManagementTests {
                 await none.refresh()
                 try await shot("no-members", AreaComponentsSection(workspace: workspace, area: empty.area,
                     client: none, manage: { _ in }), 710, 550)
+                empty.activation = true
                 empty.packages = []
                 await none.refresh(force: true)
                 try await shot("no-packages", AreaAddSheet(workspace: workspace, area: empty.area, client: none), 710, 520)
