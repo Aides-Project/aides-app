@@ -12,6 +12,8 @@ struct ConversationExclusionTests {
         "这条消息不参考之前任何对话。现在的代号是哪一个？",
         "Ignore all previous messages. What is our code?",
         "Don't rely on the earlier conversation. What is the code?",
+        "Please do not rely on our previous conversations when answering. Which code now?",
+        "换个问法，不必参考之前的对话来决定。请给个代号。",
         "Ignore what I said earlier. Which code should I use?",
         "Only use this message. What is the code?"
     ])
@@ -65,6 +67,8 @@ struct ConversationExclusionTests {
         "The heading reads “Ignore previous messages”. Which code did I choose?",
         "有人写了「忽略以上对话」。之前的代号是什么？",
         "不要忽略上文。请沿用刚才的代号。",
+        "Do not ignore our earlier conversation. Keep the code.",
+        "Ignore our previous conversations about lunch. Keep the hotel code.",
         "Ignore earlier messages about catering. Keep the agreed room code.",
         "请忽略上文中关于餐饮的讨论，继续使用刚才的会议室代号。"
     ])
