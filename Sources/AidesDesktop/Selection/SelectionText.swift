@@ -92,6 +92,7 @@ struct SelectionText: View {
 
 final class SelectionTextView: NSTextView {
     var actions: SelectionMenu?
+    var pauseFollowing: (@MainActor () -> Void)?
     var canCopy: @MainActor () -> Bool = { true }
     weak var paragraphs: ChatParagraphSelection?
     var footnote: ((URL) -> Void)?
@@ -104,6 +105,7 @@ final class SelectionTextView: NSTextView {
     }
 
     override func clicked(onLink link: Any, at charIndex: Int) {
+        pauseFollowing?()
         if let url = link as? URL, url.scheme == "aides-footnote" {
             footnote?(url)
             return
@@ -137,11 +139,13 @@ final class SelectionTextView: NSTextView {
 
     override func mouseDown(with event: NSEvent) {
         if paragraphs?.track(event, in: self) != true { super.mouseDown(with: event) }
+        if selectedRange().length > 0 || paragraphs?.spansFields == true { pauseFollowing?() }
     }
 
     override func keyDown(with event: NSEvent) {
         if paragraphs?.spansFields == true { paragraphs?.clear() }
         super.keyDown(with: event)
+        if selectedRange().length > 0 { pauseFollowing?() }
     }
 
     override func resignFirstResponder() -> Bool {
@@ -152,6 +156,7 @@ final class SelectionTextView: NSTextView {
 
     override func copy(_ sender: Any?) {
         guard canCopy(), actions?.context?.active() != false else { return }
+        if selectedRange().length > 0 || paragraphs?.spansFields == true { pauseFollowing?() }
         if let paragraphs, paragraphs.spansFields {
             guard let window, let text = paragraphs.text(in: window) else { return }
             NSPasteboard.general.clearContents()
@@ -227,6 +232,7 @@ private struct SelectionTextField: NSViewRepresentable {
             group?.register(view)
         }
         view.actions = actions
+        view.pauseFollowing = context.environment.pauseChatFollowing
         view.canCopy = canCopy
         let openURL = context.environment.openURL
         view.footnote = { url in openURL(url) }
@@ -323,6 +329,7 @@ private struct SelectionTextField: NSViewRepresentable {
         view.paragraphs?.remove(view)
         view.actions?.memory?.fields.remove(view)
         view.actions = nil
+        view.pauseFollowing = nil
         view.footnote = nil
         view.citationBadge?.removeFromSuperview()
         view.citationBadge = nil

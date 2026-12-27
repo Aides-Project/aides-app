@@ -91,6 +91,7 @@ struct ChatFollowUpSegments: View {
 
     @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopTypography) private var typography
+    @Environment(\.selectionContext) private var selection
 
     var body: some View {
         let metrics = ChatReadingMetrics(typography)
@@ -109,12 +110,23 @@ struct ChatFollowUpSegments: View {
                             .background(palette.bubble.background, in:.rect(cornerRadius:metrics.bubbleRadius))
                             .accessibilityIdentifier("chat-steer-user-" + entry.id.uuidString)
                     }
-                    Text(verbatim:status(entry))
-                        .desktopUIFont(.caption)
-                        .foregroundStyle(DesktopSecondary())
-                        .fixedSize(horizontal:false,vertical:true)
-                        .frame(maxWidth:.infinity,alignment:.trailing)
-                        .accessibilityIdentifier("chat-steer-status-" + entry.id.uuidString)
+                    HStack(spacing: 4) {
+                        Text(verbatim:status(entry))
+                            .desktopUIFont(.caption)
+                            .foregroundStyle(DesktopSecondary())
+                            .fixedSize(horizontal:false,vertical:true)
+                            .accessibilityIdentifier("chat-steer-status-" + entry.id.uuidString)
+                        if entry.status == .unapplied, let selection {
+                            ChatCopyButton(value: entry.text, label: ccText("Copy follow-up","复制追加消息")) {
+                                selection.active() && selection.workspace.state.chatFollowUps.contains {
+                                    $0.id == entry.id && $0.taskID == entry.taskID && $0.chatID == entry.chatID &&
+                                        $0.status == .unapplied && $0.text == entry.text
+                                }
+                            }
+                            .accessibilityIdentifier("chat-steer-copy-" + entry.id.uuidString)
+                        }
+                    }
+                    .frame(maxWidth:.infinity,alignment:.trailing)
                     if let text = entry.answer, !text.isEmpty {
                         // An intermediate answer is a host-vetted text field.
                         // Never infer a component, citation or tool from it.

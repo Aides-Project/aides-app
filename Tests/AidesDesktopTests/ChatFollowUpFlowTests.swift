@@ -115,4 +115,39 @@ struct ChatFollowUpFlowTests {
         drafts.receive(preview("First paragraph\n\nTwo",1))
         #expect(drafts.preview(for:chatID,in:state,progress:nil) == nil)
     }
+
+    @Test func restoredAttemptNeverShowsItsPredecessorsPreviewWithoutAJournal() {
+        let (_, state) = fixture()
+        var drafts = ReplyDrafts()
+        drafts.receive(ReplyPreview(id:task,attemptID:UUID(),chatID:chatID,originMessageID:origin.id,
+                                    text:"From another attempt",ownerAttemptID:UUID(),streamGeneration:1))
+        #expect(drafts.preview(for:chatID,in:state,progress:nil) == nil)
+    }
+
+    @Test @MainActor func updatesBelowAreDrivenByReceiptMilestonesEvenWithoutANewMessage() {
+        var (chat, state) = fixture()
+        let before = ChatReplyTail(origin)
+        var request = entry(1,status:.received)
+        func tail() -> ChatReplyTail {
+            let snapshot = ChatFollowUpFlow(chat:chat,state:state)
+            return ChatReplyTail(chat.messages.last,followUps:snapshot.tail)
+        }
+        state.chatFollowUps = [request]
+        let received = tail()
+        #expect(received.hasUpdate(since:before))
+        state.chatFollowUps = [request,request]
+        #expect(!tail().hasUpdate(since:received))
+        request.status = .applied
+        state.chatFollowUps = [request]
+        let applied = tail()
+        #expect(applied.hasUpdate(since:received))
+        request.answer = "First report verified."
+        state.chatFollowUps = [request]
+        let interim = tail()
+        #expect(interim.hasUpdate(since:applied))
+        chat.messages.append(Message("Both reports verified.",role:.assistant,id:task))
+        let completed = tail()
+        #expect(completed.hasUpdate(since:interim))
+        #expect(!ChatReplyTail(nil).hasUpdate(since:completed))
+    }
 }

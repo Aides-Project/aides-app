@@ -174,7 +174,8 @@ struct ReplyDrafts {
         candidates.first { draft in
             guard !draft.text.isEmpty, draft.chatID == chat,
                   state.tasks.contains(where: {
-                      $0.id == draft.id && $0.status == .running && $0.isReply(in: chat, to: draft.originMessageID)
+                      $0.id == draft.id && $0.status == .running && $0.isReply(in: chat, to: draft.originMessageID) &&
+                          ($0.followUpAttemptID == nil || $0.followUpAttemptID == draft.ownerAttemptID)
                   })
             else { return false }
             guard let progress else { return true }

@@ -61,6 +61,8 @@ private struct HoldReadingPosition: EnvironmentKey {
 }
 
 extension EnvironmentValues {
+    @Entry var pauseChatFollowing: (@MainActor () -> Void)? = nil
+
     var holdReadingPosition: (@MainActor () -> Void)? {
         get { self[HoldReadingPosition.self] }
         set { self[HoldReadingPosition.self] = newValue }
@@ -80,6 +82,7 @@ private struct ChatReadingScroll: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .environment(\.pauseChatFollowing, stopFollowing)
             .environment(\.holdReadingPosition, {
                 // Detach a previously pinned bottom edge *before* expanding.
                 // The layout preference arrives after the first size change.

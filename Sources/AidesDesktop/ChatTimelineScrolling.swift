@@ -13,6 +13,14 @@ struct ChatReplyTail: Equatable {
         text = ChatPresentationMode.enabled ? message?.text : message.map(ChatPresentationMode.durableText)
         revision = ChatPresentationMode.enabled ? message?.presentation?.revision : nil
     }
+
+    func hasUpdate(since prior: Self) -> Bool {
+        guard id != nil else { return false }
+        if id != prior.id || revision != prior.revision || text != prior.text { return true }
+        // No new chat message is added for steering. A pending receipt,
+        // adoption or interim answer can arrive while the tail stays still.
+        return followUps.count >= prior.followUps.count && followUps != prior.followUps
+    }
 }
 
 /// Keep high-frequency geometry and visibility changes local to the scroll
@@ -32,6 +40,7 @@ struct ChatTimelineScrolling: ViewModifier {
     @AppStorage("aides.chatTimeline.bookmarks") private var storedBookmarks = ""
     @ViewState private var followsLatestReply = true
     @ViewState private var isScrollingManually = false
+    @ViewState private var newContentBelow = false
     @ViewState private var visibleMessages: Set<UUID> = []
     @ViewState private var scrollPosition = ScrollPosition(idType: UUID.self)
     @ViewState private var scrollableHeight: CGFloat = 0
@@ -159,14 +168,40 @@ struct ChatTimelineScrolling: ViewModifier {
                     break
                 }
             }
-            .onChange(of: tail) { _, _ in
-                guard followsLatestReply, !isScrollingManually else { return }
-                if let bottomTarget, !visibleMessages.contains(bottomTarget) {
-                    scrollPosition.scrollTo(id: bottomTarget, anchor: .bottom)
-                } else {
-                    scrollPosition.scrollTo(edge: .bottom)
+            .onChange(of: chat) {
+                newContentBelow = false
+                followsLatestReply = true
+            }
+            .onChange(of: followsLatestReply) { if followsLatestReply { newContentBelow = false } }
+            .onChange(of: tail) { previous, current in
+                if followsLatestReply && !isScrollingManually { jumpToLatest() }
+                else if !newContentBelow && current.hasUpdate(since: previous) { newContentBelow = true }
+            }
+            .overlay(alignment: .bottom) {
+                if newContentBelow && !followsLatestReply {
+                    Button {
+                        scrubHeight = nil
+                        followsLatestReply = true
+                        let animate = !reduceMotion && bottomTarget.map(visibleMessages.contains) == true
+                        withAnimation(animate ? .easeOut(duration: 0.16) : nil) { jumpToLatest() }
+                    } label: {
+                        Label(ccText("New content below", "下方有新内容"), systemImage: "arrow.down")
+                            .desktopUIFont(.callout)
+                    }
+                    .buttonStyle(.bordered)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.bottom, 8)
+                    .accessibilityIdentifier("chat-new-below")
                 }
             }
+    }
+
+    private func jumpToLatest() {
+        if let bottomTarget, !visibleMessages.contains(bottomTarget) {
+            scrollPosition.scrollTo(id: bottomTarget, anchor: .bottom)
+        } else {
+            scrollPosition.scrollTo(edge: .bottom)
+        }
     }
 
     private struct Viewport: Equatable {
