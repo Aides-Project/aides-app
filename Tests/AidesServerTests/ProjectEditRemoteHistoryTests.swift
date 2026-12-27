@@ -44,7 +44,10 @@ struct ProjectEditRemoteHistoryTests {
                 let review = try #require(result.reviews.first)
                 let request = ProjectEditReviewRequest(revision: result.revision, id: review.id,
                     fingerprint: review.fingerprint, sequence: review.sequence, selected: review.selected)
-                return try await store.routedEditResult(run, device: device, command: .decide(request)).summary
+                let first = try await store.routedEditResult(run, device: device, command: .decide(request)).summary
+                let retry = try await store.routedEditResult(run, device: device, command: .decide(request)).summary
+                #expect(first.revision == retry.revision)
+                return first
             }
             let current = try await store.routedEditResult(run, device: third).summary
             if mode == .ask { #expect(try Data(contentsOf: path) == before) }
@@ -96,7 +99,9 @@ extension ProjectEditRemoteHistoryTests {
         let item = UUID(), run = session.claim.run.id
         let seal = String(repeating: "d", count: 64)
         let reverse = ProjectEditReverseRequest(id: UUID(), revision: 1, action: .undo, selected: [item])
-        for command in [ProjectEditResultCommand?.none, .reverse(reverse)] {
+        let fake = ProjectEditReviewRequest(revision: 1, id: UUID(), fingerprint: seal, sequence: 1, selected: [item])
+        let probes: [ProjectEditResultCommand?] = [nil, .reverse(reverse), .decide(fake)]
+        for command in probes {
             let request = Task {
                 try await WorkspaceSession.$current.withValue(caller) {
                     try await store.routedEditResult(run, device: caller.device, command: command)

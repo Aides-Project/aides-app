@@ -9,6 +9,7 @@ struct RemoteDiskHistory: Codable, Sendable {
         case original(ProjectEditOriginalRequest)
         case page(Int, UUID, Int)
         case reverse(ProjectEditReverseRequest)
+        case replay(ProjectEditReviewRequest)
         case commit(ProjectEditReviewRequest)
         case decide(ProjectEditReviewRequest, ProjectEditIntent?)
     }
@@ -66,6 +67,12 @@ extension RemoteEditDisk {
                                                       batches: batches, device: job.requester, journal: journal)
             automatic = prepared?.rule == .routine
             latest = try history(journal)
+        case .replay(let request):
+            let choice = ProjectEditDecision(id: request.id, fingerprint: request.fingerprint,
+                                             sequence: request.sequence, selected: request.selected)
+            guard scope.editable, batches.contains(where: { scope.contains($0, grant: grant) &&
+                $0.decision == choice && $0.approver == job.requester
+            }) else { throw ProjectIO.changed }
         case .commit(let request):
             try resolve(command, request: request, automatic: true, intent: nil, journal: journal, batches: batches)
             latest = try history(journal)

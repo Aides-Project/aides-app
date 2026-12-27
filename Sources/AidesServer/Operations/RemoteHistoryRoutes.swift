@@ -34,10 +34,15 @@ extension StateStore where State == ServerState {
             action = .summary
         }
         let members = RemoteDiskHistory.members(state, run: run)
-        func send(_ action: RemoteDiskHistory.Action) async throws -> RemoteHistoryReply {
+        func send(_ action: RemoteDiskHistory.Action,
+                  review: ProjectEditReview? = nil) async throws -> RemoteHistoryReply {
             let job = RemoteDiskHistory(scope: scope.history, members: members, action: action)
             let data = try await gateway.sendRemoteEdit(grant: grant, device: device, store: self,
                 payload: AppJSON.encoder().encode(RemoteDiskCommand.history(job))) { live, item, fingerprint in
+                if let item {
+                    guard let review, review.expires > .now, review.fingerprint == fingerprint,
+                          review.selected.contains(item) else { throw ProjectIO.changed }
+                }
                 try job.validate(live, gateway: gateway, grant: grant, device: device,
                                  item: item, fingerprint: fingerprint)
             }
@@ -46,7 +51,23 @@ extension StateStore where State == ServerState {
             try job.check(reply, grant: grant)
             return reply
         }
-        var reply = try await send(action)
+        var reply: RemoteHistoryReply
+        if case .decide(let request, let intent) = action {
+            // A client-supplied item and digest alone cannot arm a permit.
+            // Obtain the live proposal without granting any disk writes.
+            let current = try await send(.summary).summary
+            if let review = current.reviews.first(where: { $0.id == request.id }) {
+                guard current.revision == request.revision, review.expires > .now,
+                      review.fingerprint == request.fingerprint, review.sequence == request.sequence,
+                      (review.action == .apply) == (intent != nil),
+                      Set(request.selected).isSubset(of: review.selected) else { throw ProjectIO.changed }
+                reply = try await send(action, review: review)
+            } else {
+                reply = try await send(.replay(request))
+            }
+        } else {
+            reply = try await send(action)
+        }
         if reply.automatic {
             // The first request fixed the ordered inverse and saved it.
             // A second authenticated call rechecks its exact predecessors,
@@ -58,7 +79,7 @@ extension StateStore where State == ServerState {
             let commit = ProjectEditReviewRequest(revision: reply.summary.revision, id: review.id,
                                                   fingerprint: review.fingerprint, sequence: review.sequence,
                                                   selected: review.selected)
-            reply = try await send(.commit(commit))
+            reply = try await send(.commit(commit), review: review)
         }
         try recordRemoteEdits(reply.summary, grant: grant, device: device)
         if scope.history.waiting && scope.editable {
@@ -81,7 +102,7 @@ extension RemoteDiskHistory {
         }
         let permit: ProjectEditReviewRequest?
         switch action {
-        case .summary, .page, .reverse, .original:
+        case .summary, .page, .reverse, .original, .replay:
             permit = nil
         case .commit(let request):
             permit = request
