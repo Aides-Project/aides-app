@@ -78,6 +78,33 @@ package enum MaterialVision {
         }
     }
 
+    /// Divide the oriented source into bounded regions, with margins for
+    /// characters on a boundary. Only one region owns each detected centre.
+    /// Never hand a shared-stride subimage to Vision.
+    static func inspect(_ source: CGImage, region: CGRect, deadline: ContinuousClock.Instant) throws -> [Line] {
+        let columns = Int(ceil(region.width / 1320))
+        let rows = Int(ceil(region.height / 2200))
+        guard columns > 0, rows > 0, columns * rows <= 10 else { throw SelectedMaterial.narrow }
+        var result = [Line]()
+        for row in 0..<rows {
+            for col in 0..<columns {
+                try Task.checkCancellation()
+                guard ContinuousClock.now < deadline else { throw SelectedMaterial.narrow }
+                let width = region.width / Double(columns), height = region.height / Double(rows)
+                let box = CGRect(x:region.minX + width*Double(col),y:region.minY + height*Double(row),
+                                 width:width,height:height)
+                let expanded = box.insetBy(dx:-60,dy:-36).integral.intersection(region)
+                let found = try autoreleasepool {
+                    let image = try tile(source,rect:expanded)
+                    return try recognize(image,in:expanded)
+                }
+                result += found.filter { box.contains(CGPoint(x:$0.box.midX,y:$0.box.midY)) }
+            }
+        }
+        guard result.count <= 5000 else { throw SelectedMaterial.narrow }
+        return result
+    }
+
     static func rows(_ lines: [Line], positions: Bool = false) -> [String] {
         var rows = [[Line]]()
         for line in lines.sorted(by: { $0.box.midY < $1.box.midY }) {

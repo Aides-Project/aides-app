@@ -20,7 +20,7 @@ enum ChatImageSnapshot {
         return formats.contains { type.conforms(to: $0) }
     }
 
-    static func make(from bytes: Data, budget: Int = maximumImageBytes) throws -> Data {
+    private static func validated(_ bytes: Data) throws -> (CGImageSource, Int, Int) {
         guard bytes.count <= maximumSourceBytes,
               let source = CGImageSourceCreateWithData(bytes as CFData, nil),
               let identifier = CGImageSourceGetType(source),
@@ -29,6 +29,32 @@ enum ChatImageSnapshot {
               width <= 100_000_000 / height else {
             throw ChatAttachmentError.image
         }
+        return (source, width, height)
+    }
+
+    /// Decode one oriented frame. Coordinates in review are always relative
+    /// to the upright original, including when the decoder scales it down.
+    static func original(_ bytes: Data) throws -> (image:CGImage, size:CGSize, orientation:Int, multiple:Bool) {
+        let (source,width,height) = try validated(bytes)
+        guard CGImageSourceGetStatus(source) == .statusComplete else { throw ChatAttachmentError.image }
+        let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String:Any]
+        let rotation = metadata?[kCGImagePropertyOrientation as String] as? Int ?? 1
+        let size = (5...8).contains(rotation) ? CGSize(width:height,height:width) : CGSize(width:width,height:height)
+        let scale = min(1, sqrt(11_950_000 / (size.width * size.height)))
+        let options = [
+            kCGImageSourceCreateThumbnailFromImageAlways:true,
+            kCGImageSourceCreateThumbnailWithTransform:true,
+            kCGImageSourceThumbnailMaxPixelSize:min(6144, Int(CGFloat(max(width,height)) * scale))
+        ] as CFDictionary
+        guard (1...8).contains(rotation),
+              let image = CGImageSourceCreateThumbnailAtIndex(source,0,options),
+              image.height > 0, image.width > 0, max(image.width,image.height) <= 6144,
+              image.width <= 12_000_000 / image.height else { throw ChatAttachmentError.image }
+        return (image, size, rotation, CGImageSourceGetCount(source) > 1)
+    }
+
+    static func make(from bytes: Data, budget: Int = maximumImageBytes) throws -> Data {
+        let (source,_,_) = try validated(bytes)
         for edge in [longestSide, 960, 640, 384] {
             let options = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,

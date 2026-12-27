@@ -91,19 +91,24 @@ package enum SelectedMaterial {
     package static func needsReview(_ url: URL) throws -> Bool {
         let ext = url.pathExtension.lowercased()
         guard try ChatFileSnapshot.checked(url).isRegularFile == true else { return false }
-        if ext == "pdf" { return true }
+        if ext == "pdf" || ext == "srt" || ext == "vtt" || ChatImageSnapshot.supports(url) { return true }
         return (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) > ChatFileAttachment.maximumFileBytes
-            && !ChatImageSnapshot.supports(url)
     }
 
     package static func read(_ url: URL, options: MaterialOptions) async throws -> MaterialReview {
         try Task.checkCancellation()
         let ext = url.pathExtension.lowercased()
-        guard ext == "pdf" || textFormats.contains(ext) else { throw unsupported }
+        let image = ChatImageSnapshot.supports(url)
+        guard image || ["pdf","srt","vtt"].contains(ext) || textFormats.contains(ext) else { throw unsupported }
         let start = Date()
-        let data = try ChatFileSnapshot.data(url, limit: ext == "pdf" ? 32 << 20 : 4 << 20)
+        let data = try ChatFileSnapshot.data(url, limit: ext == "pdf" || image ? 32 << 20 : 4 << 20)
         let elapsed = ms(start)
-        var draft = try ext == "pdf" ? DocumentPages.excerpt(data, options) : lines(data, options)
+        var draft: MaterialDraft
+        switch ext {
+        case "pdf": draft = try DocumentPages.excerpt(data, options)
+        case "srt","vtt": draft = try MaterialCue.subtitles(data,vtt:ext == "vtt",options:options)
+        default: draft = try image ? picture(data,options) : lines(data,options)
+        }
         draft.timing["read"] = elapsed
         return try draft.finish(name: url.lastPathComponent, bytes: data)
     }
