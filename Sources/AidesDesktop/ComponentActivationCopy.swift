@@ -50,8 +50,8 @@ enum ComponentActivationCopy {
     }
 
     static func unavailable(_ row: ComponentJSON, item: ComponentJSON) -> String {
-        let names = row.items("options").filter { $0.flag("selected") && !$0.flag("available") }
-            .map { item.componentCopy.resolve($0.fieldName) }
+        let choices = ComponentFeatureChoices(row: row, item: item)
+        let names = choices.options.filter { $0.flag("selected") && !$0.flag("available") }.map(choices.label)
         return names.isEmpty ? "" : ccText("Unavailable actions", "不可用操作") + "\n" + names.joined(separator: ccText(", ", "、"))
     }
 

@@ -102,8 +102,9 @@ struct PausedComponentFeatures: View {
                                 Text(verbatim: source).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                             }
                             let operations = item["connectors"]?[binding.text("entry")]?.items("operations") ?? []
+                            let choices = ComponentFeatureChoices(row: binding, item: item)
                             ForEach(operations, id: \.fieldID) { op in
-                                saved(item.componentCopy.resolve(op.fieldName),
+                                saved(choices.label(op),
                                       on: enabled.map { $0 && binding.strings("operations").contains(op.fieldID) })
                             }
                         } else {

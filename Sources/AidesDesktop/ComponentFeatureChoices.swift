@@ -14,7 +14,32 @@ struct ComponentFeatureChoices {
     var selected: Set<String> { switchedOff ? [] : Set(row.strings("selected")) }
 
     func label(_ option: ComponentJSON) -> String {
-        item.componentCopy.resolve(option.fieldName)
+        let title = option.fieldName
+        let copy = item.componentCopy
+        if title.hasPrefix(ComponentMessages.marker) {
+            return copy.message(String(title.dropFirst(ComponentMessages.marker.count))) ?? option.fieldID
+        }
+        // Only exact operation names from this installation's declaration can
+        // use the legacy vocabulary. Never translate account or binding names.
+        guard isSource, !option.fieldID.isEmpty,
+              item["connectors"]?[row.text("entry")]?.items("operations").contains(where: {
+                  $0.fieldID == option.fieldID && $0["name"] == .string(title)
+              }) == true else { return title }
+        let key = "op." + option.fieldID
+        let display: String
+        if copy.tables["en"]?[key] == .string(title), let translated = copy.message(key) {
+            display = translated
+        } else {
+            let legacy = "component.operation." + title
+            let translated = L10n.lookup(legacy)
+            display = translated == legacy ? title : translated
+        }
+        // Retain the cost warning in both versions of this legacy title.
+        switch display {
+        case "Generate candidates · may use credits": return "Generate candidates (may use credits)"
+        case "生成候选方案 · 可能消耗额度": return "生成候选方案（可能消耗额度）"
+        default: return display
+        }
     }
 
     func matches(_ query: String) -> Bool {
@@ -22,7 +47,10 @@ struct ComponentFeatureChoices {
     }
 
     func filtered(_ query: String) -> [ComponentJSON] {
-        matches(query) ? options : options.filter { label($0).localizedStandardContains(query) }
+        matches(query) ? options : options.filter {
+            label($0).localizedStandardContains(query) ||
+                (!$0.fieldName.hasPrefix(ComponentMessages.marker) && $0.fieldName.localizedStandardContains(query))
+        }
     }
 
     func visible(_ query: String) -> Bool {
