@@ -4,8 +4,8 @@ import Foundation
 
 enum LookupFailure: Error { case invalidResponse }
 
-/// User constraints can only narrow an existing grant. Derive them from
-/// this request, never from a search result, method description or reply.
+/// Only user instructions can narrow an existing grant. Never derive
+/// limits from a search result, method description or assistant reply.
 struct ReadConditions: Sendable {
     var forbidden = false
     var prior = false
@@ -34,15 +34,7 @@ struct ReadConditions: Sendable {
             (conditional && matches(#"\b(?:guide|skill|method)\b|指南|技能|方法"#))
         if method && TaskContext.recalls(text) { prior = true }
 
-        // Only the built-in storage list has this known first-page contract.
-        // No arbitrary tool parameter is inferred from a number in a prompt.
-        if text.utf8.count <= 2048, operations.contains(where: Self.pagedList) {
-            let sizes = text.lowercased().matches(of: /\b([a-z]+|[0-9]+)\s+(?:rows?|records?|samples?)\b|([0-9]+|[一二三四五六七八九十]+)\s*[行条]/)
-            rowCeiling = sizes.compactMap { match -> Int? in
-                guard let token = match.output.1 ?? match.output.2 else { return nil }
-                return Int(token) ?? Self.smallCounts[String(token)]
-            }.min()
-        }
+        restrictPage(text, operations: operations)
 
         // A positive clause can narrow a veto to a separate named binding.
         // Never infer a grant or disambiguate accounts from their names.
@@ -103,6 +95,18 @@ struct ReadConditions: Sendable {
 
     func blocks(_ action: ComponentContextRead) -> Bool {
         (readOnly && action.mutatingAction) || scope?.contains(action.binding.id) == false
+    }
+
+    // Only the built-in storage list has this known first-page contract.
+    // No arbitrary tool parameter is inferred from a number in a prompt.
+    mutating func restrictPage(_ text: String, operations: [ComponentContextRead]) {
+        guard text.utf8.count <= 2048, operations.contains(where: Self.pagedList) else { return }
+        let sizes = text.lowercased().matches(of: /\b([a-z]+|[0-9]+)\s+(?:rows?|records?|samples?)\b|([0-9]+|[一二三四五六七八九十]+)\s*[行条]/)
+        for match in sizes {
+            guard let token = match.output.1 ?? match.output.2,
+                  let limit = Int(token) ?? Self.smallCounts[String(token)] else { continue }
+            rowCeiling = min(rowCeiling ?? limit, limit)
+        }
     }
 
     private static let smallCounts: [String: Int] = {
@@ -721,6 +725,12 @@ struct TurnSession: Sendable {
                   ServerState.safeNote(message.text) else { return [] }
             uses.insert(.recentChoice(message.id, revision, message.role, message.text))
             lines.append(message.role.rawValue + " · " + message.text)
+        }
+        // This is the same verified decision required by readBarrier.
+        // Its ceiling constrains all later requests, including a second
+        // proposal after a smaller page and after a checkpoint restore.
+        if conditions?.prior == true, clues.contains(where: { $0.id == lastUser.id }) {
+            conditions?.restrictPage(RecallPolicy.direct(lastUser.text), operations: catalog.operations)
         }
         displayed.formUnion(uses)
         return lines
