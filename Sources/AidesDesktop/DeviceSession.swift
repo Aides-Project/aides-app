@@ -147,6 +147,35 @@ final class DeviceSession {
         }
     }
 
+    private var remoteEditScope: RemoteProjectEditVault.Scope {
+        .init(workspace: workspaceID, target: device, support: support, protected: protected)
+    }
+
+    private func pairedEditor(_ client: ServerClient) -> Bool {
+        guard let workspace, !workspace.isLocalMode, !workspace.isPreview,
+              ChatSession(workspace) != nil, workspace.currentWorkspaceID == workspaceID,
+              workspace.deviceID == device, client.credential?.deviceID == device,
+              client.endpoint.url.scheme == "https", !client.endpoint.isLoopback,
+              let active = try? workspace.authenticated(), client.belongsToSameLease(as: active),
+              let host = board.host, host != device, let profile = ownProfile,
+              profile.online, profile.verifiedHost != true, profile.access?.managed == true
+        else { return false }
+        return true
+    }
+
+    func saveRemoteEditFolder(_ url: URL, for prompt: ResourcePrompt, expected: ComponentFilePin) async throws -> String {
+        let generation = epoch
+        guard let client = try workspace?.authenticated(), pairedEditor(client),
+              workspace?.canChooseEditFolderHere == true, prompt.target == device,
+              let revision = ownProfile?.access?.fileVersion else { throw CancellationError() }
+        let name = try await RemoteProjectEditVault.shared.save(url, prompt: prompt, expected: expected,
+                                                               scope: remoteEditScope)
+        try Task.checkCancellation()
+        guard generation == epoch, pairedEditor(client), workspace?.canChooseEditFolderHere == true,
+              revision == ownProfile?.access?.fileVersion else { throw CancellationError() }
+        return name
+    }
+
     private func startAppleServices(_ workspace: Workspace, id: UUID, device: UUID) {
         guard let client = try? workspace.authenticated(), client.credential?.deviceID == device,
               client.requests != nil else { return }
