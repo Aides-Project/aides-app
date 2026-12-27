@@ -17,6 +17,7 @@ final class ReadingReplayPeer {
     let edits: ProjectEditResults
     let token = UUID().uuidString
     private(set) var reads = [String: Int]()
+    private(set) var artifactReads = [UUID: Int]()
     private(set) var pages = Set<UUID>()
     private(set) var denied = Set<UUID>()
     private var canvasAttempt: UUID?
@@ -158,6 +159,7 @@ final class ReadingReplayPeer {
                 ArtifactDescriptor.header: try JSONEncoder().encode(descriptor).base64EncodedString()
             ])
             reads[descriptor.format.rawValue, default: 0] += 1
+            artifactReads[access.reference.id, default: 0] += 1
         default:
             if call.request.httpMethod == "GET" {
                 for file in edits.files where route == "tasks/\(id)/edit-results/\(edits.revision)/\(file.id)/0" {

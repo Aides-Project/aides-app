@@ -83,11 +83,11 @@ struct ReadingReplayWindowTests {
             try await fixture.waitForElement { $0.accessibilityIdentifier?() == "edit-more" }
             try await ui.initial(peer: peer)
             try await ui.plotAndTable()
-            try await ui.coverAndReport()
+            let cover = try await ui.coverAndReport(peer: peer)
             try await ui.canvas(peer: peer)
             try await ui.results(peer: peer)
             try await ui.source()
-            try await ui.revokeImage(peer, workspace: workspace)
+            try await ui.revokeImage(cover, peer: peer, workspace: workspace)
         } catch {
             ui.reportMissing()
             throw error
@@ -227,19 +227,24 @@ private struct ReadingReplayUI {
         try await fixture.settle { table.numberOfRows == 2 && table.selectedRow == 1 }
     }
 
-    func coverAndReport() async throws {
+    func coverAndReport(peer: ReadingReplayPeer) async throws -> UUID {
         let next = try #require(matches("chat-gallery-next").min {
             ($0.accessibilityFrame?().midY ?? 0) < ($1.accessibilityFrame?().midY ?? 0)
         })
         try #require(next.accessibilityPerformPress?() == true)
         try await fixture.settle()
+        let images = try #require(peer.reply.presentation?.blocks.filter { $0.kind == "gallery" })
+        let cover = try #require(images.dropFirst().first?.artifact?.id)
+        let before = peer.artifactReads[cover, default: 0]
         try await press("chat-gallery-cover")
         try await ready("chat-weekly-preview-cover")
+        #expect(peer.artifactReads[cover, default: 0] > before)
         try await press("chat-file-open")
         try await ready("chat-weekly-report")
         try await press("chat-file-open")
         try await fixture.settle { matches("chat-weekly-report").isEmpty }
         #expect(!matches("chat-weekly-preview-cover").isEmpty)
+        return cover
     }
 
     func canvas(peer: ReadingReplayPeer) async throws {
@@ -251,7 +256,7 @@ private struct ReadingReplayUI {
         try #require(weekday.accessibilityPerformIncrement?() == true)
         try await fixture.settle { peer.reads["canvas-event"] == 1 }
         try await fixture.settle {
-            elements.contains { title($0).contains("305") }
+            matches("chat-weekly-preview-forecast").contains { title($0).contains("305") }
         }
         try await press("canvas-pause")
         try await press("canvas-resume")
@@ -319,13 +324,12 @@ private struct ReadingReplayUI {
         try await fixture.settle { !sheet.isVisible && fixture.window.attachedSheet == nil }
     }
 
-    func revokeImage(_ peer: ReadingReplayPeer, workspace: Workspace) async throws {
-        let reference = try #require(peer.reply.presentation?.blocks.filter { $0.kind == "gallery" }.dropFirst().first?.artifact)
-        peer.denyImage = reference.id
+    func revokeImage(_ cover: UUID, peer: ReadingReplayPeer, workspace: Workspace) async throws {
+        peer.denyImage = cover
         // Simulate a permission-change notification without altering the
         // original message or the bytes of the already issued report.
         workspace.state.revision += 1
-        try await fixture.settle { peer.denied.contains(reference.id) }
+        try await fixture.settle { peer.denied.contains(cover) }
         try await fixture.settle { matches("chat-weekly-preview-cover").isEmpty }
         try await ready("chat-chart-data")
         try await ready("chat-file-open")
