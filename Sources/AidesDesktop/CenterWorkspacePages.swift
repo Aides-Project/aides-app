@@ -6,7 +6,6 @@ import SwiftUI
 struct CenterWorkspacePages: View {
     let width: CGFloat
     @Environment(CenterModel.self) private var model
-    @Environment(CenterMedia.self) private var media
     @Environment(\.desktopTypography) private var type
     @Environment(\.desktopPalette) private var palette
 
@@ -15,8 +14,7 @@ struct CenterWorkspacePages: View {
             if model.page == .sources {
                 sources
             } else if !model.connected {
-                empty(ccText("Reconnect in Settings → Server to manage components.",
-                             "请在设置 → 服务器中重新连接，然后管理组件。"))
+                CenterConnectionRecovery()
             } else if model.client.catalog == nil {
                 if model.loading { ProgressView() }
                 else { empty(ccText("Could not load installed components.", "无法载入已安装的组件。")) }
@@ -43,7 +41,9 @@ struct CenterWorkspacePages: View {
 
     private var reload: some View {
         Button(ccText("Reload", "重新载入")) { Task { await model.load(force: true) } }
-            .buttonStyle(.desktopFlat).disabled(!model.connected || model.loading || model.checking)
+            .buttonStyle(.desktopFlatProminent)
+            .disabled(!model.connected || model.loading || model.media.loading || model.checking || model.client.busy)
+            .accessibilityIdentifier("component-center-reload")
     }
 
     @ViewBuilder private var installed: some View {
@@ -134,86 +134,208 @@ struct CenterWorkspacePages: View {
         .background(palette.sidebar.color, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
     }
 
-    private func heading(_ title: String) -> some View {
-        Text(verbatim: title).desktopUIFont(.title3, weight: .semibold)
-            .accessibilityAddTraits(.isHeader).padding(.bottom, 8)
-    }
-
-    private func fact(_ title: String, _ value: String) -> some View {
-        CenterDetailFact(label: title, value: value, width: width)
-    }
-
-    private func sourceTime(_ stamp: String) -> String {
-        guard let date = try? Date(stamp, strategy: .iso8601) else {
-            return ccText("Last success unknown", "最近成功时间未知")
-        }
-        return ccText("Last success ", "最近成功 ") + date.formatted(.dateTime.year().month().day().hour().minute().locale(L10n.locale))
-    }
-
-    private var catalogState: String {
-        guard let catalog = model.catalog else { return ccText("Catalog unavailable", "目录不可用") }
-        let state: String
-        if catalog.flag("cached") { state = ccText("Read-only cache", "只读缓存") }
-        else if model.readOnly { state = ccText("Read only · Check server compatibility", "只读 · 请核对服务器兼容性") }
-        else { state = ccText("Verified", "已核验") }
-        return state + " · " + sourceTime(catalog.text("checkedAt"))
-    }
-
-    private var contentState: String {
-        if model.catalog == nil { return ccText("Catalog unavailable", "目录不可用") }
-        guard model.catalog?["centerVersion"]?.intValue == 1 else {
-            return ccText("Not supported by this host", "当前主机不支持官网资料")
-        }
-        if media.failed { return ccText("Unavailable · Using catalog text", "暂不可用 · 使用目录文案") }
-        guard media.index != nil else { return ccText("Not loaded", "尚未载入") }
-        return (media.cached ? ccText("Cached", "缓存") : ccText("Loaded", "已载入")) + " · " + sourceTime(media.checkedAt)
-    }
-
     private var sources: some View {
-        let local = model.workspace.isLocalMode
-        let kind = local ? ccText("Local", "本机") : ccText("Remote", "远程")
-        let connection = model.connected ? ccText("Connected", "已连接") : ccText("Disconnected", "未连接")
-        return VStack(alignment: .leading, spacing: 21) {
-            VStack(alignment: .leading, spacing: 0) {
-                heading(ccText("Current workspace", "当前工作区"))
-                fact(ccText("Server", "主机"), [model.hostName, kind, connection].joined(separator: " · "))
-                Divider()
-                fact(ccText("This Mac", "本机"), model.workspace.isPreview ? "Mac" : model.workspace.deviceName)
-                Divider()
-                fact(ccText("Installation scope", "安装范围"),
-                     ccText("The host installs and updates components for the workspace. Choose an Area to review and enable access.",
-                            "由工作区主机安装和更新组件。选择领域后，核对并启用所需权限。"))
-            }
-            VStack(alignment: .leading, spacing: 0) {
-                heading(ccText("Where component information comes from", "组件资料从哪里来"))
-                fact(ccText("Signed catalog", "官方签名目录"), catalogState + "\n" +
-                     ccText("The App Server verifies identities, versions, compatibility, permissions and packages.",
-                            "App Server 验证组件身份、版本、兼容性、权限声明和安装包。"))
-                Divider()
-                fact(ccText("Website content", "官网内容"), contentState + "\n" +
-                     ccText("Descriptions, examples and changes come from the corresponding release and its translations.",
-                            "介绍、示例和更新日志来自对应发布版本的说明和译文。"))
-                Divider()
-                fact(ccText("Workspace", "当前工作区"),
-                     ccText("The workspace provides installed versions, pending updates, Area membership and access.",
-                            "工作区提供已安装版本、待处理更新、加入的领域和实际授权。"))
-                Divider()
-                fact(ccText("While offline", "离线时"),
-                     ccText("A previously verified catalog can be browsed. Reconnect and refresh before installing or updating.",
-                            "可浏览上次验证的目录。恢复连接并重新验证后才能安装或更新。"))
-            }
+        VStack(alignment: .leading, spacing: 16) {
             if model.connected {
-                DisclosureGroup(ccText("Technical details", "技术详情")) {
-                    if let id = model.client.catalog?["workspaceID"]?.stringValue { fact(ccText("Workspace", "工作区"), id) }
-                    if !local { fact(ccText("App Server", "App Server"), model.workspace.address) }
-                    if let revision = model.catalog?["catalogRevision"]?.intValue {
-                        fact(ccText("Catalog revision", "目录修订号"), String(revision))
-                    }
-                }
-                reload
+                CenterSourceSummary(width: width, reload: reload)
+            } else {
+                CenterConnectionRecovery()
             }
         }
         .padding(.top, 8).frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Keep verification of the install source independent of presentation data.
+/// A website refresh can fail while matched cached or bundled copy is still visible.
+struct CenterSourceStatus {
+    let label: String
+    var checkedAt: String?
+    var warning: String?
+
+    static func catalog(_ catalog: ComponentJSON?, loading: Bool, readOnly: Bool, now: Date) -> Self {
+        if loading { return .init(label: ccText("Checking…", "正在核验…")) }
+        guard let catalog else {
+            return .init(label: ccText("Unavailable", "不可用"),
+                         warning: ccText("Check the host’s network and reload before installing or updating.",
+                                         "请检查主机网络并重新载入，再安装或更新。"))
+        }
+        let stamp = catalog.text("checkedAt")
+        if let expiry = catalog["expiresAt"],
+           ((try? Date(expiry.stringValue ?? "", strategy: .iso8601)) ?? .distantPast) <= now {
+            return .init(label: ccText("Verification expired", "核验已过期"), checkedAt: stamp,
+                         warning: ccText("Reload to verify the catalog again.", "请重新载入以核验目录。"))
+        }
+        if catalog.flag("cached") {
+            return .init(label: ccText("Read-only cache", "只读缓存"), checkedAt: stamp,
+                         warning: ccText("The host couldn’t verify a new catalog. Reload before installing or updating.",
+                                         "主机未能核验新目录，请重新载入后再安装或更新。"))
+        }
+        if readOnly {
+            return .init(label: ccText("Read only", "只读"), checkedAt: stamp,
+                         warning: ccText("Update the App Server to install components.", "请更新工作区服务器后再安装组件。"))
+        }
+        return .init(label: ccText("Verified", "已核验"), checkedAt: stamp)
+    }
+
+    static func website(supported: Bool, loading: Bool, failed: Bool, cached: Bool,
+                        checkedAt: String, matches: Int?, total: Int) -> Self {
+        guard supported else { return .init(label: ccText("Not supported by this host", "主机暂不支持")) }
+        if loading { return .init(label: ccText("Loading…", "正在载入…")) }
+        guard let matches, matches > 0 || total == 0 else {
+            return .init(label: ccText("Using catalog descriptions", "使用目录介绍"),
+                         warning: ccText("Website content unavailable. Try reloading later.", "官网资料不可用，请稍后重新载入。"))
+        }
+        let bundled = checkedAt.isEmpty && cached
+        let fallback = bundled ? ccText("Built-in copy", "内置资料") : ccText("Cached", "已缓存")
+        var result = Self(label: cached || failed ? fallback : ccText("Loaded", "已载入"),
+                          checkedAt: bundled ? nil : checkedAt)
+        if failed {
+            result.warning = ccText("Refresh failed. Try reloading later.", "刷新失败，请稍后重新载入。")
+        } else if matches < total {
+            result.warning = ccText("Some components use catalog descriptions.", "部分组件使用目录介绍。")
+        }
+        return result
+    }
+
+    static func installations(_ catalog: ComponentJSON?, loading: Bool) -> Self {
+        guard let count = catalog?["installations"]?.arrayValue?.count else {
+            if loading { return .init(label: ccText("Loading…", "正在载入…")) }
+            return .init(label: ccText("Unknown", "未核实"),
+                         warning: ccText("Reload to check installed components.", "请重新载入以核对安装记录。"))
+        }
+        return .init(label: ccText(count == 1 ? "1 component installed" : "\(count) components installed", "已安装 \(count) 个组件"))
+    }
+
+    var timeLabel: String? {
+        guard let checkedAt else { return nil }
+        guard let date = try? Date(checkedAt, strategy: .iso8601) else {
+            return ccText("Last success unknown", "最近成功时间未知")
+        }
+        let style = Date.FormatStyle().month().day().hour().minute().locale(L10n.locale)
+        let dateText = Calendar.current.isDate(date, equalTo: Date(), toGranularity: .year)
+            ? date.formatted(style) : date.formatted(style.year())
+        return ccText("Last success ", "最近成功 ") + dateText
+    }
+}
+
+private struct CenterSourceSummary<Reload: View>: View {
+    let width: CGFloat
+    let reload: Reload
+    @Environment(CenterModel.self) private var model
+    @Environment(CenterMedia.self) private var media
+    @Environment(\.desktopTypography) private var type
+    @Environment(\.desktopPalette) private var palette
+
+    private var local: Bool { model.workspace.isLocalMode }
+    private var thisMac: String { model.workspace.isPreview ? "Mac" : model.workspace.deviceName }
+    private var stacked: Bool { width < type.uiSize * 28 }
+
+    var body: some View {
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                             : AnyLayout(HStackLayout(spacing: 16))
+        layout {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: local ? thisMac : model.hostName)
+                    .desktopUIFont(.title3, weight: .semibold)
+                    .accessibilityAddTraits(.isHeader)
+                Label(local ? ccText("Connected to this Mac", "已连接本机") : ccText("Connected to remote host", "已连接远程主机"),
+                      systemImage: "checkmark.circle")
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                Text(ccText("The host installs and updates components for the whole workspace. Access is set per Area.",
+                            "主机为整个工作区安装和更新组件，各领域单独设置使用权限。"))
+                    .desktopUIFont(.body)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            reload.fixedSize()
+        }
+        Divider().overlay(palette.edge.color)
+        let expiry = try? Date(model.catalog?.text("expiresAt") ?? "", strategy: .iso8601)
+        TimelineView(.explicit([Date.distantPast] + (expiry.map { [$0] } ?? []))) { _ in
+            sourceRow(ccText("Signed catalog", "官方签名目录"),
+                      .catalog(model.catalog, loading: model.loading, readOnly: model.readOnly, now: Date()))
+        }
+        if let catalog = model.catalog {
+            Divider().overlay(palette.edge.color)
+            sourceRow(ccText("Website content", "官网资料"),
+                      .website(supported: catalog["centerVersion"]?.intValue == 1,
+                               loading: media.loading || model.loading, failed: media.failed,
+                               cached: media.cached, checkedAt: media.checkedAt,
+                               matches: media.index?.items("entries").count, total: catalog.items("entries").count))
+        }
+        Divider().overlay(palette.edge.color)
+        sourceRow(ccText("Workspace records", "工作区安装记录"),
+                  .installations(model.client.catalog, loading: model.loading))
+        Divider().overlay(palette.edge.color)
+        DisclosureGroup(ccText("Source details", "来源详情")) {
+            details
+        }
+        .desktopUIFont(.body)
+        .accessibilityIdentifier("component-center-source-details")
+    }
+
+    private func sourceRow(_ title: String, _ status: CenterSourceStatus) -> some View {
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 16))
+        return layout {
+            Text(verbatim: title).desktopUIFont(.body, weight: .medium)
+                .frame(width: stacked ? nil : width * 0.25, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: status.label).desktopUIFont(.body, monospacedDigit: true)
+                if let hint = status.warning {
+                    Label(hint, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
+                }
+                if let time = status.timeLabel {
+                    Text(verbatim: time).desktopUIFont(.callout, monospacedDigit: true)
+                        .foregroundStyle(DesktopSecondary())
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func fact(_ title: String, _ value: String) -> some View {
+        CenterDetailFact(label: title, value: value, width: max(1, width - 20))
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !local {
+                fact(ccText("This Mac", "本机"), thisMac)
+                fact(ccText("Host address", "主机地址"), model.workspace.address)
+            }
+            if let id = model.client.catalog?["workspaceID"]?.stringValue {
+                fact(ccText("Workspace ID", "工作区 ID"), id)
+            }
+            if let revision = model.catalog?["catalogRevision"]?.intValue {
+                fact(ccText("Catalog revision", "目录修订号"), String(revision))
+            }
+            if let stamp = model.catalog?["checkedAt"]?.stringValue, !stamp.isEmpty {
+                fact(ccText("Catalog verified", "目录核验时间"), stamp)
+            }
+            if let stamp = model.catalog?["expiresAt"]?.stringValue, !stamp.isEmpty {
+                fact(ccText("Catalog expires", "目录过期时间"), stamp)
+            }
+            if media.index != nil && !media.checkedAt.isEmpty {
+                fact(ccText("Website checked", "官网资料检查时间"), media.checkedAt)
+            }
+            if let error = model.failure ?? model.catalog?["reason"]?.stringValue, !error.isEmpty {
+                fact(ccText("Catalog issue", "目录异常"), L10n.error(error))
+            }
+            fact(ccText("Verification", "核验范围"),
+                 ccText("The host verifies component identities, versions, compatibility, permissions and packages.",
+                        "主机核验组件身份、版本、兼容性、权限声明和安装包。"))
+            fact(ccText("Website", "官网"),
+                 ccText("Descriptions, examples and changes come from each release and its translations.",
+                        "介绍、示例和更新日志来自对应版本的说明和译文。"))
+            fact(ccText("Workspace", "工作区"),
+                 ccText("The workspace provides installed versions, pending updates, Area membership and access.",
+                        "工作区提供已安装版本、待处理更新、加入的领域和实际授权。"))
+        }
     }
 }
 

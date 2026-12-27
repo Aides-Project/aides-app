@@ -30,9 +30,9 @@ struct CenterSidebar: View {
                         row(.discover, "safari", ccText("Discover", "发现"))
                         row(.all, "square.grid.2x2", ccText("All Components", "全部组件"))
                         heading(ccText("Workspace", "工作区"))
-                        row(.installed, "shippingbox", ccText("Installed", "已安装"), count: model.client.installations.count)
-                        row(.updates, "arrow.up.circle", ccText("Available Updates", "可用更新"), count: model.updates.count)
-                        if !model.categories.isEmpty {
+                        row(.installed, "shippingbox", ccText("Installed", "已安装"), count: model.connected ? model.client.installations.count : 0)
+                        row(.updates, "arrow.up.circle", ccText("Available Updates", "可用更新"), count: model.connected ? model.updates.count : 0)
+                        if model.connected && !model.categories.isEmpty {
                             heading(ccText("Categories", "分类"))
                             ForEach(model.categories, id: \.self) { category in
                                 row(.category(category), categoryIcon(category), ccCategory(category))
@@ -122,23 +122,19 @@ struct CenterSidebar: View {
         } label: {
             Image(systemName: "desktopcomputer").desktopUIFont(.title3).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(model.hostName).desktopUIFont(.sidebar, weight: .semibold).lineLimit(1)
-                HStack(spacing: 5) {
-                    Circle().fill(model.connected ? palette.addition : palette.warning)
-                        .frame(width: 6, height: 6).accessibilityHidden(true)
-                    Text(model.connected ? ccText("Connected", "工作区已连接") : ccText("Disconnected", "工作区未连接"))
-                        .desktopUIFont(.caption)
-                        .foregroundStyle(palette.secondary.color)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                }
+                Text(verbatim: model.hostName).desktopUIFont(.sidebar, weight: .semibold)
+                    .lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: model.connectionStatus)
+                    .desktopUIFont(.caption)
+                    .foregroundStyle(model.connected || model.workspace.isConnectionBusy ? palette.secondary.color : palette.warning)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if !tight {
                 Image(systemName: "chevron.right").desktopUIFont(.caption2).accessibilityHidden(true)
             }
         }
-        .help(ccText("Workspace and Sources", "工作区与数据来源"))
+        .help(ccText("Workspace and Sources", "工作区与数据来源") + "\n" + model.hostName)
         .accessibilityHint(ccText("Workspace and Sources", "工作区与数据来源"))
         .accessibilityIdentifier("component-center-host")
     }

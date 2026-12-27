@@ -65,12 +65,14 @@ struct WorkspaceComponents: View {
                 compact: layout.compact, title: model.title, showSidebar: { overlay = true }, done: { dismiss() },
                 back: model.back, forward: model.forward, canBack: model.canBack, canForward: model.canForward,
                 identifier: "component-center",
-                information: (ccText("Workspace and Sources", "工作区与数据来源"), { model.navigate(.sources) })
+                information: model.page == .sources ? nil :
+                    (ccText("Workspace and Sources", "工作区与数据来源"), { model.navigate(.sources) })
             )
         } content: { layout in
             if !model.connected && model.page != .sources {
-                ContentUnavailableView(L10n.text("Not connected"), systemImage: "wifi.slash",
-                    description: Text(L10n.text("Reconnect in Settings → Server to manage components.")))
+                ScrollView {
+                    CenterConnectionRecovery().padding(layout.inset)
+                }
             } else {
                 ManagementScroll(layout: layout, destination: model.navigationID,
                                  offset: Binding(get: { model.offset }, set: { model.offset = $0 })) {
@@ -163,5 +165,61 @@ struct WorkspaceComponents: View {
         } else {
             CenterBrowse(width: layout.bodyWidth, windowWidth: layout.width)
         }
+    }
+}
+
+extension CenterModel {
+    var connectionStatus: String {
+        if workspace.isConnectionBusy { return ccText("Connecting…", "正在连接…") }
+        if workspace.hasPendingTransition { return ccText("Workspace switch pending", "工作区切换待处理") }
+        if workspace.localRecovery != nil { return ccText("Pairing required", "需要配对") }
+        return connected ? ccText("Connected", "已连接") : ccText("Disconnected", "未连接")
+    }
+
+    // Pending switches and lost local pairings require their own recovery UI.
+    var canRetryConnection: Bool {
+        !connected && workspace.finishedInitialRestore && !workspace.isConnectionBusy &&
+            !workspace.hasPendingTransition && workspace.localRecovery == nil && !workspace.isPreview
+    }
+}
+
+struct CenterConnectionRecovery: View {
+    @Environment(CenterModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if model.workspace.isConnectionBusy { ProgressView().controlSize(.small) }
+            else {
+                Image(systemName: "wifi.slash").desktopUIFont(.largeTitle)
+                    .foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
+            }
+            Text(verbatim: model.hostName).desktopUIFont(.title3, weight: .semibold)
+                .accessibilityAddTraits(.isHeader)
+            Text(verbatim: model.connectionStatus).desktopUIFont(.body, weight: .medium)
+            if !model.workspace.isConnectionBusy {
+                Text(ccText("Reconnect in Settings → Server to manage components.",
+                            "请在设置 → 服务器中重新连接，然后管理组件。"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                if model.canRetryConnection {
+                    Button(ccText("Reconnect", "重新连接")) {
+                        Task {
+                            guard model.canRetryConnection else { return }
+                            await model.workspace.retryConnection()
+                        }
+                    }
+                    .buttonStyle(.desktopFlatProminent)
+                    .disabled(model.workspace.isWorking)
+                    .accessibilityIdentifier("component-center-reconnect")
+                } else {
+                    Button(ccText("Back to workspace", "返回工作区")) { dismiss() }
+                        .buttonStyle(.desktopFlat)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .multilineTextAlignment(.center)
+        .padding(.vertical, 60)
+        .frame(maxWidth: .infinity)
     }
 }
