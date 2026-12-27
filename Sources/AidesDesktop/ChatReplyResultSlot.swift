@@ -21,7 +21,11 @@ struct ChatReplyResultSlot: View {
             if let progress {
                 progress.id(turn)
             }
-            ChatProjectEditSummary(workspace: workspace, chat: chat, message: message)
+            if let source = workspace.state.tasks.first(where: { $0.id == turn.taskID })?.projectEditHistory {
+                ChatProjectEditInquiry(workspace: workspace, turn: turn, source: source)
+            } else {
+                ChatProjectEditSummary(workspace: workspace, chat: chat, message: message)
+            }
         }
     }
 }
