@@ -9,6 +9,7 @@ struct ChatFileBlock: View {
     let context: ChatBlockContext
     @ViewState private var loaded: Loaded?
     @ViewState private var preview = false
+    @ViewState private var requested = false
     @ViewState private var failed = false
     @ViewState private var attempt = 0
     @ViewState private var reader = false
@@ -16,6 +17,7 @@ struct ChatFileBlock: View {
 
     private struct Loaded {
         let document: ChatDocument
+        let report: ChatWeeklyReportFile?
         let sha256: String
         let format: ArtifactFormat
     }
@@ -34,14 +36,29 @@ struct ChatFileBlock: View {
                                 .help(loaded.document.name)
                             DocumentDetails(document: loaded.document, source: source(loaded))
                         }
+                        Spacer(minLength: 0)
+                        if !context.isExpanded {
+                            Button(requested ? fileLabel("Collapse", "收起") : fileLabel("Preview", "预览"),
+                                   systemImage: requested ? "chevron.up" : "chevron.down") {
+                                requested.toggle()
+                                if !requested { preview = false }
+                            }
+                            .buttonStyle(.desktopFlat)
+                            .accessibilityIdentifier("chat-file-open")
+                        }
                     }
                     SettingsActions { actions(loaded) }
-                    if preview || context.isExpanded {
+                    if requested || context.isExpanded {
                         Divider()
-                        Group {
+                        ZStack(alignment: .topLeading) {
                             if reader { Color.clear.accessibilityHidden(true) }
+                            else if !preview { ProgressView().controlSize(.small) }
+                            else if let report = loaded.report { ChatWeeklyFileReader(report: report, bookmark: bookmark) }
                             else { ChatDocumentPreview(document: loaded.document, bookmark: bookmark) }
-                        }.frame(height: context.isExpanded ? 450 : 225)
+                        }
+                        .frame(height: context.isExpanded ? 450 : 225)
+                        .task { await open(loaded) }
+                        .onDisappear { preview = false }
                     }
                 } else if failed {
                     context.fallback
@@ -65,29 +82,47 @@ struct ChatFileBlock: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("chat-file-card")
             .task(id: attempt) { await load() }
-            .preference(key: ChatOpenBlockKey.self, value: reader)
+            .preference(key: ChatOpenBlockKey.self, value: reader || requested)
             .managementFocusRestore(coveredBy: reader)
             .sheet(isPresented: $reader) {
                 if let loaded, context.isCurrent {
                     ChatFileReader(context: context, document: loaded.document, digest: loaded.sha256,
-                                   format: loaded.format, bookmark: bookmark)
+                                   format: loaded.format, bookmark: bookmark, report: loaded.report, unavailable: clear)
                         .managementSheetSize()
                 }
             }
-            .onDisappear { loaded = nil; preview = false; reader = false; bookmark = DocumentBookmark() }
+            .onDisappear { clear() }
         } else { context.fallback }
     }
 
     @ViewBuilder private func actions(_ file: Loaded) -> some View {
-        if !context.isExpanded {
-            Button(preview ? fileLabel("Close preview", "关闭预览") : fileLabel("Open preview", "打开预览"),
-                   systemImage: "eye") { preview.toggle() }
-                .accessibilityIdentifier("chat-file-open")
-        }
         Button(fileLabel("Open in reader", "在阅读器中打开"), systemImage: "macwindow") { reader = true }
             .accessibilityIdentifier("chat-file-reader")
         ChatArtifactSaveButton(context: context, format: file.format, sha256: file.sha256,
-                               saveCSVAsText: file.document.saveCSVAsText)
+                               saveCSVAsText: file.document.saveCSVAsText, reportTitle: file.report?.title,
+                               unavailable: clear)
+    }
+
+    private func clear() {
+        requested = false
+        loaded = nil
+        preview = false
+        reader = false
+        bookmark = DocumentBookmark()
+        failed = true
+    }
+
+    private func open(_ file: Loaded) async {
+        do {
+            let fresh = try await context.artifact(for: .display)
+            try Task.checkCancellation()
+            guard context.isCurrent, fresh.sha256 == file.sha256, fresh.format == file.format else {
+                throw CancellationError()
+            }
+            preview = true
+        } catch {
+            if !Task.isCancelled { clear() }
+        }
     }
 
     private func source(_ file: Loaded) -> String {
@@ -98,6 +133,8 @@ struct ChatFileBlock: View {
             } else {
                 source = fileLabel("Attachment snapshot", "附件快照")
             }
+        } else if file.report != nil, let revision = context.block.artifact?.revision {
+            source = fileLabel("Version \(revision)", "版本 \(revision)")
         } else {
             source = fileLabel("Workspace result", "工作区结果")
         }
@@ -125,11 +162,12 @@ struct ChatFileBlock: View {
                 }) else { throw ChatAttachmentError.invalid }
                 name = attachment.name
             } else { name = nil }
-            let title = bytes.format == .csv ? fileLabel("Data", "数据") : "Aides"
+            let report = ChatWeeklyReportFile(bytes, block: context.block, isAssistant: context.message.role == .assistant)
+            let title = report?.title ?? (bytes.format == .csv ? fileLabel("Data", "数据") : "Aides")
             let document = try await ChatDocument.from(bytes, attachment: name, title: title)
             try Task.checkCancellation()
             guard context.isCurrent else { return }
-            loaded = Loaded(document: document, sha256: bytes.sha256, format: bytes.format)
+            loaded = Loaded(document: document, report: report, sha256: bytes.sha256, format: bytes.format)
         } catch {
             if !Task.isCancelled { failed = true }
         }
@@ -143,7 +181,7 @@ private struct DocumentDetails: View {
     var body: some View {
         SettingsActions {
             Text(verbatim: source)
-            Text(verbatim: document.type)
+            Text(verbatim: document.type == "MD" ? fileLabel("Markdown document", "Markdown 文档") : document.type)
             Text(verbatim: Int64(document.size).formatted(.byteCount(style: .file).locale(L10n.locale)))
         }
         .desktopUIFont(.caption)
@@ -160,22 +198,20 @@ private struct ChatFileReader: View {
     let digest: String
     let format: ArtifactFormat
     let bookmark: DocumentBookmark
+    let report: ChatWeeklyReportFile?
+    let unavailable: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @ViewState private var attempt = 0
     @ViewState private var permitted = false
-    @ViewState private var failed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ReadingHeader(title: document.name, symbol: "doc.text", identifier: "chat-file-reader") { dismiss() }
             if permitted && context.isCurrent {
                 ChatArtifactSaveButton(context: context, format: format, sha256: digest,
-                                       saveCSVAsText: document.saveCSVAsText)
-                ChatDocumentPreview(document: document, bookmark: bookmark)
-            } else if failed {
-                Text(fileLabel("This file is no longer available. Check access and reconnect.",
-                               "此文件已不可用，请检查权限并重新连接。"))
-                Button(L10n.text("Retry")) { attempt += 1 }.buttonStyle(.desktopFlat)
+                                       saveCSVAsText: document.saveCSVAsText, reportTitle: report?.title,
+                                       unavailable: unavailable)
+                if let report { ChatWeeklyFileReader(report: report, bookmark: bookmark) }
+                else { ChatDocumentPreview(document: document, bookmark: bookmark) }
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -183,13 +219,15 @@ private struct ChatFileReader: View {
         .padding(16)
         .desktopUIFont(.body)
         .onChange(of: context.isCurrent) { if !context.isCurrent { permitted = false; dismiss() } }
-        .task(id: attempt) {
-            failed = false
+        .task {
             do {
                 let fresh = try await context.artifact(for: .display)
-                guard !Task.isCancelled, context.isCurrent, fresh.sha256 == digest else { throw CancellationError() }
+                try Task.checkCancellation()
+                guard context.isCurrent, fresh.sha256 == digest, fresh.format == format else { throw CancellationError() }
                 permitted = true
-            } catch { if !Task.isCancelled { failed = true } }
+            } catch {
+                if !Task.isCancelled { unavailable() }
+            }
         }
         .privacySensitive()
     }

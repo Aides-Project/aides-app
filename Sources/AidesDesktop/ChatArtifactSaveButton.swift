@@ -10,6 +10,8 @@ struct ChatArtifactSaveButton: View {
     let format: ArtifactFormat
     let sha256: String
     var saveCSVAsText = false
+    var reportTitle: String?
+    var unavailable: () -> Void = {}
 
     @ViewState private var panel: NSSavePanel?
     @ViewState private var pending: Task<Void, Never>?
@@ -52,6 +54,7 @@ struct ChatArtifactSaveButton: View {
 
     private var saveTitle: String {
         if saved { return fileLabel("Saved on this Mac", "已存到本机") }
+        if reportTitle != nil { return fileLabel("Download to this Mac…", "下载到本机…") }
         if format == .csv && saveCSVAsText { return fileLabel("Save as text on this Mac…", "存为本机文本…") }
         return fileLabel("Save to this Mac…", "存到本机…")
     }
@@ -77,7 +80,8 @@ struct ChatArtifactSaveButton: View {
                 let picker = NSSavePanel()
                 panel = picker
                 picker.allowedContentTypes = [UTType(filenameExtension: ext) ?? .data]
-                picker.nameFieldStringValue = (format == .csv ? fileLabel("Data", "数据") : "Aides") + "." + ext
+                let title = reportTitle ?? (format == .csv ? fileLabel("Data", "数据") : "Aides")
+                picker.nameFieldStringValue = title + "." + ext
                 picker.message = fileLabel("Choose a new file on this Mac. Existing files will be kept.",
                                            "请选择本机的新文件名，已有文件将保留。")
                 picker.allowsOtherFileTypes = false
@@ -87,8 +91,18 @@ struct ChatArtifactSaveButton: View {
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 try ChatAttachmentFiles.validate(name: url.lastPathComponent)
                 let target = try ArtifactFileDestination(url, format: outputFormat)
-                let result = try await context.artifact(for: .saveAs)
-                guard result.sha256 == sha256, result.format == format, context.isCurrent else { throw CancellationError() }
+                let result: ArtifactDownload
+                do {
+                    result = try await context.artifact(for: .saveAs)
+                    guard result.sha256 == sha256, result.format == format, context.isCurrent else {
+                        throw CancellationError()
+                    }
+                } catch {
+                    // A lost grant must dismiss the old preview too. A local
+                    // collision or a cancelled picker leaves it untouched.
+                    if !Task.isCancelled { unavailable() }
+                    throw error
+                }
                 try await Self.write(result.data, to: target, expires: context.lifetime.expiresAt)
                 guard context.isCurrent, !Task.isCancelled else { return }
                 saved = true
