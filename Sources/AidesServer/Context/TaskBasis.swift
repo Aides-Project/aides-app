@@ -183,7 +183,8 @@ extension ContextRequest {
             if !epochs.isEmpty { basis?.memberEpochs = epochs }
         }
         if let id = selection?.analysisConnector {
-            basis?.displayWidgetStamp = try state.analysisWidgetGrant(id, scope: scope).stamp
+            let stamp = try state.analysisWidgetGrant(id, scope: scope).stamp
+            basis?.displayWidgetStamp = stamp
         }
         if !skipCatalog, !report, sensitiveReply == nil, work.handoffID == nil, projectWork == nil,
            selection?.analysisDocuments == nil, selection?.canvasSummary == nil, selection?.canvasRevision == nil,
