@@ -37,6 +37,8 @@ extension ServerState {
         let ids = Set(visible.filter { componentsAllowed($0) && configured.contains($0.id) }.map(\.id))
         let active = visible.filter { $0.enabled && ids.contains($0.id) }
         let localized = query["localeCapability"]?.intValue == NativePresentation.localizedVersion
+        let gallery = localized && project == nil && query["languagesOnly"] != .bool(true)
+            && WidgetPresentation.negotiated(with: query["hostCapabilities"])
         let packages = try (installed ?? [:]).values.sorted { $0.storageKey < $1.storageKey }.map { package -> CJ in
             var metadata = [String:CJ](), pages = [String:CJ]()
             // The legacy pages map has no kind discriminator. Only project
@@ -47,6 +49,7 @@ extension ServerState {
             var sourceDefaults = [String:CJ]()
             var presentation = [String:CJ]()
             var names = [String:CJ]()
+            var templates = [String:CJ]()
             // Management sees names and form labels. Limit other page copy to
             // enabled bindings in the requested Area and project.
             var keys: Set<String> = ["component.name","component.description"]
@@ -67,11 +70,18 @@ extension ServerState {
                 if localized {
                     collect(body["configuration"])
                     collect(body["title"])
+                    // Project only validated static sample keys. This is not page
+                    // access and must never rely on a visible or enabled grant.
+                    if gallery, kind == .widget, !invalid.contains(package.storageKey),
+                       let template = package.widgetTemplate(body) {
+                        templates[entry.id] = template
+                        collect(template["widgetPresentation"])
+                    }
                     if (kind == .view || kind == .widget) && active.contains(where: {
                         $0.component == package.storageKey && $0.kind == kind && $0.entry == entry.id
                     }) {
                         includeControls = true
-                        collect(body)
+                        collect(NativePresentation.livePage(body))
                     }
                 }
                 if kind == .view || kind == .widget {
@@ -130,6 +140,7 @@ extension ServerState {
             if localized, !invalid.contains(package.storageKey), let definitions = package.definitions {
                 extra["presentations"] = .object(presentation)
                 extra["pageNames"] = .object(names)
+                if !templates.isEmpty { extra["widgetTemplates"] = .object(templates) }
                 // The authorized installation catalog contains static UI data only.
                 // A generation and revision match is required before omitting known dictionaries.
                 var tables = [String:CJ]()
@@ -143,7 +154,8 @@ extension ServerState {
                     return .object(["id":.string(package.storageKey),"languages":extra["languages"] ?? .array([])])
                 }
                 if !tables.isEmpty, let generation = package.generation {
-                    let scope = ["operation-titles-v1", workspaceID?.uuidString, area?.uuidString, project?.uuidString,
+                    let projection = templates.isEmpty ? "operation-titles-v1" : "widget-templates-v1"
+                    let scope = [projection, workspaceID?.uuidString, area?.uuidString, project?.uuidString,
                                  package.storageKey, generation.uuidString, package.digest].map { $0 ?? "-" }
                     let grants = active.filter { $0.component == package.storageKey }.map { $0.id.uuidString }.sorted()
                     let stamp = LocalImport.digest(Data((scope + grants + [String(contextRevision ?? 0)]).joined(separator: ":").utf8))
@@ -289,6 +301,7 @@ extension ServerState {
             }
             catalog["fileTargets"] = .object(targets)
         }
+        if let area, project == nil { catalog["widgetGrid"] = widgetGridCatalog(area: area) }
         return .object(catalog)
     }
 
@@ -386,6 +399,9 @@ extension ServerState {
             guard let choice = context.appleChoices[ticket], choice.scope == AppleSourceScope.project(raw),
                   choice.invocation.origin == device else { throw Abort(.forbidden) }
             b = choice.proposal
+        }
+        if kind == .widget, let size = raw["size"], size.stringValue.flatMap(WidgetGridSize.init(rawValue:)) == nil {
+            throw Abort(.badRequest)
         }
         b.enabled = raw["enabled"]?.boolValue ?? true
         b.manual = raw["manual"]?.boolValue ?? false
