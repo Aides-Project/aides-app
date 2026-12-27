@@ -61,6 +61,7 @@ struct ChatView: View {
     @ViewState private var remember: ChatMemoryReview?
     @ViewState private var showsFilesMenu = false
     @ViewState private var devicePanel = false
+    @ViewState private var projectAccess: ProjectEditFolderContext?
     @ViewState private var importingJUnit = false
     @ViewState private var isPickingFiles = false
     @ViewState private var settingRequest: ChatSettingRequest?
@@ -487,6 +488,7 @@ struct ChatView: View {
         .accessibilityIdentifier("chat-attachments")
         .onChange(of: workspace.connectionRevision) { showsFilesMenu = false }
         .onChange(of: chat.archivedAt) { showsFilesMenu = false }
+        .sheet(item: $projectAccess, onDismiss: editor.restore) { ProjectEditFolderSheet(workspace: workspace, context: $0) }
         .sheet(isPresented: $devicePanel, onDismiss: editor.restore) { DeviceFilePanel(workspace: workspace, chat: chat) }
         .sheet(isPresented: $importingJUnit, onDismiss: editor.restore) { ChatJUnitImportSheet() }
         .desktopPopover(isPresented: $showsFilesMenu, width: 294) {
@@ -498,6 +500,19 @@ struct ChatView: View {
                 Button { editor.save(); showsFilesMenu = false; devicePanel = true } label: {
                     Label(L10n.text("Device files"), systemImage: "folder")
                 }.desktopLink()
+                if composition == nil, let project = workspace.project(for: chat), let area = project.areaID {
+                    Button {
+                        guard let access = ProjectEditFolderContext(workspace, project: project.id, area: area, chat: chat.id)
+                        else { return }
+                        editor.save()
+                        showsFilesMenu = false
+                        projectAccess = access
+                    } label: {
+                        Label(ccText("Project file access…", "项目文件权限…"), systemImage: "folder.badge.gearshape")
+                    }.desktopLink()
+                        .disabled(ChatSession(workspace) == nil || workspace.isPreview)
+                        .accessibilityIdentifier("chat-project-file-access")
+                }
                 if ChatPresentationMode.enabled {
                     if composition == nil {
                         ChatCanvasImportButton(workspace: workspace, chat: chat) { showsFilesMenu = false }
@@ -890,6 +905,10 @@ private struct ChatTranscriptMessage: View {
             }
         }
         if !streaming, message.handoff == nil, message.role == .assistant, message.privateReplyExpiry == nil {
+            if let task = results?.progress?.task, task.projectEditAccessNeeded == true {
+                ProjectEditAccessPrompt(workspace: workspace, chat: chat, reply: message, task: task)
+                    .padding(.top, metrics.actionsGap)
+            }
             HStack(alignment: .top, spacing: 6) {
                 ChatCopyButton(value: ChatReplyCopy.text(for: message), label: L10n.text("Copy reply"),
                                canCopy: { target.current(in: workspace, message: message) })
