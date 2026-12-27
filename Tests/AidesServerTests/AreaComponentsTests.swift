@@ -1,6 +1,7 @@
 import AidesCore
 import Foundation
 import Testing
+import Vapor
 @testable import AidesServer
 
 struct AreaComponentsTests {
@@ -61,7 +62,39 @@ struct AreaComponentsTests {
         #expect(f.state.components.datasets[dataset.id] != nil)
     }
 
-    @Test func pausingHidesProjectSkillsAndInvalidatesFrozenResourceAccess() throws {
+    @Test func catalogAdvertisesAlwaysOnWithoutOverridingFeatureChoices() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var f = try LookupFixture(root)
+        let area = try #require(f.pin.scope.areaID)
+        let project = Project(name: "Scope", areaID: area)
+        f.state.app.projects.append(project)
+        let key = try #require(f.state.installed?.keys.first)
+        let notice = UUID()
+        f.state.components.pauseMigrationNotices = [area: [key: notice]]
+        f.state.bindings?[1].enabled = false
+        for fields: [String: CJ] in [[:], ["area": .id(area)], ["area": .id(area), "project": .id(project.id)]] {
+            let catalog = try f.state.componentCatalog(.object(fields))
+            #expect(catalog["componentsAlwaysOn"] == .int(1))
+            #expect(catalog["componentPause"] == nil && catalog["areaEnabled"] == .bool(true))
+            let item = try #require(catalog["installations"]?.list.first)
+            #expect(item["memberAreas"] == .array([.id(area)]))
+            #expect(item["pausedMemberAreas"] == .array([]) && item["pausedComponentAreas"] == .array([]))
+            let noticeValue: CJ? = fields.count == 1 ? .id(notice) : nil
+            #expect(item["pauseMigrationNotice"] == noticeValue)
+            guard fields["area"] != nil else { continue }
+            let rows = try #require(catalog["bindings"]?.list)
+            #expect(rows.count == 2)
+            for binding in f.state.bindings ?? [] {
+                let row = try #require(rows.first { $0["id"] == .id(binding.id) })
+                #expect(row["enabled"] == .bool(binding.enabled))
+                #expect(row["configuredEnabled"] == .bool(binding.enabled))
+            }
+        }
+        #expect(f.state.components.pauseMigrationNotices?[area]?[key] == notice)
+    }
+
+    @Test func retiredSwitchesLeaveProjectAccessIntactUntilMemberRemoval() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var f = try LookupFixture(root)
@@ -73,45 +106,115 @@ struct AreaComponentsTests {
         func options() throws -> TurnCatalog {
             try gateway.options(draft, device: f.pin.deviceID, in: f.state)
         }
-        func toggle(_ enabled: Bool) throws {
-            let request = CJ.object(["workspaceID":.id(try #require(f.state.workspaceID)), "action":.string("areaEnabled"),
-                                     "area":.id(area), "enabled":.bool(enabled)])
-            try f.state.editAreaComponents(request, registry: f.registry)
+        let package = try #require(f.state.installed?.values.first)
+        let membership: [String:CJ] = ["workspaceID":.id(try #require(f.state.workspaceID)), "area":.id(area),
+            "installation":.string(package.storageKey), "generation":.id(try #require(package.generation))]
+        let before = try f.state.componentCatalog(.object(["area":.id(area)]))
+        let registry = f.registry
+        for action in ["areaEnabled", "componentEnabled"] {
+            for enabled in [true, false] {
+                var fields = membership
+                if action == "areaEnabled" { fields["installation"] = nil; fields["generation"] = nil }
+                fields["action"] = .string(action)
+                fields["enabled"] = .bool(enabled)
+                do {
+                    try f.state.editAreaComponents(.object(fields), registry: registry)
+                    Issue.record("A retired switch was accepted")
+                } catch let error as Abort {
+                    #expect(error.status == .conflict && error.reason.lowercased().contains("update"))
+                }
+            }
         }
+        #expect(try f.state.componentCatalog(.object(["area":.id(area)])) == before)
         #expect(try !options().skills.isEmpty)
         #expect(try !options().resources.isEmpty)
-        try toggle(false)
-        let paused = try f.state.componentCatalog(.object([:]))
-        #expect(paused["installations"]?.list.first?["pausedMemberAreas"]?.strings == [area.uuidString])
+        let rejected = try #require(f.state.bindings?.first)
+        try f.state.editAreaComponents(.object(membership.merging(["action":.string("leave")]) { _,v in v }),
+                                       registry:f.registry)
         #expect(try options().skills.isEmpty)
         #expect(try options().resources.isEmpty)
         let legacy = try gateway.inventory(f.state, device: f.pin.deviceID)
-        #expect(legacy.bindings.allSatisfy { !$0.enabled } && legacy.documents.isEmpty)
-        var rejected = try #require(f.state.bindings?.first)
-        rejected.enabled = true
+        #expect(legacy.bindings.isEmpty && legacy.documents.count == 2)
         var attempted = f.state
         #expect(throws: (any Error).self) {
             try gateway.apply(.init(0,.bind(rejected)), device: f.pin.deviceID, state: &attempted)
         }
-        try toggle(true)
-        let resumed = try f.state.componentCatalog(.object([:]))
-        #expect(resumed["installations"]?.list.first?["pausedMemberAreas"]?.strings == [])
-        #expect(try !options().skills.isEmpty)
-        #expect(try !options().resources.isEmpty)
         let frozen = try gateway.runCatalog(for: f.pin, in: f.state, local: true, checking: nil).1
         #expect(frozen.skills.isEmpty && frozen.resources.isEmpty)
-        #expect(f.state.bindings?.allSatisfy(\.enabled) == true)
-        let package = try #require(f.state.installed?.values.first)
-        let membership: [String:CJ] = ["workspaceID":.id(try #require(f.state.workspaceID)), "area":.id(area),
-            "installation":.string(package.storageKey), "generation":.id(try #require(package.generation))]
-        try f.state.editAreaComponents(.object(membership.merging(["action":.string("leave")]) { _,v in v }),
-                                       registry:f.registry)
         #expect(f.state.components.datasets.values.first?.documentIDs.contains(f.first.id) == true)
         #expect(try Data(contentsOf:f.registry.file(f.first.id)).count > 0)
         try f.state.editAreaComponents(.object(membership.merging(["action":.string("join")]) { _,v in v }),
                                        registry:f.registry)
         #expect(f.state.bindings?.isEmpty == true && f.state.documents?.count == 2)
         #expect(try options().resources.isEmpty)
+    }
+
+    @Test func concurrentRetiredActionsAreAuthenticatedAndNeverAdvanceRevisions() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = try Host(environment: ["AIDES_DATA_DIR": root.path])
+        let service = try await AidesService(host: host)
+        let registry = ComponentRegistry(workspace: host.directory)
+        let gateway = OperationGateway(registry: registry)
+        let local = PairedDevice(name: "Local"), peer = PairedDevice(name: "Peer")
+        let area = Area(name: "Study", icon: .book, sortOrder: 0)
+        try await service.store.update { state in
+            state.app.areas = [area]
+            state.app.devices = [local, peer]
+            try registry.install(LocalImport(at: ComponentTests.library), state: &state)
+            let key = try #require(state.installed?.keys.first)
+            state.components.areaMembers = [area.id: [key]]
+            try state.bind(ComponentBinding(area: area.id, component: key, kind: .skill, entry: "review-spec"))
+        }
+        let initial = await service.store.snapshot()
+        let item = try #require(initial.installed?.values.first)
+        let current = try #require(initial.contextRevision)
+        let workspace = try #require(initial.workspaceID)
+        let generation = try #require(item.generation)
+        let query = CJ.object(["area": .id(area.id)])
+        let before = try initial.componentCatalog(query)
+        var requests = [CJ]()
+        for action in ["areaEnabled", "componentEnabled"] {
+            for enabled in [true, false] {
+                var fields: [String: CJ] = ["action": .string(action), "workspaceID": .id(workspace),
+                    "area": .id(area.id), "revision": .int(current), "enabled": .bool(enabled)]
+                if action == "componentEnabled" {
+                    fields["installation"] = .string(item.storageKey)
+                    fields["generation"] = .id(generation)
+                }
+                requests.append(.object(fields))
+                fields["revision"] = .int(current + 1)
+                requests.append(.object(fields))
+            }
+        }
+        do {
+            _ = try await gateway.manage(requests[0], device: UUID(), service: service)
+            Issue.record("Unpaired request was accepted")
+        } catch let error as Abort {
+            #expect(error.status == .unauthorized)
+        }
+        let responses = try await withThrowingTaskGroup(of: Bool.self) { group in
+            for device in [local.id, peer.id] {
+                for request in requests {
+                    group.addTask {
+                        do {
+                            _ = try await gateway.manage(request, device: device, service: service)
+                            return false
+                        } catch let error as Abort {
+                            return error.status == .conflict && error.reason.lowercased().contains("update")
+                        }
+                    }
+                }
+            }
+            var rejected = 0
+            for try await response in group where response { rejected += 1 }
+            return rejected
+        }
+        #expect(responses == 16)
+        let after = await service.store.snapshot()
+        #expect(after.contextRevision == current && after.app.revision == initial.app.revision)
+        #expect(try after.componentCatalog(query) == before)
+        #expect(after.bindings?.first?.enabled == true)
     }
 
     @Test func membershipUpdatesRequireTheCurrentWorkspaceGenerationAndRevision() async throws {
