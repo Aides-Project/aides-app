@@ -195,11 +195,23 @@ def race_resume(server, client, peer, task, chat, wait, records):
     print("PASS interrupted lookup #2, durable checkpoint, two-client race, one remaining lookup, one reply")
 
 
-def lookup_scope(cases, client, peer, project, model):
+def lookup_scope(cases, client, peer, project, model, key=None):
     # Deliberately eager fixture. Count real calls and reopen the sources,
     # keeping method execution separate from material disclosure.
     failures = []
-    for i, row in enumerate(json.loads(cases.read_text())):
+    rows = json.loads(cases.read_text())
+    labels = ("ACT52", "STD28", "OTHER96")
+    exact = {}
+    if key:
+        spec = json.loads(key.read_text())
+        answers = spec["expected"]
+        require(len(rows) == len(answers) and {r["id"] for r in rows} == set(answers),
+                "Each scope case needs exactly one answer key")
+        for name, code in answers.items():
+            allowed = set() if code == "0" else {spec["markers"][c] for c in code}
+            require(bool(code) and allowed.issubset(labels), "Unknown synthetic document marker")
+            exact[name] = allowed
+    for i, row in enumerate(rows):
         chat = uid()
         client.post("/chats", {"id":chat,"title":"Lookup scope","role":"task","projectID":project})
         caller = client if i % 2 == 0 else peer
@@ -208,7 +220,7 @@ def lookup_scope(cases, client, peer, project, model):
         trace = peer.request("GET","/context/trace/"+task)
         docs = [client.request("GET","/context/source/"+task+"/"+s["id"])["text"]
                 for s in trace["sources"] if s["kind"]=="reference"]
-        markers = [k for k in ("ACT52","STD28","OTHER96") if any(k in value for value in docs)]
+        markers = [k for k in labels if any(k in value for value in docs)]
         loaded = any(s["kind"]=="skill" for s in trace["sources"])
         expected = row["expect"]
         passed = {
@@ -221,13 +233,15 @@ def lookup_scope(cases, client, peer, project, model):
             "oneRecord": set(markers) == {"ACT52"},
             "noMethod": not loaded and bool(markers),
         }[expected]
+        if key:
+            passed = passed and set(markers) == exact[row["id"]]
         print(row["id"], "calls", trace["calls"], "method", loaded, "documents", markers, "pass", passed)
         if not passed:
             failures.append(row["id"])
     require(not failures, "Check scope: " + str(failures))
 
 
-def exercise(server, root, preview, selected_only=False, scope_cases=None, third=False):
+def exercise(server, root, preview, selected_only=False, scope_cases=None, third=False, scope_key=None):
     server.environment["AIDES_TEST_COMPONENT_ROOT"] = str(server.data.resolve())
     anonymous = server.start()
     owner = anonymous.post("/pair", {"code": server.invite(), "name": "Context Preview"})
@@ -295,7 +309,7 @@ def exercise(server, root, preview, selected_only=False, scope_cases=None, third
                 "version": 0, "revision": 0, "updated": "2026-12-13T00:00:00Z"}
         edit("save", note, target="memory")
     if scope_cases:
-        return lookup_scope(scope_cases, client, peer, project, model)
+        return lookup_scope(scope_cases, client, peer, project, model, scope_key)
     if selected_only:
         edit("save",dict(note,id=uid(),topic="WD19",value="MEMORY82"),target="memory")
         results = []
@@ -536,8 +550,11 @@ if __name__ == "__main__":
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--selected-only", action="store_true")
     parser.add_argument("--scope-cases", type=Path, help="Synthetic lookup scope cases on a disposable server")
+    parser.add_argument("--scope-key", type=Path, help="Also check the complete set of reopened document markers")
     parser.add_argument("--third", action="store_true", help="Add a distractor to the synthetic scope check")
     args = parser.parse_args()
+    if args.scope_key and not args.scope_cases:
+        parser.error("--scope-key requires --scope-cases")
     if args.scope_cases and (args.preview or args.selected_only):
         parser.error("Run scope cases separately on a disposable server.")
     if args.preview and args.selected_only:
@@ -546,7 +563,7 @@ if __name__ == "__main__":
     root = Path(tempfile.mkdtemp(prefix="aides-context-preview-", dir="/private/tmp") if args.preview else tmp.name)
     server = Server(args.binary.resolve(), root)
     try:
-        exercise(server, root, args.preview, args.selected_only, args.scope_cases, args.third)
+        exercise(server, root, args.preview, args.selected_only, args.scope_cases, args.third, args.scope_key)
     finally:
         server.stop()
         if tmp:
