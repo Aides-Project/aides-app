@@ -2,6 +2,7 @@ import AidesCore
 import Foundation
 
 struct ChatHistory {
+    let order: [UUID: Int]
     let recent: [Message]
     let earlier: [Message]
     let restrictedIDs: Set<UUID>
@@ -17,6 +18,11 @@ struct ChatHistory {
               pair.revision == location.version,
               let index = taskTurns.firstIndex(where: { $0.last?.id == pair.reply }),
               let original = taskTurns[index].first(where: { $0.id == location.id }) else { return nil }
+        if location.position == "task/menu" {
+            guard original.role == .assistant, !pair.derived, index + 1 < taskTurns.endIndex,
+                  TaskContext.adjacentList(original, reply: taskTurns[index + 1][0]) else { return nil }
+            return (original, taskTurns[index + 1][0].id)
+        }
         if location.position != "task" {
             let locator = SourceLocation(location.id, version: location.version,
                                          position: String(location.position.dropFirst(5)))
@@ -103,6 +109,7 @@ struct ChatHistory {
                 state.app.devices.contains(where: { $0.id == pin.deviceID }) &&
                 (try? state.resolve(chat))?.path == pin.scope.path ? pin : nil
         }
+        var positions = [UUID: Int]()
         var turns = [[Message]]()
         var start = 0
         var lastGap: Int?
@@ -158,7 +165,10 @@ struct ChatHistory {
                     turns.append([user, next])
                 } else { legacy.append(user) }
             }
+            positions[user.id] = i
+            if let next, next.role == .assistant, turns.count > before { positions[next.id] = i + 1 }
         }
+        order = positions
         var cost = 0
         var count = 0
         for pair in turns.reversed() {
@@ -195,18 +205,27 @@ struct ChatHistory {
         let original = TaskContext.historical(query)
         let id = UUID(uuidString: query)
         let dated = query.utf8.count == 10 && query.contains("-")
-        var hits = [(index: Int, score: Int)]()
+        var hits = [(index: Int, score: Int, terms: [String])]()
+        var documents = [String: Int]()
         for i in earlier.indices {
             let message = earlier[i]
             let exact = id == message.id || (dated && query == message.createdAt.ISO8601Format().prefix(10))
-            let score = exact ? Int.max : match.score(message.text)
+            var terms = [String]()
+            let score = exact ? Int.max : match.score(message.text, matches: &terms)
             guard score > 0 else { continue }
             if !exact, message.role == .assistant, i > 0, earlier[i - 1].role == .user,
                earlier[i - 1].text.trimmingCharacters(in: .whitespacesAndNewlines) ==
                 message.text.trimmingCharacters(in: .whitespacesAndNewlines) { continue }
-            hits.append((i, score))
+            for term in terms { documents[term, default: 0] += 1 }
+            hits.append((i, score, terms))
         }
-        return hits.sorted { a, b in
+        // Count an eligible message once. Ties should favor a distinctive
+        // subject over the same output qualifier repeated in progress logs.
+        let ranked = hits.map { hit -> (index: Int, score: Int) in
+            let frequency = hit.terms.compactMap { documents[$0] }.min() ?? 1
+            return (hit.index, hit.score >= 512 ? hit.score : min(511, hit.score * 16 / min(16, frequency)))
+        }
+        return ranked.sorted { a, b in
             if a.score != b.score { return a.score > b.score }
             return original ? a.index < b.index : a.index > b.index
         }.prefix(8).map { earlier[$0.index] }

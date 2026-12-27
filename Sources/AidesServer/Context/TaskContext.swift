@@ -231,32 +231,66 @@ extension TaskContext {
         return ids
     }
 
+    static func adjacentList(_ answer: Message, reply: Message) -> Bool {
+        let interval = reply.createdAt.timeIntervalSince(answer.createdAt)
+        guard answer.role == .assistant, reply.role == .user, (0...86400).contains(interval),
+              answer.text.utf8.count <= 768, reply.text.utf8.count <= 240,
+              !endsScope(reply.text), !reply.text.contains("?"), !reply.text.contains("？"),
+              !lines(reply.text).contains(where: { if case .boundary = $0.0 { true } else { false } })
+        else { return false }
+        return answer.text.split(whereSeparator: { $0.isNewline || "，,；;。".contains($0) }).count >= 3
+    }
+
     /// The general search catalog excludes derived turns. For a specific
     /// same-chat question, inspect only checked *user* originals in the
     /// contiguous local suffix. This produces no handle or capability.
-    mutating func recoverLocalHit(_ question: String, in history: ChatHistory, recent: Set<UUID>) {
+    mutating func recoverLocalHit(_ question: String, in history: ChatHistory, recent: Set<UUID>,
+                                  ranked: [UUID]) {
         guard quotes.isEmpty, suppressed.isEmpty, !clarify, question.utf8.count <= 1024,
               history.taskTurns.count * 2 > recent.count, !Self.continues(question),
               !Self.endsScope(question), !Self.hasChoice(question) else { return }
         let match = HistoryQuery(question)
-        var best = 5
-        var selected: Message?
+        let window = history.taskTurns.suffix(24)
+        // Only link a short response to a compact list in the immediately
+        // preceding, ordinary, matched exchange. This is not an acceptance.
+        var subject = [String]()
+        if let first = ranked.first, let i = window.firstIndex(where: { $0[0].id == first }),
+           window[i][0].text.utf8.count <= 1024,
+           !window[(i + 1)...].contains(where: { Self.endsScope($0[0].text) }) {
+            _ = match.score(window[i][0].text, matches: &subject)
+            if i + 1 < window.endIndex {
+                let menu = window[i][1], reply = window[i + 1][0]
+                if history.localPairs[menu.id]?.derived == false, Self.adjacentList(menu, reply: reply),
+                   !ranked.contains(menu.id), !recent.contains(menu.id) {
+                    quotes.append(Quote(original: menu, text: menu.text, score: 8, position: "task/menu"))
+                    if recent.contains(reply.id) { retained.insert(reply.id) }
+                    else if !ranked.contains(reply.id) { quotes.append(Quote(original: reply, text: reply.text, score: 8)) }
+                    return
+                }
+            }
+        }
+        var selected = [(message: Message, score: Int)]()
         var bytes = 24_000
-        for pair in history.taskTurns.suffix(24).reversed() {
+        for pair in window.reversed() {
             let user = pair[0]
             if Self.endsScope(user.text) { break }
             guard !recent.contains(user.id), history.localPairs[user.id]?.derived == true else { continue }
             bytes -= user.text.utf8.count
             guard bytes >= 0 else { break }
-            let score = match.score(user.text)
-            if score > best {
-                best = score
-                selected = user
+            var common = [String]()
+            let score = match.score(user.text, matches: &common)
+            let overlap = common.filter(subject.contains)
+            if score > 5 || (user.text.utf8.count <= 512 && score > 0 &&
+                (overlap.count >= 2 || overlap.contains(where: { $0.count >= 3 }))) {
+                selected.append((user, score))
             }
         }
-        guard let user = selected else { return }
-        let hit = HistoryExcerpt(user, version: history.version(of: user), query: match)
-        guard hit.text.utf8.count <= Self.budget else { return }
-        quotes.append(Quote(original: user, text: hit.text, score: 8, position: "task/" + hit.location.position))
+        var space = Self.budget
+        for (user, _) in selected.sorted(by: { $0.score > $1.score }).prefix(subject.isEmpty ? 1 : 3) {
+            let hit = HistoryExcerpt(user, version: history.version(of: user), query: match)
+            guard hit.text.utf8.count <= space else { break }
+            space -= hit.text.utf8.count
+            quotes.append(Quote(original: user, text: hit.text, score: 8, position: "task/" + hit.location.position))
+        }
     }
 }

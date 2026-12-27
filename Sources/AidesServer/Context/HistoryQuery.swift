@@ -51,12 +51,20 @@ struct HistoryQuery {
     }
 
     func score(_ text: String) -> Int {
+        var ignored: [String] = []
+        return score(text, matches: &ignored)
+    }
+
+    func score(_ text: String, matches: inout [String]) -> Int {
         guard !terms.isEmpty || literal.count == 1 else { return 0 }
         let folded = text.lowercased()
         var remaining = terms
         var score = 0
         Self.enumerate(folded) { token in
-            if let points = remaining.removeValue(forKey: token) { score += points }
+            if let points = remaining.removeValue(forKey: token) {
+                matches.append(token)
+                score += points
+            }
         }
         if !literal.isEmpty && (score > 0 || literal.count == 1) && folded.contains(literal) { score += 12 }
         return score

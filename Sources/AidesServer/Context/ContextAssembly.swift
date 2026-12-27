@@ -77,13 +77,13 @@ extension TurnSession {
                 gap = history.previousUnavailable
             }
             let direct = calls == 0 && consulted.isEmpty && (request.lookupCount ?? 0) == 0
-            let hits = Set(candidates.filter { $0.kind == .history }.map { $0.source.id })
+            let ranked = candidates.filter { $0.kind == .history }.map { $0.source.id }
             let recentIDs = Set(recent.compactMap(\.sourceMessageID))
             var task = TaskContext.select(question, turns: direct ? history.taskTurns : [],
-                recent: recentIDs, hits: hits, gap: gap)
+                recent: recentIDs, hits: Set(ranked), gap: gap)
             plainLocal = direct
             if direct {
-                task.recoverLocalHit(question, in: history, recent: recentIDs)
+                task.recoverLocalHit(question, in: history, recent: recentIDs, ranked: ranked)
                 retained = task.retained.union(TaskContext.compactPairs(history.recent).intersection(recentIDs))
             }
             candidates.removeAll { $0.kind == .history && task.suppressed.contains($0.source.id) }
@@ -124,6 +124,25 @@ extension TurnSession {
         // Reserve a bounded share for high-ranked direct matches. The rest
         // may borrow space but should leave before an intact task group.
         var historyBytes = 1600
+        var favored = Set<SourceLocation>()
+        if plainLocal {
+            for item in selected where item.kind == .history {
+                if quotes[item.source] != nil { favored.insert(item.source) }
+                else if item.text.utf8.count <= historyBytes {
+                    historyBytes -= item.text.utf8.count
+                    favored.insert(item.source)
+                }
+            }
+        }
+        // Selection and presentation are independent. History blocks are
+        // serialized after recent messages even though they predate them.
+        if local && !lookup {
+            let slots = selected.indices.filter { selected[$0].kind == .history }
+            let prior = slots.map { selected[$0] }.sorted {
+                history.order[$0.source.id, default: 0] < history.order[$1.source.id, default: 0]
+            }
+            for (i, item) in zip(slots, prior) { selected[i] = item }
+        }
         var references = 0
         for item in selected {
             let isDevice = item.kind == .progress && item.source.id == request.taskID && item.source.position == "device"
@@ -145,16 +164,13 @@ extension TurnSession {
             }
             if !item.required {
                 optional.append((key, item.score))
-                if plainLocal && item.kind == .history {
-                    if quotes[item.source] != nil { priority.insert(key) }
-                    else if item.text.utf8.count <= historyBytes {
-                        historyBytes -= item.text.utf8.count
-                        priority.insert(key)
-                    }
-                }
+                if item.kind == .history && favored.contains(item.source) { priority.insert(key) }
             }
         }
         var instructions = lookup ? Lookup.rules : base.applicationInstructions
+        if plainLocal && !favored.isEmpty {
+            instructions += "\nEarlier excerpts are chronological and precede the recent dialogue. They can omit intervening changes. If the requested version is unclear, ask."
+        }
         if plainLocal && dated && selected.contains(where: { $0.kind == .history }) {
             instructions += "\nMessage dates show when something was said. They do not establish event dates or live status. If current evidence is missing, say so."
         }
