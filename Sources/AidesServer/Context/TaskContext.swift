@@ -150,7 +150,7 @@ struct TaskContext {
         // A time qualifier alone does not name an earlier exchange. Keep
         // dates in the evidence labels, but only allow a gap crossing for
         // a specific past reference, not "as of now" or a bare "as of".
-        matches(question, #"回看|一开始|最初|原来|当时|历史|\b(?:original|originally|previously|initially|look back|history|first (?:list|menu|message|round|version))\b"# +
+        matches(RecallPolicy.direct(question), #"回看|一开始|最初|原来|当时|历史|\b(?:original|originally|previously|initially|look back|history|first (?:list|menu|message|round|version))\b"# +
                 #"|截至\s*(?:\d|[一二三四五六七八九十]+[年月日]|昨|上[周月年])|\bas of (?:yesterday|last (?:week|month|year)|(?:[a-z]+\s+)?\d+)\b"#)
     }
 
