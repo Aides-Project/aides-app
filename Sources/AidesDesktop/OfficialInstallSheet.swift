@@ -281,6 +281,10 @@ struct OfficialInstallSheet: View {
                 Text(ccText("Possible actions after enabling", "启用后可能执行的操作"))
                     .desktopUIFont(.headline).accessibilityAddTraits(.isHeader)
             }
+            if !impact.resourceNames.isEmpty {
+                ReviewField(title: ccText("Resources", "涉及资源"),
+                            value: impact.resourceNames.joined(separator: ccText(", ", "、")))
+            }
             if !impact.dataActions.isEmpty {
                 ReviewField(title: ccText("Data access", "数据访问"),
                             value: impact.dataActions.joined(separator: ccText(", ", "、")))
@@ -312,7 +316,10 @@ struct OfficialInstallSheet: View {
                   systemImage: "exclamationmark.triangle").foregroundStyle(DesktopWarning())
             Text(ccText("Choose files again for any affected file access.", "涉及文件访问时，需要重新选择受影响的文件。"))
             if let changes {
-                if !changes.changed.isEmpty {
+                if !changes.expandedAccess.isEmpty {
+                    ReviewField(title: ccText("Added access requests", "新增权限请求"),
+                                value: changes.expandedLabels.joined(separator: ccText(", ", "、")))
+                } else if !changes.changed.isEmpty {
                     ReviewField(title: ccText("New or changed", "新增或变更"), value: actionCount(changes.changed.count))
                 }
                 if !changes.removed.isEmpty {

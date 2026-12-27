@@ -258,6 +258,7 @@ struct ComponentImpact {
     let effects: [String]
     let destinations: [String]
     let programs: [String]
+    let resourceTypes: [String]
     let missingDestination: Bool
     let missingProgram: Bool
     let sensitive: [String]
@@ -267,6 +268,7 @@ struct ComponentImpact {
         effects = Self.unique(declared)
         destinations = Self.unique(capabilities.map { $0.text("destination") })
         programs = Self.unique(capabilities.map { $0.text("program") })
+        resourceTypes = Self.unique(capabilities.flatMap { $0.strings("resources") })
         // Keep the gap visible even when other operations have explicit targets.
         // A connection ID is not an origin and a host adapter is not a program.
         missingDestination = capabilities.contains {
@@ -292,6 +294,21 @@ struct ComponentImpact {
         Self.labels(effects.filter { $0 != "execute" && $0 != "outbound" })
     }
 
+    var resourceNames: [String] {
+        // Host connectors also use directory scopes for service-specific
+        // sources, so don't imply they grant access to a Mac's filesystem.
+        Self.unique(resourceTypes.map {
+            switch $0 {
+            case "file": ccText("Files", "文件")
+            case "folder": ccText("Folders", "文件夹")
+            case "directory": ccText("Selected sources", "所选来源")
+            case "documents": ccText("Documents", "文档")
+            case "dataset": ccText("Data collections", "数据集合")
+            default: ccText("Other resources", "其他资源")
+            }
+        })
+    }
+
     var outboundTargets: [String] {
         destinations + (missingDestination
             ? [ccText("Some destinations aren't listed. Check before sending.", "部分外发目标未列出，请在发送前核对。")] : [])
@@ -314,6 +331,7 @@ struct ComponentImpact {
 struct OfficialCapabilityChanges {
     let changed: [String]
     let removed: [String]
+    let expandedAccess: [String]
 
     init?(installed: ComponentJSON, proposed: [ComponentJSON]) {
         guard !installed.flag("invalid"), let connectors = installed["connectors"]?.objectValue else { return nil }
@@ -337,14 +355,38 @@ struct OfficialCapabilityChanges {
             }
         }
         var differences = [String]()
+        var expanded = Set<String>()
         for operation in proposed {
             let key = operation.text("connector") + "." + operation.text("operation")
             let resources = operation.strings("resources").sorted().map(ComponentJSON.string)
-            if old.removeValue(forKey: key) != operation.updating("resources", .array(resources)) {
+            let previous = old.removeValue(forKey: key)
+            if previous != operation.updating("resources", .array(resources)) {
                 differences.append(key)
+                // Compare each operation separately. Existing access in one
+                // operation cannot cover a new declaration in another.
+                expanded.formUnion(Set(operation.strings("effects")).subtracting(previous?.strings("effects") ?? []))
+                for field in ["destination", "program", "connection"] where operation[field] != nil && operation[field] != previous?[field] {
+                    expanded.insert(field)
+                }
+                if !Set(operation.strings("resources")).isSubset(of: previous?.strings("resources") ?? []) {
+                    expanded.insert("resources")
+                }
             }
         }
         changed = differences
         removed = old.keys.sorted()
+        expandedAccess = expanded.sorted()
+    }
+
+    var expandedLabels: [String] {
+        expandedAccess.map { key in
+            switch key {
+            case "destination": ccText("External destination", "外发目标")
+            case "program": ccText("Program", "执行程序")
+            case "connection": ccText("Account connection", "账户连接")
+            case "resources": ccText("Resource scope", "资源范围")
+            default: ComponentImpact.labels([key])[0]
+            }
+        }
     }
 }

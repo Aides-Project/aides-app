@@ -109,3 +109,24 @@ extension OfficialInstallPresentationTests {
         }
     }
 }
+
+extension OfficialInstallPresentationTests {
+    @Test func expansionIsComparedPerOperationAndNeverRevealsPriorURLs() throws {
+        let old = ComponentJSON.object([
+            "id": .string("find"), "effects": .array([.string("read")]),
+            "execution": .object(["adapter": .string("http"), "url": .string("https://museum.example/private")])
+        ])
+        let erase = old.updating("id", .string("erase")).updating("effects", .array([.string("delete")]))
+        let previous = ComponentJSON.object(["connectors": .object(["art": .object(["operations": .array([old, erase])])])])
+        let proposed = ComponentJSON.object([
+            "connector": .string("art"), "operation": .string("find"),
+            "effects": .array([.string("read"), .string("delete"), .string("outbound")]),
+            "destination": .string("https://other.example"), "resources": .array([.string("documents")])
+        ])
+        let changes = try #require(OfficialCapabilityChanges(installed: previous, proposed: [proposed]))
+        #expect(changes.expandedAccess == ["delete", "destination", "outbound", "resources"])
+        #expect(changes.removed == ["art.erase"])
+        #expect(!changes.expandedLabels.joined().contains("/private"))
+        #expect(ComponentImpact([proposed]).resourceNames == [ccText("Documents", "文档")])
+    }
+}
