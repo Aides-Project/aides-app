@@ -24,7 +24,10 @@ extension ComponentManagementTests {
         }
         try await DesktopLocalization.$shared.withValue(localization) {
             for dark in [false, true] {
-                localization.language = dark ? .simplifiedChinese : .english
+                let language: AppLanguage = dark ? .simplifiedChinese : .english
+                let restore = useWindowLanguage(language)
+                defer { restore() }
+                localization.language = language
                 try await exerciseCards(dark: dark, folder: folder)
                 try await exerciseInput(dark: dark, folder: folder)
             }
@@ -271,8 +274,12 @@ private final class CardHostingView<Content: View>: NSHostingView<Content> {
 
     func labels() -> [String] {
         nodes().compactMap { node in
-            node.accessibilityLabel?() ?? node.accessibilityTitle?() ??
-                (node as? NSAccessibilityProtocol)?.accessibilityValue() as? String
+            // SwiftUI static text can expose AXValue without conforming to
+            // NSAccessibilityProtocol, including combined name + capability rows.
+            if node.accessibilityRole?() == .staticText, let text: String = node.accessibilityValue?() {
+                return text
+            }
+            return node.accessibilityLabel?() ?? node.accessibilityTitle?()
         }
     }
 

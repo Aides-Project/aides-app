@@ -219,6 +219,17 @@ import Testing
 }
 #if DEBUG
 extension ComponentManagementTests {
+    // Sheet updates may run outside the test's TaskLocal. Keep their fallback
+    // language scoped to this process and restore it after each window.
+    func useWindowLanguage(_ language: AppLanguage) -> () -> Void {
+        let defaults = UserDefaults.standard, key = UserDefaults.argumentDomain
+        let original = defaults.volatileDomain(forName: key)
+        var arguments = original
+        arguments["aides.language"] = language.rawValue
+        defaults.setVolatileDomain(arguments, forName: key)
+        return { defaults.setVolatileDomain(original, forName: key) }
+    }
+
     @Test(.enabled(if:ProcessInfo.processInfo.environment["AIDES_COMPONENT_EVIDENCE"] != nil))
     func nativeManagementWindows() async throws {
         let folder = URL(fileURLWithPath:try #require(ProcessInfo.processInfo.environment["AIDES_COMPONENT_EVIDENCE"]))
@@ -238,6 +249,8 @@ extension ComponentManagementTests {
         await client.refresh()
         try await DesktopLocalization.$shared.withValue(local) {
             for language in [AppLanguage.english, .simplifiedChinese] {
+                let restore = useWindowLanguage(language)
+                defer { restore() }
                 local.language = language
                 let dark = language == .simplifiedChinese
                 let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
