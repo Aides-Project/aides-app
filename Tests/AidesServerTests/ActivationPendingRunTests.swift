@@ -5,7 +5,10 @@ import Testing
 @testable import AidesServer
 
 struct ActivationPendingRunTests {
-    enum Change: CaseIterable, Sendable { case wholeArea, member, lastOperation, narrow }
+    enum Change: CaseIterable, Sendable {
+        case wholeArea, member, lastOperation, narrow, leave, uninstall, remove, bind
+        case legacyUninstall, legacyRemove
+    }
 
     private func change(_ mode: Change, _ f: ActionFixture) async throws {
         let state = await f.latest()
@@ -23,6 +26,33 @@ struct ActivationPendingRunTests {
         case .wholeArea, .member:
             fields["action"] = .string(mode == .member ? "componentEnabled" : "areaEnabled")
             fields["enabled"] = .bool(false)
+        case .leave, .uninstall:
+            fields["action"] = .string(mode == .leave ? "leave" : "uninstall")
+        case .legacyUninstall, .legacyRemove:
+            let edit = ComponentEdit(try #require(state.contextRevision), mode == .legacyUninstall
+                ? .uninstall(package.storageKey, [f.binding.area]) : .remove(f.binding.id))
+            let (_, cleanup, revoked) = try await f.service.store.update {
+                try gateway.applyComponentEdit(edit, device: f.base.peer, state: &$0)
+            }
+            if !revoked.isEmpty { await ServiceApprovals.shared.invalidate(f.service.store, operations: revoked) }
+            try await f.service.finishUninstallCleanup(cleanup)
+            return
+        case .remove:
+            fields["action"] = .string("remove")
+            fields["binding"] = .id(f.binding.id)
+        case .bind:
+            fields["action"] = .string("bind")
+            fields["hostCapabilities"] = HostCapability.advertisement
+            var raw = try #require(state.components.settings[f.binding.id]?.objectValue)
+            raw["id"] = .id(f.binding.id)
+            raw["version"] = .int(f.binding.version)
+            raw["installation"] = .string(package.storageKey)
+            raw["area"] = .id(f.binding.area)
+            raw["kind"] = .string("connector")
+            raw["entry"] = .string(f.binding.entry)
+            raw["operations"] = .array([.string("list")])
+            raw["eligible"] = .bool(true)
+            fields["binding"] = .object(raw)
         case .lastOperation, .narrow:
             fields["action"] = .string("activationPreview")
             fields["version"] = .string(package.manifest.version)
@@ -73,6 +103,20 @@ struct ActivationPendingRunTests {
         #expect(after.components.receipts[decision.id]?["payload"] == nil)
         #expect(after.components.receipts[decision.id]?["approved"] == nil)
         #expect(after.components.datasets[f.data]?.revision == 0)
+        switch mode {
+        case .leave:
+            #expect(after.installed?[f.binding.component] != nil)
+            #expect(after.componentMembership[f.binding.area]?.contains(f.binding.component) != true)
+        case .uninstall, .legacyUninstall:
+            #expect(after.installed?[f.binding.component] == nil)
+            #expect(after.components.datasets[f.data]?.manager == nil)
+        case .remove, .legacyRemove:
+            #expect(after.bindings?.contains { $0.id == f.binding.id } != true)
+            #expect(after.componentMembership[f.binding.area]?.contains(f.binding.component) == true)
+        case .bind:
+            #expect(after.components.settings[f.binding.id]?["operations"]?.strings == ["list"])
+        default: break
+        }
         let (end, event) = try await f.service.store.inspect { _, tx in
             let ledger = TaskLedger(tx)
             return (try ledger.head(), try ledger.summary(task)?.display)
@@ -90,7 +134,8 @@ struct ActivationPendingRunTests {
         #expect(disk.components.datasets[f.data]?.revision == 0)
     }
 
-    @Test func changedBindingPreservesUncertainDispatchAndOtherReviews() async throws {
+    @Test(arguments: Change.allCases)
+    func changedBindingPreservesUncertainDispatchAndOtherReviews(_ mode: Change) async throws {
         let f = try await ActionFixture(cloud: true)
         defer { f.base.cleanup() }
         try await f.proposeChange()
@@ -104,7 +149,7 @@ struct ActivationPendingRunTests {
                 ])
             }
         }
-        try await change(.narrow, f)
+        try await change(mode, f)
         let after = await f.latest()
         #expect(after.components.receipts[decision.id]?["status"] == .string("denied"))
         #expect(after.components.receipts[other]?["status"] == .string("waiting"))
