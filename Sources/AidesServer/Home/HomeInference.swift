@@ -145,6 +145,13 @@ struct HomeInference: Sendable {
             .including(blocks, localOnly: true, removalOrder: [])
         let result = try await generate(model: model, purpose: .conversation, context: context,
                                         windows: [8_192], validate: validate)
+        // A template that emitted internal reasoning as visible text cannot
+        // supply the answer, even if a second part looks like a normal reply.
+        let markers = ["<think>", "</think>", "<|im_start|>", "<|im_end|>", "<tool_call>", "</tool_call>"]
+        guard result.output.text.utf8.count <= 16_384,
+              !markers.contains(where: { result.output.text.range(of: $0, options: .caseInsensitive) != nil }) else {
+            throw ModelExecutionError.unexpectedResponse
+        }
         try CloudBoundary.validate(result.output.text, local: true)
         return result.output
     }

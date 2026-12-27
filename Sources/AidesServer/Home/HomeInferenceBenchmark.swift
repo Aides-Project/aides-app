@@ -32,7 +32,7 @@ enum HomeInferenceBenchmark {
 
     static func cases(_ data: Data) throws -> [Sample] {
         var seen = Set<String>()
-        let lines = data.split(separator: 10)
+        let lines: [Data] = data.split(separator: 10)
         guard (1...2_000).contains(lines.count) else { throw StorageError("Provide 1 to 2,000 synthetic cases.") }
         return try lines.map { line in
             let sample = try JSONDecoder().decode(Sample.self, from: line)
@@ -47,7 +47,10 @@ enum HomeInferenceBenchmark {
 
     static func temporaryPath(_ path: String?) throws -> URL {
         guard let path, path.hasPrefix("/") else { throw StorageError("Provide absolute temporary paths.") }
-        let url = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
+        // Resolve the parent independently for a not-yet-created output.
+        let requested = URL(fileURLWithPath: path)
+        let parent = requested.deletingLastPathComponent().resolvingSymlinksInPath()
+        let url = parent.appending(path: requested.lastPathComponent).resolvingSymlinksInPath().standardizedFileURL
         let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL
         guard url.path.hasPrefix("/private/tmp/") || url.path.hasPrefix(temporary.path + "/") else {
             throw StorageError("Use only an isolated temporary directory.")

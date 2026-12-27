@@ -1,3 +1,4 @@
+import AidesCore
 import Foundation
 
 #if canImport(MLX)
