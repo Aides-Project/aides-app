@@ -99,6 +99,13 @@ struct ProjectEditFolderDraft {
 
     var valid: Bool { (try? access.validateForGrant()) != nil }
 
+    var needsReversibleGrant: Bool {
+        guard mode != .readOnly, let prior = baseline?.access else { return false }
+        return (try? prior.validateForGrant()) == nil
+    }
+
+    var pathsValid: Bool { (try? access.validate()) != nil }
+
     mutating func invalidate() {
         if selected != nil { requiresSelection = true }
         selected = nil

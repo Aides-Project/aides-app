@@ -85,6 +85,27 @@ struct ProjectEditFolderDraftTests {
             try ProjectEditFolderDraft.check(state(next), project: UUID(), area: area, change: request)
         }
     }
+
+    @Test func oneWayLegacyGrantCanBeReducedOrRevokedWithoutAddingRights() throws {
+        for target in [host, UUID()] {
+            let access = ProjectEditAccess(mode: .direct, recursive: true, operations: [.create])
+            let binding = ProjectEditBinding(revision: UUID(), target: target, folder: "Books", access: access)
+            let active = state(binding, available: true)
+            try ProjectEditFolderDraft.check(active, project: project, area: area, change: nil)
+            var draft = ProjectEditFolderDraft(binding)
+            #expect(draft.needsReversibleGrant && draft.pathsValid)
+            #expect(!draft.dirty && !draft.valid)
+            draft.mode = .ask
+            #expect(draft.change(in: active, host: host, requester: requester) == nil)
+            #expect(draft.access.operations == [.create])
+            let revoke = try #require(draft.change(in: active, host: host, requester: requester, remove: true))
+            #expect(revoke.remove && revoke.previous == binding.revision)
+            draft.mode = .readOnly
+            #expect(!draft.needsReversibleGrant && draft.valid)
+            let reduced = try #require(draft.change(in: active, host: host, requester: requester))
+            #expect(reduced.access?.mode == .readOnly && reduced.access?.operations == [])
+        }
+    }
 }
 
 extension ProjectEditFolderDraftTests {

@@ -82,7 +82,13 @@ struct ProjectEditFolderFields: View {
             DesktopPicker(ccText("Access", "文件权限"), selection: $draft.mode,
                           options: ProjectEditMode.allCases.map { DesktopOption($0, $0.title) })
                 .accessibilityIdentifier("project-edit-mode")
-            Text(draft.mode.detail).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            if draft.needsReversibleGrant {
+                Text(ccText("This older grant can’t undo file creation or deletion, so both are blocked. Choose Read only, or revoke access and authorize the folder again.",
+                            "旧授权无法保证撤销新建或删除操作，已阻止这两项操作。可改为只读，或撤销权限后重新授权文件夹。"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            } else {
+                Text(draft.mode.detail).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            }
             Toggle(ccText("Include subfolders", "包含子文件夹"), isOn: $draft.recursive)
                 .toggleStyle(.switch).accessibilityIdentifier("project-edit-recursive")
             Text(ccText("Exclude files or folders", "排除文件或文件夹"))
@@ -90,13 +96,13 @@ struct ProjectEditFolderFields: View {
                 .lineLimit(1...5).desktopInput(.multiline)
                 .accessibilityLabel(ccText("Excluded paths", "排除路径"))
                 .accessibilityIdentifier("project-edit-exclusions")
-            Text(draft.valid
+            Text(draft.pathsValid
                  ? ccText("Optional. Enter one relative path per line. Excluded folders and their contents can’t be read or changed.",
                           "可选。每行填写一个相对路径。排除的文件夹及其内容均不可读取或修改。")
                  : ccText("Use distinct relative paths without “..” or protected names. Limit 64 entries and 4 KiB.",
                           "请填写不重复的相对路径，避开“..”和受保护名称。最多 64 项，总计不超过 4 KiB。"))
                 .desktopUIFont(.callout)
-                .foregroundStyle(draft.valid ? AnyShapeStyle(DesktopSecondary()) : AnyShapeStyle(DesktopWarning()))
+                .foregroundStyle(draft.pathsValid ? AnyShapeStyle(DesktopSecondary()) : AnyShapeStyle(DesktopWarning()))
         }.fixedSize(horizontal: false, vertical: true)
     }
 }
