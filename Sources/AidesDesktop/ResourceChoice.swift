@@ -19,6 +19,15 @@ struct ResourceScope: Equatable {
         ])
     }
 
+    init(target: UUID, project: UUID, area: UUID, previous: UUID?, access: ProjectEditAccess) {
+        self.target = target
+        fields = ComponentJSON.object([
+            "purpose": .string("projectEditFolder"), "target": .string(target.uuidString),
+            "area": .string(area.uuidString), "project": .string(project.uuidString),
+            "access": (try? ComponentJSON.encoding(access)) ?? .null
+        ]).updating("previous", previous.map { .string($0.uuidString) })
+    }
+
     init(target: UUID, project: UUID, area: UUID, previous: UUID?, platform: ProjectPlatform, canReport: Bool) {
         self.target = target
         fields = ComponentJSON.object([
@@ -55,8 +64,12 @@ struct ResourceScope: Equatable {
               UUID(uuidString: response.text("requester")) == requester,
               response["path"] == nil else { throw ServerError.invalidResponse }
         for key in ["target","purpose","area","project","previous","platform","canReport",
-                    "installation","entry","binding","version","connection","resource","sheet","cell","run"] {
+                    "installation","entry","binding","version","connection","resource","sheet","cell","run","access"] {
             guard fields[key] == response[key] else { throw ServerError.invalidResponse }
+        }
+        if purpose == "projectEditFolder" {
+            guard response["reuse"] == nil, response["folder"] == nil,
+                  (try? ProjectEditAccess.selection(response["access"])) != nil else { throw ServerError.invalidResponse }
         }
         guard (!["source","output","projectEdit"].contains(purpose) || fields["folder"] == response["folder"]),
               ["actions","projects"].allSatisfy({ fields.strings($0).sorted() == response.strings($0).sorted() })
@@ -98,16 +111,20 @@ struct ResourcePrompt: Identifiable {
     let requester: UUID
     let target: UUID
     let row: ComponentJSON
-    var folder: Bool { ["project","directory"].contains(row.text("purpose")) || row.flag("folder") }
+    var folder: Bool { ["project","projectEditFolder","directory"].contains(row.text("purpose")) || row.flag("folder") }
     var metric: Bool { row.strings("actions") == ["metric"] }
 
     init?(_ row: ComponentJSON, host: UUID) {
         guard let id = UUID(uuidString: row.fieldID), row.text("status") == "pending",
               let requester = UUID(uuidString: row.text("requester")),
               UUID(uuidString: row.text("target")) == host, UUID(uuidString: row.text("area")) != nil,
-              ["project","directory","source","output","projectEdit"].contains(row.text("purpose")),
+              ["project","directory","source","output","projectEdit","projectEditFolder"].contains(row.text("purpose")),
               row["path"] == nil else { return nil }
-        if row.text("purpose") == "projectEdit" {
+        if row.text("purpose") == "projectEditFolder" {
+            guard UUID(uuidString: row.text("project")) != nil, row["reuse"] == nil, row["folder"] == nil,
+                  row["previous"] == nil || UUID(uuidString: row.text("previous")) != nil,
+                  (try? ProjectEditAccess.selection(row["access"])) != nil else { return nil }
+        } else if row.text("purpose") == "projectEdit" {
             guard ["project", "binding", "run"].allSatisfy({ UUID(uuidString: row.text($0)) != nil }),
                   row["folder"]?.boolValue != nil, row["reuse"] == nil else { return nil }
         }
@@ -122,7 +139,7 @@ struct ResourcePrompt: Identifiable {
         try LocalImport.makeDirectory(root)
         let file = root.appending(path: ticket.uuidString + ".directory")
         var selection = ["path": url.path, "request": id.uuidString]
-        if row.text("purpose") == "projectEdit" {
+        if ["projectEdit", "projectEditFolder"].contains(row.text("purpose")) {
             // Pin on the resource Mac while the picker result is current.
             // A replacement before the host receives the ticket is stale.
             let pin = try ComponentFilePin.choose(url, directory: folder)

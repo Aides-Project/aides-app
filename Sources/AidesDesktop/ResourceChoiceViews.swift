@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 enum ResourceNotice {
     static func message(_ failure: Error) -> String {
         switch failure {
-        case ServerError.response(404, _):
+        case ServerError.response(404, _), ServerError.response(426, _):
             L10n.text("Update Aides on the workspace host to choose resources from this device.")
         case ServerError.response(403, _):
             L10n.text("Device or resource access is unavailable. Check pairing and permissions.")
@@ -84,7 +84,15 @@ private struct ResourceSummary: View {
         VStack(alignment: .leading, spacing: 4) {
             let area = workspace.state.areas.first { $0.id.uuidString == row.text("area") }
             SettingsDetail(L10n.text("Area"), value: area?.name ?? row.text("area"))
-            if row.text("purpose") == "projectEdit" {
+            if row.text("purpose") == "projectEditFolder",
+               let access = try? ProjectEditAccess.selection(row["access"]) {
+                let project = workspace.state.projects.first { $0.id.uuidString == row.text("project") }
+                SettingsDetail(L10n.text("Project"), value: project?.name ?? row.text("project"))
+                Text(access.selectionSummary)
+                if !access.exclusions.isEmpty {
+                    SettingsDetail(ccText("Excluded paths", "排除路径"), value: access.exclusions.joined(separator: "\n"))
+                }
+            } else if row.text("purpose") == "projectEdit" {
                 let project = workspace.state.projects.first { $0.id.uuidString == row.text("project") }
                 SettingsDetail(L10n.text("Project file changes"), value: project?.name ?? row.text("project"))
                 if row.flag("folder") {
@@ -142,21 +150,82 @@ struct ResourceChoiceButton: View {
         let scope: ResourceScope
     }
     @ViewState private var request: Request?
+    @ViewState private var local: Request?
+    @ViewState private var failure: String?
+    @ViewState private var owner = WorkspacePresentation()
 
     var body: some View {
         Button(title) {
             guard let session = ChatSession(workspace), let host = workspace.files.board.host else { return }
-            request = Request(id: session, scope: scope(host))
+            let next = Request(id: session, scope: scope(host))
+            failure = nil
+            if next.scope.purpose == "projectEditFolder", workspace.isLocalMode, session.device == host {
+                local = next
+            } else {
+                request = next
+            }
         }
         .buttonStyle(.desktopFlat)
-        .disabled(workspace.files.board.host == nil || ChatSession(workspace) == nil)
-        .preference(key: SettingsBusyKey.self, value: request != nil)
+        .background { WorkspaceWindowAnchor(owner: owner).allowsHitTesting(false) }
+        .disabled(workspace.files.board.host == nil || ChatSession(workspace) == nil || local != nil)
+        .preference(key: SettingsBusyKey.self, value: request != nil || local != nil)
+        .onChange(of: ChatSession(workspace)) { local = nil; failure = nil }
+        .onChange(of: local.map { scope($0.scope.target) }) {
+            if let local, local.scope != scope(local.scope.target) { self.local = nil }
+        }
+        .task(id: local?.id) {
+            guard let local else { return }
+            defer { if self.local?.id == local.id { self.local = nil } }
+            do { try await chooseEditFolder(local) }
+            catch {
+                guard local.id == ChatSession(workspace), !Task.isCancelled else { return }
+                failure = ResourceNotice.message(error)
+            }
+        }
         .sheet(item: $request) { item in
             ResourceChoiceSheet(workspace: workspace, session: item.id, scope: item.scope, selected: selected)
                 .onChange(of: scope(item.scope.target), initial: true) {
                     if scope(item.scope.target) != item.scope { request = nil }
                 }
         }
+        if let failure { Text(failure).desktopUIFont(.callout).foregroundStyle(DesktopWarning()) }
+    }
+
+    /// The host should not have to switch to Devices to answer its own request.
+    /// Still require the same server-issued request and native pin.
+    private func chooseEditFolder(_ item: Request) async throws {
+        let session = item.id, target = item.scope.target
+        func current() -> Bool {
+            !Task.isCancelled && session == ChatSession(workspace) && workspace.isLocalMode &&
+                local?.scope == item.scope && session.device == target && workspace.files.board.host == target
+        }
+        guard current(), let parent = owner.window, parent === NSApp.keyWindow else { throw CancellationError() }
+        let root = try await workspace.componentHandoff().appending(path: "Context")
+        guard current() else { throw CancellationError() }
+        let reply = try await workspace.resourceChoice(item.scope.request("start"), session: session, target: target)
+        let id = try item.scope.check(reply, requester: target)
+        var consumed = false
+        defer {
+            if !consumed { workspace.cancelResource(id: id, target: target, session: session) }
+        }
+        guard current(), NSApp.keyWindow === parent, let prompt = ResourcePrompt(reply, host: target)
+        else { throw ServerError.invalidResponse }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.message = try ProjectEditAccess.selection(reply["access"]).selectionSummary
+        guard await SourcePanel.choose(panel), let url = panel.url else { return }
+        guard current(), owner.window === parent else { throw CancellationError() }
+        let token = UUID()
+        let staged = try prompt.stage(url, ticket: token, root: root)
+        defer { try? FileManager.default.removeItem(at: staged) }
+        let body = ComponentJSON.object(["op": .string("select"), "id": .string(id.uuidString),
+                                         "ticket": .string(token.uuidString)])
+        let response = try await workspace.resourceChoice(body, session: session, target: target)
+        guard current(), owner.window === parent else { throw CancellationError() }
+        let ready = try ReadyResource(response, scope: item.scope, requester: target, expected: id)
+        consumed = true
+        selected(ready)
     }
 }
 
@@ -427,20 +496,26 @@ struct HostResourceRequests: View {
                     guard let parent, parent === NSApp.keyWindow else { return }
                     let panel = NSOpenPanel()
                     let requester = workspace.deviceLabel(prompt.requester)
-                    let preview = prompt.row.text("purpose") == "projectEdit"
-                    let purpose = preview ? L10n.text("Select for preview only. Writing requires a separate decision.")
-                        : L10n.text("Select the requested item on this Mac. The requesting device will review and save the selection.")
+                    let purpose: String
+                    if prompt.row.text("purpose") == "projectEditFolder" {
+                        purpose = try ProjectEditAccess.selection(prompt.row["access"]).selectionSummary
+                    } else if prompt.row.text("purpose") == "projectEdit" {
+                        purpose = L10n.text("Select for preview only. Writing requires a separate decision.")
+                    } else {
+                        purpose = L10n.text("Select the requested item on this Mac. The requesting device will review and save the selection.")
+                    }
                     panel.message = ccText("Requested by \(requester)", "来自 \(requester) 的请求") + "\n" + purpose
                     panel.canChooseFiles = !prompt.folder
                     panel.canChooseDirectories = prompt.folder
                     if prompt.metric, let type = UTType(filenameExtension:"xlsx") { panel.allowedContentTypes = [type] }
-                    guard await SourcePanel.choose(panel), let url = panel.url else { return }
-                    try await check(prompt, session: session)
                     let root = try await workspace.componentHandoff().appending(path:"Context")
+                    guard self.session == session, busy == prompt.id, NSApp.keyWindow === parent else { throw CancellationError() }
+                    guard await SourcePanel.choose(panel), let url = panel.url else { return }
                     try Task.checkCancellation()
                     guard self.session == session, busy == prompt.id else { throw CancellationError() }
                     let token = UUID()
                     staged = try prompt.stage(url,ticket:token,root:root)
+                    try await check(prompt, session: session)
                     body = body.updating("op",.string("select")).updating("ticket",.string(token.uuidString))
                 }
                 _ = try await workspace.resourceChoice(body,session:session,target:prompt.target)
@@ -465,5 +540,19 @@ extension Workspace {
     func discardResource(_ old: ReadyResource?) {
         guard let old, old.requester == deviceID, let session = ChatSession(self) else { return }
         cancelResource(id: old.id, target: old.scope.target, session: session)
+    }
+}
+
+private extension ProjectEditAccess {
+    @MainActor var selectionSummary: String {
+        let modeLabel = switch mode {
+        case .readOnly: ccText("Read only", "只读")
+        case .ask: ccText("Ask before each edit", "每次询问")
+        case .direct: ccText("Allow direct edits to ordinary text", "允许直接编辑普通文本")
+        }
+        let scope = recursive ? ccText("Include subfolders", "包含子文件夹") : ccText("This folder only", "仅此文件夹")
+        let note = ccText("After saving, all paired devices can request access for this project. This does not authorize running scripts.",
+                          "保存后，所有已配对设备都能在本项目中请求访问。此授权不允许运行脚本。")
+        return [modeLabel, scope, note].joined(separator: "\n")
     }
 }
