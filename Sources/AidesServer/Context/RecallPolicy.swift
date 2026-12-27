@@ -153,10 +153,10 @@ enum RecallPolicy: String, Codable, Sendable {
         // is the object, not a topic within it or a quoted instruction.
         // The user may put the object before the prohibition in Chinese.
         let conversation = #"(?:上文|聊天记录|(?:以上|前面|之前|上次|先前|以前|过去)的?(?:(?:任何|所有|全部)的?)?(?:聊天|对话|消息)|\b(?:(?:prior|earlier|previous|past) (?:messages?|chats?|conversations?)|what (?:I|we) (?:said|wrote) (?:earlier|previously))\b)"#
-        let negative = #"(?:忽略|(?:不要?|请勿|别|无需|不许|禁止)(?:再)?(?:参考|使用|考虑|查看|结合|查阅?|搜索)|\b(?:ignore|disregard|(?:do not|don['’]t|never|without) (?:use|rely on|refer to|search|consult|read|using|referring to|relying on))\b)"#
-        let whole = #"(?:^|[，。！？,;；.!?\n])\s*(?:请|这条消息|本次回答|please\s+)?(?:"# +
-            negative + #"\s*(?:(?:all|the|my|our|any|of)\s+)*"# + conversation + "|" +
-            conversation + #"(?:都|全部)?\s*"# + negative + #")(?=\s*(?:$|[，。！？,;；.!?\n]|\band\b))"#
+        let negative = "(?:" + veto + #"|不参考|\bdisregard\b)"#
+        let whole = negative + #"[^，。！？,;；.!?\n]{0,40}"# + conversation +
+            #"(?!\s*(?:中|里|关于|的|\b(?:about|regarding|on|containing|that|which)\b))|"# +
+            conversation + #"(?:都|全部)?\s*"# + negative + #"(?:再)?(?:参考|使用|考虑|查看|结合|查阅?|搜索)?"#
         // Scope belongs to a direct positive clause. "Do not only use
         // the attachment" is a comparison, not a restriction.
         let affirmative = direct.replacingOccurrences(
@@ -165,7 +165,10 @@ enum RecallPolicy: String, Codable, Sendable {
         let help = #"^\s*(?:(?:请问)?(?:如何|怎样|怎么)\s*(?:只|仅)|how (?:can|do|would) (?:i|we) (?:use only|only use)\b)"#
         if matches(only,in:affirmative) && !matches(help,in:affirmative) {
             self = .selectedOnly
-        } else if matches(veto + #"[^，。！？,;.!?\n]{0,40}"# + subject,in:direct) || matches(whole,in:direct) {
+        } else if matches(veto + #"[^，。！？,;.!?\n]{0,40}"# + subject,in:direct) ||
+                    matches(whole,in:direct.replacingOccurrences(
+                        of:#"(?:不要|请勿|别|不必)忽略|\b(?:do not|don['’]t|never) (?:ignore|disregard)\b"#,
+                        with:" ",options:[.regularExpression,.caseInsensitive])) {
             self = .excluded
         } else if direct.utf8.count <= 2048, matches(compare,in:direct) {
             self = .compare
