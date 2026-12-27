@@ -116,10 +116,19 @@ struct WorkspaceAccountDirectoryTests {
         var rootFields = try #require(try JSONSerialization.jsonObject(with:payload) as? [String:Any])
         rootFields["schemaVersion"] = 3
         rootFields["accounts"] = nil
+        // A schema-3 writer could not have committed the later permissions
+        // migration. Keep rejecting a relabeled modern snapshot.
+        let mixed = try JSONSerialization.data(withJSONObject:rootFields)
+        #expect(throws:StorageError.self) { _ = try ServerState.migrate(mixed,rows:[:]) }
+        var components = try #require(rootFields["components"] as? [String:Any])
+        components["pauseMigrationVersion"] = nil
+        rootFields["components"] = components
         let old = try JSONSerialization.data(withJSONObject:rootFields)
         try await f.service.store.auxiliary { _,tx in try tx.write("UPDATE state SET payload=? WHERE id=1",[.blob(old)]) }
         let service = try await AidesService(host:f.service.host)
         let migrated = await service.store.snapshot()
+        #expect(migrated.schemaVersion == ServerState.componentSchema && migrated.components.pauseMigrationVersion == 1)
+        #expect(migrated.componentMembership == snapshot.componentMembership)
         let identity = try #require(migrated.accounts.links[account.id]?.account)
         #expect(migrated.components.connections == snapshot.components.connections)
         #expect(migrated.components.settings == snapshot.components.settings)
