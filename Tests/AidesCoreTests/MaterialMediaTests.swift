@@ -66,6 +66,18 @@ struct MaterialMediaTests {
     }
 
     @Test func samplingIsBoundedButAnExactPointIsNeverSubstituted() throws {
+        let full = try MaterialMedia.selection(.init(query:"",range:"0.127-120.127"))
+        #expect(full?.end == 120.127)
+        #expect(try MaterialMedia.selection(.init(query:"")) == nil)
+        for language in ["","en-US"] {
+            #expect(throws: StorageError.self) {
+                try MaterialMedia.selection(.init(query:"",range:"2.010-122.011",language:language))
+            }
+        }
+        let crossing = try MaterialTime(9.3,13.5)
+        #expect(try MaterialTime(10,11).crossesBoundary(crossing))
+        #expect(try !MaterialTime(8,13.5).crossesBoundary(crossing))
+        #expect(try !MaterialTime(13.5,14).crossesBoundary(crossing))
         let span = try MaterialTime(0,90)
         let cues = [MaterialCue(time:try MaterialTime(38.25,41.5),text:"Close the supply list")]
         let selected = try MaterialFrames.targets(span,point:nil,cues:cues,query:"supply list")
@@ -107,5 +119,26 @@ struct MaterialMediaTests {
         await #expect(throws: (any Error).self) {
             try await MaterialMedia.read(Data("Not a recording".utf8),ext:"mov",options:.init(query:""))
         }
+    }
+
+    @Test func cancelDuringRecognitionReleasesTheRecordingSlot() async throws {
+        // A tenth of a second of synthetic 16 kHz mono PCM. Cancel after
+        // opening the track, before launching any platform speech task.
+        var wav = Data("RIFF".utf8)
+        wav.append(contentsOf:[0xa4,0x0c,0,0])
+        wav.append(Data("WAVEfmt ".utf8))
+        wav.append(contentsOf:[16,0,0,0,1,0,1,0,0x80,0x3e,0,0,0,0x7d,0,0,2,0,16,0])
+        wav.append(Data("data".utf8))
+        wav.append(contentsOf:[0x80,0x0c,0,0])
+        wav.append(Data(repeating:0,count:3200))
+        var stop = MaterialOptions(query:"")
+        stop.progress = { stage in
+            if case .speech = stage { withUnsafeCurrentTask { $0?.cancel() } }
+        }
+        await #expect(throws: CancellationError.self) {
+            try await MaterialMedia.read(wav,ext:"wav",options:stop)
+        }
+        let next = try await MaterialMedia.read(wav,ext:"wav",options:.init(query:"",language:""))
+        #expect(next.text.isEmpty && next.coverage.contains("Audio not selected."))
     }
 }

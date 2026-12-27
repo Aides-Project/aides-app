@@ -41,6 +41,8 @@ enum MaterialCaptions {
         guard !formats.isEmpty, formats.allSatisfy({ CMFormatDescriptionGetMediaSubType($0) == 0x77767474 })
         else { throw SelectedMaterial.unsupported }
         let reader = try AVAssetReader(asset:asset)
+        reader.timeRange = CMTimeRange(start: CMTime(seconds:time.start,preferredTimescale:1000),
+                                       end: CMTime(seconds:time.end,preferredTimescale:1000))
         let output = AVAssetReaderTrackOutput(track:track,outputSettings:nil)
         guard reader.canAdd(output) else { throw SelectedMaterial.unsupported }
         reader.add(output)
@@ -52,15 +54,16 @@ enum MaterialCaptions {
             count += 1
             guard count <= 20000, ContinuousClock.now < deadline else { throw SelectedMaterial.narrow }
             guard let block = sample.dataBuffer else { continue }
-            guard block.dataLength <= 65536 else { throw SelectedMaterial.narrow }
-            total += block.dataLength
-            guard total <= 4 << 20 else { throw SelectedMaterial.narrow }
+            // Some readers also deliver preroll. Check its timing before
+            // touching the payload or charging it against the text budget.
             let start = sample.presentationTimeStamp.seconds, duration = sample.duration.seconds
-            let lines = try payload(block.dataBytes())
-            guard !lines.isEmpty else { continue }
             guard duration > 0 else { throw SelectedMaterial.unsupported }
             let span = try MaterialTime(start,start+duration)
             guard time.includes(span) else { continue }
+            guard block.dataLength <= 65536 else { throw SelectedMaterial.narrow }
+            total += block.dataLength
+            guard total <= 4 << 20 else { throw SelectedMaterial.narrow }
+            let lines = try payload(block.dataBytes())
             for line in lines {
                 if let last = cues.last, last.time == span, last.text == line { continue }
                 cues.append(.init(time:span,text:line))

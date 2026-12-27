@@ -22,7 +22,17 @@ enum MaterialMedia {
         }
     }
 
+    static func selection(_ options: MaterialOptions) throws -> MaterialTime? {
+        let interval = try MaterialTime.selection(options.range,question:options.query)
+        if let interval, ((interval.end-interval.start)*1000).rounded() > 120_000 {
+            throw SelectedMaterial.narrow
+        }
+        return interval
+    }
+
     static func read(_ bytes: Data, ext: String, options: MaterialOptions) async throws -> MaterialDraft {
+        try Task.checkCancellation()
+        let requested = try selection(options)
         guard container(bytes,ext) else { throw unavailable }
         let claimed = busy.withLock { inUse in
             guard !inUse else { return false }
@@ -31,20 +41,27 @@ enum MaterialMedia {
         }
         guard claimed else { throw StorageError("Recognition is busy. Try again.") }
         defer { busy.withLock { $0 = false } }
-        return try await withThrowingTaskGroup(of:MaterialDraft.self) { group in
+        // Cooperative timeout. Wait for native work to unwind before giving
+        // this slot to another selection, even when a result is discarded.
+        let deadline = ContinuousClock.now + .seconds(40)
+        let draft = try await withThrowingTaskGroup(of:MaterialDraft.self) { group in
             defer { group.cancelAll() }
-            group.addTask { try await process(bytes,ext:ext,options:options) }
+            group.addTask { try await process(bytes,ext:ext,options:options,requested:requested,deadline:deadline) }
             group.addTask {
-                try await Task.sleep(for:.seconds(40))
+                try await Task.sleep(until:deadline,clock:.continuous)
                 throw SelectedMaterial.narrow
             }
             guard let result = try await group.next() else { throw unavailable }
             return result
         }
+        try Task.checkCancellation()
+        guard ContinuousClock.now < deadline else { throw SelectedMaterial.narrow }
+        return draft
     }
 
-    private static func process(_ bytes:Data, ext:String, options:MaterialOptions) async throws -> MaterialDraft {
-        let begin = Date(), deadline = ContinuousClock.now + .seconds(40)
+    private static func process(_ bytes:Data, ext:String, options:MaterialOptions, requested:MaterialTime?,
+                                deadline:ContinuousClock.Instant) async throws -> MaterialDraft {
+        let begin = Date()
         let directory = FileManager.default.temporaryDirectory.appending(path:"aides-media-"+UUID().uuidString)
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false,
                                               attributes:[.posixPermissions:0o700])
@@ -83,7 +100,6 @@ enum MaterialMedia {
             guard size.width >= 1, size.height >= 1, size.width <= 8192, size.height <= 8192,
                   size.width*size.height <= 20_000_000, rate.isFinite, rate <= 120 else { throw unavailable }
         }
-        let requested = try MaterialTime.selection(options.range, question: options.query)
         let interval: MaterialTime
         var point: Double?
         if let requested {
@@ -119,8 +135,7 @@ enum MaterialMedia {
         if sounds.count == 1 && !options.language.isEmpty {
             options.progress(.speech)
             var spans = [interval]
-            if interval.end-interval.start > 120 {
-                if requested != nil { throw SelectedMaterial.narrow }
+            if requested == nil && duration > 120 {
                 let mid = duration/2
                 spans = try [MaterialTime(0,32),MaterialTime(mid-16,mid+16),MaterialTime(duration-32,duration)]
                 result.coverage.append("Long recording. Other speech intervals not reviewed. Select up to two minutes.")
@@ -158,6 +173,9 @@ enum MaterialMedia {
         let amount = (cues.isEmpty || spoken.isEmpty) ? transcriptBudget : transcriptBudget/2
         for (kind,items) in [("Embedded WebVTT",cues),("Speech · local recognition",spoken)] where !items.isEmpty {
             let selected = try MaterialCue.chosen(items,time:nil,query:options.query,byteLimit:amount)
+            if kind == "Embedded WebVTT", selected.contains(where:{ interval.crossesBoundary($0.time) }) {
+                result.coverage.append(MaterialCue.overlap)
+            }
             if selected.count < items.count { result.coverage.append("\(kind) · \(selected.count)/\(items.count) included.") }
             result.text.append(kind + "\n" + selected.map(\.line).joined(separator:"\n"))
         }

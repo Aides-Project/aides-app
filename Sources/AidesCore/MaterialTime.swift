@@ -59,9 +59,14 @@ struct MaterialTime: Equatable, Sendable {
         if point { return other.start <= start && start < other.end }
         return other.start < end && start < other.end
     }
+
+    func crossesBoundary(_ cue: Self) -> Bool {
+        includes(cue) && (cue.start < start || cue.end > end)
+    }
 }
 
 struct MaterialCue: Sendable {
+    static let overlap = "Overlapping subtitles are shown in full, including words outside the selected interval."
     let time: MaterialTime
     let text: String
 
@@ -128,6 +133,9 @@ struct MaterialCue: Sendable {
         result.coverage = ["Provided \(vtt ? "WebVTT" : "SRT") · \(selected.count)/\(cues.count) cues · \(time?.label ?? "time-coded excerpts").",
             "No audio or video was inspected. Gaps are not evidence of silence. Speaker identity is unverified."]
         if selected.isEmpty { result.coverage.append("No subtitle covers the requested time.") }
+        if let time, selected.contains(where:{ time.crossesBoundary($0.time) }) {
+            result.coverage.append(overlap)
+        }
         result.text = selected.map(\.line)
         result.timing["subtitles"] = SelectedMaterial.ms(start)
         return result
