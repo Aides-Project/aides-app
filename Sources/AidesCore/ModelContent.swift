@@ -9,7 +9,7 @@ public enum ModelContent {
         public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
     }
 
-    private static let credentials = expression([
+    private static let credentials = expressions([
         #"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"#,
         #"(?<![a-z0-9_])(?:sk-(?:proj-|ant-)?|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_-]{16,}"#,
         #"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"#,
@@ -21,7 +21,7 @@ public enum ModelContent {
         #"(?:otp|verification code|security code|one[- ]time (?:code|password)|验证码|校验码|动态码)\s*\d{4,10}"#,
         #"\d{4,10}\s*(?:is your (?:verification code|otp|security code)|是您的验证码)"#
     ])
-    private static let sensitive = expression([
+    private static let sensitive = expressions([
         #"(?<!\d)\d{6}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:[0-2]\d|3[01])\d{3}[\dX](?!\d)"#,
         #"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)"#,
         #"(?:身份证|证件|护照|社保|银行卡|信用卡)(?:件)?(?:号(?:码)?|号码)?[\s:="']*(?:是|为)?\s*[a-z0-9-]{4,}"#,
@@ -29,8 +29,10 @@ public enum ModelContent {
         #"(?:病历|病史|病情|医嘱|诊断|确诊|处方明细|检查报告|化验结果|住院记录|medical[ _-]?(?:record|history)|diagnos(?:is|ed)|patient[ _-]?(?:record|history)|prescription details)"#
     ])
 
-    private static func expression(_ patterns: [String]) -> NSRegularExpression {
-        try! NSRegularExpression(pattern: patterns.joined(separator: "|"), options: .caseInsensitive)
+    // Only existence matters. Keeping alternatives separate lets ICU use
+    // each rule's initial literal or character set on long ordinary text.
+    private static func expressions(_ patterns: [String]) -> [NSRegularExpression] {
+        patterns.map { try! NSRegularExpression(pattern: $0, options: .caseInsensitive) }
     }
 
     public static func classify(_ text: String, field: String? = nil, inherited: Level = .ordinary) -> Level {
@@ -51,8 +53,9 @@ public enum ModelContent {
         let normalized = text.precomposedStringWithCompatibilityMapping
             .replacingOccurrences(of: #"[\p{Cf}\\]"#, with: "", options: .regularExpression)
         let range = NSRange(location: 0, length: normalized.utf16.count)
-        if credentials.firstMatch(in: normalized, range: range) != nil { return .credential }
-        if level == .ordinary, sensitive.firstMatch(in: normalized, range: range) != nil { return .sensitive }
+        if credentials.contains(where: { $0.firstMatch(in: normalized, range: range) != nil }) { return .credential }
+        if level == .ordinary,
+           sensitive.contains(where: { $0.firstMatch(in: normalized, range: range) != nil }) { return .sensitive }
         return level
     }
 }

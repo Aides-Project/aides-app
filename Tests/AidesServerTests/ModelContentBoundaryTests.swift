@@ -6,6 +6,18 @@ import Testing
 @testable import AidesServer
 
 @Suite struct ModelContentBoundaryTests {
+    @Test func longBodiesKeepPrecedenceAndCheckTheEntireNormalizedString() {
+        let long = String(repeating:"Ordinary text. 甲乙丙。",count:320)
+        let sensitive = long + " 诊断明细"
+        let credential = long + " Ｖｅｒｉｆｉｃａｔｉｏｎ \u{200b}code: 671248"
+        #expect(CloudBoundary.classify(long) == .ordinary)
+        #expect(CloudBoundary.classify(sensitive) == .sensitive)
+        #expect(CloudBoundary.classify(sensitive,inherited:.localOnly) == .localOnly)
+        #expect(CloudBoundary.classify(sensitive + credential) == .credential)
+        #expect(CloudBoundary.classify(credential + sensitive,field:"passport") == .credential)
+        #expect(CloudBoundary.classify(credential,inherited:.localOnly) == .credential)
+    }
+
     @Test func classifiesBeforeTruncationAndInheritsRestrictions() throws {
         for text in ["李明周五下午两点开会", "Ana prefers tea", "Bring your passport", "How can I reset a password?"] {
             #expect(CloudBoundary.classify(text) == .ordinary)
