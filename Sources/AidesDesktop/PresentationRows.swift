@@ -6,20 +6,27 @@ extension ComponentPage {
     /// Only a completed, visible collection can establish that there are no rows.
     /// Option dictionaries and other metadata often arrive before the first page.
     func primaryListEmpty(data: [String:ComponentJSON], fields: ComponentJSON) -> Bool {
-        var lists = Set<String>()
+        var lists = Set<String>(), permanent = Set<String>(), options = Set<String>()
         var hasLists = false
-        func collect(_ nodes: [ComponentJSON], visible: Bool) {
+        func collect(_ nodes: [ComponentJSON], visible: Bool, conditional: Bool) {
             for node in nodes {
                 let shown = visible && (node["visibleWhen"] == nil || fields.flag(node.text("visibleWhen")))
-                if ["list", "table", "calendar"].contains(node.text("type")) {
+                let optional = conditional || node["visibleWhen"] != nil
+                let id = node.text("source")
+                switch node.text("type") {
+                case "list", "table", "calendar":
                     hasLists = true
-                    if shown { lists.insert(node.text("source")) }
-                } else {
-                    collect(node.items("children"), visible: shown)
+                    if shown { lists.insert(id) }
+                    if !optional { permanent.insert(id) }
+                case "picker","multiselect","segmented": options.insert(id)
+                default: collect(node.items("children"), visible:shown, conditional:optional)
                 }
             }
         }
-        collect(controls, visible: true)
+        collect(controls,visible:true,conditional:false)
+        // A toggle can reveal an option catalog alongside the records.
+        // Its metadata must not mask a completed, empty main collection.
+        if !permanent.isEmpty { lists.subtract(options.subtracting(permanent)) }
         let ids = hasLists ? lists : Set(sources.map(\.fieldID))
         return !ids.isEmpty && ids.allSatisfy { id in
             guard let source = sources.first(where: { $0.fieldID == id }), let value = data[id],
