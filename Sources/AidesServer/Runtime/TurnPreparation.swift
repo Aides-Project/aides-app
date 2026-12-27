@@ -88,7 +88,7 @@ struct TurnPreparation: Sendable {
             if hasActions { try await turn.continueActions(latest: latestState) }
         } catch let error as StorageError { throw ApprovalExpired(error) }
 
-        let edits = try await projectEdits(pin, model: model, message: base.currentMessage, deadline: turn.deadline)
+        var edits = try await projectEdits(pin, model: model, message: base.currentMessage, deadline: turn.deadline)
         var step = 0
         var lookups = edits?.calls ?? 0
         var inputTokens = edits?.tokens ?? 0
@@ -116,8 +116,18 @@ struct TurnPreparation: Sendable {
                 saved.decision = decision
                 saved.accounted = spent
                 saved.device = pin.deviceID
-                step += try await operations.perform(id, claim: claim, model: model, gateway: gateway,
-                                                     book: book, checkpoint: saved)
+                let advanced = try await operations.perform(id, claim: claim, model: model, gateway: gateway,
+                                                            book: book, checkpoint: saved)
+                step += advanced
+                // A new dispatch and a verified result each advance the
+                // checkpoint once. A reconciled receipt only advances once.
+                if advanced == 2, let prior = edits {
+                    let corrected = try await correctAfterCheck(id, edits: prior, pin: pin, model: model,
+                                                                 message: base.currentMessage, deadline: turn.deadline)
+                    lookups += corrected.calls - prior.calls
+                    inputTokens += corrected.tokens - prior.tokens
+                    edits = corrected
+                }
                 continue
             case .lookup(let deadline): until = deadline
             }
