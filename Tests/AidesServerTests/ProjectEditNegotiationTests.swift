@@ -14,7 +14,7 @@ struct ProjectEditNegotiationTests {
                     headers.add(name: ChatPresentationProtocol.turnHeader, value: ChatPresentationProtocol.turnVersion)
                 }
                 for version in versions { headers.add(name: ProjectEditProtocol.header, value: version) }
-                let request = Request(application: app, method: .POST, url: "/", headers: headers,
+                let request = Request(application: app, method: .POST, url: "/api/v1/project-edit-device", headers: headers,
                                       collectedBody: ByteBuffer(), on: app.eventLoopGroup.next())
                 let supported = versions == [ProjectEditProtocol.version]
                 let response = try await ChatProjection.withRequest(request) {

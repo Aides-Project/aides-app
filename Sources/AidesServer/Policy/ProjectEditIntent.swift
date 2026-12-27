@@ -29,6 +29,9 @@ enum ProjectEditBlock: String, Codable, Sendable {
 /// the Run independently of a check or report. Never constructed by callers.
 struct ProjectEditIntent: Codable, Equatable, Sendable {
     let version: String
+    // Older queued requests lack proof of the review/undo UI negotiation.
+    // Decode their history as before, but do not resume their edit tools.
+    private let turnVersion: String?
     let workspace, area, project, chat, task, origin: UUID
     let revision, target, device, submission: UUID
     // Nil for host-held folders, including pre-remote requests.
@@ -63,6 +66,7 @@ struct ProjectEditIntent: Codable, Equatable, Sendable {
     fileprivate init(_ command: ProjectEditDirective, grant: ProjectEditGrant, request: ContextRequest,
                      chat: Chat, submission: UUID, digest: String) throws {
         version = ProjectEditProtocol.version
+        turnVersion = ChatPresentationProtocol.turnVersion
         workspace = grant.workspace
         area = grant.area
         project = grant.project
@@ -99,7 +103,8 @@ struct ProjectEditIntent: Codable, Equatable, Sendable {
     /// review can use this authority. History and cancellations cannot.
     func validate(request: ContextRequest, run: Run, state: ServerState, workspace directory: URL) throws -> ProjectEditGrant {
         try Task.checkCancellation()
-        guard let current = state.runs.first(where: { $0.id == task }),
+        guard ChatProjection.available, turnVersion == ChatPresentationProtocol.turnVersion,
+              let current = state.runs.first(where: { $0.id == task }),
               current.status == .running || (current.status == .waiting && current.error == "projectEditApproval"),
               run.id == current.id, run.editSeal == current.editSeal, run.inputDigest == current.inputDigest,
               let stored = state.context.requests[task], stored.editIntent == self, request.editIntent == self,
@@ -137,7 +142,8 @@ extension ContextRequest {
     /// inspect the project at all for ordinary conversation or preview requests.
     mutating func admitProjectEdit(_ input: NewMessage, message: Message, run: Run, chat: Chat,
                                    state: ServerState, workspace: URL) throws {
-        guard ChatProjection.projectEditEnabled, ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1",
+        guard ChatProjection.available, ChatProjection.projectEditEnabled,
+              ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1",
               editIntent == nil, editBlock == nil, basis == nil, run.handoffID == nil, handoffDigest == nil,
               sensitiveReply == nil, selection?.canvasRevision == nil, run.matches(message),
               input.text.trimmingCharacters(in: .whitespacesAndNewlines).utf8.elementsEqual(message.text.utf8),

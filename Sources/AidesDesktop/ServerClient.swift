@@ -228,8 +228,11 @@ struct ServerClient: Sendable {
             request.setValue(ChatPresentationProtocol.version, forHTTPHeaderField: ChatPresentationProtocol.header)
             request.setValue(ChatPresentationProtocol.turnVersion, forHTTPHeaderField: ChatPresentationProtocol.turnHeader)
         }
+        let standaloneEdit = ProjectEditProtocol.standalone(route)
         if let credential {
-            request.setValue(ProjectEditProtocol.version, forHTTPHeaderField: ProjectEditProtocol.header)
+            if offersPresentation || standaloneEdit {
+                request.setValue(ProjectEditProtocol.version, forHTTPHeaderField: ProjectEditProtocol.header)
+            }
             request.setValue("Bearer \(credential.token)", forHTTPHeaderField: "Authorization")
         }
 
@@ -258,10 +261,8 @@ struct ServerClient: Sendable {
                 message: error?.message ?? "The server returned status \(http.statusCode)."
             )
         }
-        let editFolder = route.count == 3 && route.first == "projects" && route.last == "edit-folder"
-        let editHistory = route.count >= 3 && route.first == "tasks" && route[2] == "edit-results"
-        let editDevice = route == ["project-edit-device"] || route == ["project-edit-devices"]
-        if editFolder || editHistory || editDevice,
+        // Resource choices also carry unrelated, pre-edit requests.
+        if standaloneEdit, route != ["resource-choices"],
            http.value(forHTTPHeaderField: ProjectEditProtocol.header) != ProjectEditProtocol.version {
             throw ServerError.response(status: 426, message: "Update Aides on the workspace host.")
         }

@@ -16,7 +16,11 @@ enum ChatProjection {
     static func withRequest(_ request: Request, respond: () async throws -> Response) async throws -> Response {
         let negotiated = available && request.headers[ChatPresentationProtocol.header] == [ChatPresentationProtocol.version]
         let turn = negotiated && request.headers[ChatPresentationProtocol.turnHeader] == [ChatPresentationProtocol.turnVersion]
+        // Only a client with the full reply UI can review or reverse an
+        // in-turn edit. Keep standalone history, binding and device RPCs
+        // independent, including when this host is in text-only mode.
         let edits = request.headers[ProjectEditProtocol.header] == [ProjectEditProtocol.version]
+            && (turn || standaloneEdit(request))
         return try await $enabled.withValue(negotiated) {
             try await $turnEnabled.withValue(turn) {
                 let response = try await $projectEditEnabled.withValue(edits) { try await respond() }
@@ -32,6 +36,12 @@ enum ChatProjection {
                 return response
             }
         }
+    }
+
+    private static func standaloneEdit(_ request: Request) -> Bool {
+        let path = request.url.path.split(separator: "/")
+        guard path.starts(with: ["api", "v1"]) else { return false }
+        return ProjectEditProtocol.standalone(path.dropFirst(2).map(String.init))
     }
 }
 
