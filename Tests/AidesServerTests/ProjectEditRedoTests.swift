@@ -156,3 +156,69 @@ struct ProjectEditRedoTests {
         #expect(try Data(contentsOf: file) == original)
     }
 }
+
+extension ProjectEditRedoTests {
+    @Test(arguments: [false, true])
+    func reviewedMoveAndDeletionNeedFreshDecisionsForRedo(occupied: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let a = f.folder.appending(path: "a.txt")
+        let b = f.folder.appending(path: "b.txt")
+        let old = f.folder.appending(path: "old.md")
+        try Data("contents".utf8).write(to: a)
+        try Data().write(to: old)
+        let initial = try [inode(a), inode(old)]
+        let tool = try await Tool(f, prompt: "Move a.txt to b.txt. Delete old.md.")
+        let move = try ProjectToolEdit(input: .init(kind: .move, name: "a.txt", destination: "b.txt"),
+            source: ProjectEditTarget.read(grant: tool.grant, path: "a.txt").target,
+            destination: ProjectEditTarget.vacant(grant: tool.grant, path: "b.txt"))
+        let delete = try ProjectToolEdit(input: .init(kind: .delete, name: "old.md"),
+            source: ProjectEditTarget.read(grant: tool.grant, path: "old.md").target, destination: nil)
+        await #expect(throws: ApprovalWait.self) { try await tool.execute([move, delete]) }
+        let run = tool.claim.run.id
+        let store = f.service.store
+        func decision(_ result: ProjectEditResults, _ action: ProjectEditDirection) throws -> ProjectEditReviewRequest {
+            let review = try #require(result.reviews.first)
+            try #require(review.action == action && review.selected.count == 2)
+            return .init(revision: result.revision, id: review.id, fingerprint: review.fingerprint,
+                         sequence: review.sequence, selected: review.selected)
+        }
+        let waiting = try await store.editResult(run, device: f.owner).summary
+        let original = try decision(waiting, .apply)
+        _ = try await store.editResult(run, device: f.owner, command: .decide(original))
+        var previous = original
+        for direction in [ProjectEditDirection.undo, .redo, .undo] {
+            let intent = try await request(f, run, direction)
+            let review = try await store.editResult(run, device: f.peer, command: .reverse(intent)).summary
+            let fresh = try decision(review, direction)
+            #expect(fresh.id != previous.id && fresh.fingerprint != previous.fingerprint)
+            #expect(Set(fresh.selected).isDisjoint(with: previous.selected))
+            if direction == .redo {
+                // Replaying approval of the original deletion cannot approve the new one.
+                let replay = try await store.editResult(run, device: f.owner, command: .decide(original)).summary
+                #expect(replay == review)
+                #expect(try [inode(a), inode(old)] == initial)
+                if occupied {
+                    try Data("later draft".utf8).write(to: b)
+                    await #expect(throws: (any Error).self) {
+                        try await store.editResult(run, device: f.owner, command: .decide(fresh))
+                    }
+                    #expect(try [inode(a), inode(old)] == initial)
+                    #expect(try Data(contentsOf: b) == Data("later draft".utf8))
+                    return
+                }
+            }
+            let verified = try await store.editResult(run, device: f.owner, command: .decide(fresh)).summary
+            try #require(verified.reviews.isEmpty && verified.files.count == 2)
+            if direction == .undo {
+                #expect(try [inode(a), inode(old)] == initial)
+                #expect(!FileManager.default.fileExists(atPath: b.path))
+            } else {
+                #expect(try inode(b) == initial[0])
+                #expect(!FileManager.default.fileExists(atPath: old.path))
+                #expect(!FileManager.default.fileExists(atPath: a.path))
+            }
+            previous = fresh
+        }
+    }
+}
