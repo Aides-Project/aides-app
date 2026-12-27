@@ -109,34 +109,22 @@ extension ServerState {
     }
 
     @discardableResult
-    mutating func editAreaComponents(_ request: CJ, registry: ComponentRegistry, now: Date = .now) throws -> Set<UUID> {
+    mutating func editAreaComponents(_ request: CJ, registry: ComponentRegistry) throws -> Set<UUID> {
+        // Reject before even normalizing membership. Callers already verified
+        // the paired principal and a rejected request cannot mutate the state.
+        if request["action"] == .string("areaEnabled") || request["action"] == .string("componentEnabled") {
+            throw Self.retiredComponentSwitchError()
+        }
         guard let workspaceID, request["workspaceID"]?.uuid == workspaceID else { throw Abort(.conflict) }
         let area = try request.identifier("area")
         try requireArea(area)
-        migrateComponentMembership()
-        let common = "action revision workspaceID area"
-        if request["action"] == .string("areaEnabled") {
-            try request.fields(common + " enabled", "areaEnabled")
-            guard let enabled = request["enabled"]?.boolValue else { throw Abort(.badRequest) }
-            return try setComponentsEnabled(enabled, in: area, now: now)
-        }
-        let changingMember = request["action"] == .string("componentEnabled")
-        try request.fields(common + " installation generation" + (changingMember ? " enabled" : ""), "membership")
+        try request.fields("action revision workspaceID area installation generation", "membership")
         let key = try request.identifier("installation").uuidString
         guard let package = installed?[key], package.storageKey == key,
               request["generation"] == package.generation.map(CJ.id) else { throw Abort(.conflict) }
+        migrateComponentMembership()
         let joined = components.areaMembers?[area]?.contains(key) == true
         switch request["action"]?.stringValue {
-        case "componentEnabled":
-            guard joined, package.generation != nil, let enabled = request["enabled"]?.boolValue,
-                  !enabled || componentsEnabled(area) else { throw Abort(.conflict) }
-            if enabled {
-                try registry.verifyContents(package)
-                if let required = package.manifest.minAidesVersion, try !PackageContract.supports(required) {
-                    throw Abort(.conflict)
-                }
-            }
-            return try setComponentsEnabled(enabled, in: area, member: key, now: now)
         case "join":
             guard !joined else { return [] }
             try registry.verifyContents(package)
@@ -159,76 +147,6 @@ extension ServerState {
         return []
     }
 
-    private mutating func setComponentsEnabled(_ enabled: Bool, in area: UUID, member: String? = nil,
-                                               now: Date) throws -> Set<UUID> {
-        if let member {
-            guard enabled == componentPaused(member, in: area) else { return [] }
-            if enabled {
-                components.memberPauses?[area]?[member]?.paused = false
-            } else {
-                if components.memberPauses == nil { components.memberPauses = [:] }
-                components.memberPauses?[area, default: [:]][member] = .init(paused: true, epoch: UUID())
-            }
-        } else {
-            guard enabled != componentsEnabled(area) else { return [] }
-            if enabled {
-                components.pausedAreas?.remove(area)
-            } else {
-                if components.pausedAreas == nil { components.pausedAreas = [] }
-                components.pausedAreas?.insert(area)
-                if components.areaEpochs == nil { components.areaEpochs = [:] }
-                components.areaEpochs?[area] = UUID()
-                // The new Area epoch supersedes every prior per-member lease.
-                // Keep the user's independent pauses across the Area toggle.
-                if let previous = components.memberPauses?[area] {
-                    components.memberPauses?[area] = previous.compactMapValues {
-                        $0.paused ? .init(paused: true, epoch: UUID()) : nil
-                    }
-                }
-            }
-        }
-        let ids = Set((bindings ?? []).filter { $0.area == area && (member == nil || $0.component == member) }.map(\.id))
-        let retired = enabled ? [:] : try retireComponentPages(ids)
-        let revoked: Set<UUID> = enabled ? [] : suspendComponentWork(ids, retired: retired)
-        // Keep rule configuration and the deduplication ledger. Do not dispatch
-        // old queued events, catch up missed dates or re-emit a dataset update.
-        for (id, raw) in components.rules where raw["area"]?.uuid == area &&
-            (member == nil || raw["binding"]?.uuid.map(ids.contains) == true) {
-            var rule = try automation(raw)
-            guard rule.enabled else { continue }
-            rule.pending.removeAll()
-            rule.notification?.reset(at:now)
-            rule.notification?.since = Int(now.timeIntervalSince1970) + 1
-            if rule.network == true {
-                rule.clearSync()
-                components.sync?[id] = nil
-            }
-            if rule.current != nil || rule.status == .queued { rule.status = .ready }
-            rule.current = nil
-            if enabled {
-                if let schedule = rule.schedule {
-                    rule.next = try AutomationRule.nextTime(schedule, zone: rule.timeZone, weekday: rule.weekday, after: now)
-                }
-                if let dataset = rule.dataset { rule.dataRevision = components.datasets[dataset]?.revision }
-            }
-            components.rules[id] = try .encoding(rule)
-        }
-        return revoked
-    }
-
-    /// A pause must retire open pages. Binding edits already rotate their
-    /// own versions and must still match the reviewed generations.
-    private mutating func retireComponentPages(_ ids: Set<UUID>) throws -> [UUID:ComponentBinding] {
-        var retired = [UUID:ComponentBinding]()
-        for i in (bindings ?? []).indices {
-            guard let b = bindings?[i], ids.contains(b.id), b.kind == .view || b.kind == .widget else { continue }
-            guard b.version < Int.max else { throw Abort(.conflict) }
-            retired[b.id] = b
-            bindings?[i].version += 1
-        }
-        return retired
-    }
-
     mutating func suspendComponentWork(_ ids: Set<UUID>, retired: [UUID:ComponentBinding] = [:]) -> Set<UUID> {
         guard !ids.isEmpty else { return [] }
         var revoked = Set<UUID>()
@@ -246,7 +164,7 @@ extension ServerState {
                 for key in ["payload","summary","review","evidence"] { receipt[key] = nil }
                 if row["status"] == .string("dispatching") { revoked.insert(id) }
                 // Only the read-only status may follow an otherwise unchanged
-                // page after resume. Never update the original approval pin.
+                // page through migration. Never update the original approval pin.
                 if let pageID = row["page"]?.uuid, let page = retired[pageID],
                    let generation = page.generation, row["pageGeneration"] == .id(generation),
                    (row["statusPageVersion"] ?? row["pageVersion"]) == .int(page.version) {
