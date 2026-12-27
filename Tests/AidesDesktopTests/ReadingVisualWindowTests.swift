@@ -11,6 +11,18 @@ import Testing
 struct ReadingVisualWindowTests {
     private typealias Page = ReadingBaselineWindowTests.Page
 
+    @Test func increasedContrastReadingInk() {
+        for theme in DesktopTheme.allCases {
+            for dark in [false, true] {
+                let palette = theme.palette(dark: dark, increased: true)
+                #expect(palette.text.contrast(with: palette.chat) >= 7)
+                #expect(palette.secondary.contrast(with: palette.shade) >= 7)
+                #expect(palette.bubble.ink.contrast(with: palette.bubble.fill) >= 7)
+                #expect(palette.selection.ink.contrast(with: palette.selection.fill) >= 7)
+            }
+        }
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_READING_VISUAL"] != nil))
     func readingInBothLanguagesAcrossNativeWindowPreferences() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_READING_VISUAL"])
@@ -106,7 +118,28 @@ struct ReadingVisualWindowTests {
                 try await fixture.settle()
                 print("Reading system appearance requested \(appearance), resolved \(fixture.window.effectiveAppearance.name)")
                 try snapshot(fixture, name: "\(prefix)-system-\(dark ? "dark-28" : "light-11")", output: output)
+                if dark && english {
+                    let field = try #require(fixture.find(SelectionTextView.self).first { $0.string.contains("statistics") })
+                    let original = field.string
+                    let end = (original as NSString).range(of: "print(mean(minutes))")
+                    try #require(end.location != NSNotFound)
+                    field.scrollRangeToVisible(end)
+                    try await fixture.settle { field.visibleRect.maxY >= field.bounds.maxY - 1 }
+                    #expect(field.string == original)
+                    try snapshot(fixture, name: "\(prefix)-system-dark-28-end", output: output)
+                }
             }
+        }
+        if page.name == "summary" && english {
+            let compact = ChatTimelineFixture(workspace: workspace, chat: chat, width: minimum, height: 522,
+                                              selection: selection, windowPreferences: defaults)
+            defer { compact.window.close() }
+            try await compact.settle { self.anchor(page, in: compact) != nil }
+            let composer = try #require(compact.find(ComposerTextView.self).first)
+            let input = composer.convert(composer.bounds, to: compact.host)
+            #expect(composer.font?.pointSize == type.contentSize)
+            #expect(input.minX >= 0 && input.maxX <= minimum && input.maxY <= 522)
+            try snapshot(compact, name: "\(prefix)-compact-522", output: output)
         }
         #expect(workspace.state.chats.first?.messages.map(\.id) == chat.messages.map(\.id))
     }
