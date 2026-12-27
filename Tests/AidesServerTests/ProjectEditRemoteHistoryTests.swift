@@ -81,3 +81,40 @@ struct ProjectEditRemoteHistoryTests {
         #expect(try await task.value == 3)
     }
 }
+
+extension ProjectEditRemoteHistoryTests {
+    @Test func readingHistoryAndPreparingReversalsNeverAuthorizeDiskWrites() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let session = try await RemoteProjectEditRunTests.Session(f)
+        let grant = session.grant, store = f.service.store
+        let target = try await RemoteProjectEditRelayRunTests.Device(f, session, folder: f.folder)
+        let peer = target.caller
+        let state = await store.snapshot()
+        let key = try #require(state.tokenOwners.first(where: { $0.value == f.owner })?.key)
+        let caller = WorkspaceSession(workspace: grant.workspace, device: f.owner, credential: key)
+        let item = UUID(), run = session.claim.run.id
+        let seal = String(repeating: "d", count: 64)
+        let reverse = ProjectEditReverseRequest(id: UUID(), revision: 1, action: .undo, selected: [item])
+        for command in [ProjectEditResultCommand?.none, .reverse(reverse)] {
+            let request = Task {
+                try await WorkspaceSession.$current.withValue(caller) {
+                    try await store.routedEditResult(run, device: caller.device, command: command)
+                }
+            }
+            defer { request.cancel() }
+            let inventory = RemoteEditCall.inventory(grant.workspace, [target.selection], [target.selection])
+            guard case .job(let job) = try await f.service.remoteEditDevice(inventory, caller: peer) else {
+                Issue.record("Expected a pending resource job")
+                return
+            }
+            let raw = String(decoding: job.payload, as: UTF8.self)
+            #expect(!raw.contains(key) && !raw.contains(peer.credential) && !raw.contains(f.folder.path))
+            await #expect(throws: (any Error).self) {
+                try await store.deviceEditCall(.permit(job.id, item, seal), caller: peer)
+            }
+            _ = try await store.deviceEditCall(.deliver(job.id, nil), caller: peer)
+            await #expect(throws: (any Error).self) { try await request.value }
+        }
+    }
+}
