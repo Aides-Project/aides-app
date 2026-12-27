@@ -216,6 +216,11 @@ final class ComponentClient {
     }
 
     func request(_ action: String, _ fields: Payload = [:], waitingForApple: Bool = false) async throws -> ComponentJSON {
+        // Even a stale editor or replayed command must not write either
+        // retired switch to a host which still accepts it.
+        guard action != "areaEnabled", action != "componentEnabled" else {
+            throw ServerError.response(status: 409, message: Self.hostUpdateHint)
+        }
         let start = epoch
         try Task.checkCancellation()
         var payload = fields
@@ -613,7 +618,10 @@ extension ComponentClient {
             return ComponentPagePresentation(label: names.joined(separator: "\n"), needsReview: review,
                 sourceSummary: details.joined(separator: "\n"))
         }
-        if !areaEnabled || package.map(isPaused) == true { return display(review: true) }
+        if !areaEnabled || package.map(isPaused) == true ||
+            (package == nil && (hasLegacyPauseProjection || componentsAlwaysOn)) {
+            return display(review: true)
+        }
         if let issue = accountIssue(for:page) { return display([issue.displayLabel, issue.reason], review:true) }
         guard let id = page["connector"]?.stringValue else {
             return display(review: entry?.strings("requires").contains { $0.hasPrefix("connector:") } == true)

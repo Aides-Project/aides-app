@@ -193,4 +193,22 @@ struct ComponentPauseClientTests {
         #expect(client.members.isEmpty && !client.areaEnabled)
         #expect(host.unexpected.isEmpty)
     }
+
+    @Test func retiredRequestsNeverReachEitherHost() async throws {
+        let host = Host()
+        let client = host.client()
+        for migrated in [false, true] {
+            host.alwaysOn = migrated
+            await client.refresh(force: true)
+            for action in ["areaEnabled", "componentEnabled"] {
+                for enabled in [false, true] {
+                    await #expect(throws: (any Error).self) {
+                        try await client.change(action, ["enabled": .bool(enabled)], at: host.revision)
+                    }
+                }
+            }
+            #expect(client.revision == host.revision && !client.busy)
+        }
+        #expect(host.unexpected.isEmpty)
+    }
 }
