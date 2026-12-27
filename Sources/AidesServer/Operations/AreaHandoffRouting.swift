@@ -14,6 +14,7 @@ extension OperationGateway {
         guard let pin = state.context.requests[claim.run.id], pin.handoffDigest == nil,
               pin.projectWork == nil, pin.selection?.analysisDocuments == nil,
               pin.selection?.canvasSummary == nil, pin.selection?.canvasRevision == nil,
+              pin.selection?.analysisConnector == nil, pin.selection?.reportCanvas == nil,
               state.agentReceipts(claim.run.id).isEmpty, state.consumedLookups(for: claim.run.id) == 0,
               let chat = state.app.chats.first(where: { $0.id == claim.chatID && $0.archivedAt == nil })
         else { return nil }
