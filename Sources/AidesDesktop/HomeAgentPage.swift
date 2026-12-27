@@ -17,6 +17,7 @@ struct HomeAgentPage: View {
     @ViewState private var order: [String]?
     @ViewState private var readingBelowTop = false
     @ViewState private var contentHeight: CGFloat = 0
+    @ViewState private var shortWindow = false
     @ViewState private var settled = LayoutState()
     private var checking: Bool { workspace.home.isRechecking }
 
@@ -56,6 +57,7 @@ struct HomeAgentPage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { paper }
+        .onGeometryChange(for: Bool.self) { $0.size.height < 620 } action: { shortWindow = $0 }
         .privacySensitive()
         .onAppear { mounted = true }
         .onChange(of: visible, initial: true) { workspace.home.setVisible(visible, window: reading.window) }
@@ -117,7 +119,7 @@ struct HomeAgentPage: View {
             hasItems: !snapshot.items.isEmpty, hasConversations: !snapshot.conversations.isEmpty,
             archived: conversation?.archived == true)
         return VStack(spacing: 0) {
-            header(shape).padding(.top, 24)
+            header(shape).padding(.top, shortWindow ? 14 : 24)
             if shape.quiet {
                 Spacer()
             } else {
@@ -144,7 +146,7 @@ struct HomeAgentPage: View {
                     .scrollTargetLayout()
                     .frame(maxWidth: metrics.columnWidth, alignment: .leading)
                     .padding(.horizontal, 28)
-                    .padding(.vertical, 24)
+                    .padding(.vertical, shortWindow ? 12 : 24)
                     .frame(maxWidth: .infinity)
                 }
                 .scrollPosition(checking ? .constant(reading.scroll.wrappedValue) : reading.scroll)
@@ -448,6 +450,7 @@ struct HomeAgentPage: View {
                               placeholder: selected ? L10n.text("Ask a follow-up…") : L10n.text("Ask about this workspace…"),
                               fontSize: type.contentSize, send: { submit(destination) }, focus: focus)
                 .id(destination)
+                .frame(maxHeight: shortWindow && reading.draft.isEmpty ? type.contentSize * 1.5 : nil)
                 .padding(.vertical, 4).padding(.horizontal, 3)
                 .accessibilityIdentifier("home-agent-input")
             HStack(spacing: 10) {

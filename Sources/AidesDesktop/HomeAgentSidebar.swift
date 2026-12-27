@@ -12,12 +12,16 @@ struct HomeAgentSidebar: View {
         VStack(spacing: 4) {
             SidebarListRow(selected: page == .homeAgent, rowActions: nil,
                            labelHelp: L10n.text("Needs attention"), action: open) {
-                HStack {
-                    Label(L10n.text("Needs attention"), systemImage: "house")
-                    Spacer(minLength: 2)
+                HStack(spacing: 3) {
+                    ViewThatFits(in: .horizontal) {
+                        Label(L10n.text("Needs attention"), systemImage: "house").fixedSize()
+                        Text(L10n.text("Needs attention")).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
                     if unread > 0 {
                         Text(unread, format: .number)
                             .desktopUIFont(.caption, weight: .semibold, monospacedDigit: true)
+                            .fixedSize()
                             .accessibilityLabel(L10n.text("\(unread) unread"))
                     }
                 }

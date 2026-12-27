@@ -34,7 +34,9 @@ struct HomeAgentRow: View {
             .accessibilityElement(children: .combine)
             .accessibilityValue(item.isRead ? L10n.text("Read, still pending") : L10n.text("Unread"))
 
-            sourceLine
+            if primary || expanded || item.snoozedUntil != nil {
+                sourceLine
+            }
             if expanded { evidence }
             if let until = item.snoozedUntil {
                 SettingsActions {
@@ -53,21 +55,34 @@ struct HomeAgentRow: View {
 
     private var sourceLine: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) { sourceDetails.fixedSize(horizontal: true, vertical: false) }
-            VStack(alignment: .leading, spacing: 4) { sourceDetails }
+            HStack(spacing: 12) {
+                sourceLabel.fixedSize()
+                metadata.fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                sourceLabel
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { metadata.fixedSize(horizontal: true, vertical: false) }
+                    VStack(alignment: .leading, spacing: 4) { metadata }
+                }
+            }
         }
         .desktopUIFont(.callout)
         .foregroundStyle(palette.secondary.color)
     }
 
-    @ViewBuilder private var sourceDetails: some View {
+    private var sourceLabel: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: item.isRead ? "circle" : "circle.fill").desktopUIFont(.caption2)
+            Image(systemName: item.isRead ? "circle" : "circle.fill")
+                .font(.system(size: min(11, type.uiSize * 0.58)))
                 .foregroundStyle(item.isRead ? palette.secondary.color : palette.link)
                 .help(item.isRead ? L10n.text("Read, still pending") : L10n.text("Unread"))
                 .accessibilityHidden(true)
             Text(verbatim: source).fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    @ViewBuilder private var metadata: some View {
         if let expires = item.expiresAt {
             Text(L10n.text("Expires \(HomeAgentCopy.date(expires))")).fixedSize(horizontal: false, vertical: true)
         }
@@ -96,12 +111,23 @@ struct HomeAgentRow: View {
         .overlay(alignment: .leading) { palette.edge.color.frame(width: 2) }
     }
 
+    private var primaryAction: some View {
+        Button(item.nextStep) { event(.source) }
+            .accessibilityValue(source)
+            .accessibilityIdentifier("home-agent-open")
+    }
+
     private var actions: some View {
         HomeActionLayout {
-            Button(item.nextStep) { event(.source) }
-                .buttonStyle(DesktopButtonStyle(prominent: primary))
-                .accessibilityValue(source)
-                .accessibilityIdentifier("home-agent-open")
+            if !primary && !expanded {
+                sourceLabel.desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                metadata.desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+            }
+            if primary {
+                primaryAction.buttonStyle(.desktopFlatProminent)
+            } else {
+                primaryAction.desktopLink()
+            }
             Button(L10n.text("Ask about this")) { event(.reply) }
                 .desktopLink()
                 .accessibilityValue(source)
