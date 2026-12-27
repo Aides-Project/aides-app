@@ -6,7 +6,7 @@ import Testing
 /// A real waiting operation, two paired devices and an independent calendar.
 /// No Home visit, subscription, reminder rule or synthetic inbox insertion.
 struct HomeLinksTests {
-    private struct Fixture {
+    struct Fixture {
         let approval: ActionFixture
         let dataset: UUID
         let binding: UUID
@@ -110,7 +110,8 @@ struct HomeLinksTests {
         #expect(item.id == pending.id && item.kind == .meeting && item.version != pending.version)
         #expect(item.previousEventDate == f.selected.startsAt && item.eventDate == f.selected.startsAt.addingTimeInterval(-7200))
         #expect(item == f.projected(in: state, for: f.peer))
-        #expect(item.evidence.isEmpty && state.app.chats == original.app.chats)
+        #expect(item.evidence.isEmpty)
+        #expect(try TaskBasis.fingerprint(state.app.chats) == TaskBasis.fingerprint(original.app.chats))
         #expect(state.components.rules.isEmpty && state.runs.count == original.runs.count)
         let persisted = String(decoding: try AppJSON.encoder().encode(state.homeEventLinks), as: UTF8.self)
         #expect(!persisted.contains("Presentation") && !persisted.contains("pinned"))
