@@ -1,0 +1,101 @@
+import AidesCore
+@testable import AidesExecution
+@testable import AidesServer
+import Foundation
+import Synchronization
+import Testing
+
+struct ReceiptDecisionTests {
+    // A real write with an isolated check script. Change the request after
+    // the first generation has started, then inspect the replacement input.
+    @Test(arguments: ["Rename the report to spruce.md instead.", "撤销刚才写入的报告。"])
+    func replacingTheGoalCannotRelabelACompletedWrite(_ change: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let store = f.service.store
+        let local = try await ReviewTestLibrary(root: f.root, store: store)
+        let model = try #require(await store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
+        let app = try await f.service.setApproval(f.chat.id,
+            change: .init(mode: .full, previous: nil, confirmed: true), device: f.owner)
+        let binding = try #require(app.projects.first?.checkBinding)
+        let intent = ProjectIntent(binding: binding.id, policy: app.chats.first?.approval?.version,
+                                   runCheck: true, report: "cedar.md")
+        let input = NewMessage(text: "Run check.sh and create cedar.md", modelID: model.id,
+            approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, operation: intent)
+        _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.owner)
+        let parent = try #require(try await store.claimQueuedReply())
+        let count = Mutex(0)
+        let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
+            exchangeLines: { _, _ in throw ModelExecutionError.unavailable },
+            localGenerate: { request, _, _ in
+                let index = count.withLock { $0 += 1; return $0 }
+                if index == 1 {
+                    try await f.sendFollowUp(to: parent, mode: .steer, change)
+                } else {
+                    #expect(request.context.userUpdates == [change])
+                    let fact = try #require(request.context.blocks.first { $0.kind == .progress && $0.text.contains("verified its identity") })
+                    #expect(fact.text.contains("cedar.md"))
+                    #expect(fact.text.contains("original request"))
+                    #expect(!fact.text.contains("spruce.md") && !fact.text.contains(f.folder.path))
+                    #expect(!request.context.applicationInstructions.contains("replace earlier values everywhere"))
+                }
+                return ModelOutput(text: "Recorded.", inputTokens: 40, outputTokens: 3)
+            })
+        let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
+                                   localModels: local.library, client: client)
+        let status = await AgentRuntime(parent, gateway: gateway, notifications: ReplyNotifications(),
+            registry: .init(workspace: f.service.host.directory), useLoop: true).run()
+        #expect(status == .completed)
+        #expect(count.withLock { $0 } == 2)
+        let files = try FileManager.default.contentsOfDirectory(atPath: f.folder.path)
+        #expect(files.filter { $0.hasSuffix(".md") } == ["cedar.md"])
+        let book = try await store.inspect { state, tx in try TaskLedger(tx).operations(parent.run, in: state) }
+        #expect(book.entries.filter { $0.operation.action == .createReport && $0.status == .verified }.count == 1)
+    }
+}
+
+extension ReceiptDecisionTests {
+    @Test(arguments: [false, true])
+    func anAlternateReportCannotUseAnOldApproval(_ voted: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = f.service
+        let store = service.store
+        let binding = try #require(await store.snapshot().chatState.projects.first?.checkBinding)
+        let intent = ProjectIntent(binding: binding.id, policy: nil, runCheck: true, report: "cedar.md")
+        let input = NewMessage(text: "Run check.sh and create cedar.md", modelID: f.model.id,
+            approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, operation: intent)
+        _ = try await service.message(in: f.chat.id, input: input, deviceID: f.owner)
+        let parent = try #require(try await store.claimQueuedReply())
+        func execute(_ claim: ClaimedReply) async -> WorkStatus {
+            let gateway = ModelGateway(host: service.host, store: store, chatGPT: service.chatGPT,
+                                       localModels: service.localModels, client: ModelClient())
+            return await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                registry: .init(workspace: service.host.directory), useLoop: true).run()
+        }
+        func vote() async throws -> OperationDecision {
+            let review = try await service.operationDetails(parent.run.id, device: f.peer)
+            let pending = try #require(review.entries.last)
+            return OperationDecision(id: pending.id, fingerprint: pending.fingerprint,
+                                     sequence: try #require(review.sequence), approve: true)
+        }
+        try #require(await execute(parent) == .waiting)
+        _ = try await service.decide(parent.run.id, input: vote(), device: f.owner)
+        let resumed = try #require(try await store.claimQueuedReply())
+        try #require(await execute(resumed) == .waiting)
+        let original = try await vote()
+        if voted { _ = try await service.decide(parent.run.id, input: original, device: f.owner) }
+        try await f.sendFollowUp(to: resumed, mode: .steer, "报告改成 spruce.md。")
+        await #expect(throws: (any Error).self) {
+            try await service.decide(parent.run.id, input: original, device: f.owner)
+        }
+        let next = try #require(try await store.claimQueuedReply())
+        #expect(await execute(next) == .completed)
+        let files = try FileManager.default.contentsOfDirectory(atPath: f.folder.path)
+        #expect(!files.contains { $0.hasSuffix(".md") })
+        let review = try await service.operationDetails(parent.run.id, device: f.peer)
+        #expect(review.plan?.steps.map(\.status) == [.verified, .verified, .denied, nil])
+    }
+}
