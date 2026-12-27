@@ -50,7 +50,11 @@ struct ChatWeeklyReportFileTests {
         let fresh = try #require(descriptor(.saveAs).verified(report, for: request(.saveAs)))
         #expect(fresh.sha256 == display.sha256 && fresh.access.reference == display.access.reference)
         #expect(fresh.data == Data(pages.joined().utf8))
-        let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        // Foundation may shorten /private/var to the /var symlink. Use the
+        // physical test root, keeping the destination's O_NOFOLLOW_ANY check.
+        let base = try #require(realpath(FileManager.default.temporaryDirectory.path, nil))
+        defer { free(base) }
+        let directory = URL(filePath: String(cString: base)).appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
         let target = directory.appending(path: document.name)
@@ -59,6 +63,17 @@ struct ChatWeeklyReportFileTests {
         #expect(try Data(contentsOf: target) == display.data)
         #expect(throws: (any Error).self) { try destination.write(Data("other revision".utf8), expiresAt: nil) }
         #expect(try Data(contentsOf: target) == display.data)
+        let other = directory.appending(path: "阅读周报.md")
+        let expired = try ArtifactFileDestination(other, format: .markdown)
+        #expect(throws: ArtifactFileDestination.Failure.restricted) {
+            try expired.write(fresh.data, expiresAt: .distantPast)
+        }
+        #expect(!FileManager.default.fileExists(atPath: other.path))
+        let alias = directory.appending(path: "alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: directory)
+        #expect(throws: ArtifactFileDestination.Failure.destination) {
+            try ArtifactFileDestination(alias.appending(path: "阅读周报.md"), format: .markdown)
+        }
     }
 
     @Test func rejectsMismatchedLeaseRevisionPurposeAndUntrustedLabels() throws {
