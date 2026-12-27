@@ -129,6 +129,13 @@ struct WeeklyReportProjectTests {
         #expect(await service.store.snapshot().runs.last?.status == .completed)
         #expect(try await service.store.claimQueuedReply() == nil)
         let (second, stale) = try await prepare("撤权.md")
+        var restarted = await service.store.snapshot()
+        let interrupted = try #require(restarted.runs.firstIndex { $0.id == second })
+        restarted.runs[interrupted].status = .running
+        restarted.recoverChatQueue()
+        let summary = restarted.runs[interrupted].summary()
+        #expect(summary.status == .failed && summary.error?.contains("Check the destination") == true)
+        #expect(try restarted.claimReply() == nil)
         try await service.store.update { state in
             let cover = try #require(state.artifacts.values.first { $0.ref == request.cover })
             state.artifacts[cover.blobID] = nil
@@ -137,6 +144,8 @@ struct WeeklyReportProjectTests {
         await #expect(throws: (any Error).self) {
             try await service.store.routedEditResult(second, device: f.owner, command: stale)
         }
+        _ = try await service.revoke(peer.deviceID, deviceID: f.owner)
+        #expect(await service.store.snapshot().runs.last?.status == .cancelled)
         #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: "撤权.md").path))
         #expect(try Data(contentsOf: f.folder.appending(path: "已确认.md")) == original.data)
     }
