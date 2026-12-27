@@ -103,10 +103,10 @@ enum CenterAreaStatus: Equatable {
         if statuses.contains(.disabled) { return .partial }
         // A working skill does not imply that a page or an external
         // service has a matching grant. Never infer why a grant is absent.
-        let enabled = Set(grants.filter { $0.items("projects").isEmpty }.map(\.activationKey))
+        let enabledEntries = Set(grants.filter { $0.items("projects").isEmpty }.map(\.activationKey))
         for kind in ["skill", "connector", "view", "widget"] {
             for entry in row["manifest"]?.items(kind + "s") ?? [] {
-                if !enabled.contains(kind + ":" + entry.fieldID) { return .partial }
+                if !enabledEntries.contains(kind + ":" + entry.fieldID) { return .partial }
             }
         }
         return .available
