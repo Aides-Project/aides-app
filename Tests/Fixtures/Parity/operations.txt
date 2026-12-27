@@ -11,10 +11,14 @@ EQ02|POST projects,projects/:id/area|route|-|Project settings|project and owner 
 EQ02|POST chats,threads,chats/:id/archive,threads/:id/archive|route|-|Chat sidebar|area and project|member|explicit|server|workspace|legacy aliases enforce same scope|ContextScopeTests
 EQ02|POST chats/:id/model,threads/:id/model|route|-|Chat model picker|model and route revision|member|explicit|server|workspace|reject stale model|ChatModelRouteTests
 EQ02|POST chats/:id/messages,threads/:id/messages,chats/:id/attachment-messages,threads/:id/attachment-messages|route|-|Composer|chat and turn grant|member|policy|pinned target|message and permitted attachments|reject absent cloud consent|ChatContextPreparationTests
+EQ02|POST chats/:id/selected-messages,threads/:id/selected-messages|route|-|Composer|selected material for one turn|member|explicit|pinned target|reviewed sources only|reject missing or conflicting material|HistoryPrecisionTests
+EQ02|POST chats/:id/follow-ups,threads/:id/follow-ups|route|-|Composer|chat and active attempt|member|policy|server|ordered receipt and permitted reply|reject stale attempts or wider access|FollowUpAdmissionTests
+EQ02|POST chats/:id/withdraw-follow-up,threads/:id/withdraw-follow-up|route|-|Queued messages|queued item and author|member|explicit|server|withdrawal receipt|reject other authors or started work|FollowUpAdmissionTests
 EQ02|POST tasks/:id/cancel,tasks/:id/resume,tasks/:id/model|route|-|Task controls|run attempt and model|member|policy|server|workspace|resume cannot retarget|ChatModelSwitchRecoveryTests
 EQ06|POST chats/:id/approval|approval|ask delegate full|Chat permission|chat policy version|member|explicit full|server|workspace|reject stale version|ProjectOperationTests
 EQ02|GET context/memory|route|-|Memory settings|context scope|member|none|server|workspace|no foreign project|ContextScopeTests
 EQ02|POST context/memory|memory|save forget automatic refinement|Memory settings|scope and revision|member|explicit|server|workspace|reject stale context|MemoryWorkspaceAreaReadTests
+EQ02|POST context/memory|memory|exclude|Context controls|source message and revision|member|explicit|server|workspace|withhold excluded history and its derivatives|MemoryLifecycleTests
 EQ10|POST context/search,context/options,context/preview/:id/:revision|route|-|Skills and references|resolved area and source|member|read only|server|scoped preview|reject stale reference|AreaReadTests
 EQ10|GET context/source/:id/:key,context/trace/:id|route|-|Citations|turn and source version|member|read only|server|scoped evidence|never bypass origin restrictions|ChatSourceEvidenceTests
 EQ02|GET chat/:task/cards,chat/:task/cards/:id,chat/:task/cards/:id/labels,chat/:task/cards/:id/view/:index|route|-|Chat cards|task and binding|member|read only|server|scoped card|private data stays with recipient|ChatCardViewTests
