@@ -35,6 +35,11 @@ import Testing
         let selected = try #require(draft.selection(for: reader))
         #expect(selected.cover == cover && selected.canvas == canvas && selected.plan?.total == 305)
         #expect(draft.selection(for: context(file, second)) == nil)
+        workspace.state.chats[0].messages[0].presentation = MessagePresentation(blocks: [work, file])
+        #expect(reader.isCurrent)
+        #expect(draft.selection(for: reader)?.cover == nil)
+        #expect(draft.selection(for: reader)?.plan == plan)
+        workspace.state.chats = [chat]
         draft.selectCover(context: photo, reference: cover, expiresAt: .distantPast)
         #expect(draft.selection(for: reader)?.cover == nil)
         #expect(draft.selection(for: reader)?.plan == plan)

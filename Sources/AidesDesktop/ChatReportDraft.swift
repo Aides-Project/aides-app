@@ -26,7 +26,10 @@ final class ChatReportDraft {
             guard expiresAt.map({ $0 > .now }) ?? true,
                   let block = context.message.presentation?.blocks.first(where: { $0.id == scope.blockID }),
                   block.artifact == reference else { return false }
-            return scope == ChatBlockScope(context.workspace, context.chat, context.message, block)
+            // The file card can outlive a same-revision redaction of a
+            // sibling. Check the selected block against live workspace data.
+            return ChatBlockContext(workspace: context.workspace, chat: context.chat, message: context.message,
+                                    block: block, scope: scope, lifetime: context.lifetime).isCurrent
         }
     }
 
