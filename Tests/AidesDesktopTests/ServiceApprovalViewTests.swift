@@ -360,19 +360,35 @@ extension ServiceApprovalViewTests {
                 if dark {
                     let app = AXUIElementCreateApplication(getpid())
                     var windows: CFTypeRef?
-                    _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
-                    _ = view.accessibilityHitTest(window.convertPoint(toScreen: .init(x: 20, y: 20)))
-                    var queue = [view as AnyObject]
-                    var seen = Set<ObjectIdentifier>()
+                    if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
+                        NSApplication.shared.finishLaunching()
+                    }
                     var visible = [String]()
-                    while let element = queue.popLast(), seen.count < 500 {
-                        guard seen.insert(ObjectIdentifier(element)).inserted else { continue }
-                        if let rect = element.accessibilityFrame?(), !rect.isEmpty,
-                           window.convertToScreen(scroll.convert(scroll.bounds, to: nil)).contains(rect) {
-                            visible += [element.accessibilityLabel?(), element.accessibilityTitle?(),
-                                        (element as? NSAccessibilityProtocol)?.accessibilityValue() as? String].compactMap { $0 }
+                    // The first AX query can precede SwiftUI publishing its nodes.
+                    // Inspect a single snapshot with both the envelope and send button fully visible.
+                    try await waitUntil {
+                        _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
+                        _ = view.accessibilityHitTest(window.convertPoint(toScreen: .init(x: 20, y: 20)))
+                        var queue = [view as AnyObject]
+                        var seen = Set<ObjectIdentifier>()
+                        var ids = Set<String>()
+                        let viewport = window.convertToScreen(scroll.convert(scroll.bounds, to: nil))
+                        visible.removeAll()
+                        while let element = queue.popLast(), seen.count < 500 {
+                            guard seen.insert(ObjectIdentifier(element)).inserted else { continue }
+                            if let rect = element.accessibilityFrame?(), !rect.isEmpty, viewport.contains(rect) {
+                                if let id = element.accessibilityIdentifier?() { ids.insert(id) }
+                                visible += [element.accessibilityLabel?(), element.accessibilityTitle?()].compactMap { $0 }
+                                // SwiftUI text nodes implement the AX value selector without
+                                // necessarily conforming to the full NSAccessibilityProtocol.
+                                if let node = element as? NSObject, node.responds(to: NSSelectorFromString("accessibilityValue")),
+                                   let text = node.value(forKey: "accessibilityValue") as? String {
+                                    visible.append(text)
+                                }
+                            }
+                            queue += (element.accessibilityChildren?() ?? []).map { $0 as AnyObject }
                         }
-                        queue += (element.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+                        return ids.contains("gmail-final-recipients") && ids.contains("service-approval-choice-1")
                     }
                     #expect(visible.contains { $0.contains("review@example.invalid") })
                     #expect(visible.contains { $0.contains("team@example.invalid") })
