@@ -51,6 +51,11 @@ struct ChatArtifactSaveButton: View {
                 failed = false
             }
             .onDisappear { cancel() }
+            if let reportTitle, format == .markdown, context.chat.projectID != nil, context.chat.archivedAt == nil {
+                ChatWeeklyProjectSave(context: context, title: reportTitle, preview: weeklyExport,
+                                      download: download)
+                    .disabled(pending != nil || !canSave)
+            }
         }
     }
 
@@ -111,23 +116,8 @@ struct ChatArtifactSaveButton: View {
                 try Task.checkCancellation()
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                try ChatAttachmentFiles.validate(name: url.lastPathComponent)
                 let target = try ArtifactFileDestination(url, format: outputFormat)
-                let result: ArtifactDownload
-                do {
-                    if let weeklyExport {
-                        result = try await weeklyExport.download(originalDigest: sha256)
-                    } else {
-                        result = try await context.artifact(for: .saveAs)
-                        guard result.sha256 == sha256 else { throw CancellationError() }
-                    }
-                    guard result.format == format, canSave else { throw CancellationError() }
-                } catch {
-                    // A lost grant must dismiss the old preview too. A local
-                    // collision or a cancelled picker leaves it untouched.
-                    if !Task.isCancelled { unavailable() }
-                    throw error
-                }
+                let result = try await download()
                 let deadline = [context.lifetime.expiresAt, result.expiresAt, weeklyExport?.expiresAt]
                     .compactMap { $0 }.min()
                 try await Self.write(result.data, to: target, expires: deadline)
@@ -137,6 +127,25 @@ struct ChatArtifactSaveButton: View {
             } catch {
                 if !Task.isCancelled && context.isCurrent { failed = true }
             }
+        }
+    }
+
+    private func download() async throws -> ArtifactDownload {
+        do {
+            let result: ArtifactDownload
+            if let weeklyExport {
+                result = try await weeklyExport.download(originalDigest: sha256)
+            } else {
+                result = try await context.artifact(for: .saveAs)
+                guard result.sha256 == sha256 else { throw CancellationError() }
+            }
+            guard result.format == format, canSave else { throw CancellationError() }
+            return result
+        } catch {
+            // A lost grant must dismiss the old preview too. A local collision
+            // or a cancelled picker leaves it untouched.
+            if !Task.isCancelled { unavailable() }
+            throw error
         }
     }
 
