@@ -257,3 +257,51 @@ extension HomeAgentDesktopTests {
         #expect(item.impact == before)
     }
 }
+
+extension HomeAgentDesktopTests {
+    @Test(arguments: [false, true])
+    @MainActor func notificationReachesOneUncoveredWindowAndNeverReplays(cold: Bool) async throws {
+        let home = HomeAgentClient(events: NotificationCenter())
+        let device = UUID()
+        let workspace = UUID()
+        var item = HomeAgentItem(id: "notice", version: "now", kind: .meeting)
+        item.notificationClaimedHere = true
+        var initial = HomeAgentSnapshot(workspaceID: workspace, revision: 1)
+        initial.settings.notifications = true
+        initial.items = [item]
+        let identifier = HomeAgentNotices.identifier(workspaceID: workspace, deviceID: device, item: item)
+        var taps = HomeAgentTapQueue()
+        if cold { #expect(!taps.receive(identifier, home: nil, restoring: true)) }
+        let api = HomeAgentAPI(fetch: { initial }, action: { request in
+            #expect(request.action == .open)
+            #expect(request.version == item.version)
+            initial.items[0].isRead = true
+            return initial
+        }, claim: { _ in throw CancellationError() })
+        home.connect(workspaceID: workspace, deviceID: device, revision: 1, api: api, notices: .disabled)
+        defer { home.disconnect() }
+        if cold { #expect(taps.attach(home)) }
+        else { #expect(taps.receive(identifier, home: home, restoring: false)) }
+        await home.resumeSelection()
+        let opened = try #require(home.snapshot?.items.first)
+        let reader = HomeAgentReading()
+        reader.draft = "Keep my question"
+        var navigation = WorkspaceNavigation()
+        navigation.show(.compose(.home))
+        #expect(!navigation.openHomeNotice(opened, home: home, workspace: workspace, reader: reader, ready: false))
+        #expect(!navigation.openHomeNotice(opened, home: home, workspace: UUID(), reader: reader, ready: true))
+        #expect(navigation.page == .compose(.home))
+        await home.resumeSelection()
+        #expect(navigation.openHomeNotice(opened, home: home, workspace: workspace, reader: reader, ready: true))
+        #expect(navigation.page == .homeAgent)
+        #expect(reader.expanded?.matches(opened) == true)
+        #expect(reader.target.source?.matches(opened) == true)
+        reader.overview()
+        #expect(reader.draft == "Keep my question")
+        navigation.show(.compose(.home))
+        #expect(taps.receive(identifier, home: home, restoring: false))
+        await home.resumeSelection()
+        #expect(!navigation.openHomeNotice(opened, home: home, workspace: workspace, reader: reader, ready: true))
+        #expect(navigation.page == .compose(.home))
+    }
+}
