@@ -12,11 +12,11 @@ struct TaskContext {
         let score: Int
     }
     var quotes = [Quote]()
-    var replaceSearch = false
+    var suppressed = Set<UUID>()
     var clarify = false
 
     private enum Line {
-        case boundary, rule, choice, field(String), correction(String)
+        case boundary(String), rule, choice, field(String), correction(String)
     }
 
     private static func matches(_ text: String, _ expression: String) -> Bool {
@@ -33,6 +33,8 @@ struct TaskContext {
 
     private static func lines(_ text: String) -> [(Line, String)] {
         guard text.utf8.count <= 8192,
+              text.contains(":") || text.contains("：") || text.contains("改") || choice(text) ||
+                matches(text, #"^(?:change|set)\b"#),
               !matches(text, #"^(?:引用|引文|原文|摘录|转发|检查清单|原来|曾经|据说|[>“「『"]|(?:quote|example|checklist|originally|previously|imported)\b)|\x60{3}"#)
         else { return [] }
         var result = [(Line, String)]()
@@ -44,7 +46,7 @@ struct TaskContext {
             let key = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
             let labeled = parts.count == 2 && !parts[1].isEmpty
             if labeled && ["任务","目标","对象","账户","账号","task","goal","account","object"].contains(key) {
-                result.append((.boundary, line))
+                result.append((.boundary(["任务","目标","task","goal"].contains(key) ? "task" : "object"), line))
             } else if labeled && ["限制","约束","禁止","范围","要求","待办","待定","constraint","constraints","scope","pending","requirements"].contains(key) {
                 result.append((.rule, line))
             } else if labeled && ["选择","决定","选定","choice","decision"].contains(key) ||
@@ -74,49 +76,70 @@ struct TaskContext {
         guard question.utf8.count <= 2048 else { return result }
         let query = question.trimmingCharacters(in: .whitespacesAndNewlines)
         if matches(query, #"回看|最初|原来|当时|历史|\b(?:original|originally|previously|look back|history)\b"#) { return result }
-        if gap && choice(query) {
-            return Self(replaceSearch: true, clarify: true)
+        let continuing = matches(query, #"^(?:请)?(?:继续|接着|往下|下一步|剩下的|其他不变|(?:continue|go on|next step|keep the rest)\b)"#)
+        let picking = matches(query, #"^(?:就)?(?:按|选|采用|用|第|(?:take|use|choose|pick|the)\b)"#) &&
+            (choice(query) || matches(query, #"最后|上一个|\blast (?:one|choice|option)\b"#))
+        if gap && (continuing || picking || matches(query, #"^(?:刚才|刚刚|上轮|上一轮|what about the last\b)"#)) {
+            return Self(suppressed: hits, clarify: true)
         }
         guard !turns.isEmpty, turns.count * 2 > recent.count || !hits.isEmpty else { return result }
         let current = lines(query)
-        if endsScope(query) || current.contains(where: { if case .boundary = $0.0 { true } else { false } }) {
-            return Self(replaceSearch: true)
+        if endsScope(query) || current.contains(where: { if case .boundary = $0.0 { true } else { false } }) || picking {
+            return Self(suppressed: hits)
         }
-        let continuing = matches(query, #"^(?:请)?(?:继续|接着|往下|下一步|剩下的|更正|其他不变|(?:continue|go on|next step|keep the rest|correction)\b)"#)
         let edits = current.compactMap { kind, _ -> String? in
             if case let .correction(key) = kind { return key }
             return nil
         }
-        guard continuing || !edits.isEmpty || !hits.isEmpty else { return result }
+        let focused = continuing || !edits.isEmpty || matches(query, #"^(?:更正|correction\b)"#)
+        guard focused || !hits.isEmpty else { return result }
+
         var changed = Set(edits)
         var remaining = budget
         var anchored = false
-        var relevant = continuing || !edits.isEmpty
         var picked = false
         var fields = Set<String>()
         func include(_ message: Message, _ text: String, _ score: Int) {
             guard !recent.contains(message.id), !text.isEmpty, text.utf8.count <= remaining,
-                  result.quotes.count < 6 else { return }
+                  result.quotes.count < 6, !result.quotes.contains(where: { $0.original.id == message.id }) else { return }
             remaining -= text.utf8.count
             result.quotes.append(Quote(original: message, text: text, score: score))
         }
         let window = turns.suffix(limit)
         for i in window.indices.reversed() {
-            let user = window[i][0]
+            let pair = window[i]
+            let user = pair[0]
             guard user.text.utf8.count <= 8192 else { break }
             if endsScope(user.text) {
-                result.replaceSearch = true
+                if focused { result.suppressed.formUnion(hits) }
                 break
             }
             let entries = lines(user.text)
             guard !entries.isEmpty else { continue }
+            // A keyword match alone never volunteers the rest of a task.
+            if !focused {
+                guard hits.contains(user.id) else { continue }
+                let rules = entries.compactMap { kind, line -> String? in
+                    guard case .rule = kind, ContextBuilder.score(query, in: line) >= 2 else { return nil }
+                    return line
+                }
+                if !rules.isEmpty && user.text.count > 350 {
+                    include(user, rules.joined(separator: "\n…\n"), 6)
+                    if result.quotes.last?.original.id == user.id { result.suppressed.insert(user.id) }
+                }
+                continue
+            }
             var kept = [String]()
-            var stop = false
+            var boundaries = Set<String>()
             var score = 6
             var needsDefinition = false
             for (kind, line) in entries.reversed() {
                 switch kind {
-                case .boundary: anchored = true; stop = true
+                case .boundary(let scope):
+                    // Ambiguous account tables require the original, never a
+                    // merge across rows, even when the field names coincide.
+                    guard boundaries.insert(scope).inserted else { return Self(suppressed: hits) }
+                    anchored = true
                 case .rule: anchored = true
                 case .choice:
                     guard !picked else { continue }
@@ -132,19 +155,24 @@ struct TaskContext {
                 }
                 kept.append(line)
             }
-            relevant = relevant || hits.contains(user.id)
-            include(user, kept.reversed().joined(separator: "\n"), score)
+            let contiguous = kept.reversed().joined(separator: "\n")
+            let text = user.text.contains(contiguous) ? contiguous : kept.reversed().joined(separator: "\n…\n")
+            include(user, text, score)
+            result.suppressed.formUnion(pair.map(\.id))
             if needsDefinition, i > window.startIndex {
-                let previous = window[i - 1]
-                for message in previous where message.text.utf8.count <= 1024 && choice(message.text) {
+                // Preserve adjacency and both roles even for unnumbered options.
+                // Never search further back for a more plausible definition.
+                for message in window[i - 1].reversed() where message.text.utf8.count <= 1024 {
                     include(message, message.text, 8)
-                    break
+                    result.suppressed.insert(message.id)
                 }
             }
-            if stop { break }
+            if !boundaries.isEmpty {
+                if continuing { result.suppressed.formUnion(hits) }
+                break
+            }
         }
-        guard anchored && relevant else { return Self(replaceSearch: result.replaceSearch) }
-        result.replaceSearch = true
+        if focused && !anchored { result.quotes.removeAll() }
         result.quotes.reverse()
         return result
     }

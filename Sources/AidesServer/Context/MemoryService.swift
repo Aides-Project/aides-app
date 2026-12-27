@@ -111,12 +111,19 @@ extension ServerState {
         }
     }
 
-    private mutating func supersede(_ record: inout ContextNote) {
+    @discardableResult
+    private mutating func supersede(_ record: inout ContextNote) -> Bool {
+        var prior = [UUID]()
         for old in context.notes.values where old.id != record.id && old.scope == record.scope &&
             old.status == .confirmed && old.type == record.type && old.topic == record.topic {
-            context.notes[old.id]?.status = .superseded
-            record.replaces = old.id
+            if record.automatic && !old.automatic { return false }
+            prior.append(old.id)
         }
+        for id in prior {
+            context.notes[id]?.status = .superseded
+            record.replaces = id
+        }
+        return true
     }
 
     static func safeNote(_ text: String) -> Bool {
@@ -144,18 +151,14 @@ extension ServerState {
               let message = app.chats.first(where: { $0.id == turn.chatID })?.messages.first(where: { $0.id == turn.user }),
               Self.safeNote(message.text) else { return }
         let candidate = message.text.range(of: #"(?i)^(记住|请记住|remember\b|以后这个项目)"#, options: .regularExpression) != nil
-        if !candidate {
-            guard !Self.isAcknowledgement(message.text),
-                  !context.notes.values.contains(where: { !$0.automatic && $0.scope == .chat(turn.chatID) &&
-                      $0.type == .goal && $0.topic == "latest" && $0.status == .confirmed }) else { return }
-        }
+        if !candidate && Self.isAcknowledgement(message.text) { return }
         var note = ContextNote(scope: .chat(turn.chatID), type: candidate ? .decision : .goal,
                                topic: candidate ? "" : "latest", value: turn.excerpt, source: turn.user)
         note.id = work.id
         note.version = 1
         note.revision = turn.revision
         note.automatic = true
-        if candidate { note.status = .candidate } else { supersede(&note) }
+        if candidate { note.status = .candidate } else if !supersede(&note) { return }
         context.notes[note.id] = note
     }
 }

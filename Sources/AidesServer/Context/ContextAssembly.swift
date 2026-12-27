@@ -68,7 +68,7 @@ extension TurnSession {
             let hits = Set(candidates.filter { $0.kind == .history }.map { $0.source.id })
             let task = TaskContext.select(base.currentMessage.text, turns: history.taskTurns,
                 recent: Set(recent.compactMap(\.sourceMessageID)), hits: hits, gap: history.previousUnavailable)
-            if task.replaceSearch { candidates.removeAll { $0.kind == .history } }
+            candidates.removeAll { $0.kind == .history && task.suppressed.contains($0.source.id) }
             if task.clarify {
                 recent.removeAll()
                 candidates.removeAll { $0.kind == .memory }

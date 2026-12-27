@@ -177,11 +177,17 @@ struct ChatContinuityTests {
         selection.modelID = f.model.id
         let once = try await chat.reply("Use this once", selection: selection)
         let file = try await chat.reply("Read this", file: .init(name: "fixture.txt", text: "Restricted material"))
-        let follow = try await chat.reply("继续", peer: true)
-        #expect(follow.plan.input.history.compactMap(\.sourceMessageID) == [first.claim.origin, first.claim.run.id])
+        let claim = try await chat.submit("继续", peer: true)
+        let state = await chat.service.store.snapshot()
+        let prepared = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        #expect(prepared.history.compactMap(\.sourceMessageID) == [first.claim.origin, first.claim.run.id])
+        let plan = try await chat.plan(claim)
+        try await chat.complete(claim, plan)
+        #expect(plan.input.history.isEmpty)
+        #expect(plan.input.blocks.contains { $0.kind == .progress && $0.text.contains("unavailable") })
         #expect(once.plan.trace.restricted && file.plan.trace.restricted)
-        #expect(follow.plan.input.attachments.isEmpty)
-        #expect(!follow.plan.trace.omissions.isEmpty, "Show how to supply the missing material again")
+        #expect(plan.input.attachments.isEmpty)
+        #expect(!plan.trace.omissions.isEmpty, "Show how to supply the missing material again")
         _ = try await chat.service.archive(id: f.chat.id, report: nil, deviceID: f.owner)
         await #expect(throws: (any Error).self) { try await chat.submit("New message") }
     }

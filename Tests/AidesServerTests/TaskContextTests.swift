@@ -53,7 +53,7 @@ struct TaskContextTests {
         #expect(blocks.contains { $0.label.contains("assistant") && $0.text.contains("白鹭") })
         #expect(plan.input.history.count == 8)
         let sources = plan.trace.sources.filter { $0.kind == .history }
-        #expect(Set(sources.map(\.location.id)) == Set([opening.claim.origin, menu.claim.run.id, pick.claim.origin, change.claim.origin]))
+        #expect(Set(sources.map(\.location.id)) == Set([opening.claim.origin, menu.claim.origin, menu.claim.run.id, pick.claim.origin, change.claim.origin]))
         #expect(sources.allSatisfy { $0.location.version > 0 })
         #expect(plan.trace.localHistory?[change.claim.run.id] != nil)
         let state = await chat.service.store.snapshot()
@@ -162,7 +162,41 @@ extension TaskContextTests {
         let stop = [Message("取消之前的任务", role: .user), Message("知道了", role: .assistant)]
         let history = [old, stop]
         let fresh = TaskContext.select("继续", turns: history[...], recent: [], hits: [old[0].id], gap: false)
-        #expect(fresh.replaceSearch && fresh.quotes.isEmpty)
-        #expect(!TaskContext.select("回看最初的任务", turns: history[...], recent: [], hits: [old[0].id], gap: false).replaceSearch)
+        #expect(fresh.suppressed.contains(old[0].id) && fresh.quotes.isEmpty)
+        #expect(!TaskContext.select("回看最初的任务", turns: history[...], recent: [], hits: [old[0].id], gap: false).suppressed.contains(old[0].id))
+    }
+}
+
+extension TaskContextTests {
+    @Test func explicitRevisitAndOrdinaryWords() {
+        let past = [Message("Task: Cedar brewing\nScope: river", role: .user), Message("OK", role: .assistant)]
+        let stop = [Message("Switch to a new topic.", role: .user), Message("Sure", role: .assistant)]
+        let id = past[0].id
+        let recall = TaskContext.select("Tell me more about Cedar brewing", turns: [past,stop][...], recent: [], hits: [id], gap: false)
+        #expect(!recall.suppressed.contains(id))
+        let generic = TaskContext.select("How deep is a river?", turns: [past][...], recent: [], hits: [id], gap: false)
+        #expect(generic.quotes.isEmpty)
+        let scoped = [Message("Account: Coral\nLimit: 90\nAccount: Linen\nLimit: 74", role: .user), Message("OK", role: .assistant)]
+        let edit = [Message("Correction: change limit to 85.", role: .user), Message("OK", role: .assistant)]
+        let ambiguous = TaskContext.select("Continue", turns: [scoped,edit][...], recent: [], hits: [], gap: false)
+        #expect(!ambiguous.quotes.contains { $0.text.contains("Coral") })
+    }
+
+    @Test func borderingChoiceAndOmissions() {
+        let menu = [Message("给两个版式", role: .user), Message("A. 留白\nB. 通栏", role: .assistant)]
+        let pick = [Message("选择：第二项", role: .user), Message("收到", role: .assistant)]
+        let view = TaskContext.select("继续", turns: [menu,pick][...], recent: Set(pick.map(\.id)), hits: [], gap: false)
+        #expect(view.quotes.contains { $0.original.id == menu[1].id && $0.text == menu[1].text })
+        #expect(!view.quotes.contains { $0.original.id == pick[0].id })
+        let text = "任务：议程\n" + String(repeating: "会议背景。", count: 96) + "\n限制：10 分钟，除非另行确认"
+        let task = [Message(text, role: .user), Message("收到", role: .assistant)]
+        let excerpt = TaskContext.select("继续", turns: [task][...], recent: [], hits: [], gap: false)
+        #expect(excerpt.quotes.first?.text.contains("…") == true)
+        for query in ["刚才呢？", "继续。", "按第二项", "Continue", "Use the last one"] {
+            #expect(TaskContext.select(query, turns: [], recent: [], hits: [], gap: true).clarify)
+        }
+        for query in ["介绍第一宇宙速度。", "Who was the first president?", "Explain how to start a business"] {
+            #expect(!TaskContext.select(query, turns: [], recent: [], hits: [], gap: true).clarify)
+        }
     }
 }
