@@ -5,10 +5,21 @@ import SwiftUI
 /// widget, a disabled feature and a grant awaiting repair are distinct.
 @MainActor
 enum DashboardEmptyState: Equatable {
-    case install, join, paused, hidden, layoutUnavailable, setup, unavailable
-    case disabled(String), review(String), open(String, String)
+    case install, join, paused, hidden, layoutUnavailable, setup, unavailable, unverified
+    case disabled(String?), review(String?), open(String, String)
 
     static func resolve(_ client: ComponentClient) -> Self {
+        if client.supportsMembership {
+            guard client.catalog?["areaEnabled"]?.boolValue != nil,
+                  client.catalog?["bindings"]?.arrayValue != nil,
+                  client.installations.allSatisfy({ package in
+                      guard package.canJoinArea else { return true }
+                      let keys = client.supportsComponentPause ? ["memberAreas", "pausedComponentAreas"] : ["memberAreas"]
+                      return keys.allSatisfy { key in
+                          package[key]?.arrayValue?.allSatisfy { UUID(uuidString: $0.stringValue ?? "") != nil } == true
+                      }
+                  }) else { return .unverified }
+        }
         guard client.areaEnabled else { return .paused }
         guard !client.installations.isEmpty else { return .install }
         let members = client.members
@@ -24,12 +35,10 @@ enum DashboardEmptyState: Equatable {
         let widgets = client.bindings.filter {
             $0.text("kind") == "widget" && $0.items("projects").isEmpty && ids.contains($0.text("installation"))
         }
-        if let broken = widgets.first(where: { $0.flag("configuredEnabled") || $0.flag("enabled") }) {
-            return .review(broken.text("installation"))
-        }
-        if let disabled = widgets.first(where: { $0["configuredEnabled"] == .bool(false) }) {
-            return .disabled(disabled.text("installation"))
-        }
+        let broken = Set(widgets.filter { $0.flag("configuredEnabled") || $0.flag("enabled") }.map { $0.text("installation") })
+        if !broken.isEmpty { return .review(broken.count == 1 ? broken.first : nil) }
+        let disabled = Set(widgets.filter { $0["configuredEnabled"] == .bool(false) }.map { $0.text("installation") })
+        if !disabled.isEmpty { return .disabled(disabled.count == 1 ? disabled.first : nil) }
         let pages = Set(client.pages("view").map(\.fieldID))
         if let page = client.destinations().first(where: { pages.contains($0.id) }) {
             return .open(page.id, page.name)
@@ -64,7 +73,8 @@ struct AreaDashboard: View {
         var generation: String?
     }
 
-    private func configure(_ installation: String) {
+    private func configure(_ installation: String?) {
+        guard let installation else { setup = Setup(installation: nil); return }
         guard let item = client.members.first(where: { $0.fieldID == installation }) else { return }
         setup = Setup(installation: item.fieldID, generation: item.text("generation"))
     }
@@ -196,7 +206,8 @@ struct AreaDashboard: View {
                 }
             }
             if visible.isEmpty {
-                emptyState(.resolve(client), paused: paused)
+                let state = DashboardEmptyState.resolve(client)
+                emptyState(state, paused: state == .unverified ? [] : paused)
             } else {
                 if !paused.isEmpty {
                     SettingsActions {
@@ -282,7 +293,7 @@ struct AreaDashboard: View {
                 Button(L10n.text("Browse components"), action: openSettings)
             case .join:
                 Text(ccText("No components have been added to this Area.", "此领域还没有加入组件。"))
-                Button(L10n.text("Manage components")) { setup = Setup(installation: nil) }
+                Button(ccText("Open Area components", "打开领域组件设置")) { configure(nil) }
             case .hidden:
                 Text(L10n.text("All widgets are hidden."))
                 Button(L10n.text("Add widgets")) { editor = WidgetLayoutDraft(client) }
@@ -290,10 +301,19 @@ struct AreaDashboard: View {
                 Text(ccText("The workspace host did not provide an editable dashboard layout.",
                             "工作区主机未提供可编辑的仪表板布局。"))
                 Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }
+            case .unverified:
+                Text(ccText("Could not verify widget settings for this Area.", "暂时无法核实此领域的小组件设置。"))
+                Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }
             case .review(let id):
-                Text(L10n.text("Check the source and page for this widget."))
+                if let package = client.members.first(where: { $0.fieldID == id }) {
+                    Text(verbatim: package.componentName).desktopUIFont(.headline)
+                }
+                Text(ccText("Check widget sources and access in this Area.", "请检查此领域的小组件来源和访问权限。"))
                 Button(L10n.text("Review access")) { configure(id) }
             case .disabled(let id):
+                if let package = client.members.first(where: { $0.fieldID == id }) {
+                    Text(verbatim: package.componentName).desktopUIFont(.headline)
+                }
                 Text(ccText("Widgets are turned off in this Area.", "此领域的小组件已关闭。"))
                 Button(ccText("Manage features", "管理功能")) { configure(id) }
             case .open(let id, let name):
@@ -930,7 +950,9 @@ struct ComponentPanel: View {
                 let storage = client.storageContext(binding)
                 if let storage {
                     let folders = client.storageFolders(storage,page:page,binding:binding,fields:form.fields,data:data)
-                    ComponentStorageToolbar(storage:storage,folders:folders) { path in
+                    ComponentStorageToolbar(storage:storage,folders:folders,
+                                            accountLabel:client.accountLabel(storage.account),
+                                            hostLabel:workspace.deviceLabel(workspace.files.board.host)) { path in
                         guard let folders, !busy, waiting == nil, !uncertain, work == nil,
                               client.storageContext(binding) == storage,
                               client.storageFolders(storage,page:page,binding:binding,fields:form.fields,data:data) == folders,
@@ -1598,6 +1620,9 @@ struct ComponentPanel: View {
             serviceLinks = nil
         }
         fields = ProjectRowSelection.edit(fields,previous:previous,binding:binding)
+        if let page, inbox == nil, !isWidget, driveListing == nil, client.driveActions(binding) == nil {
+            fields = PresentationContinuation.resetCursor(on: page, from: previous, to: fields)
+        }
         form.fields = fields
         if let page {
             currentSources = PageReadBatch.current(currentSources, page: page, from: previous, to: fields)

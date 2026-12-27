@@ -42,6 +42,8 @@ struct DashboardHierarchyTests {
     @Test func distinguishInstallationMembershipLayoutAndPermission() async {
         #expect(await state([]) == .install)
         #expect(await state([package(joined: false)]) == .join)
+        #expect(await state([package().updating("memberAreas", nil)]) == .unverified)
+        #expect(await state([package().updating("pausedComponentAreas", .array([.null]))]) == .unverified)
         #expect(await state([package()], areaEnabled: false) == .paused)
         #expect(await state([package()]) == .setup)
         #expect(await state([package()], [binding()]) == .disabled(id))
