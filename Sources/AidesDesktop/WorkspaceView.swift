@@ -83,10 +83,7 @@ struct WorkspaceView: View {
             !workspace.hasPendingTransition && workspace.deviceID != nil
     }
 
-    private var routeLease: WorkspaceRouteLease {
-        WorkspaceRouteLease(workspace: workspace.currentWorkspaceID, device: workspace.deviceID,
-                            reset: workspace.workspaceResetRevision, connection: workspace.connectionRevision)
-    }
+    private var routeLease: WorkspaceRouteLease { WorkspaceRouteLease(workspace) }
 
     private func showPage(_ page: WorkspacePage, in area: UUID) {
         if page == .areaSettings {

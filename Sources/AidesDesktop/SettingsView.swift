@@ -38,8 +38,7 @@ struct SettingsOverlay: View {
     }
 
     private var currentLease: Bool {
-        lease == WorkspaceRouteLease(workspace: workspace.currentWorkspaceID, device: workspace.deviceID,
-                                     reset: workspace.workspaceResetRevision, connection: workspace.connectionRevision)
+        lease == WorkspaceRouteLease(workspace)
     }
 
     private func valid(_ visit: SettingsHistory.Visit) -> Bool {
@@ -126,16 +125,21 @@ struct SettingsOverlay: View {
                 }
                 .frame(width: size.width, height: size.height)
                 .desktopModalCard(in: colorScheme)
+                .workspaceBackdrop(lease: lease, disabled: history.blocked || history.pending != nil ||
+                                   drawer || setupDeparture != nil) {
+                    guard !drawer, setupDeparture == nil else { return }
+                    leave(.close)
+                }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("settings-overlay")
                 .onChange(of: lease) { old, next in
                     visitToken = UUID()
                     catalogSelection = nil
                     history.invalidateLease(from: old, to: next)
+                    drawer = false
                     if old.reset != next.reset {
                         archiveAnchor = nil
                         query = ""
-                        drawer = false
                     }
                 }
                 .onChange(of: setupDeparture, initial: true) {

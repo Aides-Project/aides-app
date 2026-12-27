@@ -125,11 +125,29 @@ private struct ManagementFocusAnchor: NSViewRepresentable {
 
 /// An asynchronous handoff must not cross either a workspace switch or a
 /// replacement connection to the same workspace.
-struct WorkspaceRouteLease: Equatable {
+struct WorkspaceRouteLease: Hashable {
     let workspace: UUID?
     let device: UUID?
     let reset: Int
     let connection: Int
+}
+
+extension WorkspaceRouteLease {
+    @MainActor init(_ source: Workspace) {
+        self.init(workspace: source.currentWorkspaceID, device: source.deviceID,
+                  reset: source.workspaceResetRevision, connection: source.connectionRevision)
+    }
+}
+
+extension View {
+    /// Retire a press from the old connection without remounting the form,
+    /// dropping an unsaved draft, or clearing the current search.
+    func workspaceBackdrop(lease: WorkspaceRouteLease, disabled: Bool = false,
+                           close: @escaping @MainActor () -> Void) -> some View {
+        background {
+            Color.clear.modalBackdropCard(level: 0, disabled: disabled, perform: close).id(lease)
+        }
+    }
 }
 
 struct WorkspaceRouteQueue {

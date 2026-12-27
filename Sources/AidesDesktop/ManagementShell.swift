@@ -97,9 +97,9 @@ struct ManagementShell<Sidebar: View, Toolbar: View, Content: View>: View {
                 .accessibilityHidden(presented)
                 if presented {
                     Color.black.opacity(opaque ? 0.65 : 0.20)
-                        .onTapGesture { drawer = false }
                         .accessibilityHidden(true)
                     panel(width: layout.drawerWidth)
+                        .modalBackdropCard(level: 1) { drawer = false }
                         .accessibilityAddTraits(.isModal)
                 }
             }
