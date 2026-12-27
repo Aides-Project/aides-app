@@ -130,7 +130,7 @@ struct HomeEventLinkPicker: View {
             let client = try workspace.authenticated()
             if let change = job.change {
                 let input = HomeEventChange(target: current, change: change)
-                let value: HomeEventReference = try await client.post(["home-agent", "events", "link"], body: input)
+                let value: HomeEventReference = try await client.post(["home", "events", "link"], body: input)
                 guard isCurrent(), value.workspace == current.workspace, value.task == current.task,
                       value.receipt == current.receipt, value.digest == current.digest,
                       value.sequence == current.sequence else { return }
@@ -138,7 +138,7 @@ struct HomeEventLinkPicker: View {
                 reset()
             } else {
                 let input = HomeEventSearch(target: current, query: query.trimmed, cursor: job.cursor)
-                let page: HomeEventPage = try await client.post(["home-agent", "events", "search"], body: input)
+                let page: HomeEventPage = try await client.post(["home", "events", "search"], body: input)
                 guard isCurrent(), input.query == query.trimmed else { return }
                 guard page.events.count <= 40, page.events.allSatisfy({
                     $0.source.workspace == current.workspace && $0.source.kind == .record &&

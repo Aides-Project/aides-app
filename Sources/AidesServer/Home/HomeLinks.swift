@@ -22,6 +22,7 @@ struct HomeEventLink: Codable, Sendable {
     var offset: Int
     var revision: Int
     var version: Int
+    var timeVersion: Int
     var date: Date
 
     private static func key(_ row: CJ) -> String? {
@@ -81,6 +82,7 @@ struct HomeEventLink: Codable, Sendable {
         self.offset = offset
         revision = set.revision
         self.version = version
+        timeVersion = version
         date = start
     }
 
@@ -118,10 +120,13 @@ struct HomeEventLink: Codable, Sendable {
         let row = rows[current.offset]
         let start = try Self.instant(row, in: set)
         guard start > now, let v = row["version"]?.intValue,
+              localOnly || (CloudBoundary.classify(set.name) == .ordinary &&
+                CloudBoundary.classify(row["title"]?.stringValue ?? "") == .ordinary),
               (v == version && start == date) || (v > version && set.revision > revision)
         else { throw RecordDatasetSearch.stale }
         current.revision = set.revision
         current.version = v
+        if start != date { current.timeVersion = v }
         current.date = start
         return current
     }
@@ -167,14 +172,17 @@ extension ServerState {
               (try? requirePairedDevice(device)) != nil,
               let current = try? link.checked(task: task, in: self, now: now),
               current.date < current.originalDate,
-              let version = try? TaskBasis.fingerprint([candidate.version, current.id.uuidString, String(current.version)])
+              let version = try? TaskBasis.fingerprint([candidate.version, current.id.uuidString, String(current.timeVersion)])
         else { return candidate }
         var item = candidate
         item.kind = .meeting
         item.version = version
         item.eventDate = current.date
         item.previousEventDate = current.originalDate
-        item.expiresAt = min(current.date, candidate.expiresAt ?? current.expires)
+        let grantExpiry = components.settings[current.binding]?["expires"]?.intValue.map {
+            Date(timeIntervalSince1970: Double($0))
+        }
+        item.expiresAt = min(current.date, candidate.expiresAt ?? current.expires, grantExpiry ?? current.expires)
         return item
     }
 }

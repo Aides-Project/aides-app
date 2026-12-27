@@ -3,7 +3,7 @@ import Foundation
 import Vapor
 
 func registerHomeLinkRoutes(_ api: RoutesBuilder, service: AidesService) {
-    let events = api.grouped("home-agent", "events")
+    let events = api.grouped("home", "events")
     events.post("search") { request in
         let device = try await service.authenticatedDevice(request)
         return try await json(service.homeEvents(decode(HomeEventSearch.self, request), device: device))
