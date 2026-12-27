@@ -96,6 +96,13 @@ package enum MaterialVision {
                 let expanded = box.insetBy(dx:-60,dy:-36).integral.intersection(region)
                 let found = try autoreleasepool {
                     let image = try tile(source,rect:expanded)
+                    // Tiny regions can be classified upside down at native
+                    // resolution. Enlarge only the already isolated pixels.
+                    if max(image.width,image.height) <= 800 {
+                        let full = CGRect(x:0,y:0,width:image.width,height:image.height)
+                        let zoom = try tile(image,rect:full,scale:2)
+                        return try recognize(zoom,in:expanded)
+                    }
                     return try recognize(image,in:expanded)
                 }
                 result += found.filter { box.contains(CGPoint(x:$0.box.midX,y:$0.box.midY)) }
