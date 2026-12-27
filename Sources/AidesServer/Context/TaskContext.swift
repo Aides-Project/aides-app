@@ -378,7 +378,6 @@ extension TaskContext {
         let chinese = question.unicodeScalars.contains { $0.properties.isIdeographic }
         let verified = Set(history.revisionOriginals.map(\.id))
         var linked: [(index: Int, score: Int)] = []
-        var matched: [(index: Int, rank: Int)] = []
         var bestRecent: (index: Int, score: Int)?
         for i in turns.indices.reversed() {
             let user = turns[i][0], reply = turns[i][1]
@@ -388,14 +387,8 @@ extension TaskContext {
             if grant.derived {
                 guard verified.contains(user.id) else { continue }
             } else {
-                guard !history.restrictedIDs.contains(reply.id) else { continue }
-                // Preserve the actual selected excerpt. Do not re-score or
-                // expand it just to recover the associated user statement.
-                if let rank = ranked.firstIndex(of: reply.id) {
-                    matched.append((i,rank))
-                    continue
-                }
-                guard recent.contains(user.id), recent.contains(reply.id) else { continue }
+                guard recent.contains(user.id), recent.contains(reply.id),
+                      !history.restrictedIDs.contains(reply.id) else { continue }
             }
             var terms = [String]()
             let score = subject.score(RecallPolicy.direct(reply.text), matches:&terms)
@@ -442,12 +435,17 @@ extension TaskContext {
             retained.insert(turns[i][0].id)
         }
         var room = Self.budget - quotes.reduce(0) { $0 + $1.text.utf8.count }
-        for hit in matched.sorted(by: { $0.rank < $1.rank }).prefix(2) {
-            let user = turns[hit.index][0]
-            guard quotes.count < 6, user.text.utf8.count <= room,
-                  !turns[hit.index...].contains(where: { Self.startsScope($0[0].text) }) else { break }
-            quotes.append(.init(original:user, text:user.text, score:8))
+        // Pair by the selected source itself, independently of the size
+        // of the task-state window or the length of intervening answers.
+        var added = 0
+        for id in ranked where !occupied.contains(id) {
+            guard quotes.count < 6, added < 2 else { break }
+            guard let user = history.original(forSelectedReply: id),
+                  !ranked.contains(user.id), !occupied.contains(user.id), !recent.contains(user.id),
+                  user.text.utf8.count <= room else { continue }
+            quotes.append(.init(original:user, text:user.text, score:8, position:"task/origin"))
             room -= user.text.utf8.count
+            added += 1
         }
     }
 

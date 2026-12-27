@@ -22,6 +22,20 @@ struct ChatHistory {
     let recentSinceGap: Int?
     let localPairs: [UUID: LocalPair]
     let taskTurns: ArraySlice<[Message]>
+    // Shares storage with taskTurns. Only look up the exact mate of an
+    // already selected reply, never enumerate it as another search pool.
+    private let uninterrupted: ArraySlice<[Message]>
+
+    func original(forSelectedReply id: UUID) -> Message? {
+        guard let pair = localPairs[id], pair.reply == id,
+              !pair.derived, pair.updatedUserText == nil, pair.updatedAssistantText == nil,
+              !restrictedIDs.contains(id), uninterrupted.indices.contains(pair.slot) else { return nil }
+        let turn = uninterrupted[pair.slot]
+        guard turn.count == 2, turn[1].id == id,
+              turn[1].text.utf8.count <= 768, turn[0].text.utf8.count <= 512,
+              localPairs[turn[0].id]?.reply == id else { return nil }
+        return turn[0]
+    }
     // A local reply may need a short user correction even when the answer
     // to it depended on older evidence. Keep this view out of search tools.
     let revisionOriginals: [Message]
@@ -47,6 +61,10 @@ struct ChatHistory {
     func taskSource(_ location: SourceLocation) -> (message: Message, choice: UUID?)? {
         guard let pair = localPairs[location.id], pair.revision == location.version,
               pair.updatedUserText == nil else { return nil }
+        if location.position == "task/origin" {
+            guard let user = original(forSelectedReply: pair.reply), user.id == location.id else { return nil }
+            return (user, pair.reply)
+        }
         if location.position == "task/revision" {
             guard let original = revisionOriginals.first(where: { $0.id == location.id }) else { return nil }
             return (original, nil)
@@ -92,6 +110,7 @@ struct ChatHistory {
     /// recursively from each candidate or copy its transitive ancestry.
     struct LocalPair: Sendable {
         let reply: UUID
+        let slot: Int
         let revision: Int
         private let stamp: String
         let parents: [UUID: String]?
@@ -100,7 +119,8 @@ struct ChatHistory {
         let updatedAssistantText: String?
         var derived: Bool { parents != nil || usesMemory }
 
-        init?(_ task: Run, user: Message, answer: Message, state: ServerState, request: ContextRequest) {
+        init?(_ task: Run, user: Message, answer: Message, state: ServerState, request: ContextRequest, slot: Int) {
+            self.slot = slot
             guard let pin = state.context.requests[task.id], let basis = pin.basis,
                   pin.basisVersion == 1, pin.taskID == task.id, pin.modelID == task.modelID,
                   task.authority == .frozen(cutoff: pin.cutoff), task.handoffID == nil,
@@ -262,6 +282,7 @@ struct ChatHistory {
         var positions = [UUID: Int]()
         var turns = [[Message]]()
         var start = 0
+        var topicStart = 0
         var lastGap: Int?
         var queueGap = false
         var legacy: [Message] = []
@@ -286,6 +307,9 @@ struct ChatHistory {
                     key?.gap(at:i + 2)
                 } else if pairs[user.id]?.updatedUserText == nil {
                     key?.consider(user,at:i)
+                    if key == nil, TaskContext.startsScope(user.text) { topicStart = turns.count }
+                } else {
+                    topicStart = turns.count
                 }
                 if turns.count == before, localRequest != nil || !local, let next, next.role == .assistant,
                    let trace = state.context.traces[next.id], trace.restricted || !included,
@@ -305,7 +329,7 @@ struct ChatHistory {
                 if let request {
                     let check = index - i <= 6 ? planningRequest : localRequest
                     let pair = level == .ordinary ? check.flatMap {
-                        LocalPair(task, user: user, answer: next, state: state, request: $0)
+                        LocalPair(task, user: user, answer: next, state: state, request: $0, slot: before)
                     } : nil
                     guard state.canReplay(task, for: request, local: local, parents: pairs,
                                           candidate: localRequest == nil ? nil : pair) else { continue }
@@ -368,6 +392,7 @@ struct ChatHistory {
         localPairs = pairs
         keyed = key
         taskTurns = localRequest == nil ? [] : turns[start...].suffix(TaskContext.limit)
+        uninterrupted = localRequest == nil || key != nil ? [] : turns[max(start, topicStart)...]
         if taskTurns.count > TaskContext.nearbyTurns, !previousUnavailable, key == nil, chat.messages.indices.contains(index),
            chat.messages[index].id == work.inputMessageID, chat.messages[index].text.utf8.count <= 512,
            chat.messages[index].text.contains(where: { "?？".contains($0) }) {
