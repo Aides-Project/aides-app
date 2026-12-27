@@ -15,6 +15,7 @@ private struct EditScope: Hashable, Identifiable {
     let chat: UUID
     let run: UUID
     let question: UUID
+    let turn: ChatTurnIdentity?
     let area: UUID
     let project: UUID
     let binding: UUID
@@ -22,22 +23,36 @@ private struct EditScope: Hashable, Identifiable {
     var id: Self { self }
 
     @MainActor init?(_ workspace: Workspace, chat: UUID, reply: UUID) {
-        guard let session = ChatSession(workspace), !workspace.isPreview,
-              let workspaceID = workspace.currentWorkspaceID, let device = workspace.deviceID,
+        guard !workspace.isPreview,
               let owner = workspace.state.chats.first(where: { $0.id == chat && $0.archivedAt == nil }),
               let project = workspace.project(for: owner), let area = project.areaID, owner.areaID == area,
               let binding = project.checkBinding,
               binding.platform == .trustedMac,
               let task = workspace.state.tasks.first(where: { $0.id == reply && $0.chatID == chat }),
               task.isChatReply, task.status == .completed, let question = task.inputMessageID,
-              owner.messages.contains(where: { $0.id == reply && $0.role == .assistant && $0.privateReplyExpiry == nil })
+              // Both review values identify an edit turn. False also covers
+              // completed writes. Legacy manual proposals have no edit marker.
+              task.projectEditReview == nil, task.projectEditHistory == nil, task.projectEditAccessNeeded != true,
+              let session = ChatSession(workspace), let workspaceID = workspace.currentWorkspaceID,
+              let device = workspace.deviceID,
+              owner.messages.contains(where: {
+                  $0.id == question && $0.isUser && $0.handoff == nil && $0.privateReplyExpiry == nil
+              }),
+              let answer = owner.messages.first(where: { $0.id == reply }),
+              answer.role == .assistant, answer.handoff == nil, answer.privateReplyExpiry == nil
         else { return nil }
+        if let turn = answer.turnIdentity {
+            guard turn.workspaceID == workspaceID, turn.chatID == chat, turn.areaID == area,
+                  turn.projectID == project.id, turn.taskID == reply, turn.originMessageID == question
+            else { return nil }
+        }
         self.session = session
         self.workspaceID = workspaceID
         self.revision = workspace.state.revision
         self.chat = chat
         self.run = reply
         self.question = question
+        self.turn = answer.turnIdentity
         self.area = area
         self.project = project.id
         self.binding = binding.id
@@ -52,11 +67,19 @@ struct ChatProjectEditButton: View {
     @ViewState private var opened: EditScope?
     @ViewState private var presenter = WorkspacePresentation()
 
+    private var proposal: EditScope? {
+        guard message.privateReplyExpiry == nil, message.handoff == nil, message.role == .assistant,
+              chat.archivedAt == nil, let project = chat.projectID,
+              let scope = EditScope(workspace, chat: chat.id, reply: message.id),
+              scope.project == project, scope.area == chat.areaID, scope.turn == message.turnIdentity else { return nil }
+        return scope
+    }
+
     var body: some View {
-        if message.privateReplyExpiry == nil, chat.archivedAt == nil, message.role == .assistant,
-           chat.projectID != nil, workspace.project(for: chat)?.checkBinding?.platform == .trustedMac {
+        if let scope = proposal {
             Button {
-                opened = EditScope(workspace, chat: chat.id, reply: message.id)
+                guard proposal == scope else { return }
+                opened = scope
             } label: {
                 Label(L10n.text("Suggest file changes"), systemImage: "doc.badge.gearshape")
                     .desktopUIFont(.callout).frame(minHeight: 28)
@@ -64,9 +87,6 @@ struct ChatProjectEditButton: View {
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
             .accessibilityIdentifier("chat-suggest-file-changes")
-            .disabled(workspace.isPreview || !workspace.isConnected || workspace.isConnectionBusy ||
-                      !workspace.state.tasks.contains { $0.id == message.id && $0.chatID == chat.id &&
-                          $0.isChatReply && $0.status == .completed && $0.inputMessageID != nil })
             .background { WorkspaceWindowAnchor(owner: presenter).allowsHitTesting(false).accessibilityHidden(true) }
             .sheet(item: $opened) { scope in
                 ChatProjectEditSheet(workspace: workspace, scope: scope)
