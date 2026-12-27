@@ -6,7 +6,16 @@ extension OperationGateway {
     /// a review client can submit a tool command or an automatic decision.
     func runProjectEdits(claim: ClaimedReply, model: ModelProfile, store: StateStore<ServerState>,
                          operation: UUID, commands: [ProjectToolEdit]?) async throws -> ProjectEditPlan? {
-        try await store.applyRunEdits(self, claim: claim, model: model, operation: operation, commands: commands)
+        let state = await store.snapshot()
+        if let intent = state.context.requests[claim.run.id]?.editIntent,
+           state.editFolders?[intent.project]?.remoteSelection != nil {
+            guard operation == (try ProjectToolEdit.operation(run: claim.run.id)) else { throw ProjectIO.changed }
+            let scope = try toolScope(claim, model, state)
+            let tool = RemoteProjectTool(gateway: self, store: store, claim: claim, model: model,
+                                         grant: scope.grant, intent: scope.intent)
+            return try await tool.perform(commands)
+        }
+        return try await store.applyRunEdits(self, claim: claim, model: model, operation: operation, commands: commands)
     }
 
     func toolScope(_ claim: ClaimedReply, _ model: ModelProfile,

@@ -55,3 +55,104 @@ struct RemoteProjectTool: Sendable {
         return .init(reference: reference, target: target, original: file.original)
     }
 }
+
+extension RemoteProjectTool {
+    /// Only a newly prepared proposal can reach .apply. On restart, a pending
+    /// journal entry requires manual review even if it had been routine.
+    func perform(_ commands: [ProjectToolEdit]?) async throws -> ProjectEditPlan? {
+        let response: RemoteDiskPlan
+        let batch: RemoteProjectToolBatch?
+        if let commands {
+            batch = try RemoteProjectToolBatch(commands, grant: grant, intent: intent)
+            let edits = try commands.map { command -> RemoteDiskEdit in
+                func seal(_ target: ProjectToolTarget) throws -> String {
+                    guard case .remote(_, _, let value, _) = target else { throw ProjectIO.changed }
+                    return value
+                }
+                return try .init(input: command.input, source: seal(command.source),
+                                 destination: command.destination.map(seal))
+            }
+            response = try await send(.prepare(intent, edits))
+        } else {
+            batch = nil
+            response = try await send(.status(intent))
+            if response.plan == nil {
+                guard !response.automatic, !response.decided, response.results == nil else { throw ProjectIO.changed }
+                return nil
+            }
+        }
+        let plan = try checked(response)
+        try batch?.verify(plan.items)
+        if response.automatic {
+            guard let batch, batch.routine, !response.decided else { throw ProjectIO.changed }
+            let result = try await apply(plan)
+            let final = try checked(result)
+            guard result.decided, !result.automatic, final.fingerprint == plan.fingerprint else { throw ProjectIO.uncertain }
+            try batch.verify(final.items)
+            return try await finish(result, plan: final)
+        }
+        return try await finish(response, plan: plan)
+    }
+
+    private func checked(_ response: RemoteDiskPlan) throws -> ProjectEditPlan {
+        guard let plan = response.plan, let results = response.results,
+              plan.id == (try ProjectToolEdit.operation(run: claim.run.id)), plan.run == intent.task,
+              plan.project == grant.project, plan.device == grant.grantor, plan.undoOf == nil,
+              plan.fingerprint.utf8.count == 64, plan.fingerprint.allSatisfy(\.isHexDigit),
+              results.run == plan.run, results.chat == intent.chat, results.area == grant.area,
+              results.project == grant.project, results.binding == intent.revision,
+              results.target == grant.grantor, results.revision > 0,
+              plan.items.isEmpty || ProjectEditBudget.classify(plan.items) != .blocked,
+              plan.sequence == (response.decided && !plan.items.isEmpty ? 2 : 1)
+        else { throw ProjectIO.changed }
+        for item in plan.items {
+            guard item.before == nil, item.after == nil,
+                  intent.allows(item.kind, path: item.name, destination: item.destination),
+                  grant.binding.access.allows(item.kind, path: item.name, destination: item.destination),
+                  item.id == (try OperationGateway.operationID(TaskBasis.fingerprint([plan.id.uuidString, item.name]))),
+                  (item.status == .pending) == !response.decided else { throw ProjectIO.changed }
+        }
+        if !response.decided {
+            guard !plan.items.isEmpty, plan.expires > .now,
+                  let review = results.reviews.first(where: { $0.id == plan.id }),
+                  review.action == .apply, review.sequence == plan.sequence, review.expires == plan.expires,
+                  review.fingerprint == plan.fingerprint, review.selected == plan.items.map(\.id)
+            else { throw ProjectIO.changed }
+        }
+        return plan
+    }
+
+    private func apply(_ plan: ProjectEditPlan) async throws -> RemoteDiskPlan {
+        let payload = try AppJSON.encoder().encode(RemoteDiskCommand.apply(intent, plan.fingerprint))
+        let issued = Mutex(Set<UUID>())
+        let data = try await gateway.sendRemoteEdit(grant: grant, device: intent.device, store: store,
+                                                    payload: payload) { state, item, seal in
+            try validate(state)
+            if item != nil || seal != nil {
+                guard let item, seal == plan.fingerprint, plan.expires > .now,
+                      plan.items.contains(where: { $0.id == item }),
+                      issued.withLock({ $0.insert(item).inserted }) else { throw ProjectIO.changed }
+            }
+        }
+        let result = try AppJSON.decoder().decode(RemoteDiskPlan.self, from: data)
+        let permitted = issued.withLock { $0 }
+        guard let saved = result.plan, saved.items.allSatisfy({ $0.status != .verified || permitted.contains($0.id) })
+        else { throw ProjectIO.uncertain }
+        return result
+    }
+
+    private func finish(_ response: RemoteDiskPlan, plan: ProjectEditPlan) async throws -> ProjectEditPlan {
+        guard let results = response.results else { throw ProjectIO.changed }
+        try await store.recordRemoteEdits(results, grant: grant, device: intent.device)
+        if !response.decided {
+            try await store.update { state in
+                try validate(state)
+                guard plan.expires > .now else { throw ProjectIO.changed }
+                try state.stopReply(claim, status: .waiting, reason: "projectEditApproval")
+            }
+            throw ApprovalWait()
+        }
+        try validate(await store.snapshot())
+        return plan
+    }
+}
