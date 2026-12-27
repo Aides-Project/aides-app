@@ -135,6 +135,7 @@ struct ChatTimelineScrolling: ViewModifier {
                     }
                     ChatTimelineRail(
                         turns: turns, visibleIDs: visibleTurns,
+                        canScrollTranscript: scrollableHeight > 2,
                         bookmarkedIDs: Set(storedBookmarks.split(separator: ",").compactMap { UUID(uuidString: String($0)) }),
                         jump: { id, animate in
                             scrubHeight = nil

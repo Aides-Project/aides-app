@@ -31,6 +31,12 @@ struct ChatTimelineScale: Equatable {
         min(count, 1 + Int(span / 8))
     }
 
+    // A single short turn has no other reading position. Keep the hit
+    // area and accessibility actions so it can still be bookmarked.
+    func showsTicks(canScrollTranscript: Bool, focused: Bool, bookmarked: Bool) -> Bool {
+        count > 1 || canScrollTranscript || focused || bookmarked
+    }
+
     func tick(for messageIndex: Int) -> Int {
         guard count > 1, tickCount > 1 else { return 0 }
         return Int((CGFloat(messageIndex) / CGFloat(count - 1) * CGFloat(tickCount - 1)).rounded())
@@ -121,6 +127,7 @@ struct ChatTimelineRail: View {
 
     let messages: [Message]
     let visibleIDs: Set<UUID>
+    let canScrollTranscript: Bool
     let bookmarkedIDs: Set<UUID>
     let jump: (UUID, Bool) -> Void
     let scrub: (CGFloat) -> Void
@@ -144,12 +151,13 @@ struct ChatTimelineRail: View {
     private let indices: [UUID: Int]
 
     init(
-        turns: ChatTimelineTurns, visibleIDs: Set<UUID>, bookmarkedIDs: Set<UUID>,
+        turns: ChatTimelineTurns, visibleIDs: Set<UUID>, canScrollTranscript: Bool, bookmarkedIDs: Set<UUID>,
         jump: @escaping (UUID, Bool) -> Void, scrub: @escaping (CGFloat) -> Void,
         toggleBookmark: @escaping (UUID) -> Void
     ) {
         self.messages = turns.userMessages
         self.visibleIDs = visibleIDs
+        self.canScrollTranscript = canScrollTranscript
         self.bookmarkedIDs = bookmarkedIDs
         self.jump = jump
         self.scrub = scrub
@@ -239,10 +247,13 @@ struct ChatTimelineRail: View {
         }
         .overlay {
             ZStack {
-                ChatTimelineTicks(scale: scale, range: first...last, offset: offset,
-                                  visible: visibleTicks, bookmarks: bookmarkedTicks, marker: palette.focus,
-                                  ink: palette.text.color)
-                    .equatable()
+                if scale.showsTicks(canScrollTranscript: canScrollTranscript, focused: focus != nil,
+                                    bookmarked: !bookmarkedTicks.isEmpty) {
+                    ChatTimelineTicks(scale: scale, range: first...last, offset: offset,
+                                      visible: visibleTicks, bookmarks: bookmarkedTicks, marker: palette.focus,
+                                      ink: palette.text.color)
+                        .equatable()
+                }
                 if let focus {
                     ChatTimelineFocus(scale: scale, offset: offset, focus: focus, visible: visibleTicks)
                         .transition(.opacity)

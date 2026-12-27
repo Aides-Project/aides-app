@@ -2,6 +2,17 @@ import AidesCore
 import Testing
 @testable import AidesDesktop
 
+@Test func timelineHidesOnlyTheIdleMarkOnAShortSingleTurn() {
+    let single = ChatTimelineScale(count: 1, height: 16)
+    #expect(!single.showsTicks(canScrollTranscript: false, focused: false, bookmarked: false))
+    #expect(single.showsTicks(canScrollTranscript: true, focused: false, bookmarked: false))
+    #expect(single.showsTicks(canScrollTranscript: false, focused: true, bookmarked: false))
+    #expect(single.showsTicks(canScrollTranscript: false, focused: false, bookmarked: true))
+    #expect(single.contains(single.position(of: 0)))
+    let multiple = ChatTimelineScale(count: 2, height: 27)
+    #expect(multiple.showsTicks(canScrollTranscript: false, focused: false, bookmarked: false))
+}
+
 @Test func timelinePositionsAreInvertibleAndClampToTheChat() {
     let scale = ChatTimelineScale(count: 14, height: 170)
     for index in 0..<14 {
