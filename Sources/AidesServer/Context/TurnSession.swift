@@ -292,7 +292,7 @@ struct TurnSession: Sendable {
     private var checked = [Read]()
     // A transient fact about a verified local storage page. Never infer
     // that the user's remaining goals, methods or sources are satisfied.
-    private var pageReceipt: (fingerprint: String, count: Int, limit: Int, partial: Bool)?
+    private var pageReceipt: (fingerprint: String, count: Int, limit: Int, partial: Bool, prefixOnly: Bool)?
     private var advertised = Set<String>()
     private let suffix: String
     private let actionSuffix: String
@@ -541,8 +541,25 @@ struct TurnSession: Sendable {
         catalog.operations.contains { $0.binding.id == item.source.id && $0.binding.entry == DriveUse.agent }
     }
 
+    // End data discovery only when no different permitted page exists.
+    // A guide cannot certify completion. The user has constrained the source,
+    // the host has one limit-only list there, and its verified first page
+    // covers every prefix still allowed. Other collections, inputs, gaps or
+    // changes to the task keep the ordinary planning loop.
+    private var coveredFirstPage: Bool {
+        guard let page = pageReceipt, page.prefixOnly, page.count == page.limit, page.limit == conditions?.rowCeiling,
+              let last = checked.last, last.operation == .read_operation, last.outcome == .hit,
+              last.fingerprint == page.fingerprint, let target = last.target,
+              conditions?.scope == [target.id], request.steering.sequence == 0,
+              request.projectWork == nil, !usedWorkspace, readBarrier == .ready, missingCount == 0,
+              supplements.values.allSatisfy({ presented.contains($0.0.use(.supplement($0.1))) })
+        else { return false }
+        let choices = catalog.operations.filter { $0.binding.id == target.id && conditions?.blocks($0) != true }
+        return choices.count == 1 && choices.first?.location == target
+    }
+
     var needsLookup: Bool {
-        guard request.basis?.blocksDiscovery != true, !request.steering.noLookup else { return false }
+        guard request.basis?.blocksDiscovery != true, !request.steering.noLookup, !coveredFirstPage else { return false }
         // The user scoped a dashboard to one selected summary. Even a
         // local model must not auto-discover additional data for it.
         if selection?.canvasSummary != nil || selection?.analysisDocuments != nil ||
@@ -1582,7 +1599,9 @@ struct TurnSession: Sendable {
         if local, !empty, !partial, !operation.mutatingAction, ReadConditions.pagedList(operation),
            let limit = input["limit"]?.intValue, let count = value["items"]?.arrayValue?.count,
            count > 0, count <= limit, let total = value["total"]?.intValue, total >= count {
-            pageReceipt = (key, count, limit, total > count)
+            let prefixOnly = input == .object(["limit": .int(limit)]) &&
+                operation.descriptor["input"]?["properties"]?.objectValue?.count == 1
+            pageReceipt = (key, count, limit, total > count, prefixOnly)
         }
         let text = partial ? excerpt + " [partial result]" : excerpt
         add(.reference, location, operation.title, text, use:operation.dependency, score:50)
