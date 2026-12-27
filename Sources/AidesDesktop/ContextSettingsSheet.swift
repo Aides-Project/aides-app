@@ -1,4 +1,5 @@
 import AidesCore
+import AppKit
 import SwiftUI
 
 /// Identity is scoped to this presentation's workspace, Area and (optional)
@@ -6,46 +7,35 @@ import SwiftUI
 struct ContextInstallation: Hashable {
     let id: String
     let generation: String
-    let adding: Bool
 
-    init(id: String, generation: String, adding: Bool = false) {
+    init(id: String, generation: String) {
         self.id = id
         self.generation = generation
-        self.adding = adding
     }
 
-    init(_ row: ComponentJSON, adding: Bool = false) {
-        self.init(id: row.fieldID, generation: row.text("generation"), adding: adding)
+    init(_ row: ComponentJSON) {
+        self.init(id: row.fieldID, generation: row.text("generation"))
     }
 
     @MainActor func resolve(in client: ComponentClient) -> ComponentJSON? {
         let candidates = client.installations.filter { $0.fieldID == id }
         guard candidates.count == 1, let row = candidates.first, row.text("generation") == generation,
-              adding || client.isMember(row) else { return nil }
+              client.isMember(row) else { return nil }
         return row
     }
 }
 
 enum ContextPage: Hashable {
-    case general, components, manage, data, rules, memory
+    case general, components, data, rules, memory
     case projectComponents, projectMemory, checks
     case installation(ContextInstallation)
     case accounts(AccountLocation?)
-    case dashboard, activity, open(String), catalog
+    case dashboard, activity, open(String)
 
     static func entry(project: UUID?, initialComponents: Bool, installation: ContextInstallation?) -> Self {
         if project != nil { return .projectComponents }
         if let installation { return .installation(installation) }
         return initialComponents ? .components : .general
-    }
-
-    /// Once an installation has joined, returning to its features from the
-    /// sidebar is a change of position, not a second visit to the same editor.
-    func displays(_ next: ContextPage) -> Bool {
-        if case .installation(let current) = self, case .installation(let target) = next {
-            return current.id == target.id && current.generation == target.generation
-        }
-        return self == next
     }
 
     var isProject: Bool {
@@ -76,7 +66,6 @@ enum ContextPage: Hashable {
         switch self {
         case .general: L10n.text("General")
         case .components, .projectComponents, .installation: L10n.text("Components")
-        case .manage: L10n.text("Manage components")
         case .data: L10n.text("Area data")
         case .rules: L10n.text("Automations")
         case .memory, .projectMemory: L10n.text("Memory & Instructions")
@@ -84,7 +73,7 @@ enum ContextPage: Hashable {
         case .accounts: L10n.text("Accounts")
         case .dashboard: L10n.text("Dashboard")
         case .activity: L10n.text("Activity")
-        case .open, .catalog: L10n.text("Components")
+        case .open: L10n.text("Components")
         }
     }
 
@@ -109,6 +98,41 @@ enum ContextPage: Hashable {
     }
 }
 
+/// A card opens one presentation in the originating Area. A later click on
+/// another copy or on the same copy after a reconnect cannot inherit its callback.
+struct ContextMemberPresentation: Identifiable {
+    let id = UUID()
+    let key: ContextInstallation
+    let area: UUID
+    private let session: ChatSession
+    private let host: ComponentUpdateHost
+    private let directoryID: ComponentJSON?
+
+    @MainActor init?(workspace: Workspace, area: UUID, client: ComponentClient, item: ComponentJSON) {
+        let key = ContextInstallation(item)
+        guard let session = ChatSession(workspace), let host = ComponentUpdateHost.current(workspace), !client.busy,
+              client.project == nil, client.area == area, workspace.state.areas.contains(where: { $0.id == area }),
+              key.resolve(in: client) == item else { return nil }
+        self.key = key
+        self.area = area
+        self.session = session
+        self.host = host
+        directoryID = client.catalog?["workspaceID"]
+        if let id = host.workspace, UUID(uuidString: directoryID?.stringValue ?? "") != id { return nil }
+    }
+
+    @MainActor func sameScope(_ workspace: Workspace, _ client: ComponentClient) -> Bool {
+        session == ChatSession(workspace) && host == ComponentUpdateHost.current(workspace) &&
+        client.area == area && client.project == nil &&
+        workspace.state.areas.contains(where: { $0.id == area }) &&
+        (client.revision == nil || client.catalog?["workspaceID"] == directoryID)
+    }
+
+    @MainActor func isCurrent(_ workspace: Workspace, _ client: ComponentClient) -> Bool {
+        sameScope(workspace, client) && key.resolve(in: client) != nil
+    }
+}
+
 struct ContextSettingsSheet: View {
     let workspace: Workspace
     let area: UUID?
@@ -116,14 +140,13 @@ struct ContextSettingsSheet: View {
     var installationID: String?
     var generation: String?
     var initialComponents = false
-    var browse: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         let owner = project.flatMap { id in workspace.state.projects.first { $0.id == id }?.areaID } ?? area
         ContextManagement(workspace: workspace, areaID: owner, projectID: project,
                           installation: installationID.map { ContextInstallation(id: $0, generation: generation ?? "") },
-                          initialComponents: initialComponents, browse: browse)
+                          initialComponents: initialComponents)
             .id(owner)
             .id(project)
             .id(workspace.workspaceResetRevision)
@@ -137,7 +160,8 @@ struct ContextManagement: View {
     let workspace: Workspace
     let areaID: UUID?
     let projectID: UUID?
-    let browse: (() -> Void)?
+    private let member: ContextMemberPresentation?
+    private let handoff: ((WorkspacePage) -> Void)?
     @ViewState private var history: History
     @ViewState private var client: ComponentClient
     @ViewState private var projectClient: ComponentClient?
@@ -146,22 +170,23 @@ struct ContextManagement: View {
     @ViewState private var requestedFocus = false
     @ViewState private var featureRequest: UUID?
     @ViewState private var pendingFeature: ContextPage?
-    @ViewState private var removedPage: ContextPage?
+    @ViewState private var memberSheet: ContextMemberPresentation?
+    @ViewState private var memberDestination: (ContextMemberPresentation, WorkspacePage)?
     @ViewState private var componentPosition = ScrollPosition(edge: .top)
     @ViewState private var projectPosition = ScrollPosition(edge: .top)
-    @ViewState private var joinedPosition = ScrollPosition(edge: .top)
-    @ViewState private var availablePosition = ScrollPosition(edge: .top)
     @FocusState private var searching: Bool
     @Environment(\.desktopPalette) private var palette
     @Environment(\.componentSetupNavigation) private var navigation
     @Environment(\.dismiss) private var dismiss
 
     init(workspace: Workspace, areaID: UUID?, projectID: UUID?, installation: ContextInstallation?,
-         initialComponents: Bool, browse: (() -> Void)?, directory: ComponentClient? = nil) {
+         initialComponents: Bool, directory: ComponentClient? = nil, member: ContextMemberPresentation? = nil,
+         handoff: ((WorkspacePage) -> Void)? = nil) {
         self.workspace = workspace
         self.areaID = areaID
         self.projectID = projectID
-        self.browse = browse
+        self.member = member
+        self.handoff = handoff
         let reader = directory.flatMap { $0.area == areaID && $0.project == nil ? $0 : nil }
             ?? ComponentClient(workspace: workspace, area: areaID)
         reader.includeLegacyIcons = true
@@ -184,25 +209,27 @@ struct ContextManagement: View {
         if case .installation(let key) = page, let row = key.resolve(in: client) { return row.componentName }
         return page.title
     }
-    private var back: History.Departure? { history.target(.back, available: available) }
+    private var back: History.Departure? {
+        history.target(.back, available: available) ?? (member != nil && !history.blocked && history.pending == nil ? .close : nil)
+    }
     private var forward: History.Departure? { history.target(.forward, available: available) }
 
     private func available(_ next: ContextPage) -> Bool {
         if next.isProject { return project != nil }
-        guard area != nil else { return false }
+        guard area != nil, member?.isCurrent(workspace, client) != false else { return false }
         switch next {
         case .installation(let key): return key.resolve(in: client) != nil
         case .accounts(let location):
             guard let id = workspace.currentWorkspaceID, workspace.componentAccountChannel != nil else { return false }
             return location == nil || location?.workspace == id
         case .open, .activity, .dashboard: return navigation != nil && ChatSession(workspace) != nil
-        case .catalog: return browse != nil
         default: return true
         }
     }
 
     private func leave(_ target: History.Departure, discarding: Bool = false, features: Bool = false) {
-        if case .page(let next) = target, page.displays(next), !discarding {
+        guard memberSheet == nil else { return }
+        if case .page(let next) = target, page == next, !discarding {
             guard !history.blocked, history.pending == nil, available(next) else { return }
             drawer = false
             if features && !history.dirty { featureRequest = UUID() }
@@ -219,21 +246,20 @@ struct ContextManagement: View {
         drawer = false
         searching = false
         if target == .close { dismiss(); return }
-        if page == .catalog { browse?(); dismiss(); return }
         if let destination = page.destination, let areaID {
-            navigation?.open(areaID, destination)
+            if let handoff { handoff(destination) }
+            else { navigation?.open(areaID, destination) }
             dismiss()
         }
     }
 
-    private func returnAfterRemoval() {
-        guard let removedPage, !history.blocked else { return }
-        self.removedPage = nil
-        guard page == removedPage else { return }
-        if let index = history.previous(ifMatching: .manage) ?? history.previous(ifMatching: .components) {
-            leave(.revisit(index))
-        } else {
-            leave(.page(.components))
+    private func memberClosed() {
+        guard memberSheet == nil else { return }
+        defer { memberDestination = nil }
+        if let (target, destination) = memberDestination, target.isCurrent(workspace, client) {
+            open(destination)
+        } else if !client.busy, ChatSession(workspace) != nil {
+            Task { await client.refresh() }
         }
     }
 
@@ -251,7 +277,7 @@ struct ContextManagement: View {
             if filter.isEmpty { searching = false } else { filter = "" }
         } else if let back, case .installation = page {
             leave(back)
-        } else if let back, page == .manage || isAccount {
+        } else if let back, isAccount {
             leave(back)
         } else {
             leave(.close)
@@ -263,20 +289,39 @@ struct ContextManagement: View {
         return false
     }
 
-    private var shell: some View {
-        ManagementShell(drawer: $drawer, onEscape: escape, onFind: { requestedFocus = true }) { _ in
-            sidebar
-        } toolbar: { layout in
-            ManagementToolbar(compact: layout.compact,
-                              title: pageTitle,
-                              showSidebar: { drawer = true }, done: { leave(.close) },
-                              back: { if let back { leave(back) } }, forward: { if let forward { leave(forward) } },
-                              canBack: back != nil, canForward: forward != nil, identifier: "context-settings", contextTitle: scopeName)
-                .disabled(history.blocked)
-        } content: { _ in
-            content
-                .id(page)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    private var identifier: String { member == nil ? "context-settings" : "context-member-settings" }
+
+    private func toolbar(compact: Bool) -> some View {
+        ManagementToolbar(compact: compact, title: pageTitle,
+                          showSidebar: { drawer = true }, done: { leave(.close) },
+                          back: { if let back { leave(back) } }, forward: { if let forward { leave(forward) } },
+                          canBack: back != nil, canForward: forward != nil, identifier: identifier, contextTitle: scopeName)
+            .disabled(history.blocked)
+    }
+
+    private var pane: some View {
+        content.id(page).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder private var shell: some View {
+        if let member {
+            // Reuse the same history, account routes and draft guard. The
+            // member grid stays mounted underneath and owns the directory.
+            VStack(alignment: .leading, spacing: 0) {
+                toolbar(compact: false)
+                if member.sameScope(workspace, client) { pane }
+            }
+            .background(palette.surface.color)
+            .onExitCommand {
+                guard (NSApp?.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
+                escape()
+            }
+        } else {
+            ManagementShell(drawer: $drawer, onEscape: escape, onFind: { requestedFocus = true }) { _ in
+                sidebar
+            } toolbar: { layout in
+                toolbar(compact: layout.compact)
+            } content: { _ in pane }
         }
     }
 
@@ -293,16 +338,9 @@ struct ContextManagement: View {
             }
         }
         .environment(\.areaFeatureRequest, featureRequest)
-        .environment(\.areaComponentRemoved) { id, installation in
-            guard id == areaID, case .installation(let key) = page, key.id == installation else { return }
-            removedPage = page
-            returnAfterRemoval()
-            Task { await client.refresh(force: true) }
-        }
-        .onChange(of: history.blocked) { returnAfterRemoval() }
         .environment(CenterMedia?.none)
         .environment(\.componentArtworkPending, false)
-        .componentRefresh(workspace, client: directory,
+        .componentRefresh(workspace, client: member == nil ? directory : nil,
                           blocked: (page == .data || page == .rules) && (history.dirty || history.blocked),
                           generation: page == .rules ? 1 : 0) {
             await directory?.refresh(refreshRuns: page == .rules)
@@ -314,19 +352,26 @@ struct ContextManagement: View {
         .managementDraftGuard(dirty: $history.dirty, blocked: $history.blocked, pending: $history.pending) {
             leave($0, discarding: true)
         }
+        .onChange(of: member?.sameScope(workspace, client), initial: true) { _, valid in
+            if valid == false { dismiss() }
+        }
         .onChange(of: workspace.connectionRevision) {
+            guard member == nil else { return }
             history.pending = nil
             pendingFeature = nil
             featureRequest = nil
-            removedPage = nil
+            memberSheet = nil
+            memberDestination = nil
             if directory !== client { client.invalidate() }
             if directory !== projectClient { projectClient?.invalidate() }
             drawer = false
             requestedFocus = false
         }
-        .onDisappear { client.invalidate(); projectClient?.invalidate() }
+        .onDisappear {
+            if member == nil { client.invalidate(); projectClient?.invalidate() }
+        }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("context-settings")
+        .accessibilityIdentifier(identifier)
     }
 
     private var sidebar: some View {
@@ -391,7 +436,7 @@ struct ContextManagement: View {
     }
 
     private func row(_ next: ContextPage, title: String, item: ComponentJSON? = nil) -> some View {
-        let selected = page.displays(next) || (next == .components && page == .manage)
+        let selected = page == next
         let duplicate = item != nil && client.members.filter { $0.componentName == title }.count > 1
         return Button { leave(.page(next)) } label: {
             HStack(spacing: 7) {
@@ -449,26 +494,22 @@ struct ContextManagement: View {
                 else { leave(.page(.accounts(next))) }
             }
         case .installation(let key):
-            ContextDetail(workspace: workspace, area: area, client: client, key: key, open: open)
+            ContextDetail(workspace: workspace, client: client, key: key, open: open)
         case .components:
-            Form {
-                AreaComponentsSection(workspace: workspace, area: area, client: client) { leave(.page(.manage)) }
-                if client.revision == nil {
-                    if client.message == nil { ProgressView() }
-                } else if client.members.isEmpty {
-                    Text(L10n.text("Choose Manage components to add your first component.")).foregroundStyle(DesktopSecondary())
-                } else {
-                    ContextAreaMembers(workspace: workspace, area: area, client: client) { item in
-                        leave(.page(.installation(.init(item))), features: true)
-                    }
+            AreaComponentsSection(workspace: workspace, area: area, client: client, position: $componentPosition) { item in
+                guard memberSheet == nil, !history.blocked, !history.dirty, history.pending == nil else { return }
+                memberSheet = ContextMemberPresentation(workspace: workspace, area: area.id, client: client, item: item)
+            }
+            .managementFocusRestore(coveredBy: memberSheet != nil)
+            .sheet(item: $memberSheet, onDismiss: memberClosed) { target in
+                ContextManagement(workspace: workspace, areaID: target.area, projectID: nil,
+                                  installation: target.key, initialComponents: true, directory: client,
+                                  member: target) { destination in
+                    guard memberSheet?.id == target.id, target.isCurrent(workspace, client) else { return }
+                    memberDestination = (target, destination)
                 }
-            }.formStyle(.desktopSettings)
-                .scrollPosition($componentPosition)
-        case .manage:
-            AreaComponentsManager(client: client, area: area, browse: browse == nil ? nil : { leave(.page(.catalog)) },
-                                  workspace: workspace, joinedPosition: $joinedPosition, availablePosition: $availablePosition,
-                                  manage: { leave(.page(.installation(.init($0))), features: true) },
-                                  activate: { leave(.page(.installation(.init($0, adding: true)))) })
+                .managementSheetSize()
+            }
         case .data, .rules:
             ContextCollections(workspace: workspace, client: client, rules: page == .rules)
         default: EmptyView()
@@ -494,36 +535,33 @@ private struct ContextLoading: View {
 /// when the host confirms removal, replacement or revocation.
 private struct ContextDetail: View {
     let workspace: Workspace
-    let area: Area
     let client: ComponentClient
     let key: ContextInstallation
     let open: (WorkspacePage) -> Void
     @ViewState private var previous: ComponentSetupTarget?
-    @ViewState private var wasMember = false
 
     var body: some View {
         let item = key.resolve(in: client)
         let current = item.flatMap { row in
-            !wasMember || client.isMember(row)
-                ? ComponentSetupTarget(row, device: workspace.deviceID, reset: workspace.workspaceResetRevision) : nil
+            ComponentSetupTarget(row, device: workspace.deviceID, reset: workspace.workspaceResetRevision)
         }
         let loading = client.revision == nil && client.message == nil
         Group {
             if let target = current ?? (loading ? previous : nil), target.valid(in: workspace) {
-                ComponentSettings(workspace: workspace, areaID: client.area, installationID: key.id, setup: target, open: open)
+                ComponentSettings(workspace: workspace, areaID: client.area, installationID: key.id, setup: target,
+                                  requireMember: true, open: open)
                     .disabled(loading).opacity(loading ? 0 : 1).accessibilityHidden(loading)
                     .overlay { if loading { ProgressView() } }
             } else if client.revision == nil {
                 ContextLoading(client: client)
             } else if let item, item.canJoinArea, key.generation.isEmpty, !client.supportsActivation {
-                ComponentSettings(workspace: workspace, areaID: client.area, installationID: item.fieldID, open: open)
+                ComponentSettings(workspace: workspace, areaID: client.area, installationID: item.fieldID,
+                                  requireMember: true, open: open)
             } else if let item, client.isMember(item) {
                 ContentUnavailableView {
                     Label(item.componentName, systemImage: "exclamationmark.triangle")
                 } description: {
                     Text(item.canJoinArea ? L10n.text("This installation changed. Reopen the component to continue.") : item.componentSummary)
-                } actions: {
-                    AreaComponentRemovalButton(client: client, area: area, item: item, workspace: workspace)
                 }
             } else {
                 ContentUnavailableView(L10n.text("This installation changed. Reopen the component to continue."),
@@ -531,68 +569,7 @@ private struct ContextDetail: View {
             }
         }
         .onChange(of: current, initial: true) { _, next in if !loading { previous = next } }
-        .onChange(of: item.map(client.isMember), initial: true) { _, member in if member == true { wasMember = true } }
         .onChange(of: client.message) { if client.message != nil { previous = nil } }
-    }
-}
-
-/// Read one sanitized approval projection for the entire Area. A failed or
-/// superseded read cannot turn into a claim that every component is ready.
-private struct ContextAreaMembers: View {
-    let workspace: Workspace
-    let area: Area
-    let client: ComponentClient
-    let open: (ComponentJSON) -> Void
-
-    private struct Stamp: Equatable {
-        let epoch: UUID
-        let activity: UUID
-        let revision: Int
-        let connection: Int
-        let busy: Bool
-    }
-
-    @ViewState private var pending: [ComponentJSON]?
-    @ViewState private var checked: Stamp?
-    private var stamp: Stamp {
-        Stamp(epoch: client.epoch, activity: client.activityStamp, revision: workspace.state.revision,
-              connection: workspace.connectionRevision, busy: client.busy)
-    }
-
-    var body: some View {
-        let key = stamp
-        let approvals = checked == key ? pending : nil
-        VStack(alignment: .leading, spacing: 12) {
-            if checked == key && pending == nil && client.areaEnabled && !client.bindings.isEmpty {
-                SettingsActions {
-                    Text(ccText("Could not verify pending approvals.", "无法核实待审批请求。"))
-                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-                    Button(L10n.text("Reload")) { client.activityChanged() }
-                }
-            }
-            ForEach(client.members, id: \.fieldID) { item in
-                if item.fieldID != client.members.first?.fieldID { Divider() }
-                VStack(alignment: .leading, spacing: 8) {
-                    Button { open(item) } label: {
-                        ComponentStatusRow(item: item, client: client,
-                                           status: CenterAreaStatus.verified(item, client: client, pending: approvals))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(client.busy)
-                    .accessibilityIdentifier("context-component-" + item.fieldID)
-                    AreaComponentRemovalButton(client: client, area: area, item: item, workspace: workspace)
-                        .controlSize(.small)
-                }
-            }
-        }
-        .task(id: key) {
-            guard !key.busy, client.project == nil, client.area == area.id, client.areaEnabled,
-                  !client.bindings.isEmpty else { return }
-            let rows = try? await CenterAreaStatus.pending(client)
-            guard !Task.isCancelled, key == stamp else { return }
-            pending = rows
-            checked = key
-        }
     }
 }
 
@@ -600,12 +577,11 @@ struct ComponentStatusRow: View {
     @Environment(\.desktopPalette) private var palette
     let item: ComponentJSON
     let client: ComponentClient
-    var status: CenterAreaStatus?
 
     /// Project scope has no mutation affordances. The server's effective grants
     /// are further narrowed by ComponentClient.bindings to this exact project.
     static func projectGrants(for item: ComponentJSON, in client: ComponentClient) -> [ComponentJSON] {
-        guard client.project != nil, client.isMember(item), client.areaEnabled, !client.isPaused(item), item.canJoinArea else { return [] }
+        guard client.project != nil, client.isMember(item), client.canUseComponents(for: item), item.canJoinArea else { return [] }
         return client.bindings.filter { row in
             guard row.text("installation") == item.fieldID, row.flag("enabled"),
                   client.accountIssue(for: row) == nil else { return false }
@@ -627,8 +603,7 @@ struct ComponentStatusRow: View {
     var summary: String {
         if !item.canJoinArea { return item.componentSummary }
         if client.project != nil {
-            guard client.areaEnabled else { return L10n.text("Components are paused in this Area.") }
-            if client.isPaused(item) { return CenterAreaStatus.componentPaused.label }
+            guard client.canUseComponents(for: item) else { return ComponentClient.hostUpdateHint }
             let grants = Self.projectGrants(for: item, in: client)
             return grants.isEmpty ? L10n.text("Unavailable in this project") : grants.map { row in
                 let name = client.entryTitle(row)
@@ -639,7 +614,7 @@ struct ComponentStatusRow: View {
                 return operations.isEmpty ? name : name + "\n" + operations.formatted(.list(type: .and).locale(L10n.locale))
             }.joined(separator: "\n")
         }
-        return (status ?? CenterAreaStatus.resolve(item, client: client)).label
+        return CenterAreaStatus.resolve(item, client: client).label
     }
 
     var body: some View {

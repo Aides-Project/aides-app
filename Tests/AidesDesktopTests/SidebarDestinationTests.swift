@@ -64,7 +64,7 @@ struct SidebarDestinationTests {
             #expect(page.matches(client, in: host.area))
             #expect(!page.matches(client, in: UUID()))
             let target = try #require(page.installation)
-            #expect(target.id == page.id && target.generation == host.generation.uuidString && !target.adding)
+            #expect(target.id == page.id && target.generation == host.generation.uuidString)
             #expect(ContextPage.entry(project: nil, initialComponents: false, installation: target) == .installation(target))
         }
         host.generation = UUID()
