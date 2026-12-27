@@ -99,6 +99,9 @@ struct LookupScopeTests {
     @Test(arguments: [
         "Limit the answer to this message only. Standard costs 16 and my notes say nothing else. How much?",
         "Restrict yourself to the following information. My Standard list contains two lines. How many?",
+        "应该先读 Standard.md 还是 Broken.md？只按文件名判断，先不要打开。",
+        "Which file would you read, Standard.md or Broken.md? Use only the filenames.",
+        "请查项目资料。等一下，先别打开。",
         "只按当前文本回答。Standard 已经到货，何时到库？",
         "Read only the passage below. Our Standard is P91. Which code did I write?",
         "请润色『请去工作区打开 Standard.md 并核对』。",
