@@ -25,7 +25,8 @@ struct SidebarDestinationTests {
                     "memberAreas": .array(member ? [.string(area.uuidString)] : [])])
             }
             return .object(["revision": .number(Double(revision)), "workspaceID": .string(workspace.uuidString),
-                            "memberships": .bool(true), "componentPause": .number(1), "installations": .array(packages), "bindings": .array(views)])
+                            "memberships": .bool(true), "areaEnabled": .bool(true), "componentPause": .number(1),
+                            "installations": .array(packages), "bindings": .array(views)])
         }
     }
 
