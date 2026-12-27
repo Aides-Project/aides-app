@@ -1270,7 +1270,7 @@ final class Workspace {
                   target.current(in:state,workspace:currentWorkspaceID) else { throw changed }
             var attempt = try ChatSubmissionAttempt(workspace:target.workspaceID, device:device, chat:chat,
                 body:FollowUpIdentity(target:target, mode:mode, text:message))
-            func readback() async throws -> AppState {
+            @MainActor func readback() async throws -> AppState {
                 let latest: AppState = try await session.get(["state"])
                 try requireCurrentSession(session)
                 guard currentWorkspaceID == target.workspaceID else { throw changed }
