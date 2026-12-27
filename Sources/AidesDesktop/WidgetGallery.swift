@@ -46,6 +46,7 @@ struct WidgetGallery: View {
     @ViewState private var child: Child?
     @ViewState private var review: OfficialInstallRequest?
     @ViewState private var reloadAfterChild = false
+    @ViewState private var pickedSource: (WidgetGalleryPlacement, WidgetGalleryPlacement.Choice)?
     @ViewState private var notice: String?
     @FocusState private var searching: Bool
     @Environment(\.dismiss) private var dismiss
@@ -103,7 +104,14 @@ struct WidgetGallery: View {
         }
         .environment(\.insideWidgetGallery, true)
         .environment(\.componentSetupNavigation, nil)
-        .onChange(of: valid) { if !valid { child = nil; review = nil; notice = nil } }
+        .onChange(of: valid) {
+            if !valid {
+                child = nil
+                review = nil
+                pickedSource = nil
+                notice = nil
+            }
+        }
         .onChange(of: client.catalog?["workspaceID"]) {
             if directory == nil { directory = client.catalog?["workspaceID"] }
         }
@@ -142,6 +150,11 @@ struct WidgetGallery: View {
                               forward: { if let forward { _ = history.leave(forward, available: available) } },
                               canBack: back != nil, canForward: forward != nil, identifier: "widget-gallery",
                               contextTitle: selected?.componentName ?? all)
+            if !rows.isEmpty {
+                Text(ccText("Samples", "示例"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    .padding(.horizontal, layout.inset).padding(.bottom, 8)
+            }
             if let message = catalog.problem ?? client.widgetLayout.message ?? notice {
                 feedback(message, warning: catalog.problem != nil || client.widgetLayout.message != nil)
                     .padding(.horizontal, layout.inset)
@@ -237,10 +250,6 @@ struct WidgetGallery: View {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, definition in
                     let previous = index == 0 ? nil : rows[index - 1]
                     VStack(alignment: .leading, spacing: 14) {
-                        if index == 0 {
-                            Text(ccText("Samples", "示例"))
-                                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                        }
                         if !grouped || previous?.area.id != definition.area.id {
                             if index != 0 { Divider().overlay(palette.edge.color) }
                             if grouped {
@@ -271,11 +280,13 @@ struct WidgetGallery: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            .scrollTargetLayout()
             .frame(width: metrics.width, alignment: .leading)
             .padding(.horizontal, layout.inset)
             .padding(.bottom, 28)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .modifier(GalleryScrollAnchor())
         .accessibilityIdentifier("widget-gallery-list")
     }
 
@@ -285,8 +296,7 @@ struct WidgetGallery: View {
         let placement = WidgetGalleryPlacement(workspace: workspace, area: area, client: client,
                                               definition: definition, size: size)
         let choices = placement.choices
-        let status = choices.count > 1 ? ccText("Choose source", "选择来源") :
-            choices.first?.label ?? ccText("Unavailable", "不可用")
+        let status = Self.status(choices)
         let sample = WidgetGallerySample(
             generation: item.text("generation"), title: definition.title, size: size,
             component: item["manifest"]?.fieldID ?? "", entry: definition.entryID,
@@ -302,6 +312,17 @@ struct WidgetGallery: View {
                 perform(placement, choice)
             }
         }
+    }
+
+    private static func status(_ choices: [WidgetGalleryPlacement.Choice]) -> String {
+        guard choices.count > 1 else { return choices.first?.label ?? ccText("Unavailable", "不可用") }
+        let choose = ccText("Choose source", "选择来源")
+        let added = choices.count { $0.action == .added }
+        if added > 0 { return ccText("✓ \(added) added", "✓ 已添加 \(added) 个") + "\n" + choose }
+        if choices.contains(where: { $0.action == .pending }) {
+            return ccText("Saving…", "正在保存…") + "\n" + choose
+        }
+        return choose
     }
 
     private func kind(_ action: WidgetGalleryPlacement.Action?) -> WidgetGalleryCard.Kind {
@@ -431,8 +452,8 @@ struct WidgetGallery: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 Button(choice.label) {
                                     guard valid, child?.id == layer else { return }
+                                    pickedSource = (placement, choice)
                                     child = nil
-                                    perform(placement, choice)
                                 }
                                 .disabled(!kind(choice.action).interactive)
                                 .accessibilityHint(Text(verbatim: choice.source))
@@ -459,7 +480,15 @@ struct WidgetGallery: View {
     }
 
     private func returned() {
-        guard child == nil, reloadAfterChild else { return }
+        guard child == nil else { return }
+        // A source may lead to setup. Wait for AppKit to finish removing
+        // its picker before presenting another child of this same gallery.
+        if let (placement, choice) = pickedSource {
+            pickedSource = nil
+            perform(placement, choice)
+            return
+        }
+        guard reloadAfterChild else { return }
         reloadAfterChild = false
         refresh()
     }
@@ -469,5 +498,16 @@ struct WidgetGallery: View {
             guard valid, !client.busy, !client.widgetLayout.busy else { return }
             await client.refresh(force: true)
         }
+    }
+}
+
+/// Joining a component can insert an entire group ahead of the originating
+/// card. Anchor to its stable definition ID, never to an array index. Keep
+/// scrolling observations local so they do not rebuild the catalog.
+private struct GalleryScrollAnchor: ViewModifier {
+    @ViewState private var firstVisible: String?
+
+    func body(content: Content) -> some View {
+        content.scrollPosition(id: $firstVisible)
     }
 }
