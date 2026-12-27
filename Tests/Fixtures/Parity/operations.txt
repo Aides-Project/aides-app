@@ -37,6 +37,8 @@ EQ08|POST models/chatgpt/sign-in|route|-|Legacy login|verified local legacy chan
 EQ08|GET /auth/callback|route|-|Legacy callback|local pending flow and nonce|public|browser|server|static status|use flows on paired clients|ChatGPTFlowTests
 EQ06|GET tasks/:id/operations,tasks/:id/service-approval|route|-|Review details|run and decision|member|read only|server|permitted summary|reject foreign purpose|ServiceApprovalTests
 EQ06|POST tasks/:id/commands,tasks/:id/operations/decision,tasks/:id/service-approval|route|-|Run review|run and sealed operands|member|policy|fixed target|receipt|first valid decision wins|ProjectOperationTests
+EQ05|GET projects/:id/edit-folder|route|-|Project settings|project and edit grant|member|read only|server|folder label and live availability|no paths or check grant promotion|ProjectEditFolderRouteTests
+EQ05|POST projects/:id/edit-folder|route|-|Project settings|scoped edit grant and expected revision|member|explicit|server|versioned grant or removal|no implicit selection or stale ticket|ProjectEditFolderRouteTests
 EQ05|POST projects/:id/check-folder|route|-|Project settings|project and selected folder|member|target selection|server|workspace binding|new selection via resource-choices|ResourceChoiceRouteTests
 EQ05|GET tasks/:id/edits|route|-|Edit history|project and run|member|read only|server|scoped edits|invalidated binding redacted|ProjectEditServiceTests
 EQ05|POST tasks/:id/edits,tasks/:id/edits/proposal|projectEdit|create modify move delete|New proposal|project and selected files|member|preview|grant target|bounded diff|reject arbitrary path or other peer ticket|ProjectEditParityTests

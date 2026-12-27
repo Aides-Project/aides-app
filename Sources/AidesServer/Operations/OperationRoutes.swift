@@ -4,6 +4,7 @@ import Vapor
 
 func registerProjectOperations(_ api: RoutesBuilder, service: AidesService) {
     registerResourceChoices(api, service: service)
+    registerProjectEditFolders(api, service: service)
     api.post("tasks", ":id", "commands") { req in
         let device = try await service.authenticatedDevice(req)
         let displays = try await service.commandDisplays(id(req), request: decode(CommandDisplayRequest.self, req), device: device)

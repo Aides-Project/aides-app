@@ -38,10 +38,15 @@ extension OperationGateway {
                 try input.fields("op", action)
                 try ResourceChoice.host(device, in: state)
                 let choices = state.context.resourceChoices.values.filter {
-                    $0.status == "pending" && $0.target == device && (try? $0.check(state)) != nil
+                    $0.status == "pending" && $0.target == device &&
+                        ($0.purpose != "projectEditFolder" || ChatProjection.projectEditEnabled) &&
+                        (try? $0.check(state)) != nil
                 }
                 return .object(["items": .array(choices.sorted { $0.expires < $1.expires }.map(\.response))])
             case "available", "start":
+                if input["purpose"] == .string("projectEditFolder"), !ChatProjection.projectEditEnabled {
+                    throw Abort(.upgradeRequired)
+                }
                 var choice = try ResourceChoice(input, device: device, state: state)
                 if action == "available" { return choice.available(in: state) }
                 state.context.resourceChoices = state.context.resourceChoices.filter { $0.value.expires > .now }
@@ -56,6 +61,9 @@ extension OperationGateway {
                 try input.fields(action == "select" ? "op id ticket" : "op id", action)
                 let id = try input.identifier("id")
                 guard var choice = state.context.resourceChoices[id] else { throw Abort(.conflict) }
+                if choice.purpose == "projectEditFolder", !ChatProjection.projectEditEnabled {
+                    throw Abort(.upgradeRequired)
+                }
                 try choice.check(state)
                 if action == "status" || action == "cancel" {
                     guard choice.requester == device else { throw Abort(.forbidden) }

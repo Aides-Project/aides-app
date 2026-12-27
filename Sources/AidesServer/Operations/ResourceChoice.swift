@@ -66,6 +66,18 @@ struct ResourceChoice: Sendable {
         let purpose = try input.field("purpose")
         try state.requireArea(area)
         if input["reuse"] != nil { _ = try input.identifier("reuse") }
+        if purpose == "projectEditFolder" {
+            // A fresh, device-local selection is mandatory. In particular,
+            // a check folder cannot be reused as a model-readable subtree.
+            try input.fields("op target purpose area project previous access", purpose)
+            let project = try input.identifier("project")
+            guard state.app.projects.contains(where: { $0.id == project && $0.areaID == area }),
+                  input["previous"] == nil || input["previous"]?.uuid != nil,
+                  state.editFolders?[project]?.binding.revision == input["previous"]?.uuid,
+                  (try? ProjectEditAccess.selection(input["access"])) != nil else { throw Abort(.conflict) }
+            return try TaskBasis.fingerprint([TaskBasis.fingerprint(input),
+                                              state.editRevisions?[project]?.uuidString ?? ""])
+        }
         if purpose == "projectEdit" {
             // Script/report access is not permission to read arbitrary
             // project files. Selection is explicit and scoped to this run.
@@ -85,7 +97,8 @@ struct ResourceChoice: Sendable {
             else { throw Abort(.conflict) }
             try grant.recheck()
             return try TaskBasis.fingerprint([TaskBasis.fingerprint(grant), chat.id.uuidString,
-                                              task.inputMessageID.uuidString, chat.approval?.version.uuidString ?? ""])
+                                              task.inputMessageID.uuidString, chat.approval?.version.uuidString ?? "",
+                                              state.editRevisions?[project]?.uuidString ?? ""])
         }
         if purpose == "project" {
             try input.fields(common + " project previous platform canReport", "project")

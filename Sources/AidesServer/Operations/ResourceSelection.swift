@@ -49,6 +49,7 @@ extension ResourceChoice {
     }
 
     func available(in state: ServerState) -> CJ {
+        if purpose == "projectEditFolder" { return .object(["items": .array([])]) }
         if purpose == "projectEdit" {
             // Only a still-live, unused selection for this requester and
             // turn can be resumed. This never refreshes its expiry.
@@ -85,7 +86,7 @@ extension ResourceChoice {
             let raw = try local.field("path")
             guard raw.hasPrefix("/"), !raw.contains("\0") else { throw Abort(.forbidden) }
             value = try .choose(URL(fileURLWithPath: raw, isDirectory: folder), directory: folder)
-            if purpose == "projectEdit" {
+            if purpose == "projectEdit" || purpose == "projectEditFolder" {
                 guard local["parent"]?.stringValue == value.identity,
                       local["version"]?.stringValue == value.version,
                       let issued = TimeInterval(try local.field("issued")) else { throw Abort(.conflict) }
@@ -102,7 +103,10 @@ extension ResourceChoice {
         let path = selected.resolvingSymlinksInPath().standardizedFileURL.path.lowercased() + "/"
         guard !path.hasPrefix(workspace), !workspace.hasPrefix(path), value.root.path != "/",
               metric == nil || value.name?.lowercased().hasSuffix(".xlsx") == true else { throw Abort(.forbidden) }
-        if purpose == "projectEdit" {
+        if purpose == "projectEditFolder" {
+            guard value.name == nil, ticket != nil, FileAction.leaf(value.root.lastPathComponent)
+            else { throw Abort(.forbidden) }
+        } else if purpose == "projectEdit" {
             let scope = try gateway.policy.projectEdits(run: request.identifier("run"), device: requester,
                                                        state: state, workspace: gateway.registry.workspace)
             guard scope.grant.binding.id == request["binding"]?.uuid, scope.grant.grantor == target,
