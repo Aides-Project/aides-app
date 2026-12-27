@@ -103,6 +103,8 @@ def run_probe(args, repo, directory, probe, src, mlx=None):
     target = repo / "Tests/AidesServerTests" / (probe + ".swift")
     if "// INCLUDE MLX FIXTURE" in src:
         src = src.replace("// INCLUDE MLX FIXTURE", (HERE / "MLXFixture.swift").read_text())
+    if "// INCLUDE MLX REPLAY" in src:
+        src = src.replace("// INCLUDE MLX REPLAY", (HERE / "MLXReplay.swift").read_text())
     environment = dict(os.environ, AIDES_ENABLE_MLX="0")
     if mlx:
         save(directory / "mlx.json", mlx)
