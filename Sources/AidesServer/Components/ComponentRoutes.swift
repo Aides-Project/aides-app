@@ -262,6 +262,45 @@ func registerComponentRoutes(_ api: RoutesBuilder, service: AidesService) {
 
 
 extension OperationGateway {
+    private func manageWidgetLayout(_ p: CJ, device: UUID, service: AidesService,
+                                    state: ServerState, scope: OperationScope) async throws -> CJ {
+        guard registry.workspace == service.host.directory else { throw Abort(.conflict) }
+        let lookup = p["action"] == .string("widgetLayoutReceipt")
+        let tx = lookup || p["layoutVersion"] != nil
+            ? try WidgetLayoutTransaction(p, device: device, state: state) : nil
+        if let result = try tx?.receipt(in: state) { return result }
+        guard !lookup else { throw Abort(.notFound) }
+
+        let deadline = ContinuousClock.now + .seconds(30)
+        do {
+            try await service.store.checkedUpdate(check: { original, _ in
+                guard try policy.page(device, in: original) == scope, ContinuousClock.now < deadline
+                else { throw Abort(.conflict) }
+            }) { current in
+                let grant = ComponentAdministration(workspace: registry.workspace, identity: scope.workspace,
+                                                    device: device, expiry: deadline)
+                try grant.check(registry, in: current)
+                if let tx, current.components.widgetLayoutReceipts?[tx.id] != nil { throw Abort(.conflict) }
+                _ = try current.saveWidgetLayout(p, device: device)
+            }
+        } catch {
+            // A competing identical request may have succeeded. Never commit
+            // an empty update (or emit a second notification) on replay.
+            let latest = await service.store.snapshot()
+            guard try policy.page(device, in: latest) == scope else { throw Abort(.forbidden) }
+            if tx != nil, let result = try WidgetLayoutTransaction(p, device: device, state: latest).receipt(in: latest) {
+                return result
+            }
+            throw error
+        }
+        let latest = await service.store.snapshot()
+        guard try policy.page(device, in: latest) == scope else { throw Abort(.forbidden) }
+        guard tx != nil else { return .object([:]) }
+        guard let result = try WidgetLayoutTransaction(p, device: device, state: latest).receipt(in: latest)
+        else { throw Abort(.conflict) }
+        return result
+    }
+
     private func manageActivation(_ p: CJ, device: UUID, service: AidesService,
                                   state: ServerState, scope: OperationScope) async throws -> CJ {
         try ActivationTransaction.validateEnvelope(p)
@@ -342,6 +381,8 @@ extension OperationGateway {
             // Reject even stale retries after authentication, before any edit,
             // revision check, package verification or service dispatch.
             throw ServerState.retiredComponentSwitchError()
+        case "widgetLayout", "widgetLayoutReceipt":
+            return try await manageWidgetLayout(p, device: device, service: service, state: state, scope: principal)
         case "activationPreview", "activate", "activationReceipt":
             return try await manageActivation(p, device:device, service:service, state:state, scope:principal)
         case "githubRepositories":
@@ -430,7 +471,7 @@ extension OperationGateway {
             for path in package.hashes.keys where path.hasPrefix("assets/") {
                 assets[path] = .string(try ComponentRead.entry(package,path:path,registry:registry).base64EncodedString())
             }
-            return .object(["page":definition,"assets":.object(assets)])
+            return .object(["page":NativePresentation.livePage(definition),"assets":.object(assets)])
         case "healthReview": return try await healthReview(p,device:device,service:service)
         case "websiteComparison": return try await websiteComparison(p,device:device,service:service)
         case "invoke","approve": return try await service.invokePage(p,device:device)
@@ -509,10 +550,6 @@ extension OperationGateway {
         }) { current -> (CJ, Set<UUID>) in
             let grant = ComponentAdministration(workspace:registry.workspace,identity:principal.workspace,device:device,expiry:.now + .seconds(30))
             try grant.check(registry,in:current)
-            if action == "widgetLayout" {
-                try current.saveWidgetLayout(p, device: device)
-                return (.object([:]), [])
-            }
             if action == "pauseRule" {
                 try manage(p, device: device, state: &current)
                 return (.object([:]), [])
