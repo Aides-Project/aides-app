@@ -1,0 +1,62 @@
+import Foundation
+
+/// History-only matching. Bound query preparation and count each distinct
+/// term once, even when a whole paragraph was pasted repeatedly.
+struct HistoryQuery {
+    private let terms: [String: Int]
+    private let literal: String
+    private static let common: Set<String> = [
+        "the", "and", "for", "are", "what", "which", "was", "this", "that", "have", "from",
+        "is", "it", "of", "do", "to", "in", "or", "my", "me", "只回", "什么", "多少", "请问"
+    ]
+
+    init(_ query: String) {
+        let q = String(query.prefix(1024)).lowercased()
+        literal = q.utf8.count <= 256 ? q : ""
+        var weights = [String: Int]()
+        Self.enumerate(q) { term in
+            guard weights.count < 64, !Self.common.contains(term),
+                  term.count > 1 || q.count == 1 || term.first?.isNumber == true else { return }
+            let identifier = term.contains("-") || term.contains(where: \.isNumber) && term.contains(where: \.isLetter)
+            weights[term] = identifier ? 512 : term.first?.isNumber == true ? 6 : min(8, term.count)
+        }
+        terms = weights
+    }
+
+    private static func enumerate(_ text: String, _ visit: (String) -> Void) {
+        var token = ""
+        var previous: Character?
+        func flush() {
+            if !token.isEmpty && token.utf8.count <= 128 {
+                visit(token.trimmingCharacters(in: CharacterSet(charactersIn: "-")))
+            }
+            token = ""
+        }
+        for c in text {
+            if !c.isASCII, let scalar = c.unicodeScalars.first?.value,
+               (0x3400...0x9fff).contains(scalar) || (0x20000...0x323af).contains(scalar) {
+                flush()
+                if let previous { visit(String([previous, c])) }
+                previous = c
+            } else {
+                previous = nil
+                if c.isLetter || c.isNumber || c == "-" {
+                    if token.utf8.count <= 128 { token.append(c) }
+                } else { flush() }
+            }
+        }
+        flush()
+    }
+
+    func score(_ text: String) -> Int {
+        guard !terms.isEmpty || literal.count == 1 else { return 0 }
+        let folded = text.lowercased()
+        var remaining = terms
+        var score = 0
+        Self.enumerate(folded) { token in
+            if let points = remaining.removeValue(forKey: token) { score += points }
+        }
+        if !literal.isEmpty && (score > 0 || literal.count == 1) && folded.contains(literal) { score += 12 }
+        return score
+    }
+}
