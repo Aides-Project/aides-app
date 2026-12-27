@@ -80,7 +80,7 @@ struct ComponentTranslationPanel: View {
     }
 
     private func approvalDevices(_ session: TranslationSession) -> [String] {
-        if let review = session.waiting, review["executionDevice"] != nil {
+        if let review = session.waiting {
             return DecisionDevices(review).labels(in: workspace, reviewing: true)
         }
         return DecisionDevices.localReview(in: workspace)
@@ -220,7 +220,7 @@ struct ComponentTranslationForm: View {
                 Button(label("next")) { session.browse(next) }.buttonStyle(.desktopFlat)
             }
         }
-        if session.listing != nil && session.files.isEmpty { Text(label("empty")).foregroundStyle(DesktopSecondary()) }
+        if !session.busy && session.message == nil && session.listing != nil && session.files.isEmpty { Text(label("empty")).foregroundStyle(DesktopSecondary()) }
         if !session.files.isEmpty {
             let file = Binding(get: { draft.file?.text("handle") ?? "" }, set: { token in
                 session.clearSegments()
@@ -249,8 +249,12 @@ struct ComponentTranslationForm: View {
         let characters = selected.reduce(0) { $0 + $1.source.count }
         let matches = selected.count == rows.count
         columns {
-            Text(verbatim:"\(label("segments")) · \(selected.count)/32   \(label("characters")) · \(characters)   \(bytes)/12288 B")
-                .desktopUIFont(.callout,weight:.medium).monospacedDigit().frame(maxWidth:.infinity,alignment:.leading)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 125), alignment: .leading)], alignment: .leading) {
+                Text(verbatim: "\(label("segments")) \(selected.count)/32")
+                Text(verbatim: "\(label("characters")) \(characters)")
+                Text(verbatim: "\(bytes)/12288 B")
+            }
+            .desktopUIFont(.callout,weight:.medium).monospacedDigit().frame(maxWidth:.infinity,alignment:.leading)
             Button(label(matches || rows.count > 32 ? "clear" : "select")) {
                 session.draft.selected = matches || rows.count > 32 ? [] : Set(rows.map(\.id))
             }.buttonStyle(.desktopFlat).disabled(rows.count > 32 && selected.isEmpty)
@@ -314,7 +318,7 @@ struct ComponentTranslationForm: View {
             columns {
                 DesktopPicker(label("tone"), selection: $session.draft.tone,
                               options: ["neutral", "formal", "casual"].map { DesktopOption($0, label($0)) })
-                Stepper("\(label("limit")) · \(draft.limit)",value:$session.draft.limit,in:128...4096,step:128)
+                Stepper("\(label("limit")) \(draft.limit)",value:$session.draft.limit,in:128...4096,step:128)
             }
             glossary
             modelPicker
@@ -322,7 +326,7 @@ struct ComponentTranslationForm: View {
     }
 
     private var appleSource: some View {
-        Text(verbatim: [label("apple"), target].compactMap { $0 }.joined(separator: " · "))
+        Text(verbatim: [label("apple"), target].compactMap { $0 }.joined(separator: "\n"))
             .desktopUIFont(.callout, weight: .medium)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -364,14 +368,21 @@ struct ComponentTranslationForm: View {
         }
     }
 
+    private func modelLabel(_ model: ModelProfile) -> String {
+        let kind = label(model.kind.isLocal ? "local" : "cloud")
+        let name = "\(model.name) (\(kind))"
+        let peers = session.models.filter { $0.kind.isLocal == model.kind.isLocal && $0.name == model.name }
+        return HandoffDestinationLabel.display(name, id: model.id.uuidString,
+            choices: peers.map { ($0.id.uuidString, name) })
+    }
+
     @ViewBuilder private var modelPicker: some View {
         let models = session.models
         if models.isEmpty {
             Text(label("unavailable")).foregroundStyle(DesktopWarning())
         } else {
             let options = models.map { model in
-                let kind = label(model.kind.isLocal ? "local" : "cloud")
-                return DesktopOption(Optional(model.id), "\(model.name) · \(kind) · \(model.id.uuidString.prefix(8))")
+                DesktopOption(Optional(model.id), modelLabel(model))
             }
             DesktopPicker(label("model"), selection: $session.draft.model,
                           options: [.init(nil, label("pick"))] + options)
@@ -385,10 +396,10 @@ struct ComponentTranslationForm: View {
     @ViewBuilder private var send: some View {
         let ready = session.input != nil
         if let retry = session.result?.retry {
-            Text(verbatim:label("segments") + " · " + retry.map(\.id).joined(separator:", "))
+            Text(verbatim:label("segments") + " " + retry.map(\.id).joined(separator:", "))
                 .desktopUIFont(.callout).textSelection(.enabled)
             glossary.disabled(locked)
-            Stepper("\(label("limit")) · \(draft.limit)",value:$session.draft.limit,in:128...4096,step:128)
+            Stepper("\(label("limit")) \(draft.limit)",value:$session.draft.limit,in:128...4096,step:128)
                 .disabled(locked)
         }
         if session.engine == .apple {
@@ -409,19 +420,24 @@ struct ComponentTranslationForm: View {
 
     @ViewBuilder private func comparison(_ result: TranslationResult) -> some View {
         columns {
-            Text(verbatim:"\(label("detected")) · \(result.detected) → \(draft.target)")
+            Text(verbatim:"\(label("detected")) \(result.detected) → \(draft.target)")
                 .desktopUIFont(.headline).frame(maxWidth:.infinity,alignment:.leading)
             Button(label("reset")) { discard = true }.buttonStyle(.desktopFlat).disabled(locked)
         }
         if session.engine == .apple {
             appleSource
         } else if let model = session.models.first(where:{ $0.id == draft.model }) {
-            Text(verbatim:"\(model.name) · \(label(model.kind.isLocal ? "local" : "cloud")) · \(model.id.uuidString.prefix(8))")
+            Text(verbatim: modelLabel(model))
         } else { Text(label("unavailable")).foregroundStyle(DesktopWarning()) }
-        ForEach(result.usage.indices,id:\.self) { i in
-            let usage = result.usage[i]
-            Text(verbatim:"\(i+1) · " + (usage.map { label("tokens") + " · \($0.0) / \($0.1)" } ?? label("unknown")))
-                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+        if !result.usage.isEmpty {
+            DisclosureGroup(label("tokens")) {
+                ForEach(result.usage.indices, id: \.self) { i in
+                    let usage = result.usage[i]
+                    let counts = usage.map { ccText("Input \($0.0), output \($0.1)", "输入 \($0.0)，输出 \($0.1)") }
+                    Text(verbatim: "\(i+1). " + (counts ?? label("unknown")))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                }
+            }
         }
         if draft.format == "pdf" && session.engine != .apple { Text(label("pdf")).desktopUIFont(.callout) }
         if !result.failed.isEmpty, let note = session.page.copy.message("guide.retry") { Text(verbatim:note).desktopUIFont(.callout) }
@@ -455,7 +471,8 @@ struct ComponentTranslationForm: View {
                               !session.permits("list-files") || !session.permits("prepare-" + session.outputFormat))
             }
             if let name = session.saved {
-                Label(label("saved") + " · " + name,systemImage:"checkmark.circle").textSelection(.enabled)
+                Label(label("saved"),systemImage:"checkmark.circle")
+                Text(verbatim: name).textSelection(.enabled)
             }
         }
     }

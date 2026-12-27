@@ -35,10 +35,10 @@ struct WeatherReadings: View {
         let title = AppleRoute.weatherConditionLabel(condition).flatMap { copy.message($0) } ?? condition
         if row["day"] != nil {
             return [title, label("low") + " " + measure(row,"low"), label("high") + " " + measure(row,"high")]
-                .joined(separator: " · ")
+                .joined(separator: "\n")
         }
         let temperature = [copy.message("ui.weather.temp"), measure(row, "temp")].compactMap { $0 }.joined(separator: " ")
-        return title + " · " + temperature
+        return title + "\n" + temperature
     }
 
     private func values(_ row: ComponentJSON, _ keys: [String]) -> some View {
@@ -67,7 +67,7 @@ struct WeatherReadings: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(verbatim: alert.source).desktopUIFont(.body, weight: .semibold)
                         Text(verbatim: alert.summary).desktopUIFont(.body)
-                        Text(verbatim: [alert.region,alert.severity].compactMap { $0 }.joined(separator: " · "))
+                        Text(verbatim: [alert.region,alert.severity].compactMap { $0 }.joined(separator: "\n"))
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         WeatherReference(title: label("details"), url: alert.details, report: report)
                             .accessibilityHint(Text(verbatim: alert.source))
@@ -105,7 +105,7 @@ struct WeatherReadings: View {
                             Text(verbatim: timestamp(row,daily ? "day" : "time"))
                                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                             Text(verbatim: summary(row)).desktopUIFont(.body, weight: .medium)
-                            Text(verbatim: label("chance") + " · " + measure(row,"chance")).desktopUIFont(.callout)
+                            Text(verbatim: label("chance") + " " + measure(row,"chance")).desktopUIFont(.callout)
                         }
                         .fixedSize(horizontal: false, vertical: true)
                     }
@@ -126,7 +126,7 @@ struct WeatherReadings: View {
             alerts
             Divider()
             VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: label("now") + " · " + timestamp(data,"time"))
+                Text(verbatim: label("now") + " " + timestamp(data,"time"))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 Text(verbatim: summary(data)).desktopUIFont(widget ? .title3 : .title2, weight: .semibold)
             }
@@ -134,11 +134,14 @@ struct WeatherReadings: View {
                 values(data, ["feels","humidity","uv","rainRate","wind","direction","visibility"])
             }
             VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: data.text("timeZone") + " · " + label(data.text("cacheState")))
-                Text(verbatim: label("updated") + " · " + timestamp(data,"updatedAt"))
+                Text(verbatim: label(data.text("cacheState")))
+                Text(verbatim: data.text("timeZone"))
+                Text(verbatim: label("updated") + " " + timestamp(data,"updatedAt"))
                 if !widget {
-                    Text(verbatim: label("checked") + " · " + timestamp(data,"fetchedAt"))
-                    Text(verbatim: label("expires") + " · " + timestamp(data,"expiresAt"))
+                    DisclosureGroup(ccText("Forecast timing", "预报时效")) {
+                        Text(verbatim: label("checked") + " " + timestamp(data,"fetchedAt"))
+                        Text(verbatim: label("expires") + " " + timestamp(data,"expiresAt"))
+                    }
                     Text(verbatim: label("missing"))
                 }
             }

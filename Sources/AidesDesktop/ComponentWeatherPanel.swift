@@ -55,7 +55,7 @@ struct ComponentWeatherPanel: View {
                 ComponentSourceButton(workspace: workspace, client: client, binding: binding)
                 Button { restart = UUID() } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(active == nil || loaded != active)
+                }.buttonStyle(DesktopIconButtonStyle()).labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(active == nil || loaded != active)
             }.buttonStyle(.plain)
             if !eligible {
                 Text(L10n.text("Apple Weather is unavailable in this build of Aides."))
@@ -67,7 +67,7 @@ struct ComponentWeatherPanel: View {
             } else if let active {
                 if let source = AppleBindingSummary.label(active.connector, page: binding,
                                                          deviceName: { workspace.deviceLabel($0) }) {
-                    Text(verbatim: [client.entryTitle(active.connector), source].joined(separator:" · "))
+                    Text(verbatim: source)
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 if loaded != active {
