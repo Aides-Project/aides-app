@@ -1,5 +1,6 @@
 #if DEBUG
 import AidesCore
+import AppKit
 import Foundation
 import Testing
 @testable import AidesDesktop
@@ -10,11 +11,42 @@ private struct EditActionFixture {
     let deadline = Date(timeIntervalSince1970: Date.now.timeIntervalSince1970.rounded(.up) + 120)
 
     func item(_ status: ProjectEditStatus = .verified, reason: String? = nil,
-              undone: Bool = false, action: ProjectEditDirection = .apply) -> ProjectEditFile {
+              undone: Bool = false, action: ProjectEditDirection = .apply,
+              path: String = "folder/resume.txt", id: UUID = UUID()) -> ProjectEditFile {
         let eligible = reason == nil && status == .verified
-        return .init(id: UUID(), operation: operation, order: 1, kind: .modify, name: "folder/resume.txt",
+        return .init(id: id, operation: operation, order: 1, kind: .modify, name: path,
                      destination: nil, status: status, reason: reason, added: nil, removed: nil, undone: undone,
                      canUndo: eligible && !undone, canRedo: eligible && undone, expires: deadline, action: action)
+    }
+
+    @MainActor func open(_ workspace: Workspace, transport: URLSession) throws -> Chat {
+        let cursor = SyncCursor(workspaceID: UUID(), generation: UUID(), position: 0)
+        var state = AppState()
+        state.areas = [Area(id: area, name: "Reading", icon: .book, sortOrder: 0)]
+        state.projects = [Project(name: "Reading log", areaID: area, id: project)]
+        var thread = Chat(title: "Weekly digest", role: .task, projectID: project, areaID: area, id: chat)
+        let input = Message("Update the weekly reading report.", role: .user)
+        var reply = Message("Weekly report", role: .assistant, id: run)
+        let turn = ChatTurnIdentity(workspaceID: cursor.workspaceID, areaID: area, projectID: project, chatID: chat,
+                                    originMessageID: input.id, taskID: run, attemptID: UUID())
+        reply.turnIdentity = turn
+        thread.messages = [input, reply]
+        state.chats = [thread]
+        var task = RunSummary(title: "Reading report", chatID: chat, id: run, inputMessageID: input.id)
+        task.status = .completed
+        task.hasOperations = true
+        task.projectEditReview = false
+        state.tasks = [task]
+        let progress = TaskProgress(workspaceID: cursor.workspaceID, taskID: run, chatID: chat,
+            originMessageID: input.id, attemptID: turn.attemptID, sequence: 3, status: .completed,
+            phase: .completed, verified: 0, missing: 0, date: .now)
+        try ServerClient.$testSession.withValue(transport) {
+            let client = try ServerClient(endpoint: ServerEndpoint("https://127.0.0.1:41968"),
+                                          credential: .init(token: "synthetic", deviceID: target))
+            try workspace.activateLoopbackPeer(.init(state: state, cursor: cursor, progress: [progress]),
+                                               using: client, local: true)
+        }
+        return thread
     }
 
     func result(_ files: [ProjectEditFile], revision: Int = 8) -> ProjectEditResults {
@@ -28,7 +60,121 @@ private struct EditActionFixture {
     }
 }
 
+@Suite(.serialized)
 @MainActor struct ChatProjectEditActionTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_EDIT_ACTION_WINDOWS"] != nil),
+          .timeLimit(.minutes(1)))
+    func twoReplyWindowsShareActualClicksAndDoNotTouchConflicts() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_EDIT_ACTION_WINDOWS"])
+        let output = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let fixture = EditActionFixture()
+        let originals = (0..<7).map { fixture.item(path: "reading/section-\($0).md") }
+        let restored = originals.map { fixture.item(undone: true, path: $0.name, id: $0.id) }
+        let peer = EditActionPeer(initial: fixture.result(originals),
+            updated: fixture.result([restored[0]] + originals.dropFirst(), revision: 9))
+        EditActionTransport.peer = peer
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [EditActionTransport.self]
+        let transport = URLSession(configuration: config)
+        let workspace = Workspace()
+        workspace.testingAppleRegistry = { AppleServiceRegistry([], session: { .interactive }, permits: { _, _ in false }) }
+        defer {
+            try? workspace.authenticated().requests?.invalidate()
+            workspace.files.stop()
+            transport.invalidateAndCancel()
+            EditActionTransport.peer = nil
+        }
+        let chat = try fixture.open(workspace, transport: transport)
+        let primary = ChatTimelineFixture(workspace: workspace, chat: chat, width: 780, height: 870)
+        let second = ChatTimelineFixture(workspace: workspace, chat: chat, width: 478, height: 860, dark: true)
+        defer { primary.window.close(); second.window.close() }
+        try await primary.waitForElement { $0.accessibilityIdentifier?() == "edit-undo" }
+        try await second.waitForElement { $0.accessibilityIdentifier?() == "edit-undo" }
+        let id = originals[0].id
+        try await primary.press("edit-file-\(id)")
+        try await primary.press("edit-undo-\(id)")
+        try await second.waitForElement { $0.accessibilityIdentifier?() == "edit-redo" }
+        try second.capture(to: output.appending(path: "mixed-dark.png"))
+        try assertReverse(peer, count: 1, selected: [id], action: .undo)
+        peer.updated = fixture.result(originals, revision: 10)
+        try await second.press("edit-redo")
+        try await primary.waitForElement { $0.accessibilityIdentifier?() == "edit-undo-\(id)" }
+        try assertReverse(peer, count: 2, selected: [id], action: .redo)
+        peer.updated = fixture.result(restored, revision: 11)
+        try await primary.press("edit-undo")
+        try await second.waitForElement { $0.accessibilityIdentifier?() == "edit-redo" }
+        try assertReverse(peer, count: 3, selected: originals.map(\.id), action: .undo)
+        try second.capture(to: output.appending(path: "undone-dark.png"))
+        peer.updated = fixture.result(originals, revision: 12)
+        try await second.press("edit-redo")
+        try await primary.waitForElement { $0.accessibilityIdentifier?() == "edit-undo" }
+        try assertReverse(peer, count: 4, selected: originals.map(\.id), action: .redo)
+
+        // Simulate a user edit that changes eligibility without advancing
+        // the run's revision. A stale click must only trigger a fresh read.
+        let conflict = fixture.item(reason: "conflict", path: originals[0].name, id: id)
+        peer.snapshot = fixture.result([conflict] + originals.dropFirst(), revision: 12)
+        try await primary.press("edit-undo")
+        try await second.waitForElement { $0.accessibilityIdentifier?() == "edit-issues" }
+        #expect(peer.posts.count == 4)
+        try await primary.press("edit-issues")
+        try await primary.settle { primary.window.attachedSheet != nil }
+        peer.updated = fixture.result([conflict] + restored.dropFirst(), revision: 13)
+        try await pressSheet(primary, id: "edit-only-undo", capture: output.appending(path: "conflict.png"))
+        try await second.settle { peer.posts.count == 5 }
+        try assertReverse(peer, count: 5, selected: Array(originals.dropFirst().map(\.id)), action: .undo)
+
+        let pending = [fixture.item(.pending, action: .redo, path: "reading/section-1.md"),
+                       fixture.item(.pending, action: .redo, path: "reading/section-2.md")]
+        peer.snapshot = fixture.result(pending, revision: 14)
+        workspace.state.revision += 1
+        try await primary.press("edit-review-\(fixture.operation)")
+        try await primary.settle { primary.window.attachedSheet != nil }
+        try await pressSheet(primary, id: "edit-approve-\(pending[1].id)")
+        #expect(peer.posts.count == 5)
+        peer.updated = fixture.result([originals[2], fixture.item(.denied)], revision: 15)
+        try await pressSheet(primary, id: "edit-confirm-review", capture: output.appending(path: "review.png"))
+        try await second.settle { peer.posts.count == 6 }
+        guard case .decision(let bound) = peer.posts.last else { throw ServerError.invalidResponse }
+        #expect(bound.selected == [pending[1].id])
+        #expect(bound.revision == 14)
+        try await second.waitForElement { $0.accessibilityIdentifier?() == "edit-undo" }
+        try second.capture(to: output.appending(path: "partial-dark.png"))
+    }
+
+    private func assertReverse(_ peer: EditActionPeer, count: Int, selected: [UUID], action: ProjectEditDirection) throws {
+        #expect(peer.posts.count == count)
+        guard case .reverse(let request) = peer.posts.last else { throw ServerError.invalidResponse }
+        #expect(request.action == action)
+        #expect(request.selected == selected)
+    }
+
+    private func pressSheet(_ host: ChatTimelineFixture, id: String, capture: URL? = nil) async throws {
+        try await Task.sleep(for: .milliseconds(350))
+        let sheet = try #require(host.window.attachedSheet)
+        let view = try #require(sheet.contentView)
+        view.layoutSubtreeIfNeeded()
+        if let capture {
+            let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let bytes = try #require(bitmap.representation(using: .png, properties: [:]))
+            try bytes.write(to: capture)
+        }
+        try await host.settle {
+            _ = view.accessibilityHitTest(sheet.convertPoint(toScreen: .init(x: 20, y: 20)))
+            var queue: [AnyObject] = [view]
+            var seen = Set<ObjectIdentifier>()
+            while let item = queue.popLast(), seen.count < 1000 {
+                guard seen.insert(ObjectIdentifier(item)).inserted else { continue }
+                if item.accessibilityIdentifier?() == id, item.accessibilityPerformPress?() == true { return true }
+                queue += (item.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+            }
+            return false
+        }
+    }
+
+
     @Test func reverseOnlyVerifiedReferencesAndRespectRecoveryTime() throws {
         let fixture = EditActionFixture()
         let files = (0..<6).map { _ in fixture.item() }
@@ -144,7 +290,7 @@ private struct EditActionFixture {
 
 @MainActor private final class EditActionPeer {
     var snapshot: ProjectEditResults
-    let updated: ProjectEditResults
+    var updated: ProjectEditResults
     var reads = 0
     var posts: [EditSubmission] = []
     var loseResponse = false
@@ -180,7 +326,15 @@ private final class EditActionTransport: URLProtocol, @unchecked Sendable {
               request.value(forHTTPHeaderField: ProjectEditProtocol.header) == ProjectEditProtocol.version
         else { throw ServerError.invalidAddress }
         let path = "/api/v1/tasks/\(peer.snapshot.run.uuidString)/edit-results"
+        guard url.path.hasPrefix(path) else { return } // Keep unrelated loopback polling in this fixture.
         let result: ProjectEditResults
+        if request.httpMethod == "GET", url.path != path {
+            guard let row = peer.snapshot.files.first(where: { url.path.hasSuffix("/\($0.id)/0") })
+            else { throw ServerError.invalidAddress }
+            try respond(try ProjectLineDiff.page(before: "before", after: "after", file: row.id,
+                                                  revision: peer.snapshot.revision, offset: 0), url: url)
+            return
+        }
         if request.httpMethod == "GET", url.path == path {
             peer.reads += 1
             result = peer.snapshot
@@ -194,7 +348,12 @@ private final class EditActionTransport: URLProtocol, @unchecked Sendable {
             } else { throw ServerError.invalidAddress }
             if peer.loseResponse { throw URLError(.networkConnectionLost) }
             result = peer.updated
+            peer.snapshot = result
         }
+        try respond(result, url: url)
+    }
+
+    private func respond(_ result: some Encodable, url: URL) throws {
         let headers = [ProjectEditProtocol.header: ProjectEditProtocol.version]
         guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)
         else { throw ServerError.invalidResponse }
