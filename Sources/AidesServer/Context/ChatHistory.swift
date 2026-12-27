@@ -64,7 +64,8 @@ struct ChatHistory {
         let revision: Int
         private let stamp: String
         let parents: [UUID: String]?
-        var derived: Bool { parents != nil }
+        let usesMemory: Bool
+        var derived: Bool { parents != nil || usesMemory }
 
         init?(_ task: Run, user: Message, answer: Message, state: ServerState, request: ContextRequest) {
             guard let pin = state.context.requests[task.id], let basis = pin.basis,
@@ -88,6 +89,7 @@ struct ChatHistory {
             reply = task.id
             revision = end
             parents = trace.localHistory
+            usesMemory = trace.localMemory != nil
             stamp = LocalImport.digest(Data("\(pin.deviceID):\(user.id):\(task.inputDigest):\(end):\(answer.text)".utf8))
         }
 
@@ -325,9 +327,13 @@ extension ServerState {
                       basis.method == request.basis?.method else { return false }
             }
         }
-        if trace?.localHistory != nil && trace?.restricted != true { return false }
+        if (trace?.localHistory != nil || trace?.localMemory != nil) && trace?.restricted != true { return false }
         guard let trace, trace.restricted else { return true }
         guard local, let prior else { return false }
+        if let facts = trace.localMemory {
+            guard !facts.isEmpty, candidate?.reply == task.id, prior.basis != nil, request.basis != nil,
+                  facts == Set(trace.sources.compactMap { $0.kind == .memory ? $0.location.id : nil }) else { return false }
+        } else if trace.sources.contains(where: { $0.kind == .memory }) { return false }
         if let links = trace.localHistory {
             guard candidate?.reply == task.id, trace.localReplayRevision == nil,
                   ChatHistory.LocalPair.links(Set(links.keys), to: task.id, in: parents,
@@ -343,9 +349,17 @@ extension ServerState {
             if source.kind == .history, let links = trace.localHistory, let pair = parents[source.location.id] {
                 return links[pair.reply] != nil
             }
-            guard source.kind == .instruction, let note = context.notes[source.location.id],
-                  note.type == .instruction, note.expires == nil, note.version == source.location.version,
+            guard let note = context.notes[source.location.id], note.expires == nil,
+                  note.version == source.location.version,
                   request.scope.path.contains(note.scope) else { return false }
+            switch source.kind {
+            case .instruction: guard note.type == .instruction else { return false }
+            case .memory:
+                // Both frozen grants must still contain the same ordinary,
+                // directly saved fact. Never transfer this to a new target.
+                guard candidate?.reply == task.id, note.reusableLocalFact else { return false }
+            default: return false
+            }
             return previous.allows(note) && current.allows(note)
         }
     }

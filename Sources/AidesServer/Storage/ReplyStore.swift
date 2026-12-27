@@ -203,6 +203,7 @@ extension ServerState {
             saved.restricted = true
             saved.localReplayRevision = nil
             saved.localHistory = nil
+            saved.localMemory = nil
         }
         var text: String
         let presentation: MessagePresentation?
@@ -243,6 +244,7 @@ extension ServerState {
             saved.restricted = true
             saved.localReplayRevision = nil
             saved.localHistory = nil
+            saved.localMemory = nil
         }
         app.chats[chat].messages.insert(Message(text, role: .assistant, id: id, presentation: presentation),
                                         at: message + 1)
@@ -251,6 +253,7 @@ extension ServerState {
             saved.restricted = true
             saved.localReplayRevision = nil
             saved.localHistory = nil
+            saved.localMemory = nil
         }
         context.traces[id] = saved
         indexCompletedTurn(claim.run)

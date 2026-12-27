@@ -85,6 +85,9 @@ public struct ContextTrace: Codable, Sendable {
     /// Server-only direct parent Run IDs and fingerprints. Never a citation
     /// or a grant for another purpose. Absent on standing-only and old rows.
     package var localHistory: [UUID: String]?
+    /// Exact set of directly used persistent facts, private to the server.
+    /// A partial trace cannot silently become a standing-only replay.
+    package var localMemory: Set<UUID>?
     public var completedAtRevision: Int?
     public var calls = 0
     public var inputTokens = 0

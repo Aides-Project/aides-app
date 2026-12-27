@@ -157,6 +157,10 @@ extension TurnSession {
                 dependencies.blocks[key] = try (derived[item.source] ?? []).union([dependency(of: item)])
             }
             if item.kind == .instruction, item.expires == nil { dependencies.standing.insert(key) }
+            if item.kind == .memory, plainLocal,
+               catalog.notes.contains(where: { $0.id == item.source.id && $0.reusableLocalFact }) {
+                dependencies.standing.insert(key)
+            }
             blocks.append(ContextBlock(item.kind, citation: key, label: item.label, text: item.text))
             if item.kind != .progress || item.source.id != request.taskID {
                 trace.sources.append(.init(id: key, kind: item.kind, location: item.source, label: item.label))

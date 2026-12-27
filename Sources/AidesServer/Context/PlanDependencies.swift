@@ -93,6 +93,13 @@ struct PlanDependencies: Sendable {
             replayParents = parents(for: other, messages: messages)
         }
         trace.localHistory = replayParents
+        let facts = Set(input.blocks.compactMap { block -> UUID? in
+            guard block.kind == .memory, standing.contains(block.citation),
+                  let uses = blocks[block.citation], uses.count == 1, case let .note(id, _) = uses.first
+            else { return nil }
+            return id
+        })
+        trace.localMemory = facts.isEmpty || (trace.localReplayRevision == nil && replayParents == nil) ? nil : facts
         if trace.sources.contains(where: { !keys.contains($0.id) }) {
             trace.omissions.append("Optional context trimmed to fit.")
             trace.sources.removeAll { !keys.contains($0.id) }
@@ -109,9 +116,9 @@ struct PlanDependencies: Sendable {
         var ids = Set<UUID>()
         var covered = Set<UUID>()
         for id in messages {
-            guard let pair = localPairs[id], pair.reply == id, let links = pair.parents else { continue }
+            guard let pair = localPairs[id], pair.reply == id, pair.derived else { continue }
             ids.insert(id)
-            covered.formUnion(links.keys)
+            if let links = pair.parents { covered.formUnion(links.keys) }
         }
         ids.subtract(covered)
         for key in keys {
