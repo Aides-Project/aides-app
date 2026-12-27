@@ -56,3 +56,42 @@ struct OfficialInstallPresentationTests {
     }
     #endif
 }
+
+extension OfficialInstallPresentationTests {
+    @Test func updateHeaderOnlyShowsTheVersionOfTheSelectedInstance() throws {
+        let device = UUID(), instance = UUID(), generation = UUID()
+        let entry = ComponentJSON.object([
+            "id": .string("art"), "version": .string("1.1.0"),
+            "repository": .string("Aides-Project/comp-art"), "ownerID": .number(368857922),
+            "repositoryID": .number(72), "digest": .string(String(repeating: "a", count: 64))
+        ])
+        let previous = entry.updating("id", .string(instance.uuidString))
+            .updating("generation", .string(generation.uuidString))
+            .updating("manifest", entry.updating("version", .string("1.0.0")))
+            .updating("source", .string("github")).updating("official", .bool(true))
+        let selection = ComponentJSON.object([
+            "installation": .string(instance.uuidString), "generation": .string(generation.uuidString),
+            "status": .string("available")
+        ])
+        let index = ComponentJSON.object([
+            "entries": .array([entry]), "catalogRevision": .number(2), "revision": .number(3),
+            "schemaVersion": .number(1), "registryVersion": .number(2),
+            "deviceID": .string(device.uuidString), "workspaceID": .string(UUID().uuidString),
+            "cached": .bool(false), "selections": .object(["art": selection])
+        ])
+        func review(_ projection: ComponentJSON) throws -> OfficialReview {
+            try OfficialReview(index: projection, target: .init(id: "art"), device: device,
+                               installations: [previous], revision: 3)
+        }
+        let update = try review(index)
+        #expect(update.versionSummary(installations: [previous]) == "1.0.0 → 1.1.0")
+        let other = previous.updating("id", .string(UUID().uuidString))
+        #expect(update.versionSummary(installations: [other]) == "1.1.0")
+        #expect(update.confirmLabel == L10n.text("Update"))
+        let offline = try review(index.updating("cached", .bool(true)))
+        #expect(offline.request == nil)
+        #expect(offline.versionSummary(installations: [previous]) == "1.1.0")
+        #expect(!offline.statusLabel.contains("·"))
+        #expect(update.request?["catalogEntry"] == entry)
+    }
+}
