@@ -74,7 +74,7 @@ extension AutomationRule {
     /// page. A nil device denotes metadata-only callers such as context search.
     func visibleResult(in state: ServerState, to reader: UUID?) -> CJ? {
         guard let reader, let result, (try? Policy().page(reader, in: state).workspace) == workspace,
-              state.componentsEnabled(area), state.connectionEnabled(for: binding),
+              !suspended(in: state),
               let auth = try? validate(state) else { return nil }
         if let live = auth.grant {
             guard purposeGrant?.permits(.display, current: live.sources) == true else { return nil }

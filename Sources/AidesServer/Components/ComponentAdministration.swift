@@ -11,10 +11,13 @@ extension ServerState {
         if let area { _ = try chatArea(area, projectID:project) }
         let members = componentMembership
         var memberAreas = [String:[String]](), pausedMemberAreas = [String:[String]]()
+        var pausedComponentAreas = [String:[String]]()
         for (id,keys) in members {
             for key in keys {
                 memberAreas[key,default:[]].append(id.uuidString)
-                if !componentsEnabled(id) { pausedMemberAreas[key,default:[]].append(id.uuidString) }
+                let paused = componentPaused(key, in: id)
+                if paused { pausedComponentAreas[key, default: []].append(id.uuidString) }
+                if paused || !componentsEnabled(id) { pausedMemberAreas[key,default:[]].append(id.uuidString) }
             }
         }
         let counts = Dictionary(grouping: bindings ?? [], by: \.component).mapValues(\.count)
@@ -98,7 +101,7 @@ extension ServerState {
                     display["purposeUses"] = DataPurposePolicy.catalog(body, entry: entry.id, package: package, state: self)
                     display["supportsDocuments"] = .bool(body["resources"]?.list.contains { $0["type"] == .string("documents") } == true)
                     metadata[entry.id] = .object(display)
-                    if let area, project == nil, componentsEnabled(area),
+                    if let area, project == nil, componentsEnabled(area), !componentPaused(package.storageKey, in: area),
                        members[area]?.contains(package.storageKey) == true, !invalid.contains(package.storageKey) {
                         let siblings = visible.filter {
                             $0.component == package.storageKey && $0.kind == .connector && $0.entry == entry.id
@@ -146,6 +149,7 @@ extension ServerState {
                     }
                 }
             }
+            extra["pausedComponentAreas"] = .array((pausedComponentAreas[package.storageKey] ?? []).sorted().map(CJ.string))
             extra["memberAreas"] = .array((memberAreas[package.storageKey] ?? []).sorted().map(CJ.string))
             if area == nil {
                 extra["pausedMemberAreas"] = .array((pausedMemberAreas[package.storageKey] ?? []).sorted().map(CJ.string))
@@ -245,7 +249,7 @@ extension ServerState {
         }
         var catalog: [String:CJ] = ["hostCapabilities":HostCapability.advertisement, "activationVersion":.int(1),
                         "workspaceID":workspaceID.map(CJ.id) ?? .null, "memberships":.bool(true),"backgroundUpdates":.bool(true),
-                        "areaEnabled":.bool(area.map(componentsEnabled) ?? true),
+                        "areaEnabled":.bool(area.map(componentsEnabled) ?? true),"componentPause":.int(1),
                         "revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),
                         "selectionHandoffs":.bool(true),"fileLocationPicker":.int(1),
                         "widgetRevision":.int(components.widgetRevision ?? 0),"activity":.bool(true),"projectActivity":.bool(true),

@@ -37,7 +37,7 @@ extension ServerState {
         // Discovery may include an inactive account's recovery row only.
         // Live actions below always require activeBinding/pageConnector.
         func eligible(_ binding: ComponentBinding) -> Bool {
-            guard binding.area == area, binding.enabled, binding.generation != nil,
+            guard binding.area == area, binding.enabled, !componentPaused(binding.component, in: area), binding.generation != nil,
                   binding.projects.isEmpty || project.map(binding.projects.contains) == true else { return false }
             if componentsAllowed(binding) { return true }
             let connector = components.settings[binding.id]?["connector"]?.uuid ?? binding.id

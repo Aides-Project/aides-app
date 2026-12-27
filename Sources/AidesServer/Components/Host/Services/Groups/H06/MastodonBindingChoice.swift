@@ -42,7 +42,8 @@ extension ServerState {
         // The setup sheet can be open before the user joins the Area. It is
         // still tied to an existing, enabled Area and a verified installation.
         guard let device, choice.workspace == workspaceID, choice.revision == (contextRevision ?? 0),
-              componentsEnabled(choice.area), let package = installed?[choice.installation.uuidString],
+              componentsEnabled(choice.area), !componentPaused(choice.installation.uuidString, in: choice.area),
+              let package = installed?[choice.installation.uuidString],
               request["hostCapabilities"]?[HostCapability.serviceGroups]?.intValue == HostCapability.version,
               HostCapability.accepts(package.hostRequirements, advertised:request["hostCapabilities"]),
               let live = components.connections[choice.connection],

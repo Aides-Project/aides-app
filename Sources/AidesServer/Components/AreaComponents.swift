@@ -24,25 +24,48 @@ extension ServerState {
         let valid = Set(app.areas.map(\.id))
         components.pausedAreas?.formIntersection(valid)
         components.areaEpochs = components.areaEpochs?.filter { valid.contains($0.key) }
+        for (area, pauses) in components.memberPauses ?? [:] {
+            let members = Set(components.areaMembers?[area] ?? [])
+            let remaining = pauses.filter { members.contains($0.key) }
+            components.memberPauses?[area] = remaining.isEmpty ? nil : remaining
+        }
     }
 
     func componentsEnabled(_ area: UUID) -> Bool {
         components.pausedAreas?.contains(area) != true
     }
 
+    func componentPaused(_ key: String, in area: UUID) -> Bool {
+        components.memberPauses?[area]?[key]?.paused == true
+    }
+
+    func componentEpoch(_ key: String, in area: UUID) -> UUID? {
+        components.memberPauses?[area]?[key]?.epoch ?? components.areaEpochs?[area]
+    }
+
+    func componentEpoch(_ binding: ComponentBinding) -> UUID? {
+        componentEpoch(binding.component, in: binding.area)
+    }
+
     func componentsAllowed(_ binding: ComponentBinding) -> Bool {
-        componentsEnabled(binding.area) && connectionEnabled(for: binding.id) &&
+        componentsEnabled(binding.area) && !componentPaused(binding.component, in: binding.area) &&
+            connectionEnabled(for: binding.id) &&
             (components.areaMembers == nil || components.areaMembers?[binding.area]?.contains(binding.component) == true)
     }
 
     func requireMember(_ key: String, in area: UUID) throws {
         try requireArea(area)
-        guard componentsEnabled(area), componentMembership[area]?.contains(key) == true else {
+        guard componentsEnabled(area), !componentPaused(key, in: area), componentMembership[area]?.contains(key) == true else {
             throw Abort(.forbidden, reason: "Add the component to this Area and enable components before configuring it.")
         }
     }
 
     mutating func removeMember(_ key: String, from area: UUID) {
+        components.memberPauses?[area]?[key] = nil
+        if components.memberPauses?[area]?.isEmpty == true { components.memberPauses?[area] = nil }
+        components.activationReceipts = components.activationReceipts?.filter {
+            $0.value["result"]?["installation"]?.text != key || $0.value["result"]?["area"]?.uuid != area
+        }
         components.areaMembers?[area]?.removeAll { $0 == key }
         if components.areaMembers?[area]?.isEmpty == true { components.areaMembers?[area] = nil }
     }
@@ -60,7 +83,8 @@ extension ServerState {
         }
     }
 
-    mutating func editAreaComponents(_ request: CJ, registry: ComponentRegistry, now: Date = .now) throws {
+    @discardableResult
+    mutating func editAreaComponents(_ request: CJ, registry: ComponentRegistry, now: Date = .now) throws -> Set<UUID> {
         guard let workspaceID, request["workspaceID"]?.uuid == workspaceID else { throw Abort(.conflict) }
         let area = try request.identifier("area")
         try requireArea(area)
@@ -69,56 +93,80 @@ extension ServerState {
         if request["action"] == .string("areaEnabled") {
             try request.fields(common + " enabled", "areaEnabled")
             guard let enabled = request["enabled"]?.boolValue else { throw Abort(.badRequest) }
-            try setComponentsEnabled(enabled, in: area, now: now)
-            return
+            return try setComponentsEnabled(enabled, in: area, now: now)
         }
-        try request.fields(common + " installation generation", "membership")
+        let changingMember = request["action"] == .string("componentEnabled")
+        try request.fields(common + " installation generation" + (changingMember ? " enabled" : ""), "membership")
         let key = try request.identifier("installation").uuidString
         guard let package = installed?[key], package.storageKey == key,
               request["generation"] == package.generation.map(CJ.id) else { throw Abort(.conflict) }
         let joined = components.areaMembers?[area]?.contains(key) == true
         switch request["action"]?.stringValue {
+        case "componentEnabled":
+            guard joined, package.generation != nil, let enabled = request["enabled"]?.boolValue,
+                  !enabled || componentsEnabled(area) else { throw Abort(.conflict) }
+            if enabled {
+                try registry.verifyContents(package)
+                if let required = package.manifest.minAidesVersion, try !PackageContract.supports(required) {
+                    throw Abort(.conflict)
+                }
+            }
+            return try setComponentsEnabled(enabled, in: area, member: key, now: now)
         case "join":
-            guard !joined else { return }
+            guard !joined else { return [] }
             try registry.verifyContents(package)
             if let required = package.manifest.minAidesVersion, try !PackageContract.supports(required) {
                 throw Abort(.conflict)
             }
             components.areaMembers?[area, default: []].append(key)
         case "leave":
-            guard joined else { return }
+            guard joined else { return [] }
             let ids = Set((bindings ?? []).filter { $0.area == area && $0.component == key }.map(\.id))
             detach(ids)
             bindings?.removeAll { ids.contains($0.id) }
             removeMember(key, from: area)
         default: throw Abort(.badRequest)
         }
+        return []
     }
 
-    private mutating func setComponentsEnabled(_ enabled: Bool, in area: UUID, now: Date) throws {
-        guard enabled != componentsEnabled(area) else { return }
-        if components.pausedAreas == nil { components.pausedAreas = [] }
-        if enabled {
-            components.pausedAreas?.remove(area)
+    private mutating func setComponentsEnabled(_ enabled: Bool, in area: UUID, member: String? = nil,
+                                               now: Date) throws -> Set<UUID> {
+        if let member {
+            guard enabled == componentPaused(member, in: area) else { return [] }
+            if enabled {
+                components.memberPauses?[area]?[member]?.paused = false
+            } else {
+                if components.memberPauses == nil { components.memberPauses = [:] }
+                components.memberPauses?[area, default: [:]][member] = .init(paused: true, epoch: UUID())
+            }
         } else {
-            components.pausedAreas?.insert(area)
-            if components.areaEpochs == nil { components.areaEpochs = [:] }
-            components.areaEpochs?[area] = UUID()
-            let scoped = (bindings ?? []).filter { $0.area == area }
-            cancelComponentReviews(Set(scoped.map(\.id)))
-            // Retire open pages without changing any grant, connector dependency or enabled flag.
-            for i in (bindings ?? []).indices {
-                guard let b = bindings?[i], b.area == area, b.kind == .view || b.kind == .widget else { continue }
-                bindings?[i].version += 1
+            guard enabled != componentsEnabled(area) else { return [] }
+            if enabled {
+                components.pausedAreas?.remove(area)
+            } else {
+                if components.pausedAreas == nil { components.pausedAreas = [] }
+                components.pausedAreas?.insert(area)
+                if components.areaEpochs == nil { components.areaEpochs = [:] }
+                components.areaEpochs?[area] = UUID()
+                // The new Area epoch supersedes every prior per-member lease.
+                // Keep the user's independent pauses across the Area toggle.
+                components.memberPauses?[area] = components.memberPauses?[area]?.compactMapValues {
+                    $0.paused ? .init(paused: true, epoch: UUID()) : nil
+                }
             }
         }
+        let ids = Set((bindings ?? []).filter { $0.area == area && (member == nil || $0.component == member) }.map(\.id))
+        let revoked: Set<UUID> = enabled ? [] : try suspendComponentWork(ids)
         // Keep rule configuration and the deduplication ledger. Do not dispatch
         // old queued events, catch up missed dates or re-emit a dataset update.
-        for (id, raw) in components.rules where raw["area"]?.uuid == area {
+        for (id, raw) in components.rules where raw["area"]?.uuid == area &&
+            (member == nil || raw["binding"]?.uuid.map(ids.contains) == true) {
             var rule = try automation(raw)
             guard rule.enabled else { continue }
             rule.pending.removeAll()
             rule.notification?.reset(at:now)
+            rule.notification?.since = Int(now.timeIntervalSince1970) + 1
             if rule.network == true {
                 rule.clearSync()
                 components.sync?[id] = nil
@@ -133,5 +181,37 @@ extension ServerState {
             }
             components.rules[id] = try .encoding(rule)
         }
+        return revoked
+    }
+
+    private mutating func suspendComponentWork(_ ids: Set<UUID>) throws -> Set<UUID> {
+        // Retire open pages without changing connector dependencies or grants.
+        for i in (bindings ?? []).indices {
+            guard let b = bindings?[i], ids.contains(b.id), b.kind == .view || b.kind == .widget else { continue }
+            bindings?[i].version += 1
+        }
+        var revoked = Set<UUID>()
+        var waiting = Set<UUID>()
+        for (id, row) in components.receipts where row["binding"]?.uuid.map(ids.contains) == true ||
+            row["page"]?.uuid.map(ids.contains) == true {
+            context.modelApprovals[id] = nil
+            context.pageResults[id] = nil
+            if row["status"] == .string("waiting"), let task = row["task"]?.uuid { waiting.insert(task) }
+            // A remote effect may already have escaped. Do not claim cancellation.
+            if row["status"] == .string("dispatching") {
+                var receipt = row.objectValue ?? [:]
+                receipt["status"] = .string("unknown")
+                for key in ["payload","summary","review","evidence"] { receipt[key] = nil }
+                components.receipts[id] = .object(receipt)
+                revoked.insert(id)
+            }
+        }
+        cancelComponentReviews(ids)
+        for task in waiting where runs.contains(where: {
+            $0.id == task && ($0.status == .waiting || $0.status == .queued) && $0.error != "componentUnknown"
+        }) {
+            _ = try cancelReply(task)
+        }
+        return revoked
     }
 }

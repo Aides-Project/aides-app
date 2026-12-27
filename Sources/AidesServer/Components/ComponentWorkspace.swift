@@ -6,6 +6,13 @@ struct ComponentWorkspace: Codable, Sendable {
     var areaMembers: [UUID:[String]]?
     var pausedAreas: Set<UUID>?
     var areaEpochs: [UUID:UUID]?
+    // Retain the epoch on resume. A previously frozen request must never
+    // regain authority just because the user turns this member back on.
+    struct MemberPause: Codable, Sendable {
+        var paused: Bool
+        let epoch: UUID
+    }
+    var memberPauses: [UUID:[String:MemberPause]]?
     var widgetRevision: Int?
     var widgetLayout: [UUID:CJ]?
     // Old stores have no record of a deliberate refusal. A missing field

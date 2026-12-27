@@ -178,8 +178,17 @@ struct AutomationRule: Codable, Sendable {
         return true
     }
 
+    // Suspension preserves the user's chosen schedule. Revocation instead
+    // fails validate() and requires a new grant before the next execution.
+    func suspended(in state: ServerState) -> Bool {
+        guard state.componentsEnabled(area), state.connectionEnabled(for: binding) else { return true }
+        guard state.components.memberPauses?[area] != nil,
+              let source = state.bindings?.first(where: { $0.id == binding && $0.area == area }) else { return false }
+        return state.componentPaused(source.component, in: area)
+    }
+
     func due(in state: ServerState, now: Int) -> Bool {
-        guard enabled, state.componentsEnabled(area), state.connectionEnabled(for: binding), current == nil, spent < budget else { return false }
+        guard enabled, !suspended(in: state), current == nil, spent < budget else { return false }
         if trigger == .record || syncInFlight(in: state) { return false }
         if let retryAfter, now < retryAfter { return false }
         if let throttle = syncThrottle(in: state), now < throttle { return false }
@@ -312,7 +321,7 @@ extension ServerState {
             result["target"] = .id(rule.notificationDevice)
             result["preview"] = rule.notification.map { .bool($0.preview) }
         }
-        if rule.enabled && (!componentsEnabled(rule.area) || !connectionEnabled(for: rule.binding)) {
+        if rule.enabled && rule.suspended(in: self) {
             result["enabled"] = .bool(false)
             result["status"] = .string("paused")
         } else if rule.enabled {

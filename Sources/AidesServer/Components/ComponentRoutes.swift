@@ -30,7 +30,7 @@ extension OperationGateway {
 
     func bootstrap(_ store: StateStore<ServerState>) async throws {
         let current = await store.snapshot()
-        if current.components.areaMembers != nil || current.bindings?.isEmpty == false || current.components.pausedAreas != nil {
+        if current.components.areaMembers != nil || current.bindings?.isEmpty == false || current.components.pausedAreas != nil || current.components.memberPauses != nil {
             try await store.update { $0.migrateComponentMembership() }
         }
         if current.documents?.isEmpty == false || current.components.datasets.values.contains(where:{ !$0.documentIDs.isEmpty }) {
@@ -512,8 +512,9 @@ extension OperationGateway {
                     throw Abort(.conflict)
                 }
                 return .object(["installation": .id(instance), "generation": .id(generation)])
-            case "join", "leave", "areaEnabled":
-                try current.editAreaComponents(p, registry: registry)
+            case "join", "leave", "areaEnabled", "componentEnabled":
+                let revoked = try current.editAreaComponents(p, registry: registry)
+                return .array(revoked.map(CJ.id))
             case "policy":
                 let key = try p.identifier("installation").uuidString
                 let mode = try p.field("updatePolicy")
@@ -551,6 +552,13 @@ extension OperationGateway {
                 try current.editAutomation(p,device:device)
             default: return try current.editDataset(p,in:registry)
             }
+            return .object([:])
+        }
+        if ["join", "leave", "areaEnabled", "componentEnabled"].contains(action) {
+            // Internal operation IDs never leave the host.
+            let revoked = Set(result.list.compactMap(\.uuid))
+            if !revoked.isEmpty { await ServiceApprovals.shared.invalidate(service.store, operations: revoked) }
+            guard try policy.page(device, in: await service.store.snapshot()) == principal else { throw Abort(.forbidden) }
             return .object([:])
         }
         let response = action == "uninstall" ? try await service.finishUninstallCleanup(result["cleanup"]?.uuid) : result

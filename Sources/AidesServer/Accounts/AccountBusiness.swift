@@ -59,7 +59,7 @@ extension ServerState {
     /// was disabled and bumped. Never follow a replacement connector.
     func unavailablePage(_ page: ComponentBinding, connector: ComponentBinding) -> Bool {
         guard page.enabled, page.kind == .widget || page.kind == .view, page.projects.isEmpty,
-              componentsEnabled(page.area), bindingInTime(page.id), bindingInTime(connector.id),
+              componentsEnabled(page.area), !componentPaused(page.component, in: page.area), bindingInTime(page.id), bindingInTime(connector.id),
               page.area == connector.area, page.component == connector.component, connector.projects.isEmpty,
               connector.kind == .connector, let config = components.settings[page.id],
               config["connector"]?.uuid == connector.id,
@@ -86,7 +86,7 @@ extension ServerState {
         var issues = [AccountAccessIssue]()
         for binding in bindings ?? [] where binding.kind == .connector && binding.area == area &&
             (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID })) &&
-            members.contains(binding.component) && bindingInTime(binding.id) {
+            members.contains(binding.component) && !componentPaused(binding.component, in: area) && bindingInTime(binding.id) {
             guard let settings = components.settings[binding.id], let id = settings["connection"]?.uuid,
                   let names = connectionNames(id), let package = installed?[binding.component],
                   let row = components.connections[id] ?? accounts.links[id]?.recovery?["row"],

@@ -25,7 +25,7 @@ extension ServerState {
                 changed = true
                 continue
             }
-            let suspended = !componentsEnabled(rule.area) || !connectionEnabled(for: rule.binding)
+            let suspended = rule.suspended(in: self)
             if !suspended, now < grant.expiresAt, (try? rule.validate(self, now: now)) != nil { continue }
             components.sync?[id] = nil
             rule.current = nil
