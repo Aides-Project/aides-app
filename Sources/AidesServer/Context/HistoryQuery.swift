@@ -6,6 +6,7 @@ struct HistoryQuery {
     private let terms: [String: Int]
     private let literal: String
     private let qualifiers: Set<String>
+    private let ideographPairsOnly: Bool
     private static let common: Set<String> = [
         "the", "and", "for", "are", "what", "which", "was", "this", "that", "have", "from",
         "is", "it", "of", "do", "to", "in", "or", "my", "me", "只回", "什么", "多少", "请问"
@@ -25,6 +26,9 @@ struct HistoryQuery {
             weights[term] = identifier ? 512 : digit ? 6 : min(8, term.count)
         }
         terms = weights
+        ideographPairsOnly = (1...8).contains(weights.count) && weights.keys.allSatisfy {
+            $0.unicodeScalars.count == 2 && $0.unicodeScalars.allSatisfy { (0x3400...0x9fff).contains($0.value) }
+        }
         // A question may repeat the requested output type at the end.
         // That repetition cannot identify an otherwise unrelated subject.
         var tail = Set<String>()
@@ -139,6 +143,27 @@ struct HistoryQuery {
     func score(_ text: String, matches: inout [String]) -> Int {
         guard !terms.isEmpty || literal.count == 1 else { return 0 }
         let folded = text.lowercased()
+        // Each adjacent Han pair is a complete term. For small queries,
+        // locate the first occurrence of each directly, avoiding a new
+        // String per character of every older paragraph. Fall through
+        // on a partial grapheme (e.g. a variation selector).
+        if ideographPairsOnly, folded.utf8.count >= 256 {
+            var found = [(String.Index, String)]()
+            var complete = true
+            for term in terms.keys {
+                guard let range = folded.range(of:term) else { continue }
+                guard range.lowerBound.samePosition(in:folded) != nil,
+                      range.upperBound.samePosition(in:folded) != nil, folded[range] == term else {
+                    complete = false
+                    break
+                }
+                found.append((range.lowerBound, term))
+            }
+            if complete {
+                matches.append(contentsOf:found.sorted { $0.0 < $1.0 }.map(\.1))
+                return found.count * 2 + (!found.isEmpty && !literal.isEmpty && folded.contains(literal) ? 12 : 0)
+            }
+        }
         var remaining = terms
         var score = 0
         Self.enumerate(folded) { token in

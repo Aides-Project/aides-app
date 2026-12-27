@@ -174,6 +174,18 @@ struct HistoryPrecisionTests {
         #expect(HistoryQuery("查一下备件号 ST17").score("ST17") > HistoryQuery("查一下备件号 ST17").score("查一下待办"))
     }
 
+    @Test func longerParagraphsPreserveWordOrderDistinctnessAndGraphemeEdges() {
+        let padding = String(repeating:"明天 ", count:100)
+        for text in ["丙丁甲乙丙丁", "甲乙丙丁甲乙", "甲乙\u{fe00} 丙丁", "甲 乙丙 丁", "甲乙\u{fe00}甲乙"] {
+            let query = HistoryQuery("甲乙丙丁")
+            var short = [String](), long = [String]()
+            let score = query.score(text,matches:&short)
+            let full = query.score(padding + text,matches:&long)
+            #expect(score == full)
+            #expect(short == long)
+        }
+    }
+
     @Test func aGapRequiresAnIndependentlyNamedSubject() {
         let topic = "纸张代号"
         let value = "本项目的纸张代号更正为 WX18。"
