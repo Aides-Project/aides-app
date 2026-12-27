@@ -113,7 +113,9 @@ struct ChatLongHistoryNativeTests {
         ])
         let block = MessageBlock(id: "data", kind: "table", fallback: "Recorded rows", payload: table)
         let answer = Message("Rows", role: .assistant, presentation: .init(blocks: [block]))
-        try #require(answer.presentation != nil)
+        let retained = try #require(answer.presentation?.blocks.first?.payload)
+        let parsed = try #require(ChatTable(retained))
+        try #require(parsed.rows.count == 5_000)
         for index in 0..<50 {
             let response = Message("Rows", role: .assistant, presentation: answer.presentation)
             chat.messages += [Message("Show table \(index)", role: .user), response]
@@ -122,7 +124,18 @@ struct ChatLongHistoryNativeTests {
         let fixture = ChatTimelineFixture(workspace: workspace, chat: chat, width: 720, height: 740)
         defer { fixture.window.close() }
         func tables() -> [NSTableView] { fixture.find(NSTableView.self).filter { $0.numberOfRows == 5_000 } }
-        try await fixture.settle { !tables().isEmpty }
+        do {
+            try await fixture.settle { !tables().isEmpty }
+        } catch {
+            let scrolls = fixture.find(NSScrollView.self).map { view in
+                [view.contentView.bounds.minY, view.contentView.bounds.height, view.documentView?.bounds.height ?? 0]
+            }
+            let counts = fixture.find(NSTableView.self).map(\.numberOfRows)
+            let slots = fixture.find(MonitorWindowVisibility.Observer.self).count
+            let fallback = fixture.find(SelectionTextView.self).filter { $0.string == block.fallback }.count
+            Issue.record("Table slots \(slots), fallback \(fallback), row counts \(counts), scroll geometry \(scrolls)")
+            throw error
+        }
         try await fixture.settle()
         #expect(tables().count <= 4)
         let shown = try #require(tables().last)
