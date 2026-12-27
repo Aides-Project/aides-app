@@ -101,6 +101,9 @@ struct TurnCatalog: Sendable {
                         guard binding.id == choice.bindingID, doc.id == choice.documentID,
                               doc.version == choice.version else { continue }
                     }
+                    if let choice = selection?.reportCanvas, doc.id == choice.documentID {
+                        guard choice.bindingID == binding.id, choice.version == doc.version else { continue }
+                    }
                     guard basis?.allows(doc) != false, local || (binding.eligible && allowed.contains(doc.id)) else { continue }
                     guard !documents.contains(where:{ $0.document.id == doc.id }) else { continue }
                     documents.append(Resource(binding: binding, document: doc, handle: "r\(documents.count + 1)"))
@@ -228,6 +231,8 @@ extension ServerState {
         let connection = app.cloudConnection(for: model)
         guard selection.revision == contextRevision, selection.documents.count <= 8,
               selection.acceptsAnalysis(local: model.kind.isLocal),
+              selection.acceptsReport(local: model.kind.isLocal),
+              selection.reportCanvas == nil || hasReportCanvasSelection(selection, chat: chat, model: model),
               selection.canvasSummary == nil || hasCanvasSelection(selection, chat: chat, model: model),
               selection.approved.count <= 64, selection.modelID == model.id,
               selection.connectionID == connection?.id, selection.credentialRevision == connection?.credentialRevision
@@ -358,10 +363,14 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
         let state = await service.store.snapshot()
         let catalog = try gateway.options(draft, device: device, in: state)
         let issues = state.unavailableAccountTools(in: catalog.scope)
+        let locale = draft.locale == "zh-Hans" ? "zh-Hans" : "en"
+        let widgets = state.analysisWidgetOptions(in: catalog.scope, locale: locale)
         return try json(ContextOptions(revision: catalog.scope.revision, items: catalog.options(),
                                        unavailableAccounts: issues.isEmpty ? nil : issues,
                                        supportsDocumentAnalysis: true,
-                                       supportsWorkspaceSearch: state.workspaceSourceKey?.count == 32))
+                                       supportsWorkspaceSearch: state.workspaceSourceKey?.count == 32,
+                                       supportsReportCanvas: ChatProjection.available,
+                                       analysisWidgets: widgets))
     }
     api.post("context", "preview", ":id", ":revision") { request in
         let device = try await service.authenticatedDevice(request)

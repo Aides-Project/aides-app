@@ -110,6 +110,7 @@ struct TurnSession: Sendable {
         local = model.kind.isLocal
         targetAvailable = local && request.deviceTurn?.hasFileAccess(in: state, scope: request.scope) == true
         let discover = recovering || (request.selection?.analysisDocuments == nil &&
+            request.selection?.reportCanvas == nil && request.selection?.analysisConnector == nil &&
             (local || request.selection?.lookup == true) &&
             LookupLimits.permitsCall(after: request.lookupCount ?? 0) && !Self.isGreeting(base.currentMessage.text))
         let access = try TurnAccess(request, state: state, registry: registry, local: local, discover: discover)
@@ -236,7 +237,8 @@ struct TurnSession: Sendable {
     var needsLookup: Bool {
         // The user scoped a dashboard to one selected summary. Even a
         // local model must not auto-discover additional data for it.
-        if selection?.canvasSummary != nil || selection?.analysisDocuments != nil { return false }
+        if selection?.canvasSummary != nil || selection?.analysisDocuments != nil ||
+            selection?.reportCanvas != nil || selection?.analysisConnector != nil { return false }
         if items.contains(where: { mailSources.contains($0.source.id) && !permitsMailFollowup($0) }) {
             return false
         }

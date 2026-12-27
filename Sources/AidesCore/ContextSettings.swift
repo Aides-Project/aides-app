@@ -165,7 +165,10 @@ public struct OptionsRequest: Codable, Sendable {
     public let id: UUID
     public let area: UUID?
     public let project: UUID?
-    public init(_ chat: Chat) {
+    /// Used solely to label human-facing choices in the options response.
+    public let locale: String?
+    public init(_ chat: Chat, locale: String? = nil) {
+        self.locale = locale
         id = chat.id
         area = chat.areaID
         project = chat.projectID

@@ -59,6 +59,7 @@ struct TaskBasis: Codable, Sendable {
     }
     // Absent on pre-upgrade turns. Resume must never infer a new ceiling.
     var workspaceRead: WorkspaceReadBasis?
+    var displayWidgetStamp: String?
 
     static func fingerprint(_ value: some Encodable) throws -> String {
         let encoder = AppJSON.encoder()
@@ -113,6 +114,13 @@ extension ContextRequest {
         }
         let approved = Set(selection?.approved ?? [])
         let local = model.kind.isLocal
+        let report = selection?.analysisConnector != nil || selection?.reportCanvas != nil
+        if report {
+            guard selection?.acceptsReport(local: local) == true, sensitiveReply == nil,
+                  handoffDigest == nil, !work.approvedCloud else {
+                throw StorageError("Review this report and its local sources.")
+            }
+        }
         var notes = [String: String]()
         var bindings = [String: String]()
         var packages = [String: String]()
@@ -134,7 +142,7 @@ extension ContextRequest {
                 packages[binding.component] = try TaskBasis.fingerprint(package)
             }
             bindings[binding.id.uuidString] = try TaskBasis.fingerprint(binding)
-            if binding.kind == .connector, let settings = state.components.settings[binding.id],
+            if !report, binding.kind == .connector, let settings = state.components.settings[binding.id],
                local || (binding.eligible && selection?.lookup == true && approved.contains(binding.id)) {
                 if approved.contains(binding.id) { selected.append(binding.id) }
                 grants[binding.id.uuidString] = try state.agentGrant(binding, settings)
@@ -144,7 +152,7 @@ extension ContextRequest {
             $0.kind == .connector && bindings[$0.id.uuidString] != nil && (local || $0.eligible)
         }.map(\.id))
         for binding in state.bindings ?? [] where connectors.contains(binding.id) {
-            for doc in state.contextDocuments(binding,local:local) where local || approved.contains(doc.id) {
+            for doc in state.contextDocuments(binding,local:local) where (!report && local) || approved.contains(doc.id) {
                 documents[doc.id.uuidString] = try TaskBasis.fingerprint(doc)
             }
         }
@@ -174,7 +182,10 @@ extension ContextRequest {
             let epochs = pauses.filter { packages[$0.key] != nil }.mapValues(\.epoch)
             if !epochs.isEmpty { basis?.memberEpochs = epochs }
         }
-        if !skipCatalog, sensitiveReply == nil, work.handoffID == nil, projectWork == nil,
+        if let id = selection?.analysisConnector {
+            basis?.displayWidgetStamp = try state.analysisWidgetGrant(id, scope: scope).stamp
+        }
+        if !skipCatalog, !report, sensitiveReply == nil, work.handoffID == nil, projectWork == nil,
            selection?.analysisDocuments == nil, selection?.canvasSummary == nil, selection?.canvasRevision == nil,
            local || selection?.lookup == true || selection?.workspaceSources != nil ||
             (try? AreaHandoffIntent.parse(message.text, areas: state.app.areas)) != nil {
@@ -188,6 +199,13 @@ extension ContextRequest {
     }
 
     func validateFormat() throws {
+        if selection?.analysisConnector != nil || selection?.reportCanvas != nil || basis?.displayWidgetStamp != nil {
+            guard let basis, let selection, selection.acceptsReport(local: basis.target.provider.isLocal),
+                  !basis.approvedCloud, sensitiveReply == nil, handoffDigest == nil,
+                  basis.operationGrants == nil, basis.workspaceRead == nil, basis.selectedConnectors == nil,
+                  (selection.analysisConnector == nil) == (basis.displayWidgetStamp == nil)
+            else { throw StorageError("Invalid report authorization record.") }
+        }
         if let digest = basis?.deviceDigest {
             guard let turn = deviceTurn, try TaskBasis.fingerprint(turn) == digest else {
                 throw StorageError("Invalid device scope.")
