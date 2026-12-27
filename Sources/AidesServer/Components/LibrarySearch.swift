@@ -1,7 +1,7 @@
 import AidesCore
 import Darwin
 import Foundation
-import PDFKit
+import Synchronization
 import SQLite3
 
 struct Passage: Sendable, Codable, Hashable {
@@ -21,11 +21,17 @@ struct LibrarySearch {
         let corpus = Array(passages.prefix(2000))
         let phrase = query.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”")))
         guard !phrase.isEmpty, !corpus.isEmpty else { hits = []; degraded = false; return }
+        let page = Self.pageNumber(phrase)
         let exact = corpus.indices.filter { corpus[$0].searchable.localizedCaseInsensitiveContains(phrase) }
         let ranked = Self.bm25(phrase, corpus, index: index)
         degraded = ranked == nil
         let lexical = ranked ?? corpus.indices.prefix(300).filter { ContextBuilder.score(phrase, in: corpus[$0].searchable) > 0 }
         var scores: [Int: Double] = [:]
+        if let page {
+            for i in corpus.indices where corpus[i].location.position.hasPrefix("p. \(page) ") {
+                scores[i] = 1
+            }
+        }
         for list in [exact, lexical] {
             for (rank, index) in list.enumerated() { scores[index, default: 0] += 1 / Double(61 + rank) }
         }
@@ -42,12 +48,21 @@ struct LibrarySearch {
         }
         for i in order {
             let item = corpus[i]
+            if let page, item.name.lowercased().hasSuffix(".pdf"),
+               !item.location.position.hasPrefix("p. \(page) ") { continue }
             if counts[item.location.id, default: 0] >= 3 { continue }
             counts[item.location.id, default: 0] += 1
             selected.append(item)
             if selected.count >= limit { break }
         }
         hits = selected
+    }
+
+    private static func pageNumber(_ query: String) -> Int? {
+        let page = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let match = page.wholeMatch(of: /(?:page|p\.)\s*([1-9]\d{0,2})/) { return Int(match.1) }
+        if let match = page.wholeMatch(of: /第?\s*([1-9]\d{0,2})\s*页/) { return Int(match.1) }
+        return nil
     }
 
     static func tokens(_ text: String, query: Bool) -> [String] {
@@ -212,41 +227,73 @@ extension ComponentRegistry {
 
 }
 extension Passage {
+    var recognized: Bool { location.position.contains(" · OCR-") }
+    var displayPosition: String {
+        location.position.replacingOccurrences(of: #" · OCR-[a-f0-9]{16} · "#, with: " · OCR · ", options: .regularExpression)
+    }
+
+    /// Only immutable PDF parsing is shared, never a read grant or a hit list.
+    /// Consumers must still present and re-verify the original bytes on every read.
+    private struct Cached: Sendable {
+        let identity: String
+        let expires: ContinuousClock.Instant
+        let parts: [Passage]
+    }
+    private static let recent = Mutex<[Cached]>([])
+
     static func parse(_ doc: LibraryDocument, bytes: Data) throws -> [Passage] {
-        let pages: [String]
-        let pdf = doc.name.lowercased().hasSuffix(".pdf")
-        if pdf {
-            guard let document = PDFDocument(data: bytes), document.pageCount <= 300 else {
-                throw StorageError("Unreadable or oversized PDF.")
+        try Task.checkCancellation()
+        guard doc.name.lowercased().hasSuffix(".pdf") else {
+            guard let text = String(data: bytes, encoding: .utf8), !text.contains("\0") else {
+                throw StorageError("Expected UTF-8 text.")
             }
-            pages = (0..<document.pageCount).map { document.page(at: $0)?.string ?? "" }
-        } else if let text = String(data: bytes, encoding: .utf8), !text.contains("\0") {
-            pages = [text]
-        } else { throw StorageError("Expected UTF-8 text.") }
-        guard pages.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
-            throw StorageError("No readable text. Scanned pages need text recognition.")
+            return try slice(doc, pages: [(text,"")], pdf: false)
         }
+        guard LocalImport.digest(bytes) == doc.digest else { throw StorageError("The library copy changed. Import it again.") }
+        let key = try TaskBasis.fingerprint(doc)
+        if let cached = recent.withLock({ entries -> [Passage]? in
+            entries.removeAll { $0.expires <= .now }
+            return entries.first { $0.identity == key }?.parts
+        }) { return cached }
+        let pages = try DocumentPages.library(bytes)
+        let result = try slice(doc, pages: pages, pdf: true)
+        if result.contains(where: \.recognized), result.reduce(0,{ $0+$1.text.utf8.count }) <= 1 << 20 {
+            recent.withLock { entries in
+                entries.removeAll { $0.identity == key || $0.expires <= .now }
+                if entries.count >= 4 { entries.removeFirst() }
+                entries.append(.init(identity: key, expires: .now + .seconds(90), parts: result))
+            }
+        }
+        return result
+    }
+
+    private static func slice(_ doc: LibraryDocument, pages: [(native: String, recognized: String)], pdf: Bool) throws -> [Passage] {
         var result = [Passage]()
         for (i, page) in pages.enumerated() {
-            var start = page.startIndex
-            var line = 1
-            while start < page.endIndex {
-                try Task.checkCancellation()
-                guard result.count < 2000 else { throw StorageError("Split the document before importing.") }
-                let slice = page[start...].prefix(1500)
-                let count = slice.utf8.count > 2400 ? 600 : 1500
-                let part = slice.prefix(count)
-                let end = part.endIndex
-                let last = line + part.filter(\.isNewline).count
-                let position = (pdf ? "p. \(i + 1) " : "") + "L\(line)–\(last) · \(result.count + 1)"
-                result.append(Passage(location: .init(doc.id, version: doc.version, position: position),
-                    name: doc.name, text: String(part)))
-                if end == page.endIndex { break }
-                let next = part.dropLast(count / 10).endIndex
-                line += page[start..<next].filter(\.isNewline).count
-                start = next
+            for (text, recognized) in [(page.native,false),(page.recognized,true)] {
+                if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+                let mode = recognized ? " · OCR-" + LocalImport.digest(Data(text.utf8)).prefix(16) : ""
+                var start = text.startIndex
+                var line = 1
+                while start < text.endIndex {
+                    try Task.checkCancellation()
+                    guard result.count < 2000 else { throw StorageError("Split the document before importing.") }
+                    let slice = text[start...].prefix(1500)
+                    let count = slice.utf8.count > 2400 ? 600 : 1500
+                    let part = slice.prefix(count)
+                    let end = part.endIndex
+                    let last = line + part.filter(\.isNewline).count
+                    let position = (pdf ? "p. \(i + 1) " : "") + "L\(line)–\(last)\(mode) · \(result.count + 1)"
+                    result.append(Passage(location: .init(doc.id, version: doc.version, position: position),
+                        name: doc.name, text: String(part)))
+                    if end == text.endIndex { break }
+                    let next = part.dropLast(count / 10).endIndex
+                    line += text[start..<next].filter(\.isNewline).count
+                    start = next
+                }
             }
         }
+        guard !result.isEmpty else { throw StorageError("No readable text. Scanned pages need text recognition.") }
         return result
     }
 }

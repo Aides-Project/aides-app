@@ -677,6 +677,9 @@ struct TurnSession: Sendable {
         if conditions?.scope == nil, catalog.skills.contains(where: { !$0.binding.manual }) { ops += ["search_skills(query)", "load_skill(handle)"] }
         if conditions?.scope == nil, !catalog.resources.isEmpty {
             ops += ["list_resources(query)", "search_resources(handle,query)", "read_resource(hit handle)"]
+            if catalog.resources.contains(where: { $0.document.name.lowercased().hasSuffix(".pdf") }) {
+                ops += ["For a PDF page, use search_resources with query 'page N' on its handle. OCR is uncertain. Text does not show chart geometry."]
+            }
             if catalog.resources.contains(where: { $0.supportsRecords && issued.contains($0.handle) }) {
                 ops += ["query_records(handle,filter:{operation:rows/count/sum/group,field,equals?})"]
             }
@@ -817,7 +820,8 @@ struct TurnSession: Sendable {
     }
 
     private mutating func addPassage(_ part: Passage, required: Bool = false) {
-        add(.reference, part.location, part.name + " · " + part.location.position, part.text,
+        if part.name.lowercased().hasSuffix(".pdf") { notePDFCoverage() }
+        add(.reference, part.location, part.name + " · " + part.displayPosition, part.text,
             use: .document(part.location.id, part.location.version, required ? .full : .excerpt),
             required: required, score: 5 + rank(part.searchable))
     }
@@ -935,11 +939,16 @@ struct TurnSession: Sendable {
         return nil
     }
 
+    private mutating func notePDFCoverage() {
+        let warning = "PDF text may omit figures or unreadable pages. OCR can be inaccurate. Select specific pages in chat to review them."
+        if !omissions.contains(warning) { omissions.append(warning) }
+    }
+
     private mutating func accept(_ hit: Passage) {
         if !handles.values.contains(hit) {
             let key = "p\(handles.count + 1)" + suffix
             handles[key] = hit
-            results.append(key + " " + hit.location.position + " " + String(hit.text.prefix(100)))
+            results.append(key + " " + hit.displayPosition + " " + String(hit.text.prefix(100)))
         }
         addPassage(hit)
     }

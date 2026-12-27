@@ -179,6 +179,9 @@ extension TurnSession {
             }
         }
         var instructions = lookup ? lookupInstructions : base.applicationInstructions
+        if !lookup && (!base.attachments.isEmpty || selected.contains(where: { $0.source.position.hasPrefix("p. ") })) {
+            instructions += "\nCite the actual page, line or time when relevant. Only included material is available. OCR and transcripts can be wrong. Do not infer visual properties without matching images."
+        }
         if let constraint = readConstraint { instructions += "\n" + constraint }
         if plainLocal && !favored.isEmpty {
             instructions += "\nEarlier excerpts are chronological and precede the recent dialogue. They can omit intervening changes. If the requested version is unclear, ask."

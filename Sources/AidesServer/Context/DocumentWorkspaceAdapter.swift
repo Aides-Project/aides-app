@@ -82,6 +82,10 @@ private struct WorkspaceCopy {
         _ = try Self.resolve(source("check", local: true), in: state)
         let parts = try access.gateway.workspacePassages(document, reader: binding.id, in: state)
         var level = CloudBoundary.classify(document.name, inherited: outbound ? .ordinary : .localOnly)
+        if parts.contains(where: \.recognized) {
+            guard access.local else { throw ComponentAdapterError.denied }
+            level = max(level, .localOnly)
+        }
         for part in parts {
             try Task.checkCancellation()
             level = CloudBoundary.classify(part.text, inherited: level)

@@ -58,7 +58,10 @@ struct ComponentRead: ~Copyable {
     private let target: ReadTarget
     private let expiry: ContinuousClock.Instant
 
-    fileprivate init(_ target: ReadTarget, registry: ComponentRegistry, until expiry: ContinuousClock.Instant) {
+    private let allowRecognition: Bool
+    fileprivate init(_ target: ReadTarget, registry: ComponentRegistry, until expiry: ContinuousClock.Instant,
+                     allowRecognition: Bool = true) {
+        self.allowRecognition = allowRecognition
         self.registry = registry
         self.target = target
         self.expiry = expiry
@@ -87,7 +90,12 @@ struct ComponentRead: ~Copyable {
     }
 
     func passages(_ document: LibraryDocument) throws -> [Passage] {
-        try Passage.parse(document, bytes: verified(document))
+        let parts = try Passage.parse(document, bytes: verified(document))
+        try check()
+        guard allowRecognition || !parts.contains(where: \.recognized) else {
+            throw StorageError("Select a local model to read scanned pages.")
+        }
+        return parts
     }
 
     func index(for document: LibraryDocument) throws -> LibraryPartition {
@@ -130,7 +138,7 @@ extension OperationGateway {
         try observed(read.operation.rawValue, scope: access.scope, target: read.target?.id, key: read.fingerprint) {
             try access.check(registry)
             let target = try policy.authorize(read, in: access)
-            let grant = ComponentRead(target, registry: registry, until: access.expiry)
+            let grant = ComponentRead(target, registry: registry, until: access.expiry, allowRecognition: access.local)
             return try body(grant)
         }
     }
@@ -146,6 +154,9 @@ extension OperationGateway {
                 do { passages = try grant.passages(active.document) }
                 catch is CancellationError { throw CancellationError() }
                 catch { throw StorageError("The selected document is unreadable or changed. Import it again.") }
+                guard access.local || !passages.contains(where: \.recognized) else {
+                    throw StorageError("Select a local model to read scanned pages.")
+                }
                 return .document(passages)
             }
         case let .skill(id, version, .entry) where access.selectedSkill == id:
@@ -200,7 +211,8 @@ struct LibraryPartition {
     let identity: String
     fileprivate init(registry: ComponentRegistry, document: LibraryDocument) {
         url = registry.file(document.id).appendingPathExtension("fts5")
-        identity = document.id.uuidString + ":" + String(document.version) + ":" + document.digest
+        identity = document.id.uuidString + ":" + String(document.version) + ":" + document.digest +
+            (document.name.lowercased().hasSuffix(".pdf") ? ":pdf2" : "")
     }
 }
 
