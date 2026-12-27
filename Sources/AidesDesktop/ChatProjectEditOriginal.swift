@@ -15,13 +15,16 @@ struct ChatProjectEditOriginal: View {
     @ViewState private var failed = false
 
     var body: some View {
-        if file.status == .unknown, [.modify, .delete, .move].contains(file.kind), let deadline = file.expires {
+        if file.status == .unknown, file.directoryPaths == nil,
+           [.modify, .delete, .move].contains(file.kind), let deadline = file.expires {
             VStack(alignment: .leading, spacing: 4) {
                 if deadline > .now {
-                    Button(saved ? ccText("Copy saved on this Mac", "副本已存到本机") :
-                               ccText("Verify and save original as…", "核验并另存原件…"), action: save)
+                    Button(ccText("Verify and save original as…", "核验并另存原件…"), action: save)
                         .desktopLink().disabled(pending != nil)
                         .accessibilityIdentifier("edit-original")
+                    if saved {
+                        Label(ccText("Copy saved on this Mac", "副本已存到本机"), systemImage: "checkmark.circle")
+                    }
                     Text(ccText("Available for verification until ", "可核对至 ") +
                          deadline.formatted(date: .abbreviated, time: .shortened))
                         .foregroundStyle(DesktopSecondary())
