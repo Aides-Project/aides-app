@@ -83,6 +83,13 @@ struct HomeDependencyTests {
         #expect(removed { $0.handoffs?.records[record.id]?.status = .unknown })
         #expect(removed { $0.app.devices.removeAll { $0.id == f.manager.id } })
         #expect(removed { $0.bindings?[0].generation = UUID() })
+        // The connector can remain enabled at the same generation while the
+        // settings that authorized the original operation have changed.
+        #expect(try removed { state in
+            var settings = try #require(state.components.settings[f.binding.id]?.objectValue)
+            settings["expires"] = .int(Int(now.timeIntervalSince1970) + 120)
+            state.components.settings[f.binding.id] = .object(settings)
+        })
         #expect(removed { $0.context.forgotten[record.sourceMessageID] = true })
         #expect(removed { $0.context.forgotten[record.targetMessageID] = true })
         #expect(removed { $0.app.chats.removeAll { $0.id == record.targetChatID } })
