@@ -134,6 +134,7 @@ struct ChatHistory {
         private let stamp: String
         let parents: [UUID: String]?
         let usesMemory: Bool
+        let reportSource: ReportSource?
         let updatedUserText: String?
         let updatedAssistantText: String?
         var derived: Bool { parents != nil || usesMemory }
@@ -247,6 +248,8 @@ struct ChatHistory {
             revision = end
             parents = trace.localHistory
             usesMemory = trace.localMemory != nil
+            reportSource = !trace.restricted && trace.sources.isEmpty && pin.queuedAfter == nil &&
+                pin.steeredReplyID == nil ? ReportSource(pin) : nil
             // A restored source is a new grant. Keep the original encoding
             // for pairs that have never been excluded.
             let floor = state.contextVisibility?[user.id].map { ":\($0)" } ?? ""
@@ -375,13 +378,8 @@ struct ChatHistory {
                 } else if localRequest != nil, let prior = turns.last,
                           prior[0].text.utf8.elementsEqual(user.text.utf8),
                           prior[1].text.utf8.elementsEqual(next.text.utf8),
-                          positions[prior[1].id] == i - 1, !restricted.contains(prior[1].id),
-                          pairs[next.id] != nil, pairs[prior[1].id] != nil,
-                          let a = state.context.requests[prior[1].id], let b = state.context.requests[next.id],
-                          a.deviceID == b.deviceID, a.preferenceRevision == b.preferenceRevision,
-                          a.scope == b.scope, a.queuedAfter == nil, b.queuedAfter == nil,
-                          state.context.traces[prior[1].id]?.sources.isEmpty == true,
-                          state.context.traces[next.id]?.sources.isEmpty == true {
+                          positions[prior[1].id] == i - 1, let source = pairs[next.id]?.reportSource,
+                          source == pairs[prior[1].id]?.reportSource {
                     // Both LocalPairs passed the same target, visibility and
                     // single-call checks. Never equate two distinct attempts
                     // by the wording of an error alone.
@@ -598,10 +596,12 @@ struct ChatHistory {
     }
 
     private func redundant(for query: String) -> Set<UUID> {
-        guard !repetitions.isEmpty, query.utf8.count <= 2048,
+        guard query.utf8.count <= 2048 else { return [] }
+        let reports = repeatedReports(for: query)
+        guard !repetitions.isEmpty || !reports.isEmpty,
               !TaskContext.historical(query), !TaskContext.recalls(query), !TaskContext.dated(query),
               UUID(uuidString: query) == nil, !(query.utf8.count == 10 && query.contains("-")) else { return [] }
-        return repetitions
+        return repetitions.union(reports)
     }
 
     func removeRepetitions(from recent: inout [ModelMessage], question: String) {
