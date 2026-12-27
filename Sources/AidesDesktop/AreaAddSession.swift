@@ -22,7 +22,7 @@ final class AreaAddSession {
         }
     }
 
-    typealias Operation = (ComponentJSON) async throws -> Bool
+    typealias Operation = @MainActor (ComponentJSON) async throws -> Bool
 
     struct Review: Identifiable {
         let id = UUID()
