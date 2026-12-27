@@ -14,9 +14,10 @@ client before the full synthetic answer is delivered. No UI paint timing.
 acceptedMS ends at the submission response. Preparation starts immediately
 before TurnPreparation.prepare. Dispatch is entry to the mock after policy
 validation. textToClientMS starts just before the first model callback and
-includes the paired preview's long-poll interval (up to 160 ms while empty).
+includes the paired preview wakeup (previously polled at 160 ms while empty).
+Preparation and the submission response may overlap.
 visibleMS and polledCompletionMS both start at submission. The latter ends
-on observing the completed state, not at server commit. P95 uses nearest
+when the sender observes completion. P95 uses nearest
 rank for at least 20 samples and is omitted on smaller groups.
 """
 import argparse
