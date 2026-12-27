@@ -31,6 +31,7 @@ package struct HomeAgentItem: Codable, Equatable, Sendable, Identifiable {
     package var snoozedUntil: Date?
     package var sourceNames: [String] = []
     package var count = 1
+    package var blockedCount = 0
     package var expiresAt: Date?
     package var eventDate: Date?
     package var previousEventDate: Date?
@@ -68,6 +69,7 @@ package struct HomeAgentConversation: Codable, Equatable, Sendable, Identifiable
         package let question: String
         package let answer: String
         package var tasks: [HomeAgentTaskReference]?
+        package var itemVersions: [String]?
         package init(question: String, answer: String) {
             self.question = question
             self.answer = answer

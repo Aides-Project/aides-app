@@ -36,6 +36,10 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         settings.enabled && (settings.pausedUntil ?? .distantPast) <= now
     }
 
+    func visibleKind(_ item: HomeCandidate, now: Date) -> Bool {
+        active(now) && entries[item.version]?.dismissed != true && !settings.muted.contains(item.kind)
+    }
+
     func visible(_ item: HomeCandidate, now: Date) -> Bool {
         guard active(now), !settings.muted.contains(item.kind) else { return false }
         let entry = entries[item.version]
@@ -56,11 +60,11 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
 }
 
 extension ServerState {
-    func homeCandidates(for device: UUID, now: Date) -> [HomeCandidate] {
+    func homeCandidates(for device: UUID, now: Date, shared: [HomeCandidate]? = nil) -> [HomeCandidate] {
         guard let workspaceID, homeAgent?.settings.enabled != false,
               app.devices.contains(where: { $0.id == device }) else { return [] }
         var seen = Set<String>()
-        return homeFacts(for: device, now: now).compactMap { source -> HomeCandidate? in
+        return homeFacts(for: device, now: now, shared: shared).compactMap { source -> HomeCandidate? in
             var item = homeLinked(source, for: device, now: now)
             guard (item.expiresAt ?? .distantFuture) > now else { return nil }
             item.id = Host.digest(workspaceID.uuidString + "/" + item.id)
@@ -78,7 +82,11 @@ extension ServerState {
               force || context.homeRevision != app.revision else { return }
         context.homeRevision = app.revision
         if let ids = context.homePageReviews, !ids.isEmpty {
-            context.homePageReviews = ids.filter { components.receipts[$0]?["status"] == .string("waiting") }
+            context.homePageReviews = ids.filter { id in
+                guard let row = components.receipts[id], row["status"] == .string("waiting"),
+                      let stamp = row["timestamp"]?.intValue else { return false }
+                return Double(stamp) + OperationLimits.approvalLifetime > now.timeIntervalSince1970
+            }
         }
         if homeAgent?.workspace != workspaceID { homeAgent = nil }
         if homeAgent?.settings.enabled == false {
@@ -111,8 +119,9 @@ extension ServerState {
         if ledger.settings.enabled {
             consider(ledger.settings.pausedUntil)
             consider(nextHomeFactCheck(after: now))
+            let common = homeSharedFacts(now: now)
             for device in peers {
-                for item in homeCandidates(for: device, now: now) {
+                for item in homeCandidates(for: device, now: now, shared: common) {
                     objects.insert(item.id)
                     authorized[device, default: []].insert(item.version)
                     guard versions.insert(item.version).inserted else { continue }
@@ -161,7 +170,11 @@ extension ServerState {
         guard ledger.settings.enabled else { return result }
         let candidates = homeCandidates(for: device, now: now)
         let projected = candidates.filter {
-            ledger.active(now) && ledger.entries[$0.version]?.dismissed != true && !ledger.settings.muted.contains($0.kind)
+            guard ledger.visibleKind($0, now: now) else { return false }
+            guard $0.kind == .dependency else { return true }
+            let entry = ledger.entries[$0.version]
+            return result.modelAvailable && ledger.settings.suggestions &&
+                entry?.assessedBy == ledger.settings.modelID && entry?.suggested == true
         }.map { source in
             var item = HomeAgentItem(id: source.id, version: source.version, kind: source.kind)
             item.chatID = source.chatID
@@ -172,6 +185,7 @@ extension ServerState {
             item.receiptID = source.receiptID
             item.connectionID = source.connectionID
             item.count = source.count
+            item.blockedCount = source.blockedCount
             item.expiresAt = source.expiresAt
             item.eventDate = source.eventDate
             item.previousEventDate = source.previousEventDate
@@ -193,6 +207,7 @@ extension ServerState {
             if left != right { return left < right }
             if (a.followUntil != nil) != (b.followUntil != nil) { return a.followUntil != nil }
             if a.suggested != b.suggested { return a.suggested }
+            if a.blockedCount != b.blockedCount { return a.blockedCount > b.blockedCount }
             if a.count != b.count { return a.count > b.count }
             return a.id < b.id
         }

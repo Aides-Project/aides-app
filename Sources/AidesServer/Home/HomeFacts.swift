@@ -4,19 +4,33 @@ import Foundation
 extension ServerState {
     /// The two sets are acceleration hints only. A stale entry can never grant
     /// access or make a decision actionable after the source changed.
-    func homeFacts(for device: UUID, now: Date) -> [HomeCandidate] {
+    func homeFacts(for device: UUID, now: Date, shared: [HomeCandidate]? = nil) -> [HomeCandidate] {
         guard workspaceID != nil, (try? requirePairedDevice(device)) != nil else { return [] }
-        let waiting = context.homeWaiting ?? Set(runs.indices.filter { runs[$0].status == .waiting })
-        var result = waiting.compactMap { index -> HomeCandidate? in
-            guard runs.indices.contains(index) else { return nil }
-            return homeTask(runs[index], for: device, now: now)
-        }
+        var result = shared ?? homeSharedFacts(now: now)
         let pages = context.homePageReviews ?? Set(components.receipts.keys)
         for id in pages {
             if let review = homePage(id, for: device, now: now) { result.append(review) }
         }
-        result.append(contentsOf: homeAutomationFacts(now: now))
+        if context.homeDependencyIDs?.isEmpty == false {
+            result.append(contentsOf: homeDependencyFacts(for: device, now: now))
+        }
         return result.sorted { $0.id < $1.id }
+    }
+
+    /// Only workspace-visible task status and managed automations are common.
+    /// Check the original requester once. Per-device calendars, page proofs,
+    /// restricted handoffs and the final read remain outside this shared pass.
+    func homeSharedFacts(now: Date) -> [HomeCandidate] {
+        let waiting = context.homeWaiting ?? Set(runs.indices.filter { runs[$0].status == .waiting })
+        var result = waiting.compactMap { index -> HomeCandidate? in
+            guard runs.indices.contains(index), let request = context.requests[runs[index].id],
+                  var item = homeTask(runs[index], for: request.deviceID, now: now) else { return nil }
+            item.blockedCount = homeBlockedQueueCount(runs[index], for: request.deviceID)
+            if item.blockedCount > 0 { item.version += "/queue/\(item.blockedCount)" }
+            return item
+        }
+        result.append(contentsOf: homeAutomationFacts(now: now))
+        return result
     }
 
     func homeTask(_ run: Run, for device: UUID, now: Date) -> HomeCandidate? {

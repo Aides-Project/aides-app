@@ -20,4 +20,5 @@ struct HomeCandidate: Equatable, Sendable {
     var previousEventDate: Date?
     var evidence: [String] = []
     var sourceNames: [String] = []
+    var blockedCount = 0
 }

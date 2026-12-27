@@ -68,7 +68,8 @@ actor HomeCoordinator {
                         try Task.checkCancellation()
                         guard work.valid(in: state, now: .now) else { throw CancellationError() }
                         state.homeAgent?.entries[work.item.version]?.assessedBy = model.id
-                        state.homeAgent?.entries[work.item.version]?.suggested = result.suggest
+                        state.homeAgent?.entries[work.item.version]?.suggested =
+                            work.item.kind == .dependency ? result.reason == .ready : result.suggest
                         state.revise()
                     }
                 } catch is CancellationError {
