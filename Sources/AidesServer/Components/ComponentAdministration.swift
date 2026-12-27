@@ -97,6 +97,19 @@ extension ServerState {
                 }
                 if kind == .connector {
                     keys.insert(identity + ".resourceHint")
+                    // Management can display operation titles before any page is enabled.
+                    // Never include other page, script or provider fields in this projection.
+                    if localized, let english = package.definitions?["locales/en.json"] {
+                        for operation in body["operations"]?.list ?? [] {
+                            guard let id = operation["id"]?.stringValue,
+                                  let name = operation["name"]?.stringValue else { continue }
+                            let marker = ComponentMessages.marker
+                            let key = name.hasPrefix(marker) ? String(name.dropFirst(marker.count)) : "op." + id
+                            guard let source = english[key]?.stringValue,
+                                  name.hasPrefix(marker) || source == name else { continue }
+                            keys.insert(key)
+                        }
+                    }
                     var display = body.objectValue ?? [:]
                     display["purposeUses"] = DataPurposePolicy.catalog(body, entry: entry.id, package: package, state: self)
                     display["supportsDocuments"] = .bool(body["resources"]?.list.contains { $0["type"] == .string("documents") } == true)
@@ -136,7 +149,7 @@ extension ServerState {
                     return .object(["id":.string(package.storageKey),"languages":extra["languages"] ?? .array([])])
                 }
                 if !tables.isEmpty, let generation = package.generation {
-                    let scope = [workspaceID?.uuidString, area?.uuidString, project?.uuidString,
+                    let scope = ["operation-titles-v1", workspaceID?.uuidString, area?.uuidString, project?.uuidString,
                                  package.storageKey, generation.uuidString, package.digest].map { $0 ?? "-" }
                     let grants = active.filter { $0.component == package.storageKey }.map { $0.id.uuidString }.sorted()
                     let stamp = LocalImport.digest(Data((scope + grants + [String(contextRevision ?? 0)]).joined(separator: ":").utf8))
