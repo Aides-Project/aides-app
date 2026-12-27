@@ -21,7 +21,7 @@ extension ComponentClient {
               let route = nativeHostOperation(.object(["operation": .string(operation)]), page: binding)?["execution"],
               route.text("capability") == "service", route["profile"]?.fieldID == name, route.text("action") == op.action
         else { return label }
-        var lines = [label, (name == "discord" ? "Discord" : "Telegram") + " · " + binding.text("area")]
+        var lines = [label, name == "discord" ? "Discord" : "Telegram", ccText("Area ", "领域 ") + binding.text("area")]
         if op == .confirm {
             lines.append(ccText("Replaces the previous binding for this user and chat, including in other areas.",
                                 "将替换此用户和会话的原绑定，包括其他领域的绑定。"))

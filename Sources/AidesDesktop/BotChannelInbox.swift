@@ -3,9 +3,12 @@ import SwiftUI
 
 extension BotChannelForm {
     func peer(_ row: JSON) -> String {
-        var items = [label("User", "用户") + " " + row.text("sender"), label("Chat", "会话") + " " + row.text("chat")]
+        var items = [label("Chat", "会话") + " " + row.text("chat")]
+        if row.text("sender") != row.text("chat") {
+            items.append(label("User", "用户") + " " + row.text("sender"))
+        }
         if !row.text("guild").isEmpty { items.append(label("Server", "服务器") + " " + row.text("guild")) }
-        return items.joined(separator: " · ")
+        return items.joined(separator: "\n")
     }
 
     @ViewBuilder var bindings: some View {
@@ -17,7 +20,7 @@ extension BotChannelForm {
                 GroupBox {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(verbatim: peer(row)).desktopUIFont(.headline)
-                        Text(label("Expires", "有效期至") + " · " + date(row, "expires"))
+                        ServiceFacts([label("Expires", "有效期至"), date(row, "expires")])
                         consent(row)
                         if session.permits(.confirm) {
                             Button(label("Confirm binding", "确认绑定")) { session.request(.confirm, row: row) }
@@ -31,7 +34,11 @@ extension BotChannelForm {
         }
         Text(label("Linked chats", "已绑定会话")).desktopUIFont(.headline)
         if data.bindings.isEmpty {
-            Text(label("No bindings yet. Create a code, run /bind, then read the inbox.", "暂无绑定。请生成绑定码，执行 /bind 后读取收件箱。"))
+            if data.proposals.isEmpty && session.permits(.bindcode) {
+                Text(label("No bindings yet. Create a code, run /bind, then read the inbox.", "暂无绑定。请生成绑定码，执行 /bind 后读取收件箱。"))
+            } else if data.proposals.isEmpty {
+                Text(label("To link a chat, enable one-time codes in Area Settings.", "请在领域设置中启用一次性绑定码，以便绑定会话。"))
+            }
         } else {
             Text(label("Muting cancels subscriptions and blocks sending. Receiving continues. Unlinking also removes messages.",
                        "静音将取消订阅并阻止外发，仍可收件。解除绑定还会清退来信。"))
@@ -40,7 +47,7 @@ extension BotChannelForm {
         ForEach(data.bindings, id: \.fieldID) { row in
             Divider()
             Text(verbatim: peer(row)).desktopUIFont(.headline)
-            Text(label("Linked", "绑定于") + " · " + date(row, "since")).foregroundStyle(DesktopSecondary())
+            ServiceFacts([label("Linked", "绑定于"), date(row, "since")])
             consent(row)
             if row.flag("muted") { Label(label("Muted", "已静音"), systemImage: "bell.slash") }
             if session.permits(.mute) {
@@ -71,7 +78,11 @@ extension BotChannelForm {
     @ViewBuilder var messages: some View {
         if !data.proposals.isEmpty { Text(label("Review the pending request under Bindings.", "请在「绑定」中核对待确认请求。")) }
         if data.messages.isEmpty {
-            Text(label("No incoming messages. Use /deliver from a linked chat.", "暂无来信。请从已绑定会话使用 /deliver 投递。"))
+            if data.ready && !data.bindings.isEmpty {
+                Text(label("No incoming messages. Use /deliver from a linked chat.", "暂无来信。请从已绑定会话使用 /deliver 投递。"))
+            } else if data.ready && data.proposals.isEmpty {
+                Text(label("Link a chat under Bindings to receive messages.", "请先在「绑定」中添加会话以接收来信。"))
+            }
         } else {
             Text(label("Latest 50 messages at most. External text cannot authorize an operation.",
                        "最多显示最新 50 条来信。外部文本无权批准操作。"))
@@ -82,9 +93,10 @@ extension BotChannelForm {
             DisclosureGroup {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(verbatim: row.text("text")).desktopUIFont(.body)
-                    Text(label("Delivery ID", "投递编号") + " · " + row.fieldID)
-                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                    Text(label("Expires", "有效期至") + " · " + date(row, "expires"))
+                    DisclosureGroup(label("Delivery ID", "投递编号")) {
+                        Text(verbatim: row.fieldID).textSelection(.enabled)
+                    }.desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    ServiceFacts([label("Expires", "有效期至"), date(row, "expires")])
                     if let target = data.target(row), data.eligible(target), session.permits(.reply) {
                         if data.outbox == nil {
                             Text(label("Read subscriptions and receipts before replying.", "回复前请读取订阅与回执。"))
@@ -100,7 +112,10 @@ extension BotChannelForm {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             } label: {
-                Text(verbatim: peer(row) + " · " + date(row, "received"))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: peer(row))
+                    Text(verbatim: date(row, "received")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                }
             }
         }
     }

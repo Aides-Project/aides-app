@@ -5,10 +5,13 @@ extension BotChannelForm {
     @ViewBuilder var notifications: some View {
         if let outbox = data.outbox {
             if let count = outbox["unknown"]?.intValue, count > 0 {
-                Label(label("Unknown results", "结果未知") + " · " + String(count), systemImage: "exclamationmark.triangle")
+                Label(label("Unverified deliveries (\(count)). Check the chat before sending anything else.",
+                            "有 \(count) 条发送结果尚未核实。请先核对会话，勿重发。"), systemImage: "exclamationmark.triangle")
                     .foregroundStyle(DesktopWarning())
             }
-            if session.permits(.notify) {
+            let unresolved = data.deliveries.filter { !["sent", "cancelled"].contains($0.text("status")) }
+            ForEach(unresolved, id: \.botReceiptID) { row in receipt(row) }
+            if session.permits(.notify), data.ready {
                 BotChannelDestinations(form: self)
             }
             Text(label("Subscriptions", "订阅")).desktopUIFont(.headline)
@@ -30,11 +33,16 @@ extension BotChannelForm {
                     DisclosureGroup(peer(link)) { BotChannelSubscribe(form: self, link: link) }
                 }
             }
-            Text(label("Delivery receipts", "发送回执")).desktopUIFont(.headline)
-            if data.deliveries.isEmpty { Text(label("No recent receipts for these chats.", "这些会话暂无近期回执。")) }
-            ForEach(data.deliveries, id: \.botReceiptID) { row in
-                Divider()
-                receipt(row)
+            let history = data.deliveries.filter { ["sent", "cancelled"].contains($0.text("status")) }
+            if !history.isEmpty {
+                DisclosureGroup(label("Delivery receipts", "发送回执")) {
+                    ForEach(history, id: \.botReceiptID) { row in
+                        Divider()
+                        receipt(row)
+                    }
+                }
+            } else if data.deliveries.isEmpty {
+                Text(label("No recent receipts for these chats.", "这些会话暂无近期回执。"))
             }
         } else {
             Text(label("Read subscriptions and receipts to check the current destinations.", "请读取订阅与回执，核对当前可发目标。"))
@@ -44,9 +52,10 @@ extension BotChannelForm {
     @ViewBuilder func subscription(_ row: JSON) -> some View {
         Text(verbatim: peer(row)).desktopUIFont(.headline)
         if let event = BotChannelEvent(rawValue: row.text("event")), let text = event.body(row.text("template")) {
-            Text(verbatim: label("Status only", "仅状态") + " · " + text)
+            Text(verbatim: text)
+            Text(label("Status only", "仅状态")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         }
-        Text(label("Expires", "有效期至") + " · " + date(row, "expiresAt")).desktopUIFont(.callout)
+        ServiceFacts([label("Expires", "有效期至"), date(row, "expiresAt")])
     }
 
     @ViewBuilder func receipt(_ row: JSON) -> some View {
@@ -63,11 +72,15 @@ extension BotChannelForm {
             if let link = data.bindings.first(where: { $0["id"] == row["binding"] }) {
                 Text(verbatim: peer(link))
             }
-            Text(verbatim: row.text("event") + " · " + row.text("eventID") + " · " + date(row, "updatedAt"))
-            Text(verbatim: label("Receipt", "回执") + " · " + row.text("receipt"))
-            if let id = row["messageID"]?.stringValue {
-                Text(verbatim: label("Provider message ID", "平台消息 ID") + " · " + id)
-            }
+            let event = BotChannelEvent(rawValue: row.text("event"))?.body(label("status.en", "status.zh"))
+            ServiceFacts([event ?? row.text("event"), date(row, "updatedAt")])
+            DisclosureGroup(label("Receipt details", "回执详情")) {
+                ServiceFacts([label("Event ID", "事件 ID"), row.text("eventID")])
+                ServiceFacts([label("Receipt", "回执"), row.text("receipt")])
+                if let id = row["messageID"]?.stringValue {
+                    ServiceFacts([label("Provider message ID", "平台消息 ID"), id])
+                }
+            }.textSelection(.enabled)
         }.desktopUIFont(.callout)
     }
 }
@@ -132,7 +145,8 @@ private struct BotChannelSubscribe: View {
                 .init("7d", session.copy("7 days", "7 天"))
             ])
             Text(form.audience)
-            Text(verbatim: session.copy("Status only", "仅状态") + " · " + (event.body(template) ?? ""))
+            Text(session.copy("Status only", "仅状态")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            Text(verbatim: event.body(template) ?? "")
             Text(session.copy("Each notification needs separate approval.", "每次通知仍须单独审批。"))
             if session.data.input(.subscribe, row: link, event: event, template: template, duration: duration) != nil {
                 Button(session.copy("Review subscription", "预览订阅")) {

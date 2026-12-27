@@ -86,7 +86,7 @@ struct BotChannelPanel: View {
             } else if failed || session != nil {
                 Text(L10n.text("Review required")).foregroundStyle(DesktopWarning())
                 BotChannelRecovery(client: client, binding: binding, online: true)
-                Button(L10n.text("Reload")) { reload = UUID() }
+                Button(L10n.text("Reload")) { reload = UUID() }.buttonStyle(.desktopFlat)
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -101,7 +101,7 @@ struct BotChannelPanel: View {
             do {
                 let response = try await client.pageRequest("page", binding: binding)
                 try Task.checkCancellation()
-                guard epoch == client.epoch, let package = client.botPackage(for: binding) else { return }
+                guard epoch == client.epoch, let package = client.botPackage(for: binding) else { failed = true; return }
                 let page = try ComponentPage(response["page"] ?? .null,
                     tables: package["locales"]?.objectValue ?? [:], preferences: client.componentPreferences)
                 session = try BotChannelSession(client: client, binding: binding, page: page) { [workspace] in
@@ -136,16 +136,16 @@ struct BotChannelForm: View {
     var platform: String { discord ? "Discord" : "Telegram" }
     func label(_ en: String, _ zh: String) -> String { session.copy(en, zh) }
 
-    private var origin: String {
-        [platform, session.account.fieldName, label("Area", "领域") + " " + data.area,
-         (data.inbox ?? data.code).map { label("Bot", "机器人") + " " + $0.text("bot") } ?? ""]
-            .filter { !$0.isEmpty }.joined(separator: " · ")
+    private var origin: [String] {
+        let area = workspace.state.areas.first { $0.id == session.client.area }?.name ?? data.area
+        return [platform, session.client.accountLabel(session.account), label("Area", "领域") + " " + area,
+                (data.inbox ?? data.code).map { label("Bot", "机器人") + " " + $0.text("bot") } ?? ""]
     }
 
     private var approvalSource: String {
         let operation = session.pending?["review"]?.text("operation") ?? ""
         let bot = (data.inbox ?? data.code).map { label("Bot", "机器人") + " " + $0.text("bot") }
-        let caption = [session.account.fieldName, bot].compactMap { $0 }.joined(separator: " · ")
+        let caption = [session.client.accountLabel(session.account), bot].compactMap { $0 }.joined(separator: "\n")
         return session.client.botReviewSource(caption, binding: session.binding, operation: operation)
     }
 
@@ -161,14 +161,16 @@ struct BotChannelForm: View {
                 ["discord","telegram"].contains($0.text("entry")) && !client.pagePresentation($0).needsReview
         }
         return VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: origin).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            ServiceFacts(origin)
             if !others.isEmpty {
                 DesktopPicker(label("Switch source", "切换来源"), selection: Binding(
                     get: { session.binding.fieldID }, set: { show(.component($0)) }),
                     options: others.map { DesktopOption($0.fieldID, client.pagePresentation($0).label) },
                     showsLabel: false)
             }
-            Label(label("Receive commands", "接收指令"), systemImage: "tray.and.arrow.down")
+            if session.permits(.inbox), data.inbox == nil {
+                Label(label("Receive commands", "接收指令"), systemImage: "tray.and.arrow.down")
+            }
             if session.permits(.outbox) {
                 Label(label("Sending requires chat consent and individual approval.", "外发须会话同意并逐次审批。"),
                       systemImage: "checkmark.shield")
@@ -267,7 +269,7 @@ struct BotChannelForm: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: (discord ? "/bind code:" : "/bind ") + row.text("code")).desktopCodeFont()
                 .accessibilityIdentifier("bot-code")
-            Text(label("Expires", "有效期至") + " · " + date(row, "expires"))
+            ServiceFacts([label("Expires", "有效期至"), date(row, "expires")])
             Text(discord ?
                 label("Run this slash command in the intended chat. Only add notify:true to consent to posts in a server channel.",
                       "请在目标会话中执行此斜杠指令。仅同意向服务器频道发帖时添加 notify:true。") :
@@ -287,8 +289,9 @@ struct BotChannelForm: View {
         case "paused": label("Paused. Verify the bot ID and token, then reconnect in Accounts.", "已暂停。请核对机器人 ID 和令牌，然后在账户中重连。")
         default: label("Connecting. Read the inbox again shortly.", "连接中，请稍后重新读取收件箱。")
         }
-        Label(status + " · " + date(row, "updated"), systemImage: data.ready ? "antenna.radiowaves.left.and.right" : "pause.circle")
+        Label(status, systemImage: data.ready ? "antenna.radiowaves.left.and.right" : "pause.circle")
             .desktopUIFont(.callout)
+        ServiceFacts([label("Updated", "更新于"), date(row, "updated")])
         if row.flag("gap") {
             Text(label("Messages may be missing after a disconnect.", "断线后可能有消息漏收。")).foregroundStyle(DesktopWarning())
         }
