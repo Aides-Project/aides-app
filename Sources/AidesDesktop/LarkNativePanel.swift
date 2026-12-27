@@ -26,14 +26,21 @@ struct LarkNativePanel: View {
     private func label(_ en: String, _ zh: String) -> String { chinese ? zh : en }
     private var row: ComponentJSON? { selection.rows.first { $0.fieldID == selected } }
     private var region: String {
-        access.source == "feishu" ? label("Feishu · Mainland China","飞书 · 中国大陆") : label("Lark · International","Lark · 国际版")
+        access.source == "feishu" ? label("Feishu (Mainland China)","飞书（中国大陆）") : label("Lark (International)","Lark（国际版）")
     }
 
     var body: some View {
         VStack(alignment:.leading,spacing:10) {
             Text(verbatim:region).desktopUIFont(.headline)
-            Text(verbatim:access.accountLabel).desktopUIFont(.callout)
-            Text(verbatim:access.resource).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            NativePanelFact(label("Account","账号"), access.accountLabel)
+            if composing {
+                NativePanelFact(label("Folder","文件夹"), access.resource)
+            } else {
+                DisclosureGroup(label("Source details","来源详情")) {
+                    NativePanelFact(label("Account ID","账号 ID"), access.accountID)
+                    NativePanelFact(label("Folder","文件夹"), access.resource)
+                }.textSelection(.enabled)
+            }
             metadata
             if selection.ready {
                 if composing {
@@ -62,6 +69,7 @@ struct LarkNativePanel: View {
         }
         .frame(maxWidth:.infinity,alignment:.leading)
         .fixedSize(horizontal:false,vertical:true)
+        .buttonStyle(.desktopFlat)
         .privacySensitive()
     }
 
@@ -74,24 +82,26 @@ struct LarkNativePanel: View {
         }
         if !path.isEmpty { Text(verbatim:path.joined(separator:" › ")) }
         if !result.text("revision").isEmpty {
-            Text(verbatim:result.text("document") + " · " + label("Revision ","修订 ") + result.text("revision"))
+            NativePanelFact(label("Document","文档"), result.text("document"))
+            NativePanelFact(label("Revision","修订"), result.text("revision"))
         }
         let state = switch result.text("status") {
         case "empty": label("No matches on this page","本页没有匹配项")
         case "partial": label("Partial results","部分结果")
         case "offline": label("Offline. Reconnect and search again.","离线，请重新连接后检索。")
         case "rateLimited":
-            label("Rate limited. Retry in seconds","已限流。请在以下秒数后重试") + " · " + (result["retryAfter"]?.printable ?? "—")
-        default: label("As of","更新时间")
+            label("Rate limited. Retry after ","已限流，请在 ") + (result["retryAfter"]?.printable ?? "—") + label(" seconds."," 秒后重试。")
+        default: ""
         }
-        Text(verbatim:state + " · " + result.text("asOf")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+        if !state.isEmpty { Text(verbatim: state).desktopUIFont(.callout) }
+        NativePanelFact(label("As of","更新时间"), result.text("asOf"))
     }
 
     @ViewBuilder private var pagination: some View {
         let previous = selection.turn(to:selection.page - 1)
         let next = selection.turn(to:selection.page + 1)
         if previous != nil || next != nil {
-            HStack {
+            NativePanelActions {
                 if let previous { send(previous,label("Previous","上一页")) }
                 Text(verbatim:label("Page ","第 ") + String(selection.page) + label(""," 页"))
                 if let next { send(next,label("Next","下一页")) }
@@ -122,7 +132,7 @@ struct LarkNativePanel: View {
     private func picker(_ title: String, _ rows: [ComponentJSON]) -> some View {
         DesktopPicker(title, selection: $selected, options: [
             DesktopOption("", label("Choose…","请选择…"))
-        ] + rows.map { DesktopOption($0.fieldID, $0.text("title") + " · " + $0.fieldID) })
+        ] + rows.map { DesktopOption($0.fieldID, $0.text("title"), detail: $0.fieldID) })
         .accessibilityIdentifier("lark-select-" + selection.operation)
     }
 
@@ -153,7 +163,7 @@ struct LarkNativePanel: View {
         if let reload = selection.reloadFields() { send(reload,label("Choose another field","重新选择字段")) }
         if selection.currentSchema, let column = selection.column {
             if !selection.input.text("query").isEmpty {
-                Text(verbatim:label("Filter · ","筛选 · ") + selection.input.text("query"))
+                NativePanelFact(label("Filter","筛选"), selection.input.text("query"))
             }
             TextField(label("Filter by title or cell","按标题或单元格筛选"),text:filterBinding).desktopInput()
             if let search = selection.filter(filter) {
@@ -170,7 +180,10 @@ struct LarkNativePanel: View {
                         Text(verbatim:row.text("before"))
                         Button(label("Edit this cell…","修改此单元格…")) { creating = false; composing = true }
                     }
-                } else {
+                } else if !access.allowed.contains("update") {
+                    Text(label("To edit cells, enable updates for this account and area.",
+                               "如需编辑单元格，请在此账号和领域启用更新操作。")).foregroundStyle(DesktopSecondary())
+                } else if !selection.rows.isEmpty {
                     Text(label("No editable records on this page.","本页无可修改记录。")).foregroundStyle(DesktopSecondary())
                 }
             } else if !column.editable {

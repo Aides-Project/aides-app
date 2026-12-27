@@ -18,6 +18,7 @@ struct ConfluenceAccess: Equatable {
     }()
 
     let resource, label: String
+    var accountID: String { account.fieldID }
     let allowed: Set<String>
     private let workspace, binding, connector, account, generation: ComponentJSON
     private let project: UUID?
@@ -73,7 +74,7 @@ struct ConfluenceAccess: Equatable {
         self.generation = generation
         project = client.chatProject
         epoch = client.epoch
-        label = client.accountLabel(account) + " · " + account.fieldID
+        label = client.accountLabel(account)
         resource = value
         allowed = Set(Self.keys.keys.filter { name in
             guard let action = page.action(name), Self.matches(action),

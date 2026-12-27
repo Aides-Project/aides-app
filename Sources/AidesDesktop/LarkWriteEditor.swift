@@ -28,7 +28,8 @@ struct LarkWriteEditor: View {
                 creating ? label("Create one record","新增一条记录") : label("Update one cell","修改一个单元格")
             Text(title).desktopUIFont(.headline)
             if let row {
-                Text(verbatim:row.text("title") + " · " + row.fieldID)
+                Text(verbatim: row.text("title"))
+                NativePanelFact(label("Record ID","记录 ID"), row.fieldID)
                 Text(label("Before","修改前")).desktopUIFont(.callout)
                 Text(verbatim:row.text("before"))
             }
@@ -48,12 +49,22 @@ struct LarkWriteEditor: View {
                     guard self.preview == preview, change == preview else { return }
                     self.preview = nil
                     perform(preview)
-                }.accessibilityIdentifier("lark-submit")
+                }.buttonStyle(.desktopFlatProminent).accessibilityIdentifier("lark-submit")
                 Button(label("Back to editing","返回编辑")) { self.preview = nil }
             } else {
                 editor
+                if change == nil && !value.isEmpty {
+                    if paragraph {
+                        Text(label("Enter a single nonblank paragraph of up to 4,000 bytes.",
+                                   "请输入一段非空白的单行文字，最多 4000 字节。")).foregroundStyle(DesktopWarning())
+                    } else if let row, selection.column?.display(input) == row.text("before") {
+                        Text(label("The value hasn’t changed.", "值未更改。")).foregroundStyle(DesktopSecondary())
+                    } else {
+                        Text(label("Check the value and field format.", "请检查输入值和字段格式。")).foregroundStyle(DesktopWarning())
+                    }
+                }
                 Button(label("Preview change","预览变更")) { preview = change }
-                    .disabled(change == nil).accessibilityIdentifier("lark-preview")
+                    .buttonStyle(.desktopFlatProminent).disabled(change == nil).accessibilityIdentifier("lark-preview")
             }
             Button(label("Cancel","取消"),role:.cancel,action:cancel)
         }

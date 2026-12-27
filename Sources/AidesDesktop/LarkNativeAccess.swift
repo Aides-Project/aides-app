@@ -19,7 +19,7 @@ struct LarkNativeAccess: Equatable {
     static let writes: Set<String> = ["append","create","update"]
     let source: String
     let resource: String
-    let accountLabel: String
+    let accountLabel, accountID: String
     let allowed: Set<String>
 
     static func accepts(_ resource: String, source: String) -> Bool {
@@ -66,7 +66,8 @@ struct LarkNativeAccess: Equatable {
               let declared = item["connectors"]?[profile] else { return nil }
         source = profile
         resource = folder
-        accountLabel = client.accountLabel(account) + " · " + account.fieldID
+        accountLabel = client.accountLabel(account)
+        accountID = account.fieldID
         allowed = Set(Self.inputs.compactMap { name, keys -> String? in
             guard let action = page.action(name), ProjectNativeAction.matches(action,keys:keys),
                   let result = page.resultNode(for:name),
