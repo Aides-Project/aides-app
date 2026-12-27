@@ -19,13 +19,25 @@ struct ChatReadingWidgetTests {
     static func install(_ f: OperationFixture, duplicate: Bool = false) async throws -> Setup {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_READING_BOOKS"])
         let package = try LocalImport(at: URL(fileURLWithPath: path))
-        let registry = ComponentRegistry(workspace: f.service.host.directory)
+        let registry = ComponentRegistry(workspace: f.service.host.directory, testImports: true)
         let area = try #require(f.chat.areaID)
+        let token = UUID()
+        try package.stage(in: registry.workspace, id: token)
+        let gateway = OperationGateway(registry: registry)
+        let initial = await f.service.store.snapshot()
+        let installed = try await gateway.manage(.object([
+            "action": .string("install"), "token": .id(token), "revision": .int(initial.contextRevision ?? 0),
+            "hostCapabilities": HostCapability.advertisement
+        ]), device: f.owner, service: f.service)
+        let installation = try installed.identifier("installation")
+        let revision = await f.service.store.snapshot().contextRevision ?? 0
+        _ = try await gateway.manage(.object([
+            "action": .string("join"), "revision": .int(revision), "area": .id(area),
+            "workspaceID": .id(try #require(initial.workspaceID)), "installation": .id(installation),
+            "generation": .id(try installed.identifier("generation"))
+        ]), device: f.peer, service: f.service)
         return try await f.service.store.update { state in
-            try registry.install(package, state: &state)
-            let key = try #require(state.installed?.keys.first)
-            state.components.areaMembers = [area: [key]]
-            state.contextRevision = state.contextRevision ?? 0
+            let key = installation.uuidString
             let id = try state.editDataset(.object(["action": .string("createDataset"), "area": .id(area),
                 "installation": .string(key), "entry": .string("shelf"), "name": .string("Reading shelf")]),
                 in: registry).identifier("dataset")
@@ -164,6 +176,18 @@ extension ChatReadingWidgetTests {
                 #expect(selection["recordVersion"] == .int(7))
                 #expect(selection["operation"] == .string("browse"))
                 #expect(selection["readingPin"]?.stringValue == owner.reading?.pins[0])
+                let view = try state.activeBinding(setup.view)
+                let pane = try await service.invokePage(.object([
+                    "action": .string("invoke"), "requestID": .id(UUID()), "area": .id(view.area),
+                    "binding": .id(view.id), "version": .int(view.version), "presentationVersion": .int(4),
+                    "readOnly": .bool(true), "source": .string("rows"), "operation": .string("browse"),
+                    "project": .id(f.project.id), "hostCapabilities": HostCapability.advertisement,
+                    "input": .object(["stage": .string("reading"), "page": .int(1), "search": .string(""),
+                                      "field": .string("title")])
+                ]), device: f.owner, delivery: io)
+                let current = try #require(pane["data"]?["items"]?.list.first)
+                #expect(current["id"] == selection["record"] && current["version"] == selection["recordVersion"])
+                #expect(pane["data"]?["revision"] == selection["readingRevision"])
             }
             let unchanged = await latest()
             #expect(unchanged.components.datasets[setup.dataset]?.revision == state.components.datasets[setup.dataset]?.revision)
