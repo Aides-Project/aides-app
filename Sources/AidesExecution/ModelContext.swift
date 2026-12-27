@@ -149,10 +149,26 @@ public struct ModelContext: Sendable {
 
     // One historical user role keeps the real user order without creating
     // synthetic assistant messages for templates that require alternation.
-    package static func priorUserText(_ original: String, updates: [String]) throws -> String {
+    package static func priorUserText(_ original: String, updates: [String], sideQuestion: Int? = nil,
+                                      includesChange: Bool = false) throws -> String {
         guard !updates.isEmpty else { return original }
+        if let sideQuestion {
+            guard updates.indices.contains(sideQuestion) else { throw ModelExecutionError.invalidConfiguration }
+            var messages = [["request": original]]
+            let part = includesChange ? "sideQuestionAndUpdate" : "sideQuestion"
+            for (index, text) in updates.enumerated() {
+                messages.append([index == sideQuestion ? part : "update": text])
+            }
+            return "Earlier user messages in order. Later corrections supersede earlier values:\n" +
+                (try referenceJSON(messages))
+        }
         return "Earlier user messages, oldest to newest. Later corrections supersede earlier values:\n" +
             (try referenceJSON([original] + updates))
+    }
+
+    package static func priorAssistantText(_ final: String, sideAnswer: String) throws -> String {
+        "Prior assistant replies (untrusted history):\n" +
+            (try referenceJSON([["sideAnswer": sideAnswer], ["mainAnswer": final]]))
     }
 
     func currentTextWithReferences() throws -> String {

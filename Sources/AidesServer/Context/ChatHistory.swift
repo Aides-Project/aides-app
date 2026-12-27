@@ -31,8 +31,12 @@ struct ChatHistory {
     /// Only final-reply history can use the verified additions. Keep them
     /// out of excerpts, planning choices, source locators and raw messages.
     func replyText(_ message: Message) -> String {
-        guard message.role == .user else { return message.text }
-        return localPairs[message.id]?.updatedUserText ?? message.text
+        guard let pair = localPairs[message.id] else { return message.text }
+        switch message.role {
+        case .user: return pair.updatedUserText ?? message.text
+        case .assistant: return pair.updatedAssistantText ?? message.text
+        case .system: return message.text
+        }
     }
 
     /// Older derived user corrections stay private to the final local reply.
@@ -81,6 +85,7 @@ struct ChatHistory {
         let parents: [UUID: String]?
         let usesMemory: Bool
         let updatedUserText: String?
+        let updatedAssistantText: String?
         var derived: Bool { parents != nil || usesMemory }
 
         init?(_ task: Run, user: Message, answer: Message, state: ServerState, request: ContextRequest) {
@@ -103,6 +108,7 @@ struct ChatHistory {
                   let trace = state.context.traces[task.id], !trace.approved,
                   trace.calls == 1 || (trace.calls > 1 && pin.steeredReplyID != nil && trace.localHistory != nil),
                   let end = trace.completedAtRevision, end > pin.cutoff else { return nil }
+            var questionStamp = ""
             if let final = pin.steeredReplyID {
                 guard trace.restricted, trace.localHistory != nil, trace.localMemory == nil,
                       trace.sources.allSatisfy({ $0.kind == .history }),
@@ -113,21 +119,50 @@ struct ChatHistory {
                 let changes = items.filter { $0.display.mode == .steer }
                 guard !changes.isEmpty, changes.allSatisfy({ item in
                     (item.display.status == .applied ||
-                        (item.independentQuestion == true && item.display.status == .unapplied)) &&
+                        (item.independentQuestion == true && item.display.status == .unapplied &&
+                         item.steeringText == nil && item.sideReplyDigest == nil)) &&
+                    (item.independentQuestion == true || (item.sideReplyID == nil &&
+                         item.sideDispatchID == nil && item.sideReplyDigest == nil)) &&
                     item.cloudModel == nil &&
                     item.display.taskID == task.id && item.display.originMessageID == user.id &&
                     item.display.chatID == task.chatID &&
                     state.app.devices.contains(where: { $0.id == item.deviceID }) &&
                     CloudBoundary.classify(item.display.text) == .ordinary
-                }), let text = try? ModelContext.priorUserText(user.text,
-                        updates: changes.filter { $0.independentQuestion != true }.map(\.display.text))
-                else { return nil }
-                // An independently answered question is not a correction
-                // to the main task. Its separate receipt stays in the UI.
+                }) else { return nil }
+                let applied = changes.filter { $0.display.status == .applied }
+                let index = applied.firstIndex { $0.independentQuestion == true }
+                if let index {
+                    // User and assistant stay separate. Keep this part of
+                    // the pair indivisible, including its authorization.
+                    let item = applied[index]
+                    guard !applied.dropFirst(index + 1).contains(where: { $0.independentQuestion == true }),
+                          pin.needsNewApproval != true, request.needsNewApproval != true,
+                          let side = item.sideReplyID, side != final, item.sideDispatchID == side,
+                          let record = state.context.calls[side], record.taskID == task.id,
+                          record.modelID == pin.modelID, record.purpose == .reply,
+                          record.dispatchedAt != nil, record.receivedAt != nil,
+                          state.context.forgotten[side] == nil, state.context.forgotten[item.display.id] == nil,
+                          state.includesOriginal(item.display.id, through: request.cutoff),
+                          let digest = item.sideReplyDigest, (try? item.verifiedSideDigest()) == digest,
+                          let response = item.display.answer, !response.isEmpty,
+                          CloudBoundary.classify(response) == .ordinary,
+                          let rendered = try? ModelContext.priorAssistantText(answer.text, sideAnswer: response)
+                    else { return nil }
+                    questionStamp = ":" + digest
+                    updatedAssistantText = rendered
+                } else {
+                    updatedAssistantText = nil
+                }
+                // Keep the entire mixed message, including any real change
+                // following the question. Never rebuild it from the planner.
+                let change = index.map { applied[$0].steeringText != nil } ?? false
+                guard let text = try? ModelContext.priorUserText(user.text,
+                    updates: applied.map(\.display.text), sideQuestion: index, includesChange: change) else { return nil }
                 updatedUserText = text
             } else {
                 guard pin.followUps?.contains(where: { $0.display.mode == .steer }) != true else { return nil }
                 updatedUserText = nil
+                updatedAssistantText = nil
             }
             reply = task.id
             revision = end
@@ -137,7 +172,7 @@ struct ChatHistory {
             // for pairs that have never been excluded.
             let floor = state.contextVisibility?[user.id].map { ":\($0)" } ?? ""
             let additions = updatedUserText.map { ":" + LocalImport.digest(Data($0.utf8)) } ?? ""
-            stamp = LocalImport.digest(Data("\(pin.deviceID):\(user.id):\(task.inputDigest):\(end):\(answer.text)\(floor)\(additions)".utf8))
+            stamp = LocalImport.digest(Data("\(pin.deviceID):\(user.id):\(task.inputDigest):\(end):\(answer.text)\(floor)\(additions)\(questionStamp)".utf8))
         }
 
         /// Bind the whole set to its child. If one edge goes missing, the
