@@ -1,6 +1,9 @@
 import SwiftUI
 
-enum ChatReadingSpace: Hashable { case transcript }
+enum ChatReadingSpace: Hashable {
+    case transcript
+    static let inset: CGFloat = 34
+}
 
 /// Measure in transcript coordinates, independent of scroll movement. Retain
 /// the first visible paragraph if a placeholder above it changes size. During a
@@ -81,7 +84,9 @@ private struct ChatReadingScroll: ViewModifier {
                 // Detach a previously pinned bottom edge *before* expanding.
                 // The layout preference arrives after the first size change.
                 stopFollowing()
-                position.scrollTo(y: max(0, state.anchor.offset))
+                // The scroll target layout starts inside the transcript’s
+                // padding. Its coordinate space excludes the header margin.
+                position.scrollTo(y: state.anchor.offset - headerHeight - ChatReadingSpace.inset)
             })
             .onChange(of: chat) { state.anchor = ChatTimelineReadingAnchor() }
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + headerHeight }

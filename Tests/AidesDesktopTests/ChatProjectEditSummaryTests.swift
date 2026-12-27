@@ -216,11 +216,16 @@ struct ChatProjectEditSummaryTests {
                 capture: folder.appending(path: "\(label)-wide.png"))
             try await view.settle { view.window.attachedSheet == nil }
             try await view.waitForElement { $0.accessibilityIdentifier?() == "edit-wide" }
+            // SwiftUI may snap a near-top initial offset to the edge as
+            // the first items open. The subsequent full expansion must
+            // preserve the actual position after returning from the sheet.
+            let afterSheet = scroll.contentView.bounds.minY
+            #expect(abs(afterSheet - initial) <= 2)
             try await view.press("edit-view-all")
             try await view.settle()
             try await Task.sleep(for: .milliseconds(280))
             try view.capture(to: folder.appending(path: "\(label)-all.png"))
-            #expect(abs(scroll.contentView.bounds.minY - initial) < 2)
+            #expect(abs(scroll.contentView.bounds.minY - afterSheet) < 2)
             try await view.press("edit-view-all")
             try await view.settle()
         }
