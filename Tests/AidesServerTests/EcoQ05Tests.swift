@@ -20,11 +20,11 @@ struct EcoQ05Tests {
         try data.write(to: URL(filePath: dir).appending(path: file), options: .atomic)
     }
 
-    private static func archive(_ name: String) throws -> [String: CJ] {
+    private static func archive(_ name: String) throws -> (ComponentManifest, [String: CJ]) {
         let root = try #require(environment["AIDES_TEST_Q05_PACKS"])
         let data = try Data(contentsOf: URL(filePath: root).appending(path: name + "-1.0.0.zip"))
         let batch = try ComponentArchive.unpack(data)
-        return try PackageContract(files: batch.files).validate().1
+        return try PackageContract(files: batch.files).validate()
     }
 
     private static func report(_ operation: CJ, result: CJ, name: String, count: Int) throws {
@@ -54,8 +54,9 @@ struct EcoQ05Tests {
 
     @Test(.enabled(if: enabled))
     func publicWDIReportAndChatCard() async throws {
-        let definitions = try Self.archive("economics")
-        let operations = try #require(definitions["connector/worldbank.json"]?["operations"]?.arrayValue)
+        let (manifest, definitions) = try Self.archive("economics")
+        let entry = try manifest.fixtureConnectorPath("worldbank")
+        let operations = try #require(definitions[entry]?["operations"]?.arrayValue)
         let cards = try #require(definitions["views/series.json"]?["chat"]?.arrayValue)
         let api = WorldBankAPI { path, query in
             let file: String
@@ -96,8 +97,9 @@ struct EcoQ05Tests {
 
     @Test(.enabled(if: enabled))
     func annualDisclosuresWithComparativeColumns() async throws {
-        let definitions = try Self.archive("company-research")
-        let operations = try #require(definitions["connector/sec.json"]?["operations"]?.arrayValue)
+        let (manifest, definitions) = try Self.archive("company-research")
+        let entry = try manifest.fixtureConnectorPath("sec")
+        let operations = try #require(definitions[entry]?["operations"]?.arrayValue)
         let op = try #require(operations.first { $0["id"] == .string("compare") })
         for basis in ["original","latest"] {
             let client = SECClient(operation: "compare", input: ["cik":"320193", "basis":basis]) { path, limit in

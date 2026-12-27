@@ -24,7 +24,8 @@ struct NativePilotTests {
             state.app.areas.append(area)
             try registry.install(archive,state:&state)
             let id = try #require(state.installed?.keys.first)
-            let definition = try #require(state.installed?[id]?.definitions?["connector/"+key+".json"])
+            let package = try #require(state.installed?[id])
+            let definition = try package.fixtureConnector(key)
             let set = try state.editDataset(.object(["action":.string("createDataset"),"installation":.string(id),
                 "area":.id(area.id),"entry":.string(key),"name":.string("Study")]),in:registry).identifier("dataset")
             let collection = try state.editDataset(.object(["action":.string("createCollection"),"area":.id(area.id),"name":.string("Course")]),in:registry).identifier("dataset")

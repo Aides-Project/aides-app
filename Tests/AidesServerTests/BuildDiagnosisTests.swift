@@ -18,7 +18,7 @@ extension VercelTestAdapter {
     static func archiveFixture(_ original: LocalImport) throws -> LocalImport {
         let (originalManifest, definitions) = try PackageContract(files: original.files).validate()
         var files = original.files
-        let path = "connector/vercel.json"
+        let path = try originalManifest.fixtureConnectorPath("vercel")
         let manifest = try #require(files["component.json"])
         let connector = try #require(files[path])
         var package = try #require(JSONSerialization.jsonObject(with: manifest) as? [String:Any])

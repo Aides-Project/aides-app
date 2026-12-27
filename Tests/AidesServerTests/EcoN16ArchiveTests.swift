@@ -11,7 +11,8 @@ struct EcoN16ArchiveTests {
         let zip = try Data(contentsOf: URL(filePath: path))
         let batch = try ComponentArchive.unpack(zip)
         let (manifest, definitions) = try PackageContract(files: batch.files).validate()
-        let operations = try #require(definitions["connector/worldbank.json"]?["operations"]?.arrayValue)
+        let entry = try manifest.fixtureConnectorPath("worldbank")
+        let operations = try #require(definitions[entry]?["operations"]?.arrayValue)
         let live = ServiceHost.adapters.flatMap { $0.routes }.filter { $0.profile == "worldbank" }
         #expect(operations.count == 5)
         #expect(live.count == operations.count)

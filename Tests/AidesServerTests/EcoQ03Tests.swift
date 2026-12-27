@@ -34,7 +34,7 @@ struct EcoQ03Tests {
             try registry.verifyContents(package)
             #expect(package.github == nil)
             #expect(package.manifest.id == profile)
-            let connector = try #require(package.definitions?["connector/" + profile + ".json"])
+            let connector = try package.fixtureConnector(profile)
             let op = try #require(connector["operations"]?.list.first { $0["id"] == .string(operation) })
             let route = try #require(ServiceHost.adapters.flatMap { $0.routes }.first {
                 $0.profile == profile && $0.operation == operation

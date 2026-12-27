@@ -82,7 +82,11 @@ struct WebDAVTests {
         """#
         let path = ProcessInfo.processInfo.environment["AIDES_TEST_WEBDAV_ARCHIVE"]
         let supplied = try path.map { try ComponentArchive.unpack(Data(contentsOf:URL(filePath:$0))) }
-        let connector = try supplied.map { try JSONDecoder().decode(CJ.self,from:#require($0.files["connector/webdav.json"])) }
+        let connector = try supplied.map { archive in
+            let (metadata, definitions) = try PackageContract(files: archive.files).validate()
+            let path = try metadata.fixtureConnectorPath("webdav")
+            return try #require(definitions[path])
+        }
         let remotePreview = connector?["operations"]?.list.contains { $0["id"] == .string("previewfile") } ?? true
         let routes = WebDAVService.routes.filter { remotePreview || $0.operation != "previewfile" }
         let fileActions = ["filelist":"list","digest":"read","preview":"preview","save":"create"]

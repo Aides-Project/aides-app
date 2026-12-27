@@ -57,7 +57,8 @@ struct EcoN06OAuthTests {
         let package = InstalledComponent(manifest:manifest,source:batch.source,hashes:[:],definitions:definitions)
         #expect(!reviewed.matches(package))
         #expect(package.hostRequirements["ecosystemServices"] == .int(2))
-        let ops = try #require(definitions["connector/todoist.json"]?["operations"]?.arrayValue)
+        let definition = try package.fixtureConnector("todoist")
+        let ops = try #require(definition["operations"]?.arrayValue)
         #expect(ops.count == reviewed.actions.count)
         for op in ops {
             let action = try #require(reviewed.action(for:op))

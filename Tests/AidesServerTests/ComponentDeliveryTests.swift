@@ -199,8 +199,9 @@ struct ComponentDeliveryTests {
         let inspection = try await approve(try #require(request["approval"]?.uuid), user.id)
         #expect(inspection["data"]?["items"]?.list.map { $0["detail"]?.text } == ["failure","No action"])
         #expect(await server.gets.count == 6)
-        let body = installed.installed?[work.component]?.definitions?["connector/repository.json"]
-        let requiresHead = body?["operations"]?.list.first(where:{ $0["id"] == .string("post") })?["input"]?["required"]?.strings.contains("sha") == true
+        let installedPackage = try #require(installed.installed?[work.component])
+        let body = try installedPackage.fixtureConnector("repository")
+        let requiresHead = body["operations"]?.list.first(where:{ $0["id"] == .string("post") })?["input"]?["required"]?.strings.contains("sha") == true
         func post(_ text:String) async throws -> CJ {
             var fields:[String:CJ] = ["resource": .string("work/demo"),"number":.int(1),"body":.string(text)]
             if requiresHead { fields["sha"] = .string(String(repeating:"1",count:40)) }

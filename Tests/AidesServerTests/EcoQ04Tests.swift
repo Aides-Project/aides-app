@@ -372,7 +372,7 @@ extension EcoQ04Tests {
             let package = try #require(state.installed?[key])
             try registry.verifyContents(package)
             #expect(package.github == nil && package.manifest.id == id)
-            let entry = try #require(package.definitions?["connector/" + profile + ".json"])
+            let entry = try package.fixtureConnector(profile)
             let definitions = try #require(entry["operations"]?.arrayValue)
             let routes = ServiceHost.adapters.flatMap { $0.routes }.filter { $0.profile == profile }
             for route in routes {
