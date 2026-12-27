@@ -124,6 +124,9 @@ struct FollowUpInteractionTests {
                 peer.offlineReadback = true
                 try pressReturn(editor)
                 try await before.settle { peer.attempts.count == 1 && peer.readFailures > 0 && !peer.workspace.isWorking }
+                try await before.waitForElement { $0.accessibilityIdentifier?() == "chat-follow-up-check" }
+                #expect(!hasElement("chat-follow-up-rejected",in:before))
+                #expect(peer.workspace.pendingFollowUps[peer.chat.id]?.id == peer.attempts[0].requestID)
                 #expect(editor.string == draft)
                 try capture(before,"delivery-pending")
             }
@@ -450,6 +453,58 @@ struct FollowUpInteractionTests {
         }
     }
 
+    private func verifyRejection(_ message:String, in view:ChatTimelineFixture) async throws {
+        let expected = L10n.lookup(message)
+        let uncertain = L10n.lookup("Delivery unconfirmed. Check the conversation before sending again.")
+        try await view.waitForElement {
+            $0.accessibilityIdentifier?() == "chat-follow-up-rejected" &&
+                ($0.accessibilityLabel?() ?? $0.accessibilityTitle?() ?? "").contains(expected)
+        }
+        #expect(!hasElement("chat-follow-up-check",in:view))
+        #expect(!element(in:view.host) { $0.accessibilityLabel?() == uncertain })
+    }
+
+    @Test(arguments:[
+        "Queue the separate question or send it when this task finishes.",
+        "The last reply is in progress. Queue this message or send it after the task finishes."
+    ])
+    func rejectedSecondQuestionCanBeQueuedExplicitly(_ reason:String) async throws {
+        try #require(ProcessInfo.processInfo.environment["AIDES_CHAT_TIMELINE_LIVE"] != "1")
+        let peer = try FollowWindowPeer()
+        defer { peer.close() }
+        let suite = "AidesDesktopTests.follow-up-conflict." + UUID().uuidString
+        let prefs = try #require(UserDefaults(suiteName:suite))
+        defer { prefs.removePersistentDomain(forName:suite) }
+        let view = ChatTimelineFixture(workspace:peer.workspace,chat:peer.chat,windowPreferences:prefs)
+        defer { view.window.close() }
+        try await view.settle { view.find(ComposerTextView.self).count == 1 }
+        let first = try await type("Quick question: Which day follows Tuesday?",in:view)
+        try pressReturn(first)
+        try await view.settle { peer.state.chatFollowUps.count == 1 && first.string.isEmpty }
+        peer.applySteering(at:0,answer:"Wednesday.")
+        let original = peer.state.chatFollowUps[0]
+        let draft = "Quick question: Which month follows March?"
+        let editor = try await type(draft,in:view)
+        peer.conflictReason = reason
+        peer.rejectOnce = true
+        try pressReturn(editor)
+        try await view.settle { peer.attempts.count == 2 && !peer.workspace.isWorking }
+        try await verifyRejection(reason,in:view)
+        #expect(peer.workspace.pendingFollowUps[peer.chat.id] == nil)
+        #expect(editor.string == draft && peer.state.chatFollowUps == [original])
+        #expect(peer.task.status == .running && peer.state.tasks.count == 1)
+        if reason.hasPrefix("Queue") { try capture(view,"second-question-rejected") }
+        peer.workspace.error = nil
+        try pressReturn(editor,flags:.command)
+        try await view.settle { peer.attempts.count == 3 && editor.string.isEmpty && !peer.workspace.isWorking }
+        #expect(peer.attempts.map(\.mode) == [.steer,.steer,.queue])
+        #expect(peer.attempts[1].requestID != peer.attempts[2].requestID)
+        #expect(peer.state.chatFollowUps.map(\.status) == [.applied,.queued])
+        #expect(peer.state.chatFollowUps.last?.text == draft)
+        #expect(!hasElement("chat-follow-up-rejected",in:view))
+        #expect(peer.task.status == .running && peer.cancellations.isEmpty)
+    }
+
     @Test func failedOneShotPreservesDraftAndStopIsIndependent() async throws {
         try #require(ProcessInfo.processInfo.environment["AIDES_CHAT_TIMELINE_LIVE"] != "1")
         let peer = try FollowWindowPeer()
@@ -465,6 +520,8 @@ struct FollowUpInteractionTests {
         peer.rejectOnce = true
         try pressReturn(editor,flags:.command)
         try await view.settle { peer.attempts.count == 1 && !peer.workspace.isWorking }
+        try await verifyRejection("Message not sent. Your draft was kept.",in:view)
+        #expect(peer.workspace.pendingFollowUps[peer.chat.id] == nil)
         #expect(editor.string == draft && peer.state.chatFollowUps.isEmpty)
         peer.workspace.error = nil
         peer.workspace.connectionError = "Disconnected"
@@ -588,6 +645,7 @@ struct FollowUpInteractionTests {
     var cancellations = [UUID]()
     var withdrawals = [UUID]()
     var rejectOnce = false
+    var conflictReason = "Review the target."
     var loseAcknowledgement = false
     var dropBeforeDelivery = false
     var offlineReadback = false
@@ -758,7 +816,8 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
                        ProjectEditProtocol.header:ProjectEditProtocol.version]
         guard let response = HTTPURLResponse(url:url,statusCode:status,httpVersion:nil,headerFields:headers)
         else { throw ServerError.invalidResponse }
-        let data = status == 200 ? try AppJSON.encoder().encode(peer.state) : Data(#"{"message":"Review the target."}"#.utf8)
+        let data = status == 200 ? try AppJSON.encoder().encode(peer.state) :
+            try JSONSerialization.data(withJSONObject:["error":true,"reason":peer.conflictReason])
         client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
         client?.urlProtocol(self,didLoad:data)
         client?.urlProtocolDidFinishLoading(self)
