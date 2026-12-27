@@ -83,8 +83,6 @@
   "Show less": "收起",
   "Show [[1]] more": "另有 [[1]] 项",
   "Later ([[1]])": "稍后（[[1]]）",
-  "This item changed. Review it before sending your draft.": "事项已更新，请核对后再发送草稿。",
-  "Continue with the update": "按更新后的内容继续",
   "Following": "正在关注",
   "Muted": "已静音",
   "New local conversation": "新建本地对话",
@@ -111,5 +109,11 @@
   "Checking the workspace…": "正在核对工作区…",
   "Home will check again when the host reconnects.": "主机离线，恢复连接后会重新核对。",
   "Keep writing your draft…": "继续写草稿…",
-  "Sending is unavailable until Home checks the workspace.": "核对工作区后才能发送。"
+  "Sending is unavailable until Home checks the workspace.": "核对工作区后才能发送。",
+  "One more task is queued in this chat.": "这段对话还有一项任务排队。",
+  "[[1]] more tasks are queued in this chat.": "这段对话还有 [[1]] 项任务排队。",
+  "Drafts ([[1]])": "草稿（[[1]]）",
+  "Unsent drafts in this window": "本窗口未发送的草稿",
+  "This item changed. Your draft stays with the old version and can’t be sent.": "事项已更新。草稿保留在原版本中，不能发送。",
+  "View the updated item": "查看新版本"
 }

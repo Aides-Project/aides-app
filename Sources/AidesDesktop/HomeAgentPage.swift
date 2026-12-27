@@ -165,7 +165,14 @@ struct HomeAgentPage: View {
                     .accessibilityAddTraits(.isHeader)
             }
             Spacer(minLength: 4)
-            if !reading.history && !snapshot.conversations.isEmpty {
+            if !reading.history && !reading.savedDrafts.isEmpty {
+                Button(L10n.text("Drafts (\(reading.savedDrafts.count))")) {
+                    reading.managing = false
+                    reading.history = true
+                }
+                .desktopLink()
+                .accessibilityIdentifier("home-agent-drafts")
+            } else if !reading.history && !snapshot.conversations.isEmpty {
                 Button {
                     reading.managing = false
                     reading.history = true
@@ -245,13 +252,9 @@ struct HomeAgentPage: View {
 
     @ViewBuilder private func unavailable(_ snapshot: HomeAgentSnapshot) -> some View {
         if let id = reading.target.source?.id, let newer = snapshot.items.first(where: { $0.id == id }) {
-            Text(verbatim: newer.title).desktopContentFont()
-            Text(L10n.text("This item changed. Review it before sending your draft."))
-            Button(L10n.text("Continue with the update")) {
-                let original = reading.draft
-                reading.reply(to: newer, in: snapshot)
-                if reading.draft.isEmpty { reading.draft = original }
-            }.buttonStyle(.desktopFlat)
+            Text(L10n.text("This item changed. Your draft stays with the old version and can’t be sent."))
+            Button(L10n.text("View the updated item")) { reading.reply(to: newer, in: snapshot) }
+                .buttonStyle(.desktopFlat)
         } else {
             Text(L10n.text("This item is no longer available."))
         }
@@ -295,7 +298,20 @@ struct HomeAgentPage: View {
 
     private func history(_ snapshot: HomeAgentSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            DesktopSectionHeader(L10n.text("Home conversations"))
+            if !reading.savedDrafts.isEmpty {
+                DesktopSectionHeader(L10n.text("Unsent drafts in this window"))
+                ForEach(reading.savedDrafts, id: \.self) { destination in
+                    Button { reading.restoreDraft(destination) } label: {
+                        Text(verbatim: reading.text(for: destination).wrappedValue)
+                            .desktopContentFont().multilineTextAlignment(.leading).lineLimit(3)
+                    }
+                    .desktopLink()
+                    .accessibilityIdentifier("home-agent-restore-draft")
+                }
+            }
+            if !snapshot.conversations.isEmpty {
+                DesktopSectionHeader(L10n.text("Home conversations"))
+            }
             Button(L10n.text("New local conversation")) { reading.overview() }
                 .desktopLink()
             ForEach(snapshot.conversations) { conversation in

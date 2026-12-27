@@ -37,16 +37,31 @@ final class HomeAgentReading {
                        set: { self.positions[key] = $0 })
     }
     private var drafts = [Target: String]()
+    private(set) var savedDrafts = [Target]()
 
     var draft: String {
         get { drafts[target] ?? "" }
-        set { drafts[target] = newValue.isEmpty ? nil : newValue }
+        set { update(newValue, for: target) }
+    }
+
+    private func update(_ text: String, for target: Target) {
+        if text.isEmpty {
+            drafts.removeValue(forKey: target)
+            savedDrafts.removeAll { $0 == target }
+        } else {
+            if target != Target(), drafts[target] == nil { savedDrafts.insert(target, at: 0) }
+            drafts[target] = text
+        }
     }
 
     func text(for target: Target) -> Binding<String> {
-        Binding(get: { self.drafts[target] ?? "" }, set: { text in
-            self.drafts[target] = text.isEmpty ? nil : text
-        })
+        Binding(get: { self.drafts[target] ?? "" }, set: { self.update($0, for: target) })
+    }
+
+    func restoreDraft(_ destination: Target) {
+        guard savedDrafts.contains(destination), drafts[destination] != nil else { return }
+        overview()
+        target = destination
     }
 
     func overview() {
@@ -126,6 +141,13 @@ extension HomeAgentItem {
     }
 
     var impact: String {
+        guard blockedCount > 0, kind == .approval || kind == .meeting || kind == .waiting else { return advice }
+        let queued = blockedCount == 1 ? L10n.text("One more task is queued in this chat.")
+            : L10n.text("\(blockedCount) more tasks are queued in this chat.")
+        return advice + " " + queued
+    }
+
+    private var advice: String {
         switch kind {
         case .meeting: L10n.text("The related operation still needs your approval. Review it now?")
         case .approval: L10n.text("Review the requested action before deciding.")
