@@ -157,6 +157,17 @@ extension ServerState {
         try commitReply(policy.claim, model: policy.model, trace: trace, completion: .clarification(question))
     }
 
+    mutating func completeEditInquiry(_ claim: ClaimedReply, model: ModelProfile,
+                                      language: ProjectEditInquiry.Language) throws {
+        guard editInquiryLanguage(claim.run) == language else { throw ObsoleteAttempt() }
+        let index = try claim.index(in: self)
+        let inquiry = ProjectEditInquiry(source: priorEdit(for: index))
+        runs[index].editInquiry = inquiry
+        var trace = ContextTrace()
+        trace.restricted = true
+        try commitReply(claim, model: model, trace: trace, completion: .clarification(inquiry.answer(language)))
+    }
+
     mutating func completeAreaClarification(_ claim: ClaimedReply, model: ModelProfile, question: String) throws {
         var trace = ContextTrace()
         trace.restricted = true

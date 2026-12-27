@@ -39,6 +39,14 @@ actor AgentRuntime {
                                               clock: clock, useLoop: useLoop)
             if claim.run.handoffID != nil || state.handoff(forTargetTask: claim.run.id) != nil {
                 outcome = try await AreaHandoffExecution.run(claim, gateway: gateway, registry: registry)
+            } else if let question = state.editInquiryLanguage(claim.run) {
+                // Never send a receipt lookup through a provider, autonomous
+                // tool loop, operation planner, or component dispatch.
+                let current = claim
+                try await gateway.store.update { live in
+                    try live.completeEditInquiry(current, model: model, language: question)
+                }
+                outcome = .completed
             } else {
                 if try await !preparation.routeAreaHandoff(model, state: state) {
                     let plan = try await preparation.prepare(model, state: state)

@@ -24,6 +24,7 @@ struct Run: Codable, Identifiable, Sendable {
     /// Independent of the existing check/report capability. Nil on old runs.
     var editSeal: String?
     var projectEditAccessNeeded: Bool?
+    var editInquiry: ProjectEditInquiry?
     /// A remote submission ID is a retry key, never a client-chosen message or run ID.
     var submissionID: UUID?
     var submissionDigest: String?
@@ -89,6 +90,8 @@ struct Run: Codable, Identifiable, Sendable {
 }
 
 extension Run {
+    var projectEditHistory: UUID? { status == .completed ? editInquiry?.source : nil }
+
     func summary() -> RunSummary {
         var result = RunSummary(replyID: id, chat: chatID, input: inputMessageID, model: modelID,
                    created: createdAt, updated: updatedAt, status: status)
@@ -103,6 +106,7 @@ extension Run {
             }
         }
         result.projectEditAccessNeeded = projectEditAccessNeeded
+        result.projectEditHistory = projectEditHistory
         return result
     }
 }
@@ -132,6 +136,7 @@ extension RunSummary {
         result.projectEditReview = projectEditReview
         if let issue = projectEditPlanningIssue { result.error = issue.rawValue }
         result.projectEditAccessNeeded = projectEditAccessNeeded
+        result.projectEditHistory = projectEditHistory
         return result
     }
 }

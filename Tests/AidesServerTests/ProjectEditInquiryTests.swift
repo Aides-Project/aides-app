@@ -1,0 +1,69 @@
+import AidesCore
+import AidesExecution
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct ProjectEditInquiryTests {
+    @Test func onlyStandaloneQuestionsTriggerLocalLookup() {
+        for text in ["刚才改了哪些文件？", "请问，上一轮你修改了哪些文件", "刚才哪些文件被修改了？"] {
+            #expect(ProjectEditInquiry.language(text) == .chinese)
+        }
+        for text in ["Which files did you just change?", "What files were modified in the previous turn?",
+                     "Show me which files have you edited."] {
+            #expect(ProjectEditInquiry.language(text) == .english)
+        }
+        for text in ["Which files should I change?", "刚才改了哪些文件？再修改 README.md",
+                     "Translate 'Which files did you just change?'", "修改哪些文件比较好？"] {
+            #expect(ProjectEditInquiry.language(text) == nil)
+        }
+    }
+
+    static func ask(_ f: OperationFixture, text: String, chat: UUID? = nil) async throws -> Run {
+        let input = NewMessage(text: text, modelID: f.model.id, approveCloud: false,
+                               cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                               toolkitResourceID: nil, toolkitMailAccountID: nil, requestID: UUID())
+        _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
+            try await f.service.message(in: chat ?? f.chat.id, input: input, deviceID: f.owner)
+        }
+        let store = f.service.store
+        let claim = try #require(try await store.claimQueuedReply())
+        let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
+                                   localModels: f.service.localModels, client: ModelClient())
+        let status = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                                        registry: .init(workspace: f.service.host.directory), useLoop: true).run()
+        try #require(status == .completed)
+        let state = await store.snapshot()
+        let run = try #require(state.runs.last)
+        #expect(run.editSeal == nil && run.operationSeal == nil)
+        #expect(run.editInquiry != nil)
+        #expect(state.context.traces[run.id]?.calls == 0)
+        #expect(state.context.traces[run.id]?.restricted == true)
+        #expect(!state.context.calls.values.contains { $0.taskID == run.id })
+        return run
+    }
+
+    @Test func sameNameNeverSelectsAnotherConversation() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create private.md")
+        _ = try await tool.execute([tool.edit("private.md", "private text", new: true)])
+        _ = try await f.service.cancelTask(tool.claim.run.id, deviceID: f.owner)
+        let other = Chat(title: f.chat.title, role: .task, projectID: f.project.id, areaID: f.project.areaID)
+        try await f.service.store.update {
+            $0.app.chats.append(other)
+            $0.revise()
+        }
+        let empty = try await Self.ask(f, text: "Which files did you just change?", chat: other.id)
+        #expect(empty.projectEditHistory == nil)
+        let query = try await Self.ask(f, text: "刚才改了哪些文件？")
+        #expect(query.projectEditHistory == tool.claim.run.id)
+        let summary = try AppJSON.encoder().encode(query.summary())
+        #expect(try AppJSON.decoder().decode(RunSummary.self, from: summary).projectEditHistory == tool.claim.run.id)
+        let state = await f.service.store.snapshot()
+        let answer = try #require(state.app.chats.first?.messages.first { $0.id == query.id })
+        #expect(!answer.text.contains("private"))
+        #expect(state.app.metrics.requests == 0)
+        #expect(try String(contentsOf: f.folder.appending(path: "private.md"), encoding: .utf8) == "private text")
+    }
+}
