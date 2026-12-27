@@ -95,3 +95,17 @@ extension OfficialInstallPresentationTests {
         #expect(update.request?["catalogEntry"] == entry)
     }
 }
+
+extension OfficialInstallPresentationTests {
+    @Test func successfulInstallationOffersSetupWithoutGrantingAccessOrShowingCancel() {
+        for canManage in [false, true] {
+            let first = OfficialSetupStep(newInstallation: true, canManage: canManage)
+            #expect(first == .enable)
+            #expect(first.title == ccText("Enable in an Area", "在领域中启用"))
+            #expect(first.dismissTitle == ccText("Set up later", "稍后设置"))
+            let existing = OfficialSetupStep(newInstallation: false, canManage: canManage)
+            #expect(existing == (canManage ? .manage : .enable))
+            #expect(existing.dismissTitle != L10n.text("Cancel"))
+        }
+    }
+}

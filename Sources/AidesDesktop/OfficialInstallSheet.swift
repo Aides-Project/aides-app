@@ -22,6 +22,7 @@ struct OfficialInstallSheet: View {
     @ViewState private var reload = UUID()
     @ViewState private var loading = true
     @ViewState private var writing = false
+    @ViewState private var selectionChanged = false
     @ViewState private var error: String?
     @ViewState private var installed: ComponentSetupTarget?
     @ViewState private var setup: ComponentSetupTarget?
@@ -171,19 +172,20 @@ struct OfficialInstallSheet: View {
                     .focused($cancelFocused)
                     .accessibilityIdentifier("official-cancel")
                     .disabled(writing || client.busy)
-                    if !loading, !writing, verificationLost || (installed == nil && review?.request == nil) {
+                    if !loading, !writing, !selectionChanged, verificationLost || (installed == nil && review?.request == nil) {
                         Button(L10n.text("Reload")) { reload = UUID() }
                             .buttonStyle(.desktopFlatProminent)
                             .disabled(!current || client.busy)
                     } else if let installed {
-                        Button(onInstalled == nil ? ccText("Enable in an Area", "在领域中启用") : ccText("Manage", "管理")) {
-                            if let onInstalled { onInstalled(installed.id.uuidString); dismiss() }
+                        Button(nextStep.title) {
+                            guard current, installed.valid(in: workspace),
+                                  ticket?.verifies(installed, in: client.catalog) == true else { return }
+                            if nextStep == .manage, let onInstalled { onInstalled(installed.id.uuidString); dismiss() }
                             else { setup = installed }
                         }
                         .accessibilityIdentifier("official-configure")
                         .buttonStyle(.desktopFlatProminent)
-                        .disabled(!current || !installed.valid(in: workspace) ||
-                                  ticket?.verifies(installed, in: client.catalog) != true)
+                        .disabled(!current || verificationLost || client.busy)
                     } else if let review, review.request != nil {
                         Button(review.confirmLabel) {
                             guard !loading, !writing, current, ticket?.review.request != nil else { return }
@@ -221,9 +223,14 @@ struct OfficialInstallSheet: View {
         return !installed.valid(in: workspace) || ticket?.verifies(installed, in: client.catalog) != true
     }
 
+    private var nextStep: OfficialSetupStep {
+        OfficialSetupStep(newInstallation: review?.status == "installable" && ticket?.verifiedReceipt != nil,
+                          canManage: onInstalled != nil)
+    }
+
     private var dismissLabel: String {
-        guard installed != nil else { return L10n.text("Cancel") }
-        return onInstalled == nil && !verificationLost ? L10n.text("Set up later") : L10n.text("Done")
+        if selectionChanged || verificationLost { return L10n.text("Done") }
+        return installed == nil ? L10n.text("Cancel") : nextStep.dismissTitle
     }
 
     @ViewBuilder
@@ -256,7 +263,7 @@ struct OfficialInstallSheet: View {
                          "工作区另有同标识的组件。本次操作不会改动其他副本。"),
                   systemImage: "exclamationmark.triangle").foregroundStyle(DesktopWarning())
         }
-        if !capabilities.isEmpty { impactSummary(ComponentImpact(capabilities)) }
+        if installed == nil, !capabilities.isEmpty { impactSummary(ComponentImpact(capabilities)) }
         Divider()
         if !capabilities.isEmpty || previous != nil {
             permissionDetails(capabilities, changes: changes)
@@ -426,7 +433,7 @@ struct OfficialInstallSheet: View {
             try await Task.sleep(for: .milliseconds(200))
             let stamp = try await client.request("revision")
             guard !Task.isCancelled, self.ticket === ticket, !writing, installed == nil else { return }
-            if !current || stamp["revision"]?.intValue != ticket.review.revision { dismiss() }
+            if !current || stamp["revision"]?.intValue != ticket.review.revision { invalidateSelection() }
         } catch {
             guard !Task.isCancelled, self.ticket === ticket, !writing, installed == nil else { return }
             self.ticket = nil
@@ -434,11 +441,25 @@ struct OfficialInstallSheet: View {
         }
     }
 
+    /// A pinned choice cannot be refreshed in place. Returning to the catalog
+    /// lets the user see and select the new version or installation explicitly.
+    private func invalidateSelection() {
+        ticket = nil
+        guard current else { dismiss(); return }
+        selectionChanged = target.pin != nil
+        error = selectionChanged
+            ? ccText("The catalog or installation changed. Close this review and select the component again.",
+                     "目录或安装记录已变化。请关闭此页，重新选择组件。")
+            : ccText("The installation details changed. Reload to check the current status.",
+                     "安装资料已变化。请重新载入以核对当前状态。")
+    }
+
     private func load() async {
         guard current, let host else { dismiss(); return }
         loading = true
         defer { loading = false }
         error = nil
+        selectionChanged = false
         installed = nil
         ticket = nil
         media.reset()
@@ -477,7 +498,7 @@ struct OfficialInstallSheet: View {
             guard current, client.epoch == epoch, client.revision == revision else { dismiss(); return }
             self.installed = installed
             self.ticket = ticket
-        } catch OfficialInstallError.changed { dismiss() }
+        } catch OfficialInstallError.changed { invalidateSelection() }
         catch {
             guard !Task.isCancelled else { return }
             self.error = L10n.error(error.localizedDescription)
@@ -495,8 +516,9 @@ struct OfficialInstallSheet: View {
                       let result = ComponentSetupTarget.resolve(receipt, in: client.installations,
                                                                 device: host.device, reset: host.reset)
                 else { throw OfficialInstallError.unverified }
+                // Stay on the verified result until the user chooses an Area
+                // or defers setup. Installing never grants an Area access.
                 installed = result
-                setup = result
                 onInstalled?(row.fieldID)
             } else if let onInstalled {
                 onInstalled(row.fieldID)
@@ -505,8 +527,7 @@ struct OfficialInstallSheet: View {
                 installed = ComponentSetupTarget(row, device: host.device, reset: host.reset, alternatives: client.installations)
             }
         } catch OfficialInstallError.changed {
-            self.ticket = nil
-            dismiss()
+            invalidateSelection()
         } catch {
             guard !Task.isCancelled else { return }
             self.ticket = nil
@@ -515,6 +536,22 @@ struct OfficialInstallSheet: View {
             self.error = error is OfficialInstallError || error is CancellationError ? verify :
                 L10n.error(error.localizedDescription) + " " + verify
         }
+    }
+}
+
+enum OfficialSetupStep {
+    case enable, manage
+
+    init(newInstallation: Bool, canManage: Bool) {
+        self = newInstallation || !canManage ? .enable : .manage
+    }
+
+    var title: String {
+        self == .enable ? ccText("Enable in an Area", "在领域中启用") : ccText("Manage", "管理")
+    }
+
+    var dismissTitle: String {
+        self == .enable ? ccText("Set up later", "稍后设置") : L10n.text("Done")
     }
 }
 
