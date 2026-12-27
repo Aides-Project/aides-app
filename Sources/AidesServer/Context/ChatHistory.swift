@@ -368,7 +368,7 @@ struct ChatHistory {
         localPairs = pairs
         keyed = key
         taskTurns = localRequest == nil ? [] : turns[start...].suffix(TaskContext.limit)
-        if taskTurns.count > 24, !previousUnavailable, key == nil, chat.messages.indices.contains(index),
+        if taskTurns.count > TaskContext.nearbyTurns, !previousUnavailable, key == nil, chat.messages.indices.contains(index),
            chat.messages[index].id == work.inputMessageID, chat.messages[index].text.utf8.count <= 512,
            chat.messages[index].text.contains(where: { "?？".contains($0) }) {
             revisionOriginals = Self.revisionOriginals(in: turns[start...].suffix(256), localPairs: pairs, restricted: restricted)

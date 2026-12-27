@@ -6,6 +6,8 @@ import Foundation
 struct TaskContext {
     static let limit = 128
     static let budget = 3072
+    static let nearbyTurns = 24
+    static let nearbyUserBytes = 24_000
     struct Quote {
         let original: Message
         let text: String
@@ -456,8 +458,8 @@ extension TaskContext {
               history.taskTurns.count * 2 > recent.count, !Self.continues(question),
               !Self.endsScope(question), !Self.hasChoice(question) else { return }
         let match = HistoryQuery(question)
-        let window = history.taskTurns.suffix(24)
-        var bytes = 24_000
+        let window = history.taskTurns.suffix(Self.nearbyTurns)
+        var bytes = Self.nearbyUserBytes
         var candidates = [Int]()
         var headings = [String: [Int]]()
         let lookBack = Self.recalls(question) || Self.historical(question)

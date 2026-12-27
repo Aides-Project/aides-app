@@ -97,15 +97,15 @@ extension TurnSession {
             }
             let ranked = candidates.filter { $0.kind == .history }.map { $0.source.id }
             let recentIDs = Set(recent.compactMap(\.sourceMessageID))
-            var task = TaskContext.select(question, turns: direct ? history.taskTurns : [],
+            let updates = key?.originals.filter { history.localPairs[$0.id]?.derived == true } ?? []
+            let keyed = !gap && (!updates.isEmpty || key.map { $0.range != 0..<Int.max } == true)
+            var task = keyed ? TaskContext() : TaskContext.select(question, turns: direct ? history.taskTurns : [],
                 recent: recentIDs, hits: Set(ranked), gap: gap)
             plainLocal = direct
             if direct {
-                let updates = key?.originals.filter { history.localPairs[$0.id]?.derived == true } ?? []
-                if !gap, !updates.isEmpty || key.map({ $0.range != 0..<Int.max }) == true {
+                if keyed {
                     // Field parsing may recognize an older edit but not a
                     // later paraphrase. Keep the original sequence instead.
-                    task = TaskContext()
                     for user in updates {
                         if recentIDs.contains(user.id) { task.retained.insert(user.id) }
                         else { task.quotes.append(.init(original:user,text:user.text,score:9,position:"task/key")) }

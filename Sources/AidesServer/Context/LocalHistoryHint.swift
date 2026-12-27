@@ -22,7 +22,7 @@ enum LocalHistoryHint {
         let query = HistoryQuery(subject)
         guard !query.hasIdentifier, query.searchTerms.count >= 3 else { return nil }
         let originals = history.revisionOriginals
-        let nearby = Set(history.taskTurns.suffix(24).map { $0[0].id })
+        let nearby = Set(history.taskTurns.suffix(TaskContext.nearbyTurns).map { $0[0].id })
         func distant(_ message: Message) -> Bool {
             !nearby.contains(message.id) && history.localPairs[message.id]?.derived == true
         }
@@ -103,9 +103,9 @@ enum LocalHistoryHint {
         let recent = Set(history.recent.map(\.id))
         var originals = [Message]()
         var isolated = Set<UUID>()
-        var space = 24_000
-        var remaining = 24
-        for turn in history.taskTurns.suffix(24).reversed() {
+        var space = TaskContext.nearbyUserBytes
+        var remaining = TaskContext.nearbyTurns
+        for turn in history.taskTurns.suffix(TaskContext.nearbyTurns).reversed() {
             let user = turn[0], answer = turn[1]
             space -= user.text.utf8.count
             guard space >= 0, !TaskContext.endsScope(user.text) else { remaining = 0; break }
