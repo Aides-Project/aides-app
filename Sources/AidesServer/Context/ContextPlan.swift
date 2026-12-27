@@ -56,6 +56,7 @@ struct ContextRequest: Codable, Sendable {
     var handoffDigest: String?
     var followUps: [RunFollowUp]?
     var steeredReplyID: UUID?
+    var pendingFollowUpAttemptID: UUID?
     var queuedAfter: UUID?
     var queueHistoryRevision: Int?
 
@@ -109,7 +110,7 @@ struct ContextPlan: Sendable {
         let texts = updates.entries.map(\.text)
         plan.input = try input.addingUserUpdates(texts, local: model.kind.isLocal)
         plan.plainInput = try plainInput?.addingUserUpdates(texts, local: model.kind.isLocal)
-        let budget = ContextBudget(model: model, purpose: purpose)
+        let budget = ContextBudget(model: model, purpose: dependencies.projectTool == nil ? purpose : .reply)
         while !budget.accommodates(plan.input) {
             guard try plan.trimOptional() else {
                 throw StorageError("The updates do not fit this model. Review the task before retrying.")

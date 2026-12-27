@@ -134,7 +134,7 @@ extension SteerRuntimeTests {
         try await store.update { state in
             for _ in 0..<OperationLimits.replies {
                 let id = UUID()
-                try state.reserveCall(id, for: parent, purpose: .reply, modelID: parent.run.modelID)
+                try state.reserveCall(id, for: parent, purpose: .reply, modelID: f.model.id)
                 state.context.calls[id]?.dispatchedAt = .now
             }
         }

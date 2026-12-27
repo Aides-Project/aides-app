@@ -109,14 +109,14 @@ extension ServerState {
         guard hasReplySlot(run.id) else {
             throw Abort(.conflict, reason: "The last reply is in progress. Queue this message or send it after the task finishes.")
         }
+        let pendingApproval = ["ask", "manual", "reviewSuggested", "reviewUnavailable", "componentApproval",
+                               "projectEditApproval"].contains(run.error ?? "")
         if let latest = request.followUps?.last?.display, let progress = latest.progress,
-           progress.taskID == run.id, let answer = progress.answer(to: latest.text) {
+           progress.taskID == run.id, let answer = progress.answer(to: latest.text, approval: pendingApproval) {
             context.requests[run.id]?.followUps?[latest.sequence - 1].display.answer = answer
         }
         guard run.status == .waiting, request.needsNewApproval != true,
-              request.steering.readOnly,
-              ["ask", "manual", "reviewSuggested", "reviewUnavailable", "componentApproval",
-               "projectEditApproval"].contains(run.error ?? "") else { return }
+              request.steering.readOnly, pendingApproval else { return }
         context.requests[run.id]?.editWaitID = nil
         transitionRun(at: index, to: .queued)
         runs[index].error = nil
@@ -145,13 +145,15 @@ extension ServerState {
 }
 
 private extension TaskProgress {
-    func answer(to text: String) -> String? {
+    func answer(to text: String, approval: Bool) -> String? {
         guard text.range(of: #"进度|到哪|哪一步|完成了?吗|怎么样了|还(?:剩|要)|\b(?:progress|status|how (?:far|much)|where are|what(?:'s| is) left|are you done)\b"#,
                          options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
         let zh = text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
         switch phase {
         case .queued: return zh ? "你发来消息时，任务还在排队。" : "The task was queued when you asked."
-        case .waiting: return zh ? "你发来消息时，任务正等待处理。" : "The task was waiting for a decision or recovery when you asked."
+        case .waiting:
+            if approval { return zh ? "你发来消息时，任务正在等待批准。" : "The task was waiting for approval when you asked." }
+            return zh ? "你发来消息时，任务正在等待恢复。" : "The task was waiting to resume when you asked."
         case .ready: return zh ? "正在准备最终回复。" : "Preparing the final reply."
         default:
             if verified == 0 && missing == 0 {

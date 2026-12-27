@@ -35,6 +35,11 @@ actor AgentRuntime {
                   state.app.canUse(model, interactively: true) else { throw ModelExecutionError.unavailable }
             do { try claim.validate(in: state, model: model) }
             catch let error as StorageError { throw ApprovalExpired(error) }
+            // Recovery must not repeat tools when an interrupted generation
+            // already used the last possible reply reservation.
+            if claim.run.operationSeal != nil || (state.context.requests[claim.run.id]?.steering.sequence ?? 0) > 0 {
+                guard state.hasReplySlot(claim.run.id) else { throw SteeringLimit() }
+            }
             let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: registry,
                                               clock: clock, useLoop: useLoop)
             if claim.run.handoffID != nil || state.handoff(forTargetTask: claim.run.id) != nil {
