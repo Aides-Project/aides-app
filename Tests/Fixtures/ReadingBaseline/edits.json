@@ -1,0 +1,37 @@
+[
+  {
+    "path": "reading/weekly.py",
+    "before": "from csv import DictReader\nfrom statistics import mean\nfrom typing import NamedTuple\n\n\nclass Report(NamedTuple):\n    average: float\n    weekdays: int\n    weekend: int\n\n\ndef report(minutes):\n    if len(minutes) != 7:\n        raise ValueError(\"Seven days required\")\n    if min(minutes) < 0:\n        raise ValueError(\"Negative duration\")\n    weekdays = weekend = 0\n    average = mean(t for t in minutes if t)\n    return Report(average, weekdays, weekend)\n\n\nif __name__ == \"__main__\":\n    import sys\n    with open(sys.argv[1], encoding=\"utf-8\") as source:\n        print(report([int(row[\"minutes\"]) for row in DictReader(source)]))\n",
+    "after": "from csv import DictReader\nfrom statistics import mean\nfrom typing import NamedTuple\n\n\nclass Report(NamedTuple):\n    average: float\n    weekdays: int\n    weekend: int\n\n\ndef report(minutes):\n    if len(minutes) != 7:\n        raise ValueError(\"Seven days required\")\n    if min(minutes) < 0:\n        raise ValueError(\"Negative duration\")\n    weekdays = weekend = 0\n    average = mean(minutes)\n    weekdays = sum(minutes[:5])\n    weekend = sum(minutes[5:])\n    return Report(average, weekdays, weekend)\n\n\nif __name__ == \"__main__\":\n    import sys\n    with open(sys.argv[1], encoding=\"utf-8\") as source:\n        print(report([int(row[\"minutes\"]) for row in DictReader(source)]))\n"
+  },
+  {
+    "path": "reading/templates/report.md",
+    "before": "# 一周阅读手记\n\n{{ cover }}\n本周阅读 {{ total }} 分钟\n",
+    "after": "# 一周阅读手记\n\n{{ cover }}\n本周阅读 {{ total }} 分钟，日均 {{ average }} 分钟。\n\n| 时段 | 总时长 |\n| --- | ---: |\n| 工作日 | {{ weekdays }} |\n| 周末 | {{ weekend }} |\n"
+  },
+  {
+    "path": "reading/tests/test_weekly.py",
+    "before": "from reading.weekly import report\n\n\ndef test_full_week():\n    assert report([30] * 7).average == 30\n\n\n# The calendar always has seven days.\n\n",
+    "after": "from reading.weekly import report\n\n\ndef test_full_week():\n    assert report([30] * 7).average == 30\n\n\n# The calendar always has seven days.\n\ndef test_average():\n    assert report([25,40,55,20,30,65,45]).average == 40\n\ndef test_zero_day():\n    assert report([0,0,0,0,0,0,70]).average == 10\n\ndef test_weekend():\n    assert report([25,40,55,20,30,65,45]).weekend == 110\n"
+  },
+  {
+    "path": "reading/charts.py",
+    "before": "def chart(minutes):\n    if not minutes:\n        raise ValueError(\"Missing data\")\n    if len(minutes) != 7:\n        raise ValueError(\"Seven days required\")\n\n    labels = list(\"1234567\")\n    values = list(minutes)\n    peak = 60\n    return labels, values, peak\n",
+    "after": "def chart(minutes):\n    if not minutes:\n        raise ValueError(\"Missing data\")\n    if len(minutes) != 7:\n        raise ValueError(\"Seven days required\")\n\n    labels = list(\"1234567\")\n    values = list(minutes)\n    peak = max(minutes)\n    labels = ['一','二','三','四','五','六','日']\n    return labels, values, peak\n"
+  },
+  {
+    "path": "reading/templates/cover.md",
+    "before": "",
+    "after": "# 一周阅读手记\n\n{{ cover }}\n"
+  },
+  {
+    "path": "reading/export.py",
+    "before": "from pathlib import Path\nfrom string import Template\n\n\ndef write(text, path, encoding=\"ascii\"):\n    Path(path).write_text(text, encoding=encoding)\n\n\ndef format_summary(data):\n    template = Template(\n        \"平均每天 ${average} 分钟\\n\"\n        \"工作日 ${weekdays} 分钟\\n\"\n        \"周末 ${weekend} 分钟\\n\"\n    )\n    return template.substitute(\n        average=data.average,\n        weekdays=data.weekdays,\n        weekend=data.weekend,\n    )\n\n\ndef export(data, path):\n    if Path(path).exists():\n        raise FileExistsError(path)\n\n    report = format_summary(data)\n    write(report, path)\n",
+    "after": "from pathlib import Path\nfrom string import Template\n\n\ndef write(text, path, encoding=\"ascii\"):\n    Path(path).write_text(text, encoding=encoding)\n\n\ndef format_summary(data):\n    template = Template(\n        \"平均每天 ${average} 分钟\\n\"\n        \"工作日 ${weekdays} 分钟\\n\"\n        \"周末 ${weekend} 分钟\\n\"\n    )\n    return template.substitute(\n        average=data.average,\n        weekdays=data.weekdays,\n        weekend=data.weekend,\n    )\n\n\ndef export(data, path):\n    if Path(path).exists():\n        raise FileExistsError(path)\n\n    report = format_summary(data)\n    write(report, path, encoding='utf-8')\n"
+  },
+  {
+    "path": "reading/README.md",
+    "before": "# 阅读记录\n\n按自然日保存阅读时长，单位为分钟。\n\n## 数据列\n\nday,activity,minutes\n",
+    "after": "# 阅读记录\n\n按自然日保存阅读时长，单位为分钟。\n\n## 数据列\n\nday,activity,minutes\n## 生成周报\n\n按周一至周日的顺序准备七条记录。\n未阅读的日期填 0。\n\n运行 python -m reading.weekly week.csv\n"
+  }
+]

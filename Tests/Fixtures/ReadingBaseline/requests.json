@@ -1,0 +1,4 @@
+{
+  "zh": "根据 week.csv 和 notes.md 写一份阅读周报。分工核对数据与摘录，标出处并显示我的在读书目。给出每日时长柱图、可筛选明细、工作日与周末汇总、均值和标准差公式、Python 示例及处理流程图。让我从三张图中选封面，试算下周工作日、周六和周日的计划。请直接修改当前项目 reading 目录里的周报脚本、图表、导出、模板、说明和测试，未阅读日也计入平均值。运行已授权的 check.sh，附上检查结果、文件修改和可下载的周报。",
+  "en": "Prepare a reading report using week.csv and notes.md. Delegate checks of the figures and excerpts. Cite the sources and show my current book. Include a daily bar chart, filterable rows, weekday and weekend totals, formulas for the mean and standard deviation, a Python example and a flowchart. Let me choose one of the three covers and try different weekday, Saturday and Sunday targets for next week. Directly update the weekly script, chart, export, templates, instructions and tests under reading in this project. Count zero days in the average. Run the authorized check.sh and include the results, file changes and a downloadable report."
+}
