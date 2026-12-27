@@ -373,3 +373,19 @@ extension HomeAgentDesktopTests {
         #expect(!item.impact(in: state).contains(chat.title))
     }
 }
+
+extension HomeAgentDesktopTests {
+    @Test @MainActor func onlyAConfirmedServiceStopExplainsTheInterruptedReply() {
+        var item = HomeAgentItem(id: "reply", version: "paused", kind: .waiting)
+        let genericTitle = item.title
+        let genericImpact = item.impact
+        let genericExplanation = item.explanation
+        item.interrupted = false
+        #expect(item.title == genericTitle)
+        item.interrupted = true
+        #expect(item.title != genericTitle)
+        #expect(item.impact != genericImpact)
+        #expect(item.explanation != genericExplanation)
+        #expect(item.nextStep == L10n.text("Open task"))
+    }
+}

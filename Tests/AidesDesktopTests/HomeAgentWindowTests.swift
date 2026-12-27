@@ -64,7 +64,7 @@ extension HomeAgentDesktopTests {
 
     private enum Sample: String, CaseIterable {
         case overview, englishDark, compact, compactEnglish, quiet, noModel, paused, off, details, later, conversation, settings
-        case offline, withdrawn, cited, dependency, queue, editing, history, many
+        case offline, withdrawn, cited, dependency, queue, editing, history, many, interrupted
         var english: Bool { [.englishDark, .compactEnglish, .noModel, .off, .later, .editing, .history, .dependency].contains(self) }
         var dark: Bool { [.englishDark, .compactEnglish, .quiet, .details, .later, .withdrawn, .history, .queue].contains(self) }
         var compact: Bool { self == .compact || self == .compactEnglish }
@@ -134,6 +134,10 @@ extension HomeAgentDesktopTests {
             reading.reply(to: linked, in: snapshot)
         case .editing:
             snapshot.items = []
+        case .interrupted:
+            waiting.interrupted = true
+            snapshot.items = [waiting]
+            reading.expanded = .init(waiting)
         case .queue:
             waiting.blockedCount = 2
             snapshot.items = [waiting]
