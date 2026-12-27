@@ -87,13 +87,43 @@ struct ProjectEditTarget: Codable, Equatable, Sendable {
     func validate(grant: ProjectEditGrant) throws {
         guard revision == grant.binding.revision else { throw ComponentAdapterError.denied }
         if let directoryIDs {
-            guard directoryIDs.isEmpty, try Self.directoryVacancy(grant: grant, path: path.value) == self
-            else { throw ComponentAdapterError.conflict }
+            if directoryIDs.isEmpty {
+                guard try Self.directoryVacancy(grant: grant, path: path.value) == self
+                else { throw ComponentAdapterError.conflict }
+            } else {
+                try withDirectoryAnchor(grant: grant) { fd, names in
+                    try ProjectEditDirectory(names, directoryIDs).validate(in: fd)
+                }
+            }
             return
         }
         let current = try pin == nil ? Self.vacant(grant: grant, path: path.value)
                                      : Self.snapshot(grant: grant, path: path.value, expected: self).target
         guard self == current else { throw ComponentAdapterError.conflict }
+    }
+
+    var directoryNames: [String]? {
+        guard directoryPaths != nil else { return nil }
+        return Array(path.components.dropFirst(parents.count - 1))
+    }
+
+    func withDirectoryAnchor<T>(grant: ProjectEditGrant, _ body: (Int32, [String]) throws -> T) throws -> T {
+        guard revision == grant.binding.revision, grant.binding.access.recursive,
+              grant.binding.access.includes(path.value), let names = directoryNames, pin == nil, digest == nil
+        else { throw ComponentAdapterError.denied }
+        return try Self.descend(grant, path.components.prefix(parents.count - 1), readOnly: false) { directory in
+            guard directory.chain == parents else { throw ComponentAdapterError.conflict }
+            return try body(directory.fd, names)
+        }
+    }
+
+    func directoryOutput(_ receipt: ProjectEditReceipt) throws -> Self {
+        guard let input = directoryIDs, let ids = receipt.directoryIDs, let names = directoryNames,
+              input.isEmpty || input == ids else { throw ProjectIO.changed }
+        _ = try ProjectEditDirectory(names, ids)
+        var output = self
+        output.directoryIDs = input.isEmpty ? ids : []
+        return output
     }
 
     /// Only borrows the verified parent. The executor checks the leaf immediately
@@ -223,7 +253,7 @@ struct ProjectEditTarget: Codable, Equatable, Sendable {
         }
     }
 
-    private static func requireUnique(_ name: String, in fd: Int32) throws {
+    static func requireUnique(_ name: String, in fd: Int32) throws {
         let key = FileSaveDisk.folded(name)
         let matches = try entries(in: fd).filter { FileSaveDisk.folded($0) == key }
         guard matches.count == 1, matches[0].utf8.elementsEqual(name.utf8) else {
@@ -232,7 +262,7 @@ struct ProjectEditTarget: Codable, Equatable, Sendable {
     }
 
     /// Include hidden entries, links and special files when checking ambiguity.
-    private static func entries(in parent: Int32) throws -> [String] {
+    static func entries(in parent: Int32) throws -> [String] {
         let fd = openat(parent, ".", O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw ComponentAdapterError.failed }
         guard let stream = fdopendir(fd) else { close(fd); throw ComponentAdapterError.failed }

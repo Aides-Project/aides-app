@@ -30,3 +30,32 @@ struct ProjectEditDirectoryTests {
         #expect(throws: (any Error).self) { try vacancy.validate(grant: grant) }
     }
 }
+
+extension ProjectEditDirectoryTests {
+    @Test func privateDirectoryStageNeverRemovesUnexpectedChildrenOrReplacements() throws {
+        let root = fm.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let leaf = root.appending(path: "a/b")
+        let hidden = leaf.appending(path: ".other")
+        let anchor = try ComponentFilePin.choose(root, directory: true)
+        try anchor.withParent { fd in
+            let staged = try ProjectEditDirectory.stage(["a", "b"], in: fd)
+            #expect(staged.identities.count == 2)
+            try Data("other".utf8).write(to: hidden)
+            #expect(throws: (any Error).self) { try staged.removeEmpty(in: fd, check: {}) }
+            #expect(try Data(contentsOf: hidden) == Data("other".utf8))
+            try fm.moveItem(at: leaf, to: root.appending(path: "moved"))
+            try fm.createDirectory(at: leaf, withIntermediateDirectories: false)
+            #expect(throws: (any Error).self) { try staged.removeEmpty(in: fd, check: {}) }
+            #expect(fm.fileExists(atPath: leaf.path))
+            let other = try ProjectEditDirectory.stage(["x", "y", "z"], in: fd)
+            #expect(throws: (any Error).self) {
+                try other.removeEmpty(in: fd) { throw CancellationError() }
+            }
+            try other.validate(in: fd)
+            try other.removeEmpty(in: fd, check: {})
+            #expect(!fm.fileExists(atPath: root.appending(path: "x").path))
+        }
+    }
+}

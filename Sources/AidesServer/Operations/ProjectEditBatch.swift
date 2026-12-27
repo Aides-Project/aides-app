@@ -16,6 +16,7 @@ struct ProjectEditReceipt: Codable, Equatable, Sendable {
     var recovery: ComponentFilePin?
     var verifiedAt: Date?
     var expires: Date?
+    var directoryIDs: [String]?
 }
 
 /// Never decode this from an API request. The immutable proposal, decision
@@ -90,7 +91,7 @@ struct ProjectEditBatch: Codable, Equatable, Sendable {
 
     private func validateProposal() throws {
         let ids = Set(plan.items.map(\.id))
-        let writing = plan.items.filter { $0.kind == .create || $0.kind == .modify }
+        let writing = plan.items.filter { $0.directoryPaths == nil && ($0.kind == .create || $0.kind == .modify) }
         guard plan.project == grant.project, plan.device == grant.grantor, !intent.isEmpty,
               plan.sequence == 1, !ids.isEmpty || action == .apply, ids.count == plan.items.count,
               Set(targets.keys) == ids,
@@ -107,7 +108,20 @@ struct ProjectEditBatch: Codable, Equatable, Sendable {
             guard item.status == .pending, let source = targets[item.id],
                   grant.binding.access.allows(item.kind, path: item.name, destination: item.destination),
                   source.path.value.utf8.elementsEqual(item.name.utf8), names.insert(source.path.key).inserted,
-                  source.digest == item.beforeDigest, (source.pin == nil) == (item.kind == .create),
+                  destination?.directoryIDs == nil else { throw ProjectIO.changed }
+            if let paths = item.directoryPaths {
+                guard plan.items.count == 1, item.kind == (action == .undo ? .delete : .create),
+                      item.destination == nil, item.before == nil, item.after == nil,
+                      item.beforeBytes == 0, item.afterBytes == 0, item.beforeDigest == nil, item.afterDigest == nil,
+                      grant.binding.access.recursive, source.pin == nil, source.digest == nil,
+                      let declared = source.directoryPaths, declared.map({ Data($0.utf8) }) == paths.map({ Data($0.utf8) }),
+                      paths.allSatisfy({ ProjectEditRiskPolicy.target($0) != .blocked }),
+                      let ids = source.directoryIDs, ids.count == (action == .undo ? paths.count : 0)
+                else { throw ProjectIO.changed }
+                continue
+            }
+            guard source.directoryIDs == nil, source.digest == item.beforeDigest,
+                  (source.pin == nil) == (item.kind == .create),
                   (item.before == nil) == (item.kind == .create), (item.after == nil) == (item.kind == .delete),
                   item.destination == destination?.path.value,
                   (item.kind == .move) == (item.beforeDigest == item.afterDigest)
@@ -163,7 +177,8 @@ struct ProjectEditBatch: Codable, Equatable, Sendable {
             selected = choice.selected
             approver = device
         } else {
-            guard device == requester else { throw ProjectIO.changed }
+            guard device == requester, action != .apply || plan.items.allSatisfy({ $0.directoryPaths == nil })
+            else { throw ProjectIO.changed }
             selected = ids
             automatic = true
         }

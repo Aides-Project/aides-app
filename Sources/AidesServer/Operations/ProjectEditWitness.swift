@@ -52,6 +52,9 @@ struct ProjectEditWitness {
                                          bytes: item.beforeBytes + item.afterBytes,
                                          dependencies: predecessor.map { [$0] } ?? [])
         do {
+            if item.directoryPaths != nil {
+                return try stageDirectories(in: reserved, order: order)
+            }
             if let incoming {
                 try check(incoming, text: item.after)
                 guard let id = UUID(uuidString: incoming.root.lastPathComponent),
@@ -86,7 +89,12 @@ struct ProjectEditWitness {
         }
     }
 
-    func abandon() {
+    func abandon(_ receipt: ProjectEditReceipt? = nil) {
+        if item.directoryPaths != nil, item.kind == .create, let receipt {
+            try? receipt.storage.withParent(recovery: true) { fd in
+                try directoryStage(receipt).removeEmpty(in: fd, check: {})
+            }
+        }
         // The recovery index verifies ownership, detaches the candidate
         // exclusively, then rechecks its identity before removal.
         try? vault.abandon(item: item.id)
@@ -106,7 +114,10 @@ struct ProjectEditWitness {
 
     func unchanged(_ receipt: ProjectEditReceipt) throws {
         try receipt.storage.withParent(recovery: true) { fd in
-            if let staged = receipt.staged {
+            if item.directoryPaths != nil {
+                if item.kind == .create { try directoryStage(receipt).validate(in: fd) }
+                else { try FileSaveDisk.vacant(directorySlot, in: fd) }
+            } else if let staged = receipt.staged {
                 guard staged.identity == receipt.storage.identity, staged.root == receipt.storage.root else {
                     throw ProjectIO.changed
                 }
@@ -156,7 +167,8 @@ struct ProjectEditWitness {
         return Data(text.utf8)
     }
 
-    func verified(_ receipt: ProjectEditReceipt) throws -> ProjectEditReceipt {
+    func verified(_ receipt: ProjectEditReceipt, committed: Bool = false) throws -> ProjectEditReceipt {
+        if item.directoryPaths != nil { return try verifiedDirectories(receipt, committed: committed) }
         var result = receipt
         if item.kind == .delete || item.kind == .move {
             let empty = try ProjectEditTarget.vacant(grant: grant, path: item.name)

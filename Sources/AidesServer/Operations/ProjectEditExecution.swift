@@ -73,7 +73,7 @@ extension OperationGateway {
             } catch ComponentAdapterError.unknown {
                 batch.setStatus(i, .unknown, reason: "unknown")
             } catch {
-                witness.abandon()
+                witness.abandon(dispatch)
                 if error is CancellationError {
                     batch.setStatus(i, .failed, reason: "cancelled")
                 } else if (error as? ComponentAdapterError) == .failed {
@@ -165,7 +165,8 @@ extension OperationGateway {
         if batch != previous {
             try journal.saveBatch(&batch)
             for i in batch.plan.items.indices where batch.plan.items[i].reason == "interrupted" {
-                try ProjectEditWitness(batch: batch, index: i, workspace: registry.workspace).abandon()
+                let witness = try ProjectEditWitness(batch: batch, index: i, workspace: registry.workspace)
+                witness.abandon(batch.receipts[witness.item.id])
             }
         }
     }
@@ -175,7 +176,12 @@ private extension ProjectEditWitness {
     func commit(_ receipt: ProjectEditReceipt, until: ContinuousClock.Instant,
                 validate: () throws -> Void) throws -> ProjectEditReceipt {
         try FileSaveDisk.commitLock.withLock {
-            try receipt.storage.withParent(recovery: true) { storage in
+            if item.directoryPaths != nil {
+                try commitDirectories(receipt, until: until, validate: validate)
+                do { return try verified(receipt, committed: true) }
+                catch { throw ComponentAdapterError.unknown }
+            }
+            return try receipt.storage.withParent(recovery: true) { storage in
                 if item.kind == .move || item.kind == .delete {
                     try ProjectEditRelocation.commit(item: item, source: source, destination: destination,
                                                      grant: grant, storage: storage, slot: slot) {
