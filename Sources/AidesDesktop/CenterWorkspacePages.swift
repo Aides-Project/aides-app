@@ -52,11 +52,12 @@ struct CenterWorkspacePages: View {
             empty(ccText("No components installed", "尚未安装组件"), browse: true)
         } else {
             LazyVStack(alignment: .leading, spacing: 0) {
-                let count = items.count
-                let total = ccText(count == 1 ? "1 component installed" : "\(count) components installed", "已安装 \(count) 个组件")
-                Text(verbatim: model.hostName + " · " + total)
-                    .desktopUIFont(.body, monospacedDigit: true).foregroundStyle(DesktopSecondary())
-                    .padding(.top, 3).padding(.bottom, 17)
+                if !model.workspace.isLocalMode {
+                    Label(model.hostName, systemImage: "desktopcomputer")
+                        .desktopUIFont(.body).foregroundStyle(DesktopSecondary())
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 3).padding(.bottom, 12)
+                }
                 ForEach(items) { item in
                     CenterInstalledRow(item: item, width: width, first: item.id == items.first?.id)
                 }
@@ -93,7 +94,7 @@ struct CenterWorkspacePages: View {
         }
         guard let row = item.update, row.text("status") != "current" else { return nil }
         if ["available", "review"].contains(row.text("status")) {
-            return ccText("Previous result · ", "上次检查 · ") + row.updateDescription
+            return ccText("Previous result", "上次检查结果") + "\n" + row.updateDescription
         }
         return row.updateDescription
     }
@@ -114,7 +115,19 @@ struct CenterWorkspacePages: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: status.title).desktopUIFont(.body, weight: .medium, monospacedDigit: true)
                         .accessibilityAddTraits(.isHeader)
-                    Text(verbatim: status.detail).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    if !status.detail.isEmpty {
+                        Text(verbatim: status.detail).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    }
+                    if let time = status.timeLabel {
+                        Text(verbatim: time).desktopUIFont(.callout, monospacedDigit: true)
+                            .foregroundStyle(DesktopSecondary())
+                    }
+                    if supported && official.contains(where: { $0.installation?.componentUpdatePolicy == "auto" }) {
+                        ComponentUpdateNotice(hostName: model.hostName)
+                    } else if !model.workspace.isLocalMode && !official.isEmpty {
+                        Label(model.hostName, systemImage: "desktopcomputer")
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    }
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -125,8 +138,8 @@ struct CenterWorkspacePages: View {
                 }
                 .buttonStyle(.desktopFlat).fixedSize()
                 .disabled(model.checking || model.loading || model.client.busy || !model.connected)
-                .help(ccText("Checks all official installations. Compatible automatic updates may be installed.",
-                             "检查所有官方安装。采用自动策略的组件可能会安装兼容更新。"))
+                .help(ccText("Checks all official components, including manual updates.",
+                             "检查所有官方组件，包括手动更新的组件。"))
                 .accessibilityIdentifier("component-center-check-updates")
             }
         }
@@ -358,11 +371,14 @@ private struct CenterInstalledRow: View {
 
     private var subtitle: String {
         guard let package = item.installation else { return "" }
-        var labels = [package["manifest"]?.text("version") ?? ""]
+        var labels = [String]()
+        let version = package["manifest"]?.text("version") ?? ""
+        if !version.isEmpty { labels.append(version) }
         if !package.isOfficial { labels.append(package.text("source") == "github" ? "GitHub" : ccText("Local", "本地")) }
         if package.flag("invalid") { labels.append(ccText("Needs repair", "需要修复")) }
         if package.flag("incompatible") { labels.append(ccText("Incompatible", "不兼容")) }
         if item.requiresUpdateReview { labels.append(ccText("Review required", "待复核")) }
+        else if item.needsUpdate { labels.append(ccText("Update available", "有更新")) }
         if !membershipKnown {
             labels.append(ccText("Area membership unknown", "领域成员状态未知"))
         } else if package.items("memberAreas").isEmpty {
@@ -373,15 +389,19 @@ private struct CenterInstalledRow: View {
                 area.name + (paused.contains(area.id.uuidString) ? ccText(" (paused)", "（已暂停）") : "")
             }
             if names.count < package.items("memberAreas").count { names.append(ccText("Unknown Area", "未知领域")) }
-            labels.append(ccText("Added to ", "已加入") + names.joined(separator: ccText(", ", "、")))
+            if !expanded || areas.isEmpty {
+                labels.append(ccText("Added to ", "已加入") + names.joined(separator: ccText(", ", "、")))
+            } else if names.count > areas.count {
+                labels.append(ccText("Unknown Area", "未知领域"))
+            }
         }
-        return labels.filter { !$0.isEmpty }.joined(separator: " · ")
+        return labels.joined(separator: "\n")
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             CenterRow(item: item, width: width, first: first, subtitle: subtitle,
-                      small: width <= 600, expansion: areas.isEmpty ? nil : $expanded)
+                      small: width <= 600, expansion: areas.isEmpty ? nil : $expanded, installedList: true)
             if expanded, let package = item.installation {
                 ForEach(areas) { area in
                     CenterMembershipFact(package: package, area: area, width: width)
@@ -407,10 +427,10 @@ private struct CenterMembershipFact: View {
 
     private var status: String {
         guard let client, model.connected, client.area == area.id,
-              scope?.matches(host: .current(model.workspace), client: client) == true, let pending else {
+              scope?.matches(host: .current(model.workspace), client: client) == true else {
             return CenterAreaStatus.unknown.label
         }
-        return CenterAreaStatus.resolve(package, client: client, pending: pending).label
+        return CenterAreaStatus.verified(package, client: client, pending: pending).label
     }
 
     var body: some View {

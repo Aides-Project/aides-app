@@ -123,6 +123,13 @@ struct WorkspaceComponents: View {
                 navigation?.open(area, .dashboard)
             }.environment(model.media)
         }
+        .alert("Aides", isPresented: Binding(get: { model.uninstallIssue != nil },
+                                              set: { if !$0 { model.uninstallIssue = nil } }),
+               presenting: model.uninstallIssue) { _ in
+            Button(L10n.text("OK")) {}
+        } message: { issue in
+            Text(verbatim: issue)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("workspace-component-manager")
     }
