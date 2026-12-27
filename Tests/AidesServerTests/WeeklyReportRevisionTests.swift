@@ -8,7 +8,7 @@ import Vapor
 struct WeeklyReportRevisionTests {
     // Real message, pinned input, file staging, admission and completion.
     // Only the provider call is substituted. Never load any model or account.
-    private func createReport(_ f: OperationFixture, allowExport: Bool) async throws -> WeeklyReportRevisionRequest {
+    func createReport(_ f: OperationFixture, allowExport: Bool) async throws -> WeeklyReportRevisionRequest {
         let service = f.service
         let registry = ComponentRegistry(workspace: service.host.directory)
         let samples = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
