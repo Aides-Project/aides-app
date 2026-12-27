@@ -26,6 +26,7 @@ struct ComponentActivationSection: View {
     @ViewState private var writing = false
     @ViewState private var changed = false
     @ViewState private var failure: String?
+    @ViewState private var incompatiblePreview = false
     @ViewState private var saved: Int?
     @ViewState private var search = ""
     @FocusState private var searching: Bool
@@ -49,10 +50,11 @@ struct ComponentActivationSection: View {
         let retry: UUID
         let writing: Bool
         let available: Bool
+        let switchVersion: ComponentJSON?
     }
     private var key: Key {
         Key(epoch: client.epoch, connection: workspace.connectionRevision, intent: intent, retry: retry, writing: writing,
-            available: valid && !client.busy)
+            available: valid && !client.busy, switchVersion: client.catalog?["featureSwitchVersion"])
     }
     private var journal: ComponentActivationJournal {
         ComponentActivationJournal(client: client, target: target, store: workspace.isPreview ? nil : .standard)
@@ -65,6 +67,9 @@ struct ComponentActivationSection: View {
     private var valid: Bool {
         target.valid(in: workspace) && client.areaEnabled && client.supportsActivation &&
             client.installations.contains(item) && target.matches(item) && !client.isPaused(item)
+    }
+    private var allowsSwitching: Bool {
+        client.supportsFeatureSwitches && review?.supported(by: client) == true
     }
     private var rows: [ComponentJSON] { review?.plan.items("entries") ?? [] }
     private var action: String {
@@ -90,6 +95,23 @@ struct ComponentActivationSection: View {
     var body: some View {
         let stamp = key
         Section {
+            if !client.supportsFeatureSwitches || incompatiblePreview {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: ccText("Update Aides on the workspace host (\(workspace.componentHostName)) to change individual features safely.",
+                                          "请更新工作区主机（\(workspace.componentHostName)）上的 Aides，才能安全地单独修改功能。"))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    Link(ccText("Aides releases", "查看 Aides 版本"), destination: AidesSite.repository.appending(path: "releases/latest"))
+                        .desktopLink().accessibilityIdentifier("activation-update-host")
+                    if !joined, let review, review.supported(by: client) {
+                        Text(ccText("You can still review and add the full setup below.", "仍可复核并加入下方整套配置。"))
+                            .desktopUIFont(.callout)
+                    } else {
+                        Button(L10n.text("Reload")) {
+                            Task { await client.refresh(force: true); retry = UUID() }
+                        }.disabled(loading || writing)
+                    }
+                }
+            }
             if writing { ProgressView(ccText("Saving setup…", "正在保存设置…")).controlSize(.small) }
             if let failure = writeFailure ?? failure {
                 Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(DesktopWarning())
@@ -115,7 +137,7 @@ struct ComponentActivationSection: View {
                     Button(ccText("Reset choices", "重置本次选择")) { reset() }.disabled(writing)
                 }
             }
-            if let review, valid, client.epoch == review.epoch {
+            if let review, valid, client.epoch == review.epoch, review.supported(by: client) {
                 summary(review, projection: capabilities).disabled(loading || writing || changed || failure != nil)
             }
         } header: {
@@ -149,7 +171,10 @@ struct ComponentActivationSection: View {
                 .buttonStyle(.desktopFlat)
                 .managementSheetSize()
         }
-        if valid, review?.epoch == client.epoch, !changed {
+        if valid, joined, !client.supportsFeatureSwitches || incompatiblePreview {
+            PausedComponentFeatures(item: item, client: client, workspace: workspace, paused: false)
+        }
+        if valid, allowsSwitching, review?.epoch == client.epoch, !changed {
             ForEach(rows, id: \.activationKey) { row in
                 configuration(row)
             }
@@ -160,7 +185,7 @@ struct ComponentActivationSection: View {
         enabled && valid && !loading && !writing && !changed && !client.busy &&
             source == nil && account == nil && failure == nil && writeFailure == nil && !hasEdits && unresolved.isEmpty &&
             review === selection && !selection.consumed && selection.fields["intent"] == proposed &&
-            selection.epoch == client.epoch && selection.revision == client.revision
+            selection.epoch == client.epoch && selection.revision == client.revision && selection.supported(by: client)
     }
 
     private func confirm(_ selection: ComponentActivationReview) {
@@ -171,7 +196,7 @@ struct ComponentActivationSection: View {
     }
 
     private var footer: ActivationFooterAction? {
-        guard pinned, let area = client.area, let review, needsSave, valid, review.epoch == client.epoch,
+        guard pinned, let area = client.area, let review, review.supported(by: client), needsSave, valid, review.epoch == client.epoch,
               let id = review.fields["requestID"]?.stringValue else { return nil }
         return ActivationFooterAction(area: area, target: target, request: id, title: action, disabled: !canConfirm(review)) {
             confirm(review)
@@ -180,7 +205,7 @@ struct ComponentActivationSection: View {
 
     private var proposed: ComponentJSON {
         var result = intent.updating("timeZone", .string(TimeZone.current.identifier))
-        if joined { result = result.updating("repair", .bool(true)) }
+        if joined && client.supportsFeatureSwitches { result = result.updating("repair", .bool(true)) }
         return result
     }
 
@@ -197,6 +222,7 @@ struct ComponentActivationSection: View {
 
     private func load(_ stamp: Key) async {
         guard valid, !writing, !client.busy, writeFailure == nil else { return }
+        incompatiblePreview = false
         if dirty, let draftRevision, draftRevision != client.revision {
             changed = true
             review = nil
@@ -215,6 +241,12 @@ struct ComponentActivationSection: View {
             let next = try await ComponentActivationReview.preview(client, target: target, intent: proposed)
             guard !Task.isCancelled, key == stamp, valid else { return }
             review = next
+        } catch ComponentActivationError.upgrade {
+            guard !Task.isCancelled, key == stamp else { return }
+            review = nil
+            source = nil
+            account = nil
+            incompatiblePreview = true
         } catch {
             guard !Task.isCancelled, key == stamp else { return }
             failure = ComponentActivationError.message(error)
@@ -222,7 +254,7 @@ struct ComponentActivationSection: View {
     }
 
     private func save(_ selection: ComponentActivationReview) async throws {
-        guard valid, !writing, !loading, !changed else { throw ComponentActivationError.changed }
+        guard valid, selection.supported(by: client), !writing, !loading, !changed else { throw ComponentActivationError.changed }
         writing = true
         failure = nil
         saved = nil
@@ -372,8 +404,8 @@ struct ComponentActivationSection: View {
                 Text(verbatim: model.name).desktopUIFont(.callout, weight: .medium)
                     .foregroundStyle(DesktopSecondary()).accessibilityAddTraits(.isHeader)
             }
-            if selectSource { bindingPicker(row) }
-            if let group, joined, model.isSource, group.canConnect(row) || group.canChooseSource(row) {
+            if allowsSwitching && selectSource { bindingPicker(row) }
+            if let group, allowsSwitching, joined, model.isSource, group.canConnect(row) || group.canChooseSource(row) {
                 sourceActions(row, group: group)
             }
             if intent["enabled"]?[row.activationKey] == .bool(false) && model.isSource {
@@ -381,7 +413,7 @@ struct ComponentActivationSection: View {
                     edit("enabled", key: row.activationKey, value: nil)
                 }.accessibilityIdentifier("activation-restore-" + row.activationKey)
             } else {
-                ComponentFeatureRow(choices: model, summary: projection, query: query, allowsSwitching: client.supportsFeatureSwitches) { name, key, value in
+                ComponentFeatureRow(choices: model, summary: projection, query: query, allowsSwitching: allowsSwitching) { name, key, value in
                     edit(name, key: key, value: value)
                 }
             }
@@ -423,7 +455,7 @@ struct ComponentActivationSection: View {
                     }
                 }
             }
-            if group?.serviceBlocked != true, GroupSourceChoice.canSkip(row, entries: item.serviceEntries) {
+            if allowsSwitching, group?.serviceBlocked != true, GroupSourceChoice.canSkip(row, entries: item.serviceEntries) {
                 Button(row["binding"] == nil ? ccText("Skip this source", "跳过此来源") :
                             ccText("Turn off in this Area", "在当前领域关闭")) {
                     edit("enabled", key: row.activationKey, value: .bool(false))
@@ -455,6 +487,7 @@ struct ComponentActivationSection: View {
     }
 
     private func edit(_ name: String, key: String, value: ComponentJSON?) {
+        guard allowsSwitching, !writing, !loading, !changed else { return }
         if name == "operations", value == .array([]), intent["datasets"]?[key] != nil {
             let sets = intent["datasets"]?.updating(key, nil)
             intent = intent.updating("datasets", sets == .object([:]) ? nil : sets)
@@ -469,7 +502,7 @@ struct ComponentActivationSection: View {
         let choices = client.bindings.filter { $0["installation"] == item["id"] && $0.activationKey == row.activationKey }
         DesktopPicker(ccText("Source", "来源"), selection: Binding(get: { row.text("binding") }, set: { id in
             let selected = choices.first { $0.fieldID == id }
-            guard selected?["id"] != row["binding"] else { return }
+            guard allowsSwitching, selected?["id"] != row["binding"] else { return }
             let model = ComponentFeatureChoices(row: row, item: item)
             intent = model.selectingBinding(selected, in: intent)
             fields[row.activationKey] = nil
@@ -544,7 +577,7 @@ struct ComponentActivationSection: View {
                 }
             }
         }
-        if (resource.flag("create") || selected != nil) && !choices.isEmpty {
+        if allowsSwitching, (resource.flag("create") || selected != nil) && !choices.isEmpty {
             DesktopPicker(ccText("Use existing data", "使用已有数据"), selection: Binding(get: { selected?.fieldID ?? "" }, set: { id in
                 let pick = choices.first { $0.id == id }?.request
                 let values = (intent["datasets"]?[entry] ?? .object([:])).updating(slot, pick)
