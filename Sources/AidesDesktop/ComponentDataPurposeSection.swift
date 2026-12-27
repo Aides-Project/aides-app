@@ -15,6 +15,27 @@ extension ComponentDataPurposeSelection.Use {
     }
 }
 
+struct ResourceUseResetReview: Identifiable {
+    let id = UUID()
+    let connector: ComponentJSON
+    let selection: ComponentDataPurposeSelection
+
+    var added: [(resource: String, uses: [ComponentDataPurposeSelection.Use])] {
+        selection.resources.compactMap { resource in
+            let previous = selection.choices(for: resource)
+            let extra = ComponentDataPurposeSelection.Use.allCases.filter {
+                selection.selected.contains($0) && !previous.contains($0)
+            }
+            return extra.isEmpty ? nil : (resource, extra)
+        }
+    }
+
+    func removingLimits(connector: ComponentJSON, draft: ComponentJSON) -> ComponentJSON? {
+        guard self.connector == connector, selection.draft == draft, selection.scoped else { return nil }
+        return selection.scope(false)
+    }
+}
+
 /// Both local and paired clients edit the same draft. The host rechecks the
 /// revision, resource scope and current permissions on save and on every use.
 struct ComponentDataPurposeSection: View {
@@ -22,7 +43,7 @@ struct ComponentDataPurposeSection: View {
     let connector: ComponentJSON
     @Binding var draft: ComponentJSON
     let selectingSource: Bool
-    @ViewState private var confirmingReset = false
+    @ViewState private var reset: ResourceUseResetReview?
 
     private var current: Selection? { Selection(connector: connector, draft: draft) }
 
@@ -33,16 +54,21 @@ struct ComponentDataPurposeSection: View {
                     note("New sources start with display only. After setup, edit the connector to change how its data can be used.")
                 } else {
                     note("Choose how this workspace can use data from this source. Each operation still needs service access and any required approvals.")
-                    operationLimits(selection)
                     switches(selection, resource: nil)
-                    requirements(selection)
-                    resourceLimits(selection)
-                    Button(L10n.text("Revoke all data uses"), role: .destructive) {
-                        if let current { draft = current.revokingAll() }
+                    VStack(alignment: .leading, spacing: 6) {
+                        requirements(selection)
+                        operationLimits(selection)
                     }
-                    .accessibilityIdentifier("component-purpose-revoke")
-                    .disabled(selection.selected.isEmpty && !draft.flag("eligible"))
-                    note("Save to apply changes on all devices. Review linked pages, widgets and automations if they stop working.")
+                    resourceLimits(selection)
+                    SettingsPairLayout {
+                        note("Save to apply changes on all devices. Review linked pages, widgets and automations if they stop working.")
+                        Button(L10n.text("Revoke all data uses"), role: .destructive) {
+                            if let current { draft = current.revokingAll() }
+                        }
+                        .buttonStyle(.desktopFlat)
+                        .accessibilityIdentifier("component-purpose-revoke")
+                        .disabled(selection.selected.isEmpty && !draft.flag("eligible"))
+                    }
                 }
             } header: {
                 DesktopSectionHeader(L10n.text("Source data use"))
@@ -63,7 +89,9 @@ struct ComponentDataPurposeSection: View {
                         if labels.isEmpty {
                             note("No approved uses are available. Check the service setup and update the App Server.")
                         } else {
-                            Text(verbatim: labels.joined(separator: " · ")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                            ForEach(labels, id: \.self) { label in
+                                Text(verbatim: label).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                            }
                         }
                     }
                     .fixedSize(horizontal: false, vertical: true)
@@ -126,21 +154,62 @@ struct ComponentDataPurposeSection: View {
                     Text(verbatim: resource).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Button(L10n.text("Remove resource limits…")) { confirmingReset = true }
-                .confirmationDialog(L10n.text("Apply the source choices to every resource?"), isPresented: $confirmingReset,
-                                    titleVisibility: .visible) {
-                    Button(L10n.text("Remove resource limits"), role: .destructive) {
-                        if let current { draft = current.scope(false) }
-                    }
-                    Button(L10n.text("Cancel"), role: .cancel) {}
-                } message: {
-                    Text(L10n.text("This removes individual restrictions, including any permissions you turned off for one resource."))
-                }
+            Button(L10n.text("Remove resource limits…")) {
+                reset = ResourceUseResetReview(connector: connector, selection: selection)
+            }
+            .buttonStyle(.desktopFlat)
+            .sheet(item: $reset) { review in
+                resetReview(review)
+            }
+            .onChange(of: draft) { reset = nil }
+            .onChange(of: connector) { reset = nil }
         } else if !selection.resources.isEmpty {
             Button(L10n.text("Limit use by resource")) {
                 if let current { draft = current.scope(true) }
             }
+            .buttonStyle(.desktopFlat)
         }
+    }
+
+    private func resetReview(_ review: ResourceUseResetReview) -> some View {
+        let changes = review.added
+        return VStack(alignment: .leading, spacing: 12) {
+            DesktopSectionHeader(L10n.text("Apply the source choices to every resource?"))
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    Text(L10n.text("This removes individual restrictions, including any permissions you turned off for one resource."))
+                    if !review.selection.canScopeResources {
+                        note("These resource identifiers cannot be distinguished or are too long. Use a smaller selection or separate connectors to set individual limits.")
+                    } else if !changes.isEmpty {
+                        DesktopSectionHeader(ccText("Additional uses by resource", "各项资源新增的用途"))
+                        ForEach(changes.indices, id: \.self) { index in
+                            let change = changes[index]
+                            SettingsDetail(change.resource, value: change.uses.map(\.label).joined(separator: "\n"))
+                        }
+                    }
+                    if review.selection.selected.contains(.cloudModel) {
+                        note("Cloud requests also need cloud approval eligibility and your approval for each request.")
+                    }
+                    note("Save to apply changes on all devices. Review linked pages, widgets and automations if they stop working.")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            SettingsActions(alignment: .trailing) {
+                Button(L10n.text("Cancel"), role: .cancel) { reset = nil }
+                    .keyboardShortcut(.cancelAction)
+                Button(L10n.text("Remove resource limits"), role: .destructive) {
+                    if reset?.id == review.id, let next = review.removingLimits(connector: connector, draft: draft) {
+                        draft = next
+                    }
+                    reset = nil
+                }
+                .accessibilityIdentifier("resource-use-reset-confirm")
+            }
+        }
+        .padding(DesktopSurface.pageInset)
+        .privacySensitive()
+        .desktopUIFont(.body)
+        .managementSheetSize(CGSize(width: 520, height: 395))
     }
 
     private func note(_ text: LocalizedText) -> some View {
