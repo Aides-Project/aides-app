@@ -25,6 +25,48 @@ final class WorkspacePresentation {
     }
 }
 
+struct WorkspaceNotice: Identifiable {
+    let id = UUID()
+    let message: String
+}
+
+/// Pure information only. Acknowledgement and backdrop dismissal never
+/// submit an action, retry a request, or clear a later workspace error.
+struct WorkspaceInformationSheet: View {
+    let message: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Aides")
+                .desktopUIFont(.title3, weight: .semibold)
+                .accessibilityAddTraits(.isHeader)
+            ViewThatFits(in: .vertical) {
+                detail.fixedSize(horizontal: false, vertical: true)
+                ScrollView { detail }.scrollBounceBehavior(.basedOnSize)
+            }
+            .frame(maxHeight: 240)
+            HStack {
+                Spacer()
+                Button(L10n.text("OK")) { dismiss() }
+                    .buttonStyle(.desktopFlatProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 280, idealWidth: 380, maxWidth: 460)
+        .presentationSizing(.fitted)
+        .onExitCommand { dismiss() }
+        .modalBackdropDismiss()
+    }
+
+    private var detail: some View {
+        Text(verbatim: message).desktopUIFont(.body)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct WorkspaceWindowAnchor: NSViewRepresentable {
     let owner: WorkspacePresentation
 

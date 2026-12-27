@@ -11,7 +11,7 @@ struct WorkspaceView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @ViewState private var presentation = WorkspacePresentation()
-    @ViewState private var presentedError: String?
+    @ViewState private var presentedError: WorkspaceNotice?
     @ViewState private var areaEditor: AreaEditor?
     @ViewState private var archiveRequest: ChatSettingRequest?
     @ViewState private var routeQueue = WorkspaceRouteQueue()
@@ -301,7 +301,7 @@ struct WorkspaceView: View {
         var message = workspace.error
         if let claimed = WorkspacePresentation.claimError(&message, active: presentation.receivesCommands, blocked: errorBlocked) {
             workspace.error = message
-            presentedError = claimed
+            presentedError = WorkspaceNotice(message: claimed)
         }
     }
 
@@ -313,13 +313,8 @@ struct WorkspaceView: View {
             }
             .onChange(of: workspace.error, initial: true) { presentError() }
             .onChange(of: errorBlocked) { presentError() }
-            .alert("Aides", isPresented: Binding(
-                get: { presentedError != nil },
-                set: { if !$0 { presentedError = nil } }
-            ), presenting: presentedError) { _ in
-                Button(L10n.text("OK")) {}
-            } message: { message in
-                Text(L10n.error(message))
+            .sheet(item: $presentedError, onDismiss: presentError) { notice in
+                WorkspaceInformationSheet(message: L10n.error(notice.message))
             }
     }
 
