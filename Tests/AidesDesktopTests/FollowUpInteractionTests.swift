@@ -259,8 +259,8 @@ struct FollowUpInteractionTests {
             let panel = NSHostingView(rootView: picker.frame(width: 648, height: 696).desktopWindowStyle())
             panel.frame = CGRect(x: 0, y: 0, width: 648, height: 696)
             view.host.addSubview(panel)
-            func find(_ id: String, press: Bool) async throws {
-                try await view.settle {
+            @MainActor func find(_ id: String, press: Bool, at location: Testing.SourceLocation = #_sourceLocation) async throws {
+                try await view.settle(sourceLocation: location) {
                     _ = panel.accessibilityHitTest(view.window.convertPoint(toScreen: .init(x: 20, y: 20)))
                     return element(in: panel) {
                         $0.accessibilityIdentifier?() == id && (!press || $0.accessibilityPerformPress?() == true)
