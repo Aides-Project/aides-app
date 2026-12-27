@@ -126,7 +126,8 @@ extension ContextRequest {
             projectWork == nil && editIntent == nil && work.handoffID == nil && sensitiveReply == nil &&
             state.pendingChatAttachments?[taskID] == nil
         let literal = fileLookup && (intent.conflictingNames || !intent.filenames.isEmpty)
-        var lookup = LookupScope(message.text, limitedToNames:literal, selectedMethod:selection?.skill != nil)
+        var lookup = LookupScope(message.text, limitedToNames:literal,
+                                 selectedMethod:selection?.skill != nil, selectedOnly:selection?.selectedOnly == true)
         if intent.suspended { lookup = .messageOnly }
         if intent.supplied, !intent.documents, !intent.methods, selection == nil, lookup == .standard,
            state.pendingChatAttachments?[taskID] == nil { lookup = .messageOnly }

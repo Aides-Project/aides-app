@@ -188,7 +188,7 @@ enum LookupScope: String, Codable, Sendable {
         return String(subject.prefix(128)).components(separatedBy:". ")[0].trimmingCharacters(in:.whitespaces)
     }
 
-    init(_ original: String, limitedToNames: Bool = false, selectedMethod: Bool = false) {
+    init(_ original: String, limitedToNames: Bool = false, selectedMethod: Bool = false, selectedOnly: Bool = false) {
         let direct = RecallPolicy.direct(original)
         let text = direct.lowercased()
         let veto = #"(?:禁止|不(?:允许|要|可|准|得|用|必|希望|需要|是让)|没有让|请勿|(?<!分)别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
@@ -249,9 +249,13 @@ enum LookupScope: String, Codable, Sendable {
             self = .noTools
         }
         else if !read && vetoedSource && asksEarlier { self = .noDocuments }
-        else if !read && (vetoedSource || has(text,#"^\s*(?:假设|假如|想象|imagine\b|suppose\b)|\bas plain text\b"#) ||
-            (direct != original && has(text,#"润色|译|解释|改写|原文|\b(?:rewrite|summarize|edit|translate|rephrase|quote)\b"#))) {
+        else if !read && (vetoedSource || has(text,#"^\s*(?:假设|假如|想象|imagine\b|suppose\b)|\bas plain text\b"#)) {
             self = .messageOnly
+        }
+        else if !read, direct != original, has(text,#"润色|译|解释|改写|原文|\b(?:rewrite|summarize|edit|translate|rephrase|quote)\b"#) {
+            // A quotation cannot start discovery. A review of a selected
+            // document may itself quote text, without excluding the document.
+            self = selectedOnly || RecallPolicy(original) == .selectedOnly ? .noDiscovery : .messageOnly
         }
         else if files { self = .noDocuments }
         else if methods { self = .noMethods }
