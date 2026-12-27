@@ -24,6 +24,7 @@ final class HomeAgentClient {
     private(set) var snapshot: HomeAgentSnapshot?
     private(set) var supported = false
     private(set) var loadFailed = false
+    private(set) var isRechecking = false
     private(set) var notificationPermission: String?
     private(set) var pendingSelection: String?
     private let events: NotificationCenter
@@ -101,6 +102,7 @@ final class HomeAgentClient {
         pendingSelection = nil
         supported = false
         loadFailed = false
+        isRechecking = false
     }
 
     /// Coalesce changes behind one reader. A preview stream or a repeated
@@ -114,15 +116,24 @@ final class HomeAgentClient {
             }
             return
         }
+        if let snapshot, !isRechecking {
+            // A permission change may be in this very commit. Invalidate all
+            // source and conversation bytes synchronously, before yielding.
+            // Keep the same composer, settings and host identity mounted.
+            var shell = HomeAgentSnapshot(workspaceID: snapshot.workspaceID, revision: snapshot.revision)
+            shell.settings = snapshot.settings
+            shell.modelAvailable = snapshot.modelAvailable
+            isRechecking = true
+            self.snapshot = shell
+            session.expiry?.cancel()
+            session.expiry = nil
+        }
         guard session.reading == nil else { return }
         session.reading = Task { [weak self] in
             defer { session.reading = nil }
             while !Task.isCancelled, self?.session === session {
                 let requested = session.minimumRevision
-                if self?.snapshot != nil {
-                    do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
-                    if let revision = self?.snapshot?.revision, revision >= session.minimumRevision { return }
-                }
+                if let revision = self?.snapshot?.revision, revision >= requested { return }
                 await self?.refresh()
                 guard requested < session.minimumRevision,
                       (self?.snapshot?.revision ?? -1) < session.minimumRevision else { return }
@@ -134,8 +145,10 @@ final class HomeAgentClient {
     func refresh() async -> HomeAgentSnapshot? {
         guard let session else { return nil }
         let before = snapshot?.revision
+        let requested = session.minimumRevision
         do {
             let projection = try await session.api.fetch()
+            guard projection.revision >= requested else { throw ServerError.invalidResponse }
             return try accept(projection, for: session)
         } catch is CancellationError {
             return nil
@@ -143,6 +156,7 @@ final class HomeAgentClient {
             // A late failed fetch must not erase a newer successful action.
             guard self.session === session, !Task.isCancelled, before == snapshot?.revision else { return nil }
             snapshot = nil
+            isRechecking = false
             loadFailed = true
             session.expiry?.cancel()
             scheduleNotices(session)
@@ -152,7 +166,8 @@ final class HomeAgentClient {
 
     @discardableResult
     func perform(_ action: HomeAgentAction) async throws -> HomeAgentSnapshot {
-        guard let session, action.workspaceID == session.workspaceID, action.action != .claim else {
+        guard let session, action.workspaceID == session.workspaceID, action.action != .claim,
+              !isRechecking || action.action == .delivered || action.action == .failed else {
             throw CancellationError()
         }
         let enabling = action.action == .settings && action.settings?.notifications == true &&
@@ -195,7 +210,9 @@ final class HomeAgentClient {
             guard let id = conversation.itemID else { return conversation.itemVersion != nil }
             return !visible.contains { $0.id == id && $0.version == conversation.itemVersion }
         }
-        let changed = next.items != snapshot?.items || next.snoozed != snapshot?.snoozed || next.settings != snapshot?.settings
+        let changed = isRechecking || next.items != snapshot?.items || next.snoozed != snapshot?.snoozed ||
+            next.settings != snapshot?.settings
+        isRechecking = false
         snapshot = next
         loadFailed = false
         if changed {
@@ -305,7 +322,7 @@ final class HomeAgentClient {
         }
         let enabled = snapshot?.settings.notifications == true
         let permission = enabled ? await notices.permission() : nil
-        guard self.session === session else { return }
+        guard self.session === session, !isRechecking else { return }
         notificationPermission = permission
         session.checkPermissionAfter = Date.now.addingTimeInterval(60)
         let active = activeItems

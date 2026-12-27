@@ -51,3 +51,27 @@ struct HomeAgentNotices {
         try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
     })
 }
+
+
+/// At launch macOS can supply a tap before the authenticated workspace
+/// exists. Keep only its opaque identifier and transfer it once, on restore.
+@MainActor
+struct HomeAgentTapQueue {
+    private var pending: String?
+
+    mutating func receive(_ identifier: String, home: HomeAgentClient?, restoring: Bool) -> Bool {
+        guard identifier.hasPrefix(HomeAgentNotices.prefix) else { return false }
+        guard let home, home.supported else {
+            pending = restoring ? identifier : nil
+            return false
+        }
+        pending = nil
+        home.queueSelection(identifier)
+        return true
+    }
+
+    mutating func attach(_ home: HomeAgentClient) -> Bool {
+        guard let identifier = pending else { return false }
+        return receive(identifier, home: home, restoring: false)
+    }
+}

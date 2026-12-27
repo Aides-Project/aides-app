@@ -88,24 +88,18 @@ final class RecordNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     private weak var activeWorkspace: Workspace?
 
-    private var pendingHomeIdentifier: String?
+    private var homeTaps = HomeAgentTapQueue()
 
-    /// A notification can launch the app before its first pairing is restored.
-    /// Keep only the opaque identifier until that first verified lease.
     func homeConnected(_ workspace: Workspace) {
         activeWorkspace = workspace
-        guard let identifier = pendingHomeIdentifier else { return }
-        pendingHomeIdentifier = nil
-        openHome(identifier)
+        if homeTaps.attach(workspace.home) { NSApp.activate(ignoringOtherApps: true) }
     }
 
     private func openHome(_ identifier: String) {
-        guard let workspace = activeWorkspace, workspace.home.supported else {
-            if activeWorkspace?.finishedInitialRestore != true { pendingHomeIdentifier = identifier }
-            return
+        if homeTaps.receive(identifier, home: activeWorkspace?.home,
+                            restoring: activeWorkspace?.finishedInitialRestore != true) {
+            NSApp.activate(ignoringOtherApps: true)
         }
-        workspace.home.queueSelection(identifier)
-        NSApp.activate(ignoringOtherApps: true)
     }
 
     private func openAccountReminder(_ identifier: String) async {
