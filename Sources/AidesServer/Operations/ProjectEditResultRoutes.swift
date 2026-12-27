@@ -1,0 +1,96 @@
+import AidesCore
+import Foundation
+import Vapor
+
+func registerProjectEditResults(_ api: RoutesBuilder, service: AidesService) {
+    let results = api.grouped("tasks", ":id", "edit-results")
+    results.get { request in
+        try await service.editResultResponse(request) { run, device in
+            try await service.store.editResult(run, device: device).summary
+        }
+    }
+    results.get(":revision", ":file", ":offset") { request in
+        try await service.editResultResponse(request) { run, device in
+            guard let revision = request.parameters.get("revision", as: Int.self), revision > 0,
+                  let file = request.parameters.get("file", as: UUID.self),
+                  let offset = request.parameters.get("offset", as: Int.self), offset >= 0 else { throw Abort(.badRequest) }
+            let page = try await service.store.editResult(run, device: device, page: (revision, file, offset))
+            guard let detail = page.detail else { throw Abort(.notFound) }
+            return detail
+        }
+    }
+}
+
+private extension AidesService {
+    func editResultResponse<T: Encodable & Sendable>(
+        _ request: Request, _ perform: (UUID, UUID) async throws -> T
+    ) async throws -> Response {
+        let device = try await authenticatedDevice(request)
+        guard ChatProjection.projectEditEnabled else { throw Abort(.upgradeRequired) }
+        guard request.url.query == nil else { throw Abort(.badRequest) }
+        if let data = request.body.data, data.readableBytes > 0 {
+            guard request.method == .POST, data.readableBytes <= 8192,
+                  (try? ComponentJSONDocument.decode(Data(data.readableBytesView), path: "edit-results",
+                                                     maxDepth: 2, unsignedIntegersOnly: true)) != nil
+            else { throw Abort(.badRequest) }
+        }
+        do {
+            let response = try await perform(id(request), device)
+            guard try await authenticatedDevice(request) == device else { throw Abort(.unauthorized) }
+            return try json(response)
+        } catch let error as Abort {
+            throw error
+        } catch {
+            // Do not copy private file, recovery or journal errors into the response.
+            throw Abort(.conflict, reason: "Refresh the file changes and check project access.")
+        }
+    }
+}
+
+struct ProjectEditResultResponse: Sendable {
+    let summary: ProjectEditResults
+    let detail: ProjectEditPage?
+}
+
+extension StateStore where State == ServerState {
+    /// The only lease under which a result can change. Never suspend between
+    /// checking a revision, validating live authority and publishing a receipt.
+    func editResult(_ run: UUID, device: UUID, page: (revision: Int, file: UUID, offset: Int)? = nil) throws
+        -> ProjectEditResultResponse {
+        let state = snapshot()
+        let gateway = OperationGateway(registry: ComponentRegistry(workspace: storageDirectory))
+        let scope = try ProjectEditResultScope(run: run, device: device, state: state, gateway: gateway)
+        let grant = scope.grant
+        let result = try ProjectEditJournal.access(directory: storageDirectory, workspace: grant.workspace,
+                                                    create: false) { journal -> ProjectEditResultResponse in
+            var batches = try journal.batches(project: grant.project).filter { $0.grant == grant }
+            guard batches.contains(where: scope.contains),
+                  batches.allSatisfy({ $0.plan.run != run || scope.contains($0) }) else { throw Abort(.notFound) }
+            let previous = batches.map(\.revision)
+            for index in batches.indices {
+                try gateway.reconcileBatch(&batches[index], state: state, journal: journal)
+            }
+            if previous != batches.map(\.revision) {
+                batches.sort { $0.revision < $1.revision }
+                try update { $0.revise() }
+            }
+            // Recover a committed decision whose response and queue transition
+            // were lost. No attempt to run a pending or dispatched item here.
+            if scope.editable, scope.run.status == .waiting, scope.run.error == "projectEditApproval",
+               let decided = batches.first(where: { scope.contains($0) && $0.action == .apply && $0.selected != nil }) {
+                try resumeRunEdits(decided)
+            }
+            let verified = try gateway.editFiles(run: run, batches: batches, device: device, state: state)
+            let records = try scope.results(batches, verified: verified, state: state)
+            guard let page else { return .init(summary: records.summary, detail: nil) }
+            guard page.revision == records.summary.revision else { throw Abort(.conflict) }
+            guard let entry = records.details.first(where: { $0.file.id == page.file })
+            else { throw Abort(.notFound) }
+            let detail = try ProjectLineDiff.page(before: entry.before, after: entry.after, file: page.file,
+                                                  revision: page.revision, offset: page.offset)
+            return .init(summary: records.summary, detail: detail)
+        }
+        guard let result else { throw Abort(.notFound) }
+        return result
+    }
+}

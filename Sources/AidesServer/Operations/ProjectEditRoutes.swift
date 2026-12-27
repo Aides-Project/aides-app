@@ -3,6 +3,7 @@ import Foundation
 import Vapor
 
 func registerProjectEditRoutes(_ api: RoutesBuilder, service: AidesService) {
+    registerProjectEditResults(api, service: service)
     let edits = api.grouped("tasks", ":id", "edits")
     edits.post { req in
         try await service.editResponse(req) { run, device in
