@@ -214,6 +214,7 @@ struct TurnSession: Sendable {
     var items: [ContextItem] = []
     var omissions = [String]()
     private(set) var relatedOriginals = [UUID]()
+    private(set) var revisions = [Message]()
     private var loaded = Set<UUID>()
     private let registry: ComponentRegistry
     private let componentHost: Host?
@@ -449,7 +450,9 @@ struct TurnSession: Sendable {
                   request.projectWork == nil, request.sensitiveReply == nil, request.handoffDigest == nil,
                   request.editIntent == nil, state.context.mail[request.taskID] == nil, base.attachments.isEmpty,
                   !history.taskTurns.isEmpty, !items.contains(where:{ $0.kind == .memory }) {
-            if let matches = try await LocalHistoryHint.candidates(question,history:history) {
+            if let originals = try await LocalHistoryHint.revisions(question, in: history) {
+                revisions = originals
+            } else if let matches = try await LocalHistoryHint.candidates(question,history:history) {
                 relatedOriginals = matches
                 if !matches.isEmpty {
                     let tail = Set(history.taskTurns.compactMap { $0.first?.id })

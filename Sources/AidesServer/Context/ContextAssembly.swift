@@ -115,6 +115,23 @@ extension TurnSession {
                     }
                 } else {
                     task.recoverLocalHit(question, in: history, recent: recentIDs, ranked: ranked, related: relatedOriginals)
+                    if !gap, !task.clarify, !revisions.isEmpty {
+                        // Give complete, corroborated user originals a place
+                        // before optional matches compete for the same space.
+                        let existing = Set(task.quotes.map(\.original.id))
+                        let extra = revisions.filter { !existing.contains($0.id) && !task.suppressed.contains($0.id) }
+                        let outside = extra.filter { !recentIDs.contains($0.id) }
+                        let size = task.quotes.reduce(0) { $0 + $1.text.utf8.count } +
+                            outside.reduce(0) { $0 + $1.text.utf8.count }
+                        if size <= TaskContext.budget, task.quotes.count + outside.count <= 6 {
+                            task.suppressed.formUnion(extra.map(\.id))
+                            task.retained.formUnion(extra.lazy.map(\.id).filter(recentIDs.contains))
+                            for original in outside {
+                                task.quotes.append(.init(original: original, text: original.text,
+                                                         score: 9, position: "task/revision"))
+                            }
+                        }
+                    }
                 }
                 retained = task.retained
                 if !gap, recent.count >= 4, task.quotes.isEmpty, ranked.isEmpty {

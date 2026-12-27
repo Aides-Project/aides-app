@@ -9,6 +9,70 @@ import Translation
 enum LocalHistoryHint {
     private static let busy = Mutex(false)
 
+    /// A distant standalone statement has no verified adjacency to the
+    /// current question. Require several distinct terms in the same original.
+    /// Fall back to the short-range search if no distant hit is anchored.
+    static func revisions(_ question: String, in history: ChatHistory) async throws -> [Message]? {
+        guard !history.revisionOriginals.isEmpty,
+              question.utf8.count <= 512, let end = question.firstIndex(where: { "?？".contains($0) }),
+              !TaskContext.continues(question), !TaskContext.historical(question),
+              !TaskContext.hasChoice(question), !TaskContext.startsScope(question),
+              CloudBoundary.classify(question) == .ordinary else { return nil }
+        let subject = String(question[..<end])
+        let query = HistoryQuery(subject)
+        guard !query.hasIdentifier, query.searchTerms.count >= 3 else { return nil }
+        let originals = history.revisionOriginals
+        let nearby = Set(history.taskTurns.suffix(24).map { $0[0].id })
+        func distant(_ message: Message) -> Bool {
+            !nearby.contains(message.id) && history.localPairs[message.id]?.derived == true
+        }
+        guard originals.contains(where: distant) else { return nil }
+
+        func matches(_ query: HistoryQuery, in input: [Message], translated: Bool = false) -> [Message] {
+            var scored = [(user: Message, score: Int)]()
+            for user in input {
+                var terms = [String]()
+                let score = query.score(user.text, matches: &terms)
+                guard score >= 6, translated || terms.count >= 3 else { continue }
+                // A statement about one field may mention another only
+                // in passing. Prefer hits that occur in the same clause.
+                var together = 0
+                for clause in user.text.split(whereSeparator: { ".!?,。！？，\n".contains($0) }) {
+                    var hits = [String]()
+                    let weight = query.score(String(clause), matches:&hits)
+                    if hits.count >= 3 || (!translated && hits.count >= 2) ||
+                        (translated && hits.filter({ $0.count >= 4 }).count >= 2) {
+                        together = max(together,weight)
+                    }
+                }
+                if together > 0 { scored.append((user,score + together)) }
+            }
+            guard let best = scored.max(by: { $0.score < $1.score }) else { return [] }
+            // Preserve time order among comparable statements. Do not let
+            // repetition of the common subject evict a distinctive field.
+            let comparable = scored.filter { $0.score * 3 >= best.score * 2 ||
+                ($0.score >= 24 && $0.score * 2 >= best.score)
+            }
+            return comparable.sorted { $0.score > $1.score }.prefix(3).map(\.user)
+        }
+        var chosen = matches(query, in: originals)
+        guard chosen.contains(where: distant) else { return nil }
+        let chinese = hasHan(subject)
+        let foreign = originals.filter { hasHan($0.text) != chinese && !chosen.contains($0) }
+        if (chosen.count > 1 || originals.contains(where: { $0.id != chosen[0].id && query.score($0.text) >= 10 })),
+           foreign.contains(where: distant),
+           NLLanguageRecognizer.dominantLanguage(for:subject) == (chinese ? .simplifiedChinese : .english),
+           #available(macOS 26, *) {
+            if let hint = try await translate(String(question[...end]), chinese: chinese) {
+                let translated = HistoryQuery(expanded(hint, using: chinese ? NLTagger(tagSchemes:[.lemma]) : nil))
+                if !translated.hasIdentifier {
+                    chosen += matches(translated, in: foreign, translated:true).prefix(2)
+                }
+            }
+        }
+        return chosen
+    }
+
     /// A translation for already present turns can only affect their order
     /// under pressure. Ignore exchanges the fitter can discard first, but
     /// still count the latest pair and the competing user decisions.
@@ -95,23 +159,11 @@ enum LocalHistoryHint {
         // Only add inflections of ordinary English words. Never stem
         // identifiers, change the original, or infer a choice from a lemma.
         let tagger = hasHan(hint) ? nil : NLTagger(tagSchemes:[.lemma])
-        func expanded(_ text: String) -> String {
-            guard let tagger else { return text }
-            tagger.string = text
-            var result = text
-            tagger.enumerateTags(in:text.startIndex..<text.endIndex,unit:.word,scheme:.lemma,
-                                 options:[.omitWhitespace,.omitPunctuation]) { tag, range in
-                if let lemma = tag?.rawValue, lemma.count >= 4, lemma != text[range],
-                   text[range].allSatisfy({ $0.isASCII && $0.isLetter }) { result += " " + lemma }
-                return true
-            }
-            return result
-        }
-        let query = HistoryQuery(expanded(hint))
+        let query = HistoryQuery(expanded(hint, using:tagger))
         var hits = [(index:Int, score:Int, words:Set<String>)]()
         for (i, user) in originals.enumerated() {
             var words = [String]()
-            let score = query.score(expanded(user.text),matches:&words)
+            let score = query.score(expanded(user.text, using:tagger),matches:&words)
             if isolated.contains(user.id), !query.coversSubject(words) { continue }
             if score >= 2 {
                 let subject = words.filter { $0.count >= 4 || !$0.allSatisfy(\.isASCII) }
@@ -128,6 +180,19 @@ enum LocalHistoryHint {
             return [originals[best.index].id]
         }
         return hits.prefix(2).map { originals[$0.index].id }
+    }
+
+    private static func expanded(_ text: String, using tagger: NLTagger?) -> String {
+        guard let tagger else { return text }
+        tagger.string = text
+        var result = text
+        tagger.enumerateTags(in:text.startIndex..<text.endIndex,unit:.word,scheme:.lemma,
+                             options:[.omitWhitespace,.omitPunctuation]) { tag, range in
+            if let lemma = tag?.rawValue, lemma.count >= 4, lemma != text[range],
+               text[range].allSatisfy({ $0.isASCII && $0.isLetter }) { result += " " + lemma }
+            return true
+        }
+        return result
     }
 
     /// No prepare/download API. The isolated task holds only this short
@@ -164,5 +229,32 @@ enum LocalHistoryHint {
         let text = await iterator.next()
         try Task.checkCancellation()
         return text
+    }
+}
+
+extension ChatHistory {
+    /// The suffix already ends at a gap or revocation. Only short statements
+    /// in the same task are considered, never an assistant's generated text.
+    static func revisionOriginals(in tail: ArraySlice<[Message]>, localPairs: [UUID: LocalPair],
+                                  restricted: Set<UUID>) -> [Message] {
+        var users = [Message]()
+        for pair in tail.reversed() {
+            let user = pair[0]
+            if TaskContext.startsScope(user.text) {
+                // A request to restore the prior version of a field
+                // belongs with the edit. A task cancellation cuts the chain.
+                guard user.text.utf8.count <= 512, RecallPolicy.direct(user.text) == user.text,
+                      user.text.firstMatch(of: /^\s*(?:请)?撤回[^。！？\n]{1,64}[，,。]\s*恢复(?:之前|原来|上次)/) != nil
+                else { break }
+            }
+            guard user.text.utf8.count <= 512, pair[1].text.utf8.count <= 384,
+                  let grant = localPairs[user.id], !grant.usesMemory,
+                  grant.updatedUserText == nil, grant.updatedAssistantText == nil,
+                  !restricted.contains(user.id) || grant.parents?.isEmpty == false,
+                  RecallPolicy.direct(user.text) == user.text else { continue }
+            users.append(user)
+            if users.count == 24 { break }
+        }
+        return users
     }
 }

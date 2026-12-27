@@ -22,6 +22,9 @@ struct ChatHistory {
     let recentSinceGap: Int?
     let localPairs: [UUID: LocalPair]
     let taskTurns: ArraySlice<[Message]>
+    // A local reply may need a short user correction even when the answer
+    // to it depended on older evidence. Keep this view out of search tools.
+    let revisionOriginals: [Message]
     /// Bounded exact-code matches among original user messages whose
     /// assistant reply depended on other sources. Never in the tool catalog.
     let keyed: KeyedHistory?
@@ -44,6 +47,10 @@ struct ChatHistory {
     func taskSource(_ location: SourceLocation) -> (message: Message, choice: UUID?)? {
         guard let pair = localPairs[location.id], pair.revision == location.version,
               pair.updatedUserText == nil else { return nil }
+        if location.position == "task/revision" {
+            guard let original = revisionOriginals.first(where: { $0.id == location.id }) else { return nil }
+            return (original, nil)
+        }
         if location.position == "task/key" {
             guard pair.derived, let user = keyed?.originals.first(where:{ $0.id == location.id }) else { return nil }
             return (user,nil)
@@ -361,6 +368,11 @@ struct ChatHistory {
         localPairs = pairs
         keyed = key
         taskTurns = localRequest == nil ? [] : turns[start...].suffix(TaskContext.limit)
+        if taskTurns.count > 24, !previousUnavailable, key == nil, chat.messages.indices.contains(index),
+           chat.messages[index].id == work.inputMessageID, chat.messages[index].text.utf8.count <= 512,
+           chat.messages[index].text.contains(where: { "?？".contains($0) }) {
+            revisionOriginals = Self.revisionOriginals(in: turns[start...].suffix(256), localPairs: pairs, restricted: restricted)
+        } else { revisionOriginals = [] }
         recent = turns.suffix(count).flatMap { $0 }
         // Explicit reads never use the final reply's task-only exception.
         earlier = local ? legacy.filter { state.context.forgotten[$0.id] == nil } + turns.dropLast(count).filter { pair in
