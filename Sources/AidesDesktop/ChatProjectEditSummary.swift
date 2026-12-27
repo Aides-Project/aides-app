@@ -249,7 +249,7 @@ private struct EditSummaryCard: View {
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         if file.directoryPaths != nil, open {
-                            Text(kind)
+                            Text(ccText("Folder paths", "文件夹路径"))
                         } else {
                             path(file.name)
                         }

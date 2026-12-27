@@ -45,10 +45,13 @@ struct EditReading {
     var fullyUndone: Bool { undone + undoneFolders > 0 && active + createdFolders == 0 && incomplete == 0 }
     var title: String {
         var parts: [String] = []
-        if active > 0 {
+        if active > 0 && undone > 0 {
+            parts.append(ccText(active == 1 ? "1 file still edited" : "\(active) files still edited",
+                                "\(active) 个文件保留修改"))
+            parts.append(ccText(undone == 1 ? "1 edit undone" : "\(undone) edits undone", "已撤销 \(undone) 个文件的修改"))
+        } else if active > 0 {
             parts.append(ccText(active == 1 ? "Edited 1 file" : "Edited \(active) files", "已修改 \(active) 个文件"))
-        }
-        if undone > 0 {
+        } else if undone > 0 {
             parts.append(ccText(undone == 1 ? "Undid changes to 1 file" : "Undid changes to \(undone) files",
                                 "已撤销 \(undone) 个文件的修改"))
         }
@@ -124,8 +127,8 @@ struct EditReading {
         }
         return switch file.action {
         case .apply: name
-        case .undo: ccText("Undo by performing ", "撤销时执行") + name
-        case .redo: ccText("Redo by performing ", "重做时执行") + name
+        case .undo: ccText("Undo (\(name.lowercased()))", "撤销时执行\(name)")
+        case .redo: ccText("Redo (\(name.lowercased()))", "重做时执行\(name)")
         }
     }
 }
