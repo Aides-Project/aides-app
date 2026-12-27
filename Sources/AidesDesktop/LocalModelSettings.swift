@@ -4,9 +4,11 @@ import SwiftUI
 struct LocalModelsSettings: View {
     let workspace: Workspace
     let library: LocalModelLibrary
+    @Binding var selection: SettingsFieldDraft<UUID?>
     let openCatalog: () -> Void
     @Environment(\.desktopPalette) private var palette
     @ViewState private var removal: LocalModelInstallation?
+    @ViewState private var removalChanged = false
 
     private var legacyModels: [ModelProfile] {
         workspace.state.models.filter(\.needsMLXReplacement)
@@ -28,10 +30,10 @@ struct LocalModelsSettings: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let error = library.refreshError {
+                    ModelSettingsError(message: error)
                     SettingsActions {
                         Button(L10n.text("Retry")) { Task { await library.refresh(workspace) } }
                     }
-                    ModelSettingsError(message: error)
                 }
                 if let error = library.actionError {
                     ModelSettingsError(message: error)
@@ -59,25 +61,39 @@ struct LocalModelsSettings: View {
                 openCatalog()
             }
         }
-        .onChange(of: ModelHost(workspace)) { removal = nil }
+        .onChange(of: ModelHost(workspace)) { removal = nil; removalChanged = false }
+        .alert(ccText("Model status changed. Check the model before deleting.", "模型状态已变化，请核对后再删除。"),
+               isPresented: $removalChanged) {
+            Button(L10n.text("OK")) {}
+        }
         .task(id: ModelHost(workspace)) {
             await library.watch(workspace)
         }
         .confirmationDialog(
-            L10n.text("Delete model weights?"),
+            removal?.status == .downloaded ? L10n.text("Delete model weights?")
+                : ccText("Clear this download record?", "清除此下载记录？"),
             isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
             titleVisibility: .visible,
             presenting: removal
         ) { item in
             Button(L10n.text("Delete"), role: .destructive) {
-                guard let target = ModelHost(workspace), !library.isUpdating,
+                guard let target = ModelHost(workspace), !library.isUpdating, library.refreshError == nil,
                       let current = library.installations.first(where: { $0.id == item.id }),
-                      current.status == item.status, current.references.isEmpty else { return }
+                      current.status == item.status, current.references.isEmpty else {
+                    removalChanged = true
+                    return
+                }
                 Task { await library.remove(item.id, from: workspace, target: target) }
             }
             Button(L10n.text("Cancel"), role: .cancel) {}
         } message: { item in
-            Text(ModelHost.removal(item, from: ModelHost.label(workspace)))
+            let host = ModelHost.label(workspace)
+            if item.status == .downloaded {
+                Text(ModelHost.removal(item, from: host))
+            } else {
+                Text(ccText("Clear the download record for \(item.modelName) (\(item.variant.name)) on \(host)?",
+                            "清除\(host)上的 \(item.modelName)（\(item.variant.name)）下载记录？"))
+            }
         }
     }
 
@@ -94,29 +110,31 @@ struct LocalModelsSettings: View {
                     installationActions(item)
                 }
             }
-            if item.status == .downloading {
-                ProgressView(value: Double(min(item.downloadedBytes, item.variant.sizeBytes)),
-                             total: Double(max(1, item.variant.sizeBytes)))
-                    .accessibilityLabel(L10n.text("Download progress"))
+            if item.status == .downloading, library.refreshError == nil {
+                ModelDownloadProgress(item: item)
             }
             if let error = item.error {
                 ModelSettingsError(message: error)
             }
             if !item.references.isEmpty {
-                DisclosureGroup(L10n.text("In use by")) {
+                DisclosureGroup(ccText("In use. Change these selections before deleting.",
+                                       "使用中，请先更改以下选择再删除。")) {
                     VStack(alignment: .leading, spacing: 5) {
                         ForEach(Array(item.references.enumerated()), id: \.offset) { _, reference in
-                            Text(reference.displayLabel).desktopUIFont(.callout)
+                            if let title = reference.title, !title.isEmpty {
+                                SettingsDetail(reference.displayLabel, value: title)
+                            } else {
+                                Text(reference.displayLabel).desktopUIFont(.callout)
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 6)
                 }
             }
-            if item.status == .downloaded,
-               let profile = workspace.state.models.first(where: { $0.kind == .mlx && $0.model == item.id && $0.canRun }),
-               !workspace.isPreview {
+            if let profile = item.chatProfile(in: workspace.state.models), !workspace.isPreview {
                 MLXProfileControls(workspace: workspace, model: profile, maximumContext: item.variant.contextLength)
+                    .disabled(library.refreshError != nil || library.isUpdating)
             }
         }
         .padding(.vertical, 5)
@@ -125,35 +143,43 @@ struct LocalModelsSettings: View {
 
     private func installationDetail(_ item: LocalModelInstallation) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(item.modelName).desktopUIFont(.body)
-            Text("\(item.variant.name) · \(item.variant.inputLabel)")
-                .desktopUIFont(.caption)
-                .foregroundStyle(palette.secondary.color)
-            HStack(spacing: 9) {
-                if item.status == .downloaded {
-                    Label(L10n.text("Downloaded"), systemImage: "checkmark.circle")
-                    if item.loaded {
-                        Label(L10n.text("Loaded"), systemImage: "memorychip")
-                    }
-                } else if item.status == .downloading {
-                    let received = modelBytes(item.downloadedBytes)
-                    let total = modelBytes(item.variant.sizeBytes)
-                    Text(L10n.text("Downloading · \(received) of \(total)"))
-                } else if item.status == .failed {
-                    Text(L10n.text("Download failed"))
-                } else {
-                    Text(L10n.text("Download cancelled"))
-                }
+            Text("\(item.modelName) (\(item.variant.name))").desktopUIFont(.body)
+            Text(item.variant.inputLabel).desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
+            if library.refreshError != nil {
+                Text(ccText("Status unknown", "状态待核实")).desktopUIFont(.caption)
+            } else {
+                installationState(item)
+                    .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
             }
-            .desktopUIFont(.caption)
-            .foregroundStyle(palette.secondary.color)
         }
         .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder
+    private func installationState(_ item: LocalModelInstallation) -> some View {
+        switch item.status {
+        case .downloaded:
+            if let profile = item.chatProfile(in: workspace.state.models) {
+                if profile.id == selection.latest {
+                    Label(ccText("Default for chat", "聊天默认模型"), systemImage: "checkmark.circle")
+                } else if profile.id == selection.value {
+                    Text(ccText("New default, pending save", "新默认模型，待保存"))
+                } else if item.loaded {
+                    Label(L10n.text("Loaded"), systemImage: "memorychip")
+                } else {
+                    Label(L10n.text("Downloaded"), systemImage: "checkmark.circle")
+                }
+            } else {
+                Text(ccText("Downloaded, not yet available in chat", "已下载，聊天中暂不可用"))
+            }
+        case .downloading: Text(L10n.text("Download in progress"))
+        case .failed: Text(L10n.text("Download failed"))
+        case .cancelled: Text(L10n.text("Download cancelled"))
+        }
+    }
+
     private func installationActions(_ item: LocalModelInstallation) -> some View {
-        HStack(spacing: 8) {
+        SettingsActions(alignment: .trailing) {
             if item.status == .downloading {
                 Button(L10n.text("Cancel download")) {
                     guard let target = ModelHost(workspace) else { return }
@@ -161,18 +187,46 @@ struct LocalModelsSettings: View {
                 }
             } else {
                 if item.status != .downloaded {
-                    Button(L10n.text("Retry")) {
+                    Button(item.status == .failed ? L10n.text("Retry") : L10n.text("Download")) {
                         guard let target = ModelHost(workspace) else { return }
                         Task { await library.download(item.variant, on: workspace, target: target) }
                     }
+                } else if let profile = item.chatProfile(in: workspace.state.models), profile.id != selection.value {
+                    Button(ccText("Set as default", "设为默认模型")) {
+                        selection.value = profile.id
+                    }
+                    .accessibilityIdentifier("local-default-\(item.id)")
                 }
-                Button(L10n.text("Delete"), role: .destructive) { removal = item }
-                    .disabled(!item.references.isEmpty)
+                Button(item.status == .downloaded ? ccText("Delete weights…", "删除权重…")
+                       : ccText("Clear record…", "清除记录…"), role: .destructive) { removal = item }
+                    .disabled(!item.references.isEmpty || item.chatProfile(in: workspace.state.models).map {
+                        $0.id == selection.value || $0.id == selection.latest
+                    } == true)
             }
         }
-        .buttonStyle(.desktopFlat)
         .disabled(library.isUpdating || workspace.isPreview || library.refreshError != nil)
-        .fixedSize()
+    }
+}
+
+extension LocalModelInstallation {
+    func chatProfile(in profiles: [ModelProfile]) -> ModelProfile? {
+        guard status == .downloaded else { return nil }
+        return profiles.first { $0.model == id && LocalModelChoices.chat(defaultID: nil).accepts($0) }
+    }
+}
+
+struct ModelDownloadProgress: View {
+    let item: LocalModelInstallation
+    @Environment(\.desktopPalette) private var palette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ProgressView(value: Double(max(0, min(item.downloadedBytes, item.variant.sizeBytes))),
+                         total: Double(max(1, item.variant.sizeBytes)))
+                .accessibilityLabel(L10n.text("Download progress"))
+            Text("\(modelBytes(item.downloadedBytes)) / \(modelBytes(item.variant.sizeBytes))")
+                .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
+        }
     }
 }
 
@@ -205,7 +259,7 @@ private struct MLXProfileControls: View {
     }
 
     var body: some View {
-        DisclosureGroup(L10n.text("Runtime settings")) {
+        DisclosureGroup(context.dirty ? ccText("Runtime settings pending save", "运行设置待保存") : L10n.text("Runtime settings")) {
             VStack(alignment: .leading, spacing: 8) {
                 let defaultLabel = contextLabel(LocalModelVariant.defaultContextLength(maximum: maximumContext))
                 DesktopPicker(L10n.text("Context length (tokens)"), selection: $context.value,
@@ -216,22 +270,14 @@ private struct MLXProfileControls: View {
                     .foregroundStyle(palette.secondary.color)
                 SettingsConflictNotice(field: $context, label: L10n.text("Context length (tokens)"),
                     summary: context.latest.map(contextLabel) ?? contextLabel(LocalModelVariant.defaultContextLength(maximum: maximumContext)))
-                Button(L10n.text("Save model settings")) {
-                    guard canSave, let target = ModelHost(workspace) else { return }
-                    let proposed = context.value
-                    saving = true
-                    Task {
-                        defer { saving = false }
-                        guard target == ModelHost(workspace),
-                              let live = workspace.state.models.first(where: { $0.id == model.id }),
-                              live.canRun, live.model == model.model, live.contextLength == context.latest else { return }
-                        _ = await workspace.configureLocalModel(
-                            id: model.id, contextLength: proposed, useDefaultContext: proposed == nil
-                        )
+                if context.dirty {
+                    SettingsActions {
+                        Button(ccText("Save context length", "保存上下文长度"), action: save)
+                            .buttonStyle(.desktopFlatProminent)
+                            .disabled(!canSave)
+                        Button(ccText("Revert", "还原")) { context.useLatest() }
                     }
                 }
-                .buttonStyle(.desktopFlat)
-                .disabled(!canSave)
             }
             .padding(.top, 8)
             .disabled(saving)
@@ -239,6 +285,21 @@ private struct MLXProfileControls: View {
         .preference(key: SettingsDraftKey.self, value: context.dirty)
         .preference(key: SettingsBusyKey.self, value: saving)
         .onChange(of: model.contextLength) { _, updated in context.receive(updated) }
+    }
+
+    private func save() {
+        guard canSave, let target = ModelHost(workspace) else { return }
+        let proposed = context.value
+        saving = true
+        Task {
+            defer { saving = false }
+            guard target == ModelHost(workspace),
+                  let live = workspace.state.models.first(where: { $0.id == model.id }),
+                  live.canRun, live.model == model.model, live.contextLength == context.latest else { return }
+            _ = await workspace.configureLocalModel(
+                id: model.id, contextLength: proposed, useDefaultContext: proposed == nil
+            )
+        }
     }
 
     private var canSave: Bool {
@@ -266,15 +327,14 @@ extension LocalModelVariant {
 private extension LocalModelReference {
     var displayLabel: String {
         let role: String = switch kind {
-        case .automation: L10n.text("Local automation model")
+        case .automation: L10n.text("Default local chat model")
         case .review: L10n.text("Local review model")
         case .chat: L10n.text("Chat")
         case .task: L10n.text("Task")
         case .schedule: L10n.text("Scheduled task")
         case .computer: L10n.text("Computer Use")
         }
-        guard let title else { return role }
-        return L10n.text("\(role) · \(title)")
+        return role
     }
 }
 

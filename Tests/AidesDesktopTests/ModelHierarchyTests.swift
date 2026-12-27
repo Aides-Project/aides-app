@@ -13,7 +13,8 @@ struct ModelHierarchyTests {
             return
         }
         #expect(CloudModelAvailability(connection, in: state) == .saved)
-        #expect(state.enableCloudConnection(id))
+        let enabled = state.enableCloudConnection(id)
+        #expect(enabled)
         connection.isEnabled = true
         connection.modelCount = 99
         #expect(CloudModelAvailability(connection, in: state) == .ready(2))
@@ -35,6 +36,32 @@ struct ModelHierarchyTests {
         old.credentialRevision = 1
         #expect(!confirm.isCurrent(in: [old, next]))
         #expect(CloudEnableReview(next, in: [next, other]).previous == nil)
+    }
+
+    @Test func selectOnlyDownloadedRunnableMLXProfiles() {
+        let item = LocalModelLibraryPreview.installation
+        let ready = ModelProfile(name: "Ready", kind: .mlx, endpoint: "", model: item.id, downloadAvailable: true)
+        let missing = ModelProfile(name: "Missing", kind: .mlx, endpoint: "", model: item.id, downloadAvailable: false)
+        let cloud = ModelProfile(name: "Cloud", kind: .openAI, endpoint: "", model: item.id)
+        #expect(item.chatProfile(in: [missing, cloud]) == nil)
+        #expect(item.chatProfile(in: [missing, cloud, ready])?.id == ready.id)
+        for status in [LocalModelInstallStatus.failed, .cancelled, .downloading] {
+            let pending = LocalModelInstallation(variant: item.variant, modelName: item.modelName,
+                                                 status: status, downloadedBytes: 0, error: nil)
+            #expect(pending.chatProfile(in: [ready]) == nil)
+        }
+    }
+
+    @Test func splitGeneratedMLXVersionWithoutChangingUserText() {
+        let raw = "Sample · Name · 4-bit"
+        let id = "sample-4bit"
+        let local = ModelProfile(name: raw, kind: .mlx, endpoint: "", model: id, downloadAvailable: true)
+        let remote = ModelProfile(name: raw, kind: .openAI, endpoint: "", model: id)
+        #expect(local.localPickerName == "Sample · Name (4-bit)")
+        #expect(remote.localPickerName == raw)
+        #expect(LocalModelDisplay.name(raw, variantID: "sample-8bit") == raw)
+        let choices = LocalModelChoices.review.options(for: local.id, in: [local])
+        #expect(choices.last?.title == local.localPickerName)
     }
 
     #if DEBUG

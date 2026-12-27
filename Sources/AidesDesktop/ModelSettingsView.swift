@@ -27,6 +27,11 @@ struct ModelSettingsView: View {
                                       options: LocalModelChoices.review.options(for: review.value, in: workspace.state.models))
                         Text(L10n.text("Review chat requests before sending them to a cloud model."))
                             .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                        if !hasLocalModels {
+                            Text(ccText("Download a local model in Models to turn on cloud request review.",
+                                        "在「模型」中下载本地模型，即可开启云端请求审核。"))
+                                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                        }
                         SettingsConflictNotice(field: $review, label: L10n.text("Local review model"),
                                                summary: modelName(review.latest))
                     }
@@ -35,7 +40,9 @@ struct ModelSettingsView: View {
                 }
             } else {
                 CloudProviderSettings(workspace: workspace, dialog: $cloudDialog)
-                LocalModelsSettings(workspace: workspace, library: localModels) { showsLocalCatalog = true }
+                LocalModelsSettings(workspace: workspace, library: localModels, selection: $selection) {
+                    showsLocalCatalog = true
+                }
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
                         DesktopPicker(L10n.text("Default local chat model"), selection: $selection.value,
@@ -43,6 +50,10 @@ struct ModelSettingsView: View {
                                           .options(for: selection.value, in: workspace.state.models),
                                       placeholder: L10n.text("Choose a local model"))
                             .accessibilityIdentifier("chat-settings-default-model")
+                        if !hasLocalModels {
+                            Text(ccText("Download a model above to choose a local default.", "在上方下载模型后，即可选择默认本地模型。"))
+                                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                        }
                         SettingsConflictNotice(field: $selection, label: L10n.text("Default local chat model"),
                                                summary: modelName(selection.latest))
                     }
@@ -57,6 +68,11 @@ struct ModelSettingsView: View {
                             }
                         )
                         .accessibilityIdentifier("chat-settings-preference")
+                        if preference.dirty {
+                            Text(ccText("This preference applies across the workspace and may be sent to cloud models.",
+                                        "此偏好用于整个工作区，可能随请求发送给云模型。"))
+                                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                        }
                         SettingsConflictNotice(field: $preference, label: L10n.text("Global reply preference"),
                                                summary: preference.latest)
                     }
@@ -67,14 +83,21 @@ struct ModelSettingsView: View {
         }
         .formStyle(.desktopSettings)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !workspace.isPreview {
+            if !workspace.isPreview && (hasEdits || saving) {
                 VStack(spacing: 0) {
                     Divider().overlay(palette.edge.color)
-                    HStack(spacing: 8) {
-                        Spacer(minLength: 0)
-                        if saving { ProgressView().controlSize(.small).accessibilityLabel(L10n.text("Save settings")) }
+                    SettingsActions(alignment: .trailing) {
+                        if saving {
+                            ProgressView().controlSize(.small).accessibilityLabel(saveTitle)
+                        } else {
+                            Button(ccText("Revert", "还原")) {
+                                if permissions { review.useLatest() }
+                                else { selection.useLatest(); preference.useLatest() }
+                            }
+                        }
                         saveButton
-                    }.padding(12)
+                    }
+                    .padding(12)
                 }
                 .background(palette.surface.color)
             }
@@ -94,7 +117,18 @@ struct ModelSettingsView: View {
 
     private func modelName(_ id: UUID?) -> String {
         guard let id else { return L10n.text("None") }
-        return workspace.state.models.first(where: { $0.id == id })?.name ?? L10n.text("Needs an MLX model")
+        return workspace.state.models.first(where: { $0.id == id })?.localPickerName ?? L10n.text("Needs an MLX model")
+    }
+
+    private var hasLocalModels: Bool {
+        workspace.state.models.contains(where: LocalModelChoices.review.accepts)
+    }
+
+    private var saveTitle: String {
+        if permissions { return ccText("Save cloud request review", "保存云端请求审核设置") }
+        if selection.dirty && !preference.dirty { return ccText("Save default model", "保存默认模型") }
+        if !selection.dirty && preference.dirty { return ccText("Save reply preference", "保存回复偏好") }
+        return ccText("Save chat settings", "保存聊天设置")
     }
 
     private var hasEdits: Bool {
@@ -117,7 +151,7 @@ struct ModelSettingsView: View {
     }
 
     private var saveButton: some View {
-        Button(L10n.text("Save settings")) {
+        Button(saveTitle) {
             guard canSave, let session = ChatSession(workspace) else { return }
             let base = SettingsBaseline(workspace.state.settings)
             let model = !permissions && selection.dirty ? selection.value : nil
@@ -162,13 +196,35 @@ enum LocalModelChoices {
         }
         let available = models.filter(accepts)
         if let current, !available.contains(where: { $0.id == current }) {
-            let name = models.first(where: { $0.id == current })?.name
-            let title = name.map { L10n.text("\($0) · Needs an MLX model") } ?? L10n.text("Needs an MLX model")
-            result.append(.init(current, title, systemImage: "exclamationmark.circle", disabled: true))
+            let name = models.first(where: { $0.id == current })?.localPickerName
+            let reason = L10n.text("Needs an MLX model")
+            result.append(.init(current, name ?? reason, systemImage: "exclamationmark.circle",
+                                detail: name == nil ? nil : reason, disabled: true))
         }
         for model in available {
-            result.append(.init(model.id, model.name, systemImage: "cpu"))
+            result.append(.init(model.id, model.localPickerName, systemImage: "cpu"))
         }
         return result
+    }
+}
+
+extension ModelProfile {
+    /// Only the MLX catalog's generated suffix is a version field. A user
+    /// or provider name containing punctuation must remain unchanged.
+    var localPickerName: String {
+        guard kind == .mlx else { return name }
+        return LocalModelDisplay.name(name, variantID: model)
+    }
+}
+
+enum LocalModelDisplay {
+    static func name(_ name: String, variantID: String) -> String {
+        guard let suffix = variantID.split(separator: "-").last, suffix.hasSuffix("bit"),
+              let bits = Int(suffix.dropLast(3)), bits > 0 else { return name }
+        let version = "\(bits)-bit"
+        let separator = " · "
+        let ending = separator + version
+        guard name.hasSuffix(ending) else { return name }
+        return "\(name.dropLast(ending.count)) (\(version))"
     }
 }
