@@ -86,15 +86,16 @@ def comparison(server, client, peer, workspace, project, model, docs, mode):
     path = f"/chats/{chat}/follow-ups"
     accepted, applied, child = None, None, None
     scoped = mode == "steer"
+    question = mode == "question"
     if mode != "control":
-        steer = mode == "interject"
-        text = "目前到哪一步？请继续原核对，末尾写出进度。" if steer else narrow
-        payload = request(workspace, chat, model, progress, "steer" if steer else mode, text)
+        text = {"interject":"目前到哪一步？请继续原核对，末尾写出进度。",
+                "question":"插问：10 个苹果吃掉 3 个还剩几个？"}.get(mode, narrow)
+        payload = request(workspace, chat, model, progress, "queue" if mode == "queue" else "steer", text)
         start = time.monotonic()
         state = peer.post(path, payload)
         accepted = round((time.monotonic() - start) * 1000)
         row = receipt(state, task, text)
-        if steer:
+        if mode == "interject":
             detail = row["progress"]
             require(detail["verified"] and detail["missing"], "Progress lost the verified hit or evidence gap")
         child = row.get("queuedTaskID")
@@ -103,6 +104,16 @@ def comparison(server, client, peer, workspace, project, model, docs, mode):
         require(receipt(peer.post(path, payload), task, text)["id"] == row["id"], "Retry duplicated input")
         peer.post(path, dict(payload, text="A mutated retry"), status=409)
         require(receipt(client.state(), task, text)["sequence"] == 1, "Receipt not visible to the other peer")
+        if question:
+            # The fixture echoes its actual input. A host progress string is
+            # not an answer to this question even though it mentions "还剩".
+            require(not row.get("answer"), "An arithmetic question received a canned progress update")
+            rejected = request(workspace, chat, model, progress, "steer", "插问：月亮用英语怎么说？")
+            client.post(path, rejected, status=409)
+            queued = request(workspace, chat, model, progress, "queue", "请在核对完后写一句总结。")
+            successor = receipt(client.post(path, queued), task, queued["text"])
+            require(successor["sequence"] == 2 and successor["status"] == "queued",
+                    "A rejected second question took a slot or made the queue run early")
         if not child:
             def was_applied():
                 state = client.state()
@@ -129,7 +140,25 @@ def comparison(server, client, peer, workspace, project, model, docs, mode):
     calls, checkpoint = base["task_records"](server, task)
     require(not checkpoint and len(calls) == trace["calls"] and all(c.get("receivedAt") for c in calls.values()),
             "Trace differs from durable deliveries")
-    if child:
+    if question:
+        require(sum(c.get("purpose") == "reply" for c in calls.values()) == 2,
+                "Expected an independent delivery and one original reply")
+        child, text_of_child = successor["queuedTaskID"], queued["text"]
+        terminal(client, child, "completed")
+        server.stop()
+        server.start()
+        for device in (client, peer):
+            snapshot = device.state()
+            item = receipt(snapshot, task, text)
+            require(item["id"] == row["id"] and item.get("answer") == "模拟回复 · " + text.split("：", 1)[1]
+                    and item["status"] == "applied" and item.get("continued"),
+                    "The actual independent answer was not retained after reconnect")
+            require(receipt(snapshot, task, text_of_child)["status"] == "started", "Queue did not run")
+            require(not any(i["text"] == rejected["text"] for i in snapshot["chatFollowUps"]),
+                    "Rejected question appeared after restart")
+            require(find(snapshot["tasks"], id=task)["result"] == result["result"], "Original answer replaced")
+        require(base["task_records"](server, task) == (calls, checkpoint), "Restart redelivered a reply")
+    elif child:
         terminal(client, child, "completed")
         require(receipt(client.state(), task, text)["status"] == "started", "Queued message never started")
     final = client.state()
@@ -206,7 +235,7 @@ def interrupted(server, client, peer, workspace, project, *_):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    cases = ["control", "queue", "steer", "interject", "restart"]
+    cases = ["control", "queue", "steer", "interject", "question", "restart"]
     parser.add_argument("--cases", nargs="+", choices=cases, default=cases)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="aides-followup-") as temp:
