@@ -380,8 +380,10 @@ extension ServerState {
         if let request = context.requests[work.id], request.basis != nil {
             guard automaticAllowed(for: request), !Self.isAcknowledgement(message.text),
                   context.traces[work.id]?.sources.contains(where: { $0.kind == .memory }) != true,
-                  Self.requestsMemory(message.text) || (request.basis?.refiner != nil &&
-                    context.traces[work.id]?.restricted == false && message.text.utf8.count <= 8192)
+                  Self.requestsMemory(message.text)
+                    ? (message.text.utf8.count <= 8000 && message.text.count <= 2000)
+                    : (request.basis?.refiner != nil && context.traces[work.id]?.restricted == false &&
+                       message.text.utf8.count <= 8192)
             else { return }
         }
         context.summaries[work.id] = TurnSummary(chatID: chatID, user: id, reply: work.id,

@@ -233,6 +233,13 @@ extension ChatContextPreparationTests {
         let expected = (2...7).flatMap { ["U\($0)", "A\($0)"] }
         #expect(input.history.map(\.text) == expected)
         #expect(input.currentMessage.text == "Current")
+        state.contextVisibility = [chat.messages[14].id: 0]
+        let hidden = try ChatContextPreparation.prepare(work: task, model: model, snapshot: state)
+        #expect(hidden.history.count <= 12)
+        #expect(!hidden.history.contains { $0.text == "U7" || $0.text == "A7" })
+        state.contextVisibility?[chat.messages[14].id] = 101
+        let restored = try ChatContextPreparation.prepare(work: task, model: model, snapshot: state)
+        #expect(restored.history.map(\.text) == hidden.history.map(\.text))
     }
 }
 

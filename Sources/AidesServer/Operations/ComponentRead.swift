@@ -267,7 +267,11 @@ extension OperationGateway {
             var trace = state.context.traces[task] ?? ContextTrace()
             trace.localHistory = nil
             trace.localMemory = nil
+            let count = trace.sources.count
             trace.sources.removeAll { (try? resolveCitation(task, key: $0.id, device: device, in: state)) == nil }
+            if count != trace.sources.count {
+                trace.omissions.append("A previous source is unavailable. Check access or select it again.")
+            }
             return trace
         }
     }

@@ -67,6 +67,21 @@ struct MemoryWorkspaceAreaReadTests {
         }
     }
 
+    @Test func excludingAndRestoringAnExchangeInvalidatesOldSearchResults() async throws {
+        var f = Fixture()
+        let hits = try await f.search(.message)
+        let old = try #require(hits.first?.source)
+        try f.state.editMemory(.init(0,.exclude(f.user.id,true)), device: f.owner.id)
+        #expect(try await f.search(.message).isEmpty)
+        await #expect(throws: (any Error).self) { try await f.read(old) }
+        #expect(MemoryWorkspaceAdapter.canReference(f.user.id, in: f.state))
+        try f.state.editMemory(.init(f.state.contextRevision ?? 0,.exclude(f.user.id,false)), device: f.second.id)
+        await #expect(throws: (any Error).self) { try await f.read(old) }
+        let restored = try await f.search(.message)
+        #expect(restored.count == hits.count)
+        #expect(try await f.read(#require(restored.first?.source)).contains("例会"))
+    }
+
     @Test func homeReadsOnlyConfirmedLiveNotesAndTracksRealProject() async throws {
         var f = Fixture()
         var fact = ContextNote(scope: .project(f.project.id), value: "例会投影")

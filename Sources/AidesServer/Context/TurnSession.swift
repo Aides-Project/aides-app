@@ -288,9 +288,16 @@ struct TurnSession: Sendable {
         }
         if catalog.excludedRequirements { omissions.append("Some standing requirements were not approved.") }
         let recent = Set(base.history.compactMap(\.sourceMessageID))
-        let clues = ([question] + base.attachments.compactMap { $0.text.map { String($0.prefix(1000)) } }
-            + base.history.suffix(2).map { String($0.text.prefix(300)) }).joined(separator: " ")
-        items = try NoteSource(notes: catalog.notes, question: clues, cutoff: request.cutoff,
+        let direct = ([question] + base.attachments.compactMap { $0.text.map { String($0.prefix(1000)) } }).joined(separator: " ")
+        let last = base.history.suffix(2)
+        let clues = ([direct] + last.map { String($0.text.prefix(300)) }).joined(separator: " ")
+        // A recent answer using a verified fact is already in the prompt.
+        // Require a fresh match before adding that same fact a second time.
+        let carried = Set(last.compactMap(\.sourceMessageID).flatMap { state.context.traces[$0]?.localMemory ?? [] })
+        let eligible = catalog.notes.filter {
+            !carried.contains($0.id) || $0.type == .instruction || ContextBuilder.score(direct, in: $0.topic + " " + $0.value) > 0
+        }
+        items = try NoteSource(notes: eligible, question: clues, cutoff: request.cutoff,
                                excluded: recent).items(in: request.scope, purpose: .reply, budget: 4096)
         let used = Set(items.compactMap { state.context.notes[$0.source.id]?.source })
         // Goals are quotations from these same originals. A summary's

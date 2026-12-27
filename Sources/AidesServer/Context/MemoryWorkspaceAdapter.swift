@@ -193,9 +193,10 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
         return Pair(user: user, reply: reply, revision: end, localOnly: level != .ordinary)
     }
 
-    private func messageEntry(_ message: Message, pair: Pair, chat: Chat, scope: ResolvedScope) throws -> Entry {
-        let digest = try TaskBasis.fingerprint([chat.title, pair.user.id.uuidString, pair.user.text,
-                                                pair.reply.id.uuidString, pair.reply.text])
+    private func messageEntry(_ message: Message, pair: Pair, chat: Chat, scope: ResolvedScope, state: ServerState) throws -> Entry {
+        var fields = [chat.title, pair.user.id.uuidString, pair.user.text, pair.reply.id.uuidString, pair.reply.text]
+        if let revision = state.contextVisibility?[pair.user.id] { fields.append(String(revision)) }
+        let digest = try TaskBasis.fingerprint(fields)
         let source = WorkspaceSource(workspace: scope.workspaceID, area: scope.areaID, project: scope.projectID,
             chat: chat.id, kind: .message, id: message.id, version: pair.revision, position: message.role.rawValue,
             fingerprint: digest, localOnly: pair.localOnly)
@@ -244,7 +245,7 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
                         index: index, scope: scope, state: state, access: access) else { continue }
                 for message in [turn.user, turn.reply] {
                     if messages, state.includesOriginal(turn.user.id, through: access.request?.cutoff ?? state.app.revision) {
-                        append(try messageEntry(message, pair: turn, chat: chat, scope: scope))
+                        append(try messageEntry(message, pair: turn, chat: chat, scope: scope, state: state))
                     }
                     for note in linked[message.id] ?? [] {
                         if let entry = try noteEntry(note, state: state, origin: scope) { append(entry) }
@@ -271,7 +272,7 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
                 guard state.includesOriginal(turn.user.id, through: access?.request?.cutoff ?? state.app.revision) else {
                     throw unavailable
                 }
-                entry = try messageEntry(turn.user.id == id ? turn.user : turn.reply, pair: turn, chat: chat, scope: scope)
+                entry = try messageEntry(turn.user.id == id ? turn.user : turn.reply, pair: turn, chat: chat, scope: scope, state: state)
             }
         }
         if let note { entry = try noteEntry(note, state: state, origin: origin) }

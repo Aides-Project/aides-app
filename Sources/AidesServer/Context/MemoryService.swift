@@ -168,7 +168,8 @@ extension ServerState {
               let request = context.requests[work.id], context.notes[work.id] == nil,
               automaticAllowed(for: request),
               let message = app.chats.first(where: { $0.id == turn.chatID })?.messages.first(where: { $0.id == turn.user }),
-              Self.requestsMemory(message.text), Self.safeNote(message.text) else { return }
+              Self.requestsMemory(message.text), message.text.count <= 2000,
+              message.text.utf8.count <= 8000, Self.safeNote(message.text) else { return }
         // A summary is not a user-approved value. Never discard the exception
         // at the end of an explicit request to fit the old preview field.
         var note = ContextNote(scope: .chat(turn.chatID), type: .decision, value: message.text, source: turn.user)
@@ -181,8 +182,7 @@ extension ServerState {
     }
 
     static func requestsMemory(_ text: String) -> Bool {
-        text.utf8.count <= 8000 && text.count <= 2000 &&
-            text.range(of: #"(?i)^(记住|请记住|remember\b|以后这个项目)"#, options: .regularExpression) != nil
+        text.range(of: #"(?i)^(记住|请记住|remember\b|以后这个项目)"#, options: .regularExpression) != nil
     }
 }
 
