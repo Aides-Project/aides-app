@@ -118,7 +118,7 @@ final class DeviceRegistration {
 /// A retained snapshot cannot prove presence after a failed read. File
 /// permissions and local host proof are independent of the heartbeat.
 enum DevicePresence: Equatable {
-    case unknown, unregistered, unsupported, online, offline
+    case checking, unknown, unregistered, unsupported, online, offline
 
     init(_ profile: DeviceProfile?, issue: DeviceRegistration.Issue?, current: Bool) {
         if issue == .poll || issue == .incompatible || (issue == .registration && current) {
@@ -133,6 +133,7 @@ enum DevicePresence: Equatable {
 
     var label: String {
         switch self {
+        case .checking: ccText("Checking device status…", "正在核实设备状态…")
         case .unknown: L10n.text("Unknown")
         case .unregistered: ccText("Not registered yet", "尚未登记")
         case .unsupported: ccText("Update required", "需要更新")
@@ -144,7 +145,10 @@ enum DevicePresence: Equatable {
 
 extension Workspace {
     func presence(of id: UUID) -> DevicePresence {
-        DevicePresence(files.board.profiles.first { $0.id == id },
-                       issue: files.registration.issue, current: id == deviceID)
+        let profile = files.board.profiles.first { $0.id == id }
+        if profile == nil && files.registration.successfulReads == 0 && files.registration.issue == nil {
+            return .checking
+        }
+        return DevicePresence(profile, issue: files.registration.issue, current: id == deviceID)
     }
 }

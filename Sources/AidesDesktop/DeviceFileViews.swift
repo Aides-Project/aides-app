@@ -126,7 +126,8 @@ private struct DeviceRegistrationStatus: View {
         let registration = files.registration
         let presence = workspace.presence(of: device)
         let active = device == workspace.deviceID
-        let needsRetry = presence == .unknown || (active && (registration.issue != nil || presence != .online))
+        let needsRetry = presence == .unknown || (active && presence != .checking &&
+            (registration.issue != nil || presence != .online))
         VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: presence.label)
                 .accessibilityIdentifier("device-registration-status")
@@ -405,7 +406,7 @@ struct FileReview: View {
             }
             actions(state)
             if let preview, state.canView(on: workspace.deviceID) {
-                Text(verbatim: preview).textSelection(.enabled)
+                Text(verbatim: preview).textSelection(.enabled).privacySensitive()
             }
         }
         .onChange(of: state.canView(on: workspace.deviceID)) { if !review.canView(on: workspace.deviceID) { preview = nil } }

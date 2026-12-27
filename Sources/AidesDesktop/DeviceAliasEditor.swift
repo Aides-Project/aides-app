@@ -33,7 +33,11 @@ struct DeviceAliasEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             DesktopEditableField(L10n.text("Device alias"), text: Binding(
-                get: { draft?.value ?? current.value }, set: { draft?.value = $0 }
+                get: { draft?.value ?? current.value }, set: { value in
+                    // Typing after requesting a reload supersedes the read.
+                    reloadAfter = nil
+                    draft?.value = value
+                }
             ), onBegin: {
                 guard draft == nil else { return }
                 draft = DeviceAliasDraft(current)

@@ -16,6 +16,7 @@ struct DevicePresenceTests {
             DeviceProfile(remote.id, alias: "", enabled: true, now: .distantPast)
         ]
         let registration = workspace.files.registration
+        #expect(workspace.presence(of: UUID()) == .checking)
         #expect(workspace.presence(of: local.id) == .online)
         #expect(workspace.presence(of: remote.id) == .offline)
         _ = await registration.refresh(device: local.id, local: false) {
