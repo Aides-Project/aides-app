@@ -35,10 +35,10 @@ struct TravelCalendarHandoff {
               let workspace = state.workspaceID, request.scope.workspaceID == workspace,
               request.scope.projectID == nil, request.selection?.workspaceSources?.isEmpty != false,
               request.basis?.target.provider.isLocal == true, request.handoffDigest == nil,
-              request.basis?.componentEpoch == state.components.areaEpochs?[area],
               let frozen = request.basis?.workspaceRead?.frozen(for: RecordWorkspaceAdapter()) else { throw denied }
 
         let travel = try Self.owner("travel", entry: "itinerary", area: area, in: state)
+        guard request.basis?.epoch(for: travel) == state.componentEpoch(travel) else { throw denied }
         let (event, proofs) = try Self.confirmed(travel, in:state) { candidate in
             candidate.reference == reference && candidate.description == intent.query
         }

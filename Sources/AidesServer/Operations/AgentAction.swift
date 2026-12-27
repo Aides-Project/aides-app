@@ -50,7 +50,7 @@ extension Policy {
                      id: UUID, in state: ServerState) throws -> CJ {
         let denied = ComponentAdapterError.denied
         guard let basis = request.basis, let package = state.installed?[binding.component],
-              basis.componentEpoch == state.components.areaEpochs?[binding.area],
+              basis.epoch(for: binding) == state.componentEpoch(binding),
               basis.allows(binding, package: package), request.scope.areaID == binding.area,
               binding.projects.isEmpty || binding.projects.contains(where: { $0 == request.scope.projectID }),
               payload["binding"]?.uuid == binding.id, payload["requestDigest"]?.text == (try state.actionStamp(request)),
@@ -240,7 +240,7 @@ extension OperationGateway {
             "revisions":try state.revisions(binding), "requestDigest":.string(try state.actionStamp(request))])
         let call = ComponentInvocation(device: request.deviceID, source: .agent(request), binding: binding,
             payload: payload, settings: settings, id: id, store: store, gateway: self, host: host,
-            areaEpoch: request.basis?.componentEpoch, delivery: delivery)
+            areaEpoch: request.basis?.epoch(for: binding), delivery: delivery)
         let value = try await call.executeAgent()
         if let target = execution["proposes"]?.stringValue {
             guard !proposed, let proposal = value["proposal"], proposal["operation"] == .string(target),

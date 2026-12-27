@@ -36,7 +36,7 @@ struct MailAttachmentTicket: Codable, Sendable {
         // MailPins already binds workspace, device, account, binding version,
         // generation and caller. Also invalidate on a package or Area change.
         return try TaskBasis.fingerprint([generation.uuidString,package.manifest.version,package.digest ?? "",
-            state.components.areaEpochs?[request.binding.area]?.uuidString ?? "",target.uuidString,
+            state.componentEpoch(request.binding)?.uuidString ?? "",target.uuidString,
             session.route.profile,request.input.field("id"),request.input.field("version"),pin])
     }
 

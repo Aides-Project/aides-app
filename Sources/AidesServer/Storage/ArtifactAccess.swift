@@ -129,18 +129,17 @@ extension ServerState {
         case .component(let installation, let binding, _):
             guard let current = try? activeBinding(binding), let package = installed?[current.component],
                   package.installation == installation, let basis = pin.basis else { return false }
-            return basis.componentEpoch == components.areaEpochs?[current.area] &&
+            return basis.epoch(for: current) == componentEpoch(current) &&
                 context.traces[record.messageID]?.sources.contains {
                     $0.location.id == binding && $0.location.version == current.version
                 } == true
         case .document(let document, let version):
             if record.format == .canvas { return hasCanvasSource(record) }
             guard let source = documents?.first(where: { $0.id == document && $0.version == version }),
-                  let basis = pin.basis, basis.allows(source), let area = record.areaID,
-                  basis.componentEpoch == components.areaEpochs?[area] else { return false }
+                  let basis = pin.basis, basis.allows(source), let area = record.areaID else { return false }
             return bindings?.contains {
                 $0.area == area && $0.kind == .connector && $0.enabled && componentsAllowed($0) &&
-                bindingInTime($0.id) && basis.bindings[$0.id.uuidString] != nil &&
+                basis.epoch(for: $0) == componentEpoch($0) && bindingInTime($0.id) && basis.bindings[$0.id.uuidString] != nil &&
                 documentReader(source, requested: $0.id, permission: "reference") != nil
             } == true
         case .operation:

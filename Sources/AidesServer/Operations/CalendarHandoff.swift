@@ -87,7 +87,7 @@ extension CalendarHandoff {
               binding.area == record.targetAreaID, binding.entry == "calendar", binding.kind == .connector,
               let package = state.installed?[binding.component], package.manifest.id == "calendar",
               let basis = request.basis, basis.allows(binding, package: package),
-              basis.componentEpoch == state.components.areaEpochs?[binding.area],
+              basis.epoch(for: binding) == state.componentEpoch(binding),
               request.scope.areaID == binding.area, request.scope.projectID == record.proposal.projectID,
               !source.localOnly || basis.target.provider.isLocal else { throw ComponentAdapterError.denied }
         let operations = try ComponentContextRead.available(binding, package: package, state: state, basis: basis, offset: 0)
@@ -179,7 +179,7 @@ extension CalendarHandoff {
         try move.check(payload: payload, id: key, request: request, binding: binding, in: state)
         let call = ComponentInvocation(device: request.deviceID, source: .agent(request), binding: binding,
             payload: payload, settings: settings, id: key, store: execution.store, gateway: execution.operations,
-            host: execution.gateway.host, areaEpoch: request.basis?.componentEpoch, delivery: execution.delivery)
+            host: execution.gateway.host, areaEpoch: request.basis?.epoch(for: binding), delivery: execution.delivery)
         _ = try await call.executeAgent(approval: true)
         let final = await execution.store.snapshot()
         guard final.components.receipts[key]?["status"] == .string("ok"),

@@ -22,9 +22,9 @@ enum RuleHandoff {
                   live.id == source.id, live.version == source.version, live.version < Int.max,
                   live.enabled, live.status != .revoked, live.binding == source.binding,
                   let generation = source.generation, let basis = request.basis,
-                  basis.componentEpoch == state.components.areaEpochs?[live.area],
                   let settings = state.components.settings[live.binding],
                   let binding = state.bindings?.first(where: { $0.id == live.binding }),
+                  basis.epoch(for: binding) == state.componentEpoch(binding),
                   binding.generation == generation, binding.projects.isEmpty,
                   basis.operationGrants?[live.binding.uuidString] == (try state.agentGrant(binding, settings))
             else { throw ComponentAdapterError.denied }

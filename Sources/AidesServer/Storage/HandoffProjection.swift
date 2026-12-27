@@ -142,7 +142,7 @@ extension ServerState {
                       connectionEnabled(for: id) else { return false }
                 if let pin = context.requests[record.targetTaskID] {
                     guard let basis = pin.basis, let package = installed?[binding.component],
-                          basis.componentEpoch == components.areaEpochs?[binding.area],
+                          basis.epoch(for: binding) == componentEpoch(binding),
                           basis.allows(binding, package: package) else { return false }
                 }
             }

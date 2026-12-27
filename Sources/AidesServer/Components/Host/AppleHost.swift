@@ -248,7 +248,7 @@ extension AidesService {
         fields["project"] = project.map(CJ.id)
         let call = ComponentInvocation(device:device, source:.page(page), binding:binding, payload:.object(fields),
             settings:settings, id:id, store:store, gateway:OperationGateway(registry:ComponentRegistry(workspace:host.directory)),
-            host:host, areaEpoch:state.components.areaEpochs?[binding.area],
+            host:host, areaEpoch:state.componentEpoch(binding),
             appleTransfer:AppleFileTransferGrant(approver:approver,check:check))
         let op = try call.resolve(state,name:operation)
         guard AppleRoute.resolve(op,caller:"view")?.profile == "apple.files" else { throw ComponentAdapterError.denied }

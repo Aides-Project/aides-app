@@ -18,7 +18,7 @@ enum GroupS13: MCPAuthorizationSource {
         guard operations.contains(session.route.operation) else { throw ComponentAdapterError.denied }
         let state = await request.store.snapshot()
         let key = HubSpotCounters.Key(device: request.device, account: account.id, generation: account.generation,
-            binding: request.binding.id, areaEpoch: state.components.areaEpochs?[request.binding.area],
+            binding: request.binding.id, areaEpoch: state.componentEpoch(request.binding),
             portal: scope.portal, sources: grant.sources, connectionLease: try state.connectionLease(account.id))
         if request.caller == "widget" {
             guard scope.operation == .due else { throw ComponentAdapterError.denied }

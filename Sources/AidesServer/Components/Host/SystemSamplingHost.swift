@@ -58,7 +58,7 @@ enum SystemSamplingHost {
         else { throw ComponentAdapterError.denied }
         guard sample.valid(at:.now) else { throw ComponentAdapterError.unavailable }
         let key = SystemTrends.Scope(workspace:workspace, area:request.binding.area,
-            epoch:state.components.areaEpochs?[request.binding.area], installation:request.binding.component,
+            epoch:state.componentEpoch(request.binding), installation:request.binding.component,
             build:build, generation:generation, caller:request.device, device:target, grant:selected.grant, local:local)
         let frames = request.caller == "view" ? await history.push(sample, for:key) : [sample]
         return .object(["items":.array(frames.map { row($0, local:local) })])

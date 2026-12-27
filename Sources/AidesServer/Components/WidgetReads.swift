@@ -20,7 +20,7 @@ actor WidgetReads {
               let settings = state.components.settings[page.id] else { throw ComponentAdapterError.denied }
         let account = grants["connection"]?.uuid.flatMap { state.components.connections[$0] }
         let revisions = try state.datasetRevisions(connector)
-        let ceiling = [workspace.uuidString, state.components.areaEpochs?[page.area]?.uuidString ?? "", generation.uuidString, try TaskBasis.fingerprint(page),
+        let ceiling = [workspace.uuidString, state.componentEpoch(page)?.uuidString ?? "", generation.uuidString, try TaskBasis.fingerprint(page),
                        try TaskBasis.fingerprint(connector), try TaskBasis.fingerprint(settings),
                        try TaskBasis.fingerprint(grants), try TaskBasis.fingerprint(account),
                        try TaskBasis.fingerprint(operation), try TaskBasis.fingerprint(input),

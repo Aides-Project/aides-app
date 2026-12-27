@@ -76,7 +76,7 @@ struct ComponentInvocation: Sendable {
                 try state.requirePairedDevice(actor)
             }
         }
-        guard areaEpoch == state.components.areaEpochs?[binding.area], current.generation == binding.generation, current.version == binding.version,
+        guard areaEpoch == state.componentEpoch(binding), current.generation == binding.generation, current.version == binding.version,
               binding.kind == .connector, binding.area == payload["area"]?.uuid,
               let package = state.installed?[binding.component],
               state.components.settings[binding.id] == settings,
@@ -962,7 +962,7 @@ extension AidesService {
         guard let settings = state.components.settings[binding.id] else { throw ComponentAdapterError.denied }
         let gateway = OperationGateway(registry:ComponentRegistry(workspace:host.directory))
         let invocation = try ComponentInvocation(device:device,source:source,binding:binding,payload:payload,settings:settings,
-            id:payload.identifier("requestID"),store:store,gateway:gateway,host:host,areaEpoch:state.components.areaEpochs?[binding.area],delivery:delivery,
+            id:payload.identifier("requestID"),store:store,gateway:gateway,host:host,areaEpoch:state.componentEpoch(binding),delivery:delivery,
             modelGateway:ModelGateway(host:host,store:store,chatGPT:chatGPT,localModels:localModels,client:.init()),
             reviewer:reviewer,reviewDigest:reviewDigest)
         guard case .page(let page) = source, page.kind == .widget, payload["action"] == .string("invoke"),

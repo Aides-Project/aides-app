@@ -39,7 +39,7 @@ extension ServerState {
               let settings = components.settings[binding.id] else { throw Abort(.conflict) }
         return try TaskBasis.fingerprint([
             workspaceID.uuidString, devices?.host?.uuidString ?? "",
-            components.areaEpochs?[page.area]?.uuidString ?? "", package.generation?.uuidString ?? "",
+            componentEpoch(page)?.uuidString ?? "", package.generation?.uuidString ?? "",
             package.manifest.version, package.digest ?? "", TaskBasis.fingerprint(page),
             TaskBasis.fingerprint(components.settings[page.id]), TaskBasis.fingerprint(binding),
             agentGrant(binding, settings)

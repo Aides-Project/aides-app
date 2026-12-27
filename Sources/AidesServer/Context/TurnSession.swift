@@ -1142,7 +1142,7 @@ extension TurnSession {
             let binding = try state.activeBinding(bindingID)
             let call = ComponentInvocation(device: request.deviceID, source: .agent(request), binding: binding,
                 payload: payload, settings: settings, id: id, store: componentStore, gateway: gateway,
-                host: componentHost, areaEpoch: request.basis?.componentEpoch, delivery: delivery)
+                host: componentHost, areaEpoch: request.basis?.epoch(for: binding), delivery: delivery)
             do { _ = try await call.executeAgent(approval: true) }
             catch is CancellationError { throw CancellationError() }
             catch {

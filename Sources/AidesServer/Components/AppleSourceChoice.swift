@@ -69,7 +69,7 @@ struct AppleSourceChoice: Sendable {
         self.proposal = proposal
         self.scope = raw
         installationGeneration = generation
-        areaEpoch = state.components.areaEpochs?[area]
+        areaEpoch = state.componentEpoch(proposal.component, in: area)
         // Reserve the actual future identity. File bookmarks on the target
         // can be sealed to it immediately, even for a new connector.
         invocation = AppleInvocation(workspace: workspace, origin: device, host: state.devices?.host, approver: nil,
@@ -86,7 +86,7 @@ struct AppleSourceChoice: Sendable {
         try state.requireMember(proposal.component, in: call.area)
         let old = state.bindings?.first { $0.id == call.binding }
         guard expires > .now, state.workspaceID == call.workspace, state.devices?.host == call.host,
-              state.components.areaEpochs?[call.area] == areaEpoch,
+              state.componentEpoch(proposal.component, in: call.area) == areaEpoch,
               state.installed?[proposal.component]?.generation == installationGeneration,
               state.contextRevision == revision + (committing ? 1 : 0),
               old?.version == scope["version"]?.intValue, old?.generation == proposal.generation

@@ -58,7 +58,7 @@ struct ServiceDisplayReport: Sendable {
         guard (1...32).contains(uses.count), let first = uses.first,
               let owner = try? state.activeBinding(first.bindingID) else { throw ComponentAdapterError.denied }
         host = state.devices?.host
-        areaEpoch = state.components.areaEpochs?[owner.area]
+        areaEpoch = state.componentEpoch(owner)
         sources = uses
         grant = DataPurposeGrant.combining(uses.map(\.grant)).restricted(to: [.display])
         self.project = project
@@ -67,7 +67,7 @@ struct ServiceDisplayReport: Sendable {
 
     func valid(in state: ServerState) -> Bool {
         guard let first = sources.first, let owner = try? state.activeBinding(first.bindingID),
-              host == state.devices?.host, areaEpoch == state.components.areaEpochs?[owner.area],
+              host == state.devices?.host, areaEpoch == state.componentEpoch(owner),
               (try? state.chatArea(owner.area, projectID: project)) == owner.area,
               grant.permits(.display, current: grant.sources) else { return false }
         return sources.allSatisfy { source in

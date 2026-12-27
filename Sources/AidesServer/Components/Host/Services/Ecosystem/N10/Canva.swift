@@ -59,7 +59,7 @@ enum EcoN10: MCPAuthorizationSource {
         let key = try TaskBasis.fingerprint(CJ.array([.id(a.workspace),.id(a.owner),.id(a.installation),.id(a.id),
             .id(a.generation),.id(r.binding.id),.id(generation),.int(r.binding.version),
             .id(r.binding.area),.id(target),.id(package),.id(r.device),.string(selector),.id(lease),
-            .string(state.components.areaEpochs?[r.binding.area]?.uuidString ?? "")]))
+            .string(state.componentEpoch(r.binding)?.uuidString ?? "")]))
         try await session.check()
         if op == "status" { return await CanvaDesk.shared.status(key) }
         if op == "export" { _ = try await CanvaExport.destination(session) }

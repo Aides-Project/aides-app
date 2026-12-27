@@ -44,7 +44,7 @@ extension GmailMail {
         else { throw ComponentAdapterError.denied }
         let selection = HostFileScope(workspace:account.workspace,installation:binding.component,
             package:build.uuidString + "/" + package.manifest.version + "/" + (package.digest ?? ""),
-            area:binding.area,epoch:state.components.areaEpochs?[binding.area],binding:binding.id,
+            area:binding.area,epoch:state.componentEpoch(binding),binding:binding.id,
             generation:generation,version:binding.version,device:request.device,target:target,
             resource:"attachments",caller:request.caller)
         let buffer = GmailBuffer()

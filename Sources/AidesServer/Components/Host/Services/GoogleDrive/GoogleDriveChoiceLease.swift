@@ -24,7 +24,7 @@ struct GoogleDriveChoiceLease: Sendable {
         let epoch = try state.connectionLease(account.id)
         return try TaskBasis.fingerprint([
             account.workspace.uuidString,account.installation.uuidString,generation.uuidString,
-            device.uuidString,area.uuidString,state.components.areaEpochs?[area]?.uuidString ?? "",
+            device.uuidString,area.uuidString,state.componentEpoch(account.installation.uuidString, in: area)?.uuidString ?? "",
             account.id.uuidString,account.generation.uuidString,epoch.uuidString,
             session(in:state,account:account,device:device),id
         ])

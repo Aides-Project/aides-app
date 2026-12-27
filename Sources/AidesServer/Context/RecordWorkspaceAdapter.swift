@@ -24,7 +24,7 @@ struct RecordWorkspaceAdapter: WorkspaceSearchAdapter {
         // automationProjection without a device deliberately excludes private
         // results. Allowlist again: schedule, input and targets are not summaries.
         let body = "\(status) · \(rule.spent)/\(rule.budget)"
-        let epoch = state.components.areaEpochs?[binding.area]?.uuidString ?? ""
+        let epoch = state.componentEpoch(binding)?.uuidString ?? ""
         guard let fingerprint = try? TaskBasis.fingerprint([rule.name, body, rule.lock, epoch,
             String(rule.version), TaskBasis.fingerprint(binding)]) else { return nil }
         let source = WorkspaceSource(workspace: rule.workspace, area: binding.area, kind: .rule,

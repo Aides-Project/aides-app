@@ -72,7 +72,7 @@ struct FileCopyScope: Sendable {
             throw ComponentAdapterError.denied
         }
         for location in [source,target] {
-            guard location.areaEpoch == state.components.areaEpochs?[plan.source.area],
+            guard location.binding.area == plan.source.area, location.areaEpoch == state.componentEpoch(location.binding),
                   location.binding.projects.isEmpty || plan.source.project.map(location.binding.projects.contains) == true
             else { throw ComponentAdapterError.denied }
             if let key = location.settings["connection"]?.uuid {

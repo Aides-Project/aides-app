@@ -19,7 +19,7 @@ enum MailHandoff {
         guard binding.kind == .connector, binding.generation == source.generation, binding.area == record.targetAreaID,
               ["fastmail", "outlook", "icloud", "imap"].contains(binding.entry),
               let package = state.installed?[binding.component], basis.allows(binding, package: package),
-              basis.componentEpoch == state.components.areaEpochs?[binding.area] else { throw ComponentAdapterError.denied }
+              basis.epoch(for: binding) == state.componentEpoch(binding) else { throw ComponentAdapterError.denied }
         // Check both rights before asking to disclose even a list of senders.
         let actions = try ComponentContextRead.available(binding, package: package, state: state, basis: basis, offset: 0)
         for (operation, action) in [("find", "read"), ("change", "update")] {
@@ -126,7 +126,7 @@ enum MailHandoff {
         try check(active, request: request, binding: binding, payload: payload, id: id, in: state)
         let call = ComponentInvocation(device: request.deviceID, source: .agent(request), binding: binding,
             payload: payload, settings: settings, id: id, store: execution.store, gateway: execution.operations,
-            host: execution.gateway.host, areaEpoch: request.basis?.componentEpoch, delivery: execution.delivery)
+            host: execution.gateway.host, areaEpoch: request.basis?.epoch(for: binding), delivery: execution.delivery)
         let result = try await call.executeAgent(approval: true)
         let latest = await execution.store.snapshot()
         guard latest.components.receipts[id]?["status"] == .string("ok"),

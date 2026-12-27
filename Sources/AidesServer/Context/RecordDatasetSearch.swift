@@ -55,7 +55,7 @@ struct RecordDatasetSearch {
                 TaskBasis.fingerprint(state.components.settings[manager.id]),
                 TaskBasis.fingerprint(state.installed?[manager.component]?.generation)])
         }.sorted()
-        let epoch = state.components.areaEpochs?[data.area]?.uuidString ?? ""
+        let epoch = state.componentEpoch(data.manager?.uuidString ?? "", in: data.area)?.uuidString ?? ""
         let identity = [workspace.uuidString, data.area.uuidString, epoch, id.uuidString, String(data.revision),
                         data.manager?.uuidString ?? "", data.source?.uuidString ?? "", data.name]
         stamp = try TaskBasis.fingerprint(identity + [TaskBasis.fingerprint(data.created),

@@ -29,7 +29,7 @@ enum HostFiles {
         else { throw ComponentAdapterError.denied }
         return HostFileScope(workspace: workspace, installation: binding.component,
             package: build.uuidString + "/" + package.manifest.version + "/" + (package.digest ?? ""),
-            area: binding.area, epoch: state.components.areaEpochs?[binding.area],
+            area: binding.area, epoch: state.componentEpoch(binding),
             binding: binding.id, generation: generation, version: binding.version,
             device: request.device, target: target, resource: resource, caller: request.caller)
     }

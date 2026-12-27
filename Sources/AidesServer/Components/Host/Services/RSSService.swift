@@ -79,7 +79,7 @@ private struct RSSReader: Sendable {
             subscriber = r.device
         }
         key = try TaskBasis.fingerprint([Self.revision,workspace.uuidString,subscriber.uuidString,
-            generation.uuidString, package.digest ?? "", state.components.areaEpochs?[r.binding.area]?.uuidString ?? "",
+            generation.uuidString, package.digest ?? "", state.componentEpoch(r.binding)?.uuidString ?? "",
             TaskBasis.fingerprint(r.binding), TaskBasis.fingerprint(r.settings), resource])
         self.session = session
         try await session.check()

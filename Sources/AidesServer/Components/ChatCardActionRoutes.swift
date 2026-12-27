@@ -59,7 +59,7 @@ extension AidesService {
             guard let settings = state.components.settings[edit.connector.id] else { throw conflict }
             let invocation = ComponentInvocation(device: device, source: .page(edit.page), binding: edit.connector,
                 payload: edit.payload, settings: settings, id: key, store: store, gateway: gateway, host: host,
-                areaEpoch: state.components.areaEpochs?[edit.page.area])
+                areaEpoch: state.componentEpoch(edit.page))
             _ = try await invocation.dispatch()
         }
         return try await store.snapshot().chatCardOutcome(key, gesture: gesture, device: device)

@@ -21,7 +21,7 @@ struct HubSpotCounters: Sendable {
                   let subject = row["subject"]?.stringValue, (try? HubSpotReview.split(subject).portal) == portal,
                   state.components.settings[binding]?["connection"] == .id(account),
                   let active = try? state.activeBinding(binding), active.entry == "hubspot",
-                  state.components.areaEpochs?[active.area] == areaEpoch,
+                  state.componentEpoch(active) == areaEpoch,
                   let operation = state.installed?[active.component]?.definition(active)?["operations"]?.list.first(
                     where: { $0["id"] == .string("due") }),
                   let live = try? DataPurposePolicy.grant(for: operation, binding: active, state: state, resource: portal)

@@ -50,7 +50,7 @@ extension ExternalWorkspaceGrant {
             fields["project"] = page.projects.first.map(CJ.id)
             let call = ComponentInvocation(device: access.device, source: .page(page), binding: binding,
                 payload: .object(fields), settings: settings, id: id, store: store, gateway: access.gateway,
-                host: access.host, areaEpoch: state.components.areaEpochs?[binding.area])
+                host: access.host, areaEpoch: state.componentEpoch(binding))
             let request = try call.workspaceList(operation, state: state) {
                 try check(access, in: await store.snapshot())
             }

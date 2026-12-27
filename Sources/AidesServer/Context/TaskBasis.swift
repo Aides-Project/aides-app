@@ -50,6 +50,13 @@ struct TaskBasis: Codable, Sendable {
     var selectedConnectors: [UUID]?
     var deviceDigest: String?
     var componentEpoch: UUID?
+    // Sparse overrides for installations resumed independently. A legacy
+    // request is still bound to its original Area epoch, never today's.
+    var memberEpochs: [String:UUID]?
+
+    func epoch(for binding: ComponentBinding) -> UUID? {
+        memberEpochs?[binding.component] ?? componentEpoch
+    }
     // Absent on pre-upgrade turns. Resume must never infer a new ceiling.
     var workspaceRead: WorkspaceReadBasis?
 
@@ -163,6 +170,10 @@ extension ContextRequest {
             operationGrants: grants.isEmpty ? nil : grants, agentVersion: 1,
             selectedConnectors: selected.isEmpty ? nil : selected, deviceDigest: try deviceTurn.map(TaskBasis.fingerprint),
             componentEpoch: scope.areaID.flatMap { state.components.areaEpochs?[$0] })
+        if let area = scope.areaID, let pauses = state.components.memberPauses?[area] {
+            let epochs = pauses.filter { packages[$0.key] != nil }.mapValues(\.epoch)
+            if !epochs.isEmpty { basis?.memberEpochs = epochs }
+        }
         if !skipCatalog, sensitiveReply == nil, work.handoffID == nil, projectWork == nil,
            selection?.analysisDocuments == nil, selection?.canvasSummary == nil, selection?.canvasRevision == nil,
            local || selection?.lookup == true || selection?.workspaceSources != nil ||

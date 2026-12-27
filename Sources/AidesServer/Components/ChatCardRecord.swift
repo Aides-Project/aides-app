@@ -52,7 +52,7 @@ struct ChatCardRecord: Codable, Sendable {
                   let chat = state.app.chats.first(where: { $0.id == request.scope.chatID }),
                   request.accepts(try state.resolve(chat)), request.deviceTurn?.clarify != true,
                   let basis = request.basis, basis.agentVersion == 1,
-                  basis.componentEpoch == state.components.areaEpochs?[binding.area],
+                  basis.epoch(for: binding) == state.componentEpoch(binding),
                   binding.kind == .connector, binding.area == request.scope.areaID,
                   binding.projects.isEmpty || binding.projects.contains(where: { $0 == request.scope.projectID }),
                   binding.version == source.version, binding.generation != nil,

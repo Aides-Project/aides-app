@@ -46,7 +46,7 @@ extension FileLocationServing {
         let registry = ComponentRegistry(workspace:host.directory)
         let invocation = ComponentInvocation(device:device, source:.page(page), binding:resolved.binding, payload:.object(payload),
             settings:resolved.settings, id:id, store:store, gateway:OperationGateway(registry:registry), host:host,
-            areaEpoch:state.components.areaEpochs?[page.area], delivery:delivery, fileLocationGrant:operation.grant)
+            areaEpoch:state.componentEpoch(page), delivery:delivery, fileLocationGrant:operation.grant)
         guard try invocation.resolve(state,name:name) == operation.definition else { throw ComponentAdapterError.denied }
         return try await invocation.dispatch()
     }

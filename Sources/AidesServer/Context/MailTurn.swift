@@ -77,7 +77,7 @@ struct MailTurn: Sendable {
               let run = state.runs.first(where: { $0.id == task }),
               let model = state.app.models.first(where: { $0.id == pin.modelID }),
               (try? state.validateRequest(run,model:model)) != nil,
-              basis.componentEpoch == state.components.areaEpochs?[binding.area],
+              basis.epoch(for: binding) == state.componentEpoch(binding),
               installationGeneration != nil, package.generation == installationGeneration,
               basis.bindings[binding.id.uuidString] == (try? TaskBasis.fingerprint(binding)),
               basis.operationGrants?[binding.id.uuidString] == (try? state.agentGrant(binding,settings)),

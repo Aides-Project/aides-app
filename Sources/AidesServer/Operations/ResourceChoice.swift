@@ -106,7 +106,7 @@ struct ResourceChoice: Sendable {
               let connectorEntry = package.manifest.connectors?.first(where: { $0.id == entry }),
               let definition = package.definitions?[connectorEntry.entry],
               let operations = definition["operations"]?.arrayValue else { throw Abort(.forbidden) }
-        var proof = [generation.uuidString, state.components.areaEpochs?[area]?.uuidString ?? ""]
+        var proof = [generation.uuidString, state.componentEpoch(installation, in: area)?.uuidString ?? ""]
         if input["binding"] != nil || input["version"] != nil {
             let id = try input.identifier("binding")
             guard let binding = state.bindings?.first(where: { $0.id == id }), binding.kind == .connector,

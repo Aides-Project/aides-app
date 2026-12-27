@@ -82,7 +82,7 @@ extension ServerState {
               binding.version == row["version"]?.intValue else { throw ComponentAdapterError.denied }
         var fields = [workspaceID.uuidString, devices?.host?.uuidString ?? "", device.uuidString, target.uuidString,
                       grant, digest, operation, String(context.resourceHandoffFloor.timeIntervalSince1970),
-                      components.areaEpochs?[binding.area]?.uuidString ?? "",
+                      componentEpoch(binding)?.uuidString ?? "",
                       try package.appleProvenance(), try TaskBasis.fingerprint(binding), try agentGrant(binding,settings)]
         if let page = row["page"]?.uuid {
             fields.append(try pageGrant(activeBinding(page),binding))

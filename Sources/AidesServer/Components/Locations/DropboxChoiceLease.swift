@@ -7,7 +7,7 @@ extension ServerState {
               let profile = oauthIdentity("dropbox") else { throw ComponentAdapterError.denied }
         return try TaskBasis.fingerprint([
             "dropbox",account.workspace.uuidString,account.installation.uuidString,generation.uuidString,
-            area.uuidString,components.areaEpochs?[area]?.uuidString ?? "",device.uuidString,
+            area.uuidString,componentEpoch(account.installation.uuidString, in: area)?.uuidString ?? "",device.uuidString,
             account.id.uuidString,account.generation.uuidString,connectionLease(account.id).uuidString,
             GoogleDriveChoiceLease.session(in:self,account:account,device:device),String(describing:profile.epoch)
         ])

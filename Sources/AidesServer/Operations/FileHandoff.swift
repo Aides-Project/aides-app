@@ -33,7 +33,7 @@ struct FileHandoff: Sendable {
               let origin = state.context.requests[record.sourceTaskID],
               origin.deviceTurn?.target == nil || origin.deviceTurn?.target == grant.target,
               let package = state.installed?[binding.component], basis.allows(binding, package: package),
-              basis.componentEpoch == state.components.areaEpochs?[binding.area],
+              basis.epoch(for: binding) == state.componentEpoch(binding),
               let settings = state.components.settings[binding.id],
               let input = try HostFileSelection.grants(settings)["source"],
               let output = try HostFileSelection.grants(settings)["output"],
@@ -123,7 +123,7 @@ struct FileHandoff: Sendable {
         ComponentInvocation(device: request.deviceID, source: .agent(request), binding: binding,
             payload: input.map { .object(["input": $0]) } ?? payload, settings: settings, id: id,
             store: execution.store, gateway: execution.operations, host: execution.gateway.host,
-            areaEpoch: request.basis?.componentEpoch)
+            areaEpoch: request.basis?.epoch(for: binding))
     }
 
     private func validate(_ execution: AreaHandoffExecution, in state: ServerState) throws {

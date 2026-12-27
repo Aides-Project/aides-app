@@ -38,7 +38,7 @@ final class RecordEvidence: @unchecked Sendable {
             guard !LocalDatasetUse.applies(connector, in: state), !DataPurposePolicy.managed(execution),
                   now < expires, request.deviceID == device, request.scope.workspaceID == workspace,
                   workspace == state.workspaceID, request.scope.areaID == page.area, request.scope.projectID == nil,
-                  state.components.areaEpochs?[page.area] == epoch, page.projects.isEmpty, connector.projects.isEmpty,
+                  state.componentEpoch(page) == epoch, page.projects.isEmpty, connector.projects.isEmpty,
                   let current = try? state.activeBinding(page.id), current.version == page.version,
                   current.generation == page.generation, current.component == page.component,
                   let package = state.installed?[current.component], package.generation == generation,
@@ -168,7 +168,7 @@ final class RecordEvidence: @unchecked Sendable {
                 guard text.utf8.count <= 8192, text.utf8.count < remaining else { continue }
                 remaining -= text.utf8.count
                 issued.append(Entry(token:token,workspace:workspace,device:device,page:page,connector:connector,
-                    generation:package.generation,epoch:state.components.areaEpochs?[page.area],settings:configHash,accountStamp:accountStamp,
+                    generation:package.generation,epoch:state.componentEpoch(page),settings:configHash,accountStamp:accountStamp,
                     operation:operation,execution:execution,rowID:id,version:row["version"]?.intValue,projected:projection,cloudEligible:eligible,
                     label:label,text:text,expires:now.addingTimeInterval(600)))
                 let identity = try row["version"]?.intValue.map { "v" + String($0) } ?? String(TaskBasis.fingerprint(projection).prefix(12))

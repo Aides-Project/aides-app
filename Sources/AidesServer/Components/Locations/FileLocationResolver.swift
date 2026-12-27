@@ -231,7 +231,7 @@ private struct LocationScope {
         return ResolvedFileLocation(location:location, binding:binding, page:page, settings:settings,
                                     resource:resource,
                                     packageKey:(package.generation?.uuidString ?? "") + "/" + package.manifest.version + "/" + (package.digest ?? ""),
-                                    areaEpoch:state.components.areaEpochs?[binding.area], operations:live ? operations : [:])
+                                    areaEpoch:state.componentEpoch(binding), operations:live ? operations : [:])
     }
 
     private func action(for op:CJ, execution:CJ, name:String, provider:FileLocationProvider,

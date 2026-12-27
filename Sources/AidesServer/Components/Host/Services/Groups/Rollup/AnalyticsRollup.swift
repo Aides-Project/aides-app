@@ -95,7 +95,7 @@ private struct AnalyticsRead: Sendable {
         fields["project"] = query.project.map(CJ.id)
         let invocation = ComponentInvocation(device: device, source: .page(page), binding: connector,
             payload: .object(fields), settings: settings, id: id, store: service.store, gateway: gateway,
-            host: service.host, areaEpoch: state.components.areaEpochs?[query.area])
+            host: service.host, areaEpoch: state.componentEpoch(connector))
         let operation = try invocation.resolve(state, name: "report")
         guard let execution = operation["execution"], execution["adapter"] == .string("host"),
               execution["profile"]?["id"] == .string(source.rawValue),

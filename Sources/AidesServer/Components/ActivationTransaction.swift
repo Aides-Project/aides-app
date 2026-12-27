@@ -71,7 +71,7 @@ struct ActivationTransaction: Sendable {
               result["requestID"] == .id(id), result["area"] == .id(area),
               result["installation"] == .id(installation), result["generation"] == .id(generation),
               state.installed?[installation.uuidString]?.generation == generation,
-              saved["epoch"] == state.components.areaEpochs?[area].map(CJ.id)
+              saved["epoch"] == state.componentEpoch(installation.uuidString, in: area).map(CJ.id)
         else { throw Abort(.conflict) }
         try state.requireMember(installation.uuidString, in: area)
         for row in result["bindings"]?.list ?? [] {
@@ -108,7 +108,7 @@ struct ActivationTransaction: Sendable {
         }) { records[oldest.key] = nil }
         var row: [String:CJ] = ["installation":.id(installation), "result":result, "fingerprint":.string(fingerprint)]
         row["lookup"] = .string(lookupFingerprint)
-        row["epoch"] = state.components.areaEpochs?[area].map(CJ.id)
+        row["epoch"] = state.componentEpoch(installation.uuidString, in: area).map(CJ.id)
         records[id] = .object(row)
         state.components.activationReceipts = records
     }

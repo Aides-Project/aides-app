@@ -37,7 +37,7 @@ extension BotScope {
               account.declaration == account.entry, account.scopes.contains("bot.receive"),
               BotKey.validID(account.subject), account.workspace == state.workspaceID,
               account.installation.uuidString == connector.component else { throw denied }
-        let epoch = state.components.areaEpochs?[connector.area]?.uuidString ?? ""
+        let epoch = state.componentEpoch(connector)?.uuidString ?? ""
         let authority = try TaskBasis.fingerprint([epoch] + grant.sources.sorted())
         return (BotScope(workspace: account.workspace, area: connector.area, installation: account.installation,
                          connection: connection, generation: account.generation, platform: connector.entry,

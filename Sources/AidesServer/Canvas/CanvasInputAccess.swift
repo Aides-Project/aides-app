@@ -18,7 +18,7 @@ extension ServerState {
               local || binding.eligible, componentsAllowed(binding), bindingInTime(binding.id),
               let package = installed?[binding.component],
               basis?.allows(binding, package: package) != false,
-              basis == nil || basis?.componentEpoch == components.areaEpochs?[binding.area],
+              basis == nil || basis?.epoch(for: binding) == componentEpoch(binding),
               let doc = contextDocuments(binding, local: local).first(where: { $0.id == choice.documentID }),
               doc.name.lowercased().hasSuffix(".csv"), doc.version == choice.version,
               basis?.allows(doc) != false else { return false }

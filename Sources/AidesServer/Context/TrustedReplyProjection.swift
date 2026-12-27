@@ -295,7 +295,7 @@ extension ServerState {
         for binding in bindings ?? [] where binding.kind == .connector && binding.area == request.scope.areaID {
             if let choice = request.selection?.scopedCanvasSummary, choice.bindingID != binding.id { continue }
             guard componentsAllowed(binding), bindingInTime(binding.id),
-                  basis.componentEpoch == components.areaEpochs?[binding.area],
+                  basis.epoch(for: binding) == componentEpoch(binding),
                   binding.projects.isEmpty || binding.projects.contains(where: { $0 == request.scope.projectID }),
                   local || (binding.eligible && request.selection?.approved.contains(location.id) == true),
                   let package = installed?[binding.component], basis.allows(binding, package: package),

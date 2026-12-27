@@ -106,7 +106,7 @@ private struct HealthReviewRead: Sendable {
             ])
             let invocation = ComponentInvocation(device: device, source: .page(page), binding: connector,
                 payload: payload, settings: settings, id: id, store: service.store, gateway: gateway,
-                host: service.host, areaEpoch: state.components.areaEpochs?[query.area], healthReview: true)
+                host: service.host, areaEpoch: state.componentEpoch(connector), healthReview: true)
             let operation = try invocation.resolve(state, name: choice.operation)
             let display = try ServiceDisplayUse(operation, binding: connector, input: input, in: state)
             _ = try ServiceDisplayReport([display], in: state)

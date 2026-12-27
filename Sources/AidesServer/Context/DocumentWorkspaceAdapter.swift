@@ -30,7 +30,7 @@ private struct WorkspaceCopy {
                   binding.projects.allSatisfy({ project in
                       state.app.projects.contains { $0.id == project && $0.areaID == binding.area }
                   }) else { continue }
-            let epoch = state.components.areaEpochs?[binding.area]?.uuidString ?? ""
+            let epoch = state.componentEpoch(binding)?.uuidString ?? ""
             for slot in slots.keys.sorted() {
                 guard let assignment = slots[slot],
                       let permissions = assignment["permissions"]?.strings,
