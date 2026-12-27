@@ -205,10 +205,17 @@ final class HomeAgentClient {
         let now = Date.now
         next.items.removeAll { $0.expiresAt.map { $0 <= now } == true }
         next.snoozed.removeAll { $0.expiresAt.map { $0 <= now } == true }
-        let visible = next.items + next.snoozed
+        let versions = Dictionary(uniqueKeysWithValues: next.items.map { ($0.id, $0.version) })
+        let visible = Set(versions.values)
         next.conversations.removeAll { conversation in
+            // An overview can cite many items without being bound to one.
+            // Empty row positions represent separate task references.
+            for turn in conversation.turns {
+                if turn.itemVersions?.contains(where: { !$0.isEmpty && !visible.contains($0) }) == true { return true }
+            }
             guard let id = conversation.itemID else { return conversation.itemVersion != nil }
-            return !visible.contains { $0.id == id && $0.version == conversation.itemVersion }
+            guard let version = conversation.itemVersion else { return true }
+            return versions[id] != version
         }
         let changed = isRechecking || next.items != snapshot?.items || next.snoozed != snapshot?.snoozed ||
             next.settings != snapshot?.settings
@@ -218,7 +225,7 @@ final class HomeAgentClient {
         if changed {
             scheduleNotices(session)
             session.expiry?.cancel()
-            if let expiry = visible.compactMap(\.expiresAt).min() {
+            if let expiry = (next.items + next.snoozed).compactMap(\.expiresAt).min() {
                 session.expiry = Task { [weak self, weak session] in
                     while expiry > .now {
                         do { try await Task.sleep(for: .seconds(max(0, min(86400, expiry.timeIntervalSinceNow)))) }
