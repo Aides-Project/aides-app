@@ -66,6 +66,11 @@ public struct ModelClient: Sendable {
             try await beforeDispatch()
             #if DEBUG
             if request.model == "translation-fixture" { return try translationFixture(request) }
+            if request.model == "reading-fixture", request.requiresCompleteOutput,
+               request.context.applicationInstructions.hasPrefix("AIDES-PROJECT-EDITS/1 "),
+               let targets = request.context.blocks.first(where: { $0.kind == .reference && $0.citation == "ProjectTargets" }) {
+                return try readingFixture(request.context, targets: targets.text)
+            }
             if request.model == "context-pause-fixture", let onText {
                 await onText("Pending fixture draft")
                 try await pauseFixture()
@@ -142,6 +147,25 @@ public struct ModelClient: Sendable {
     }
 
     #if DEBUG
+    /// Synthetic proposal only. The host still validates the offer, plans and verifies each edit.
+    private func readingFixture(_ context: ModelContext, targets: String) throws -> ModelOutput {
+        let header = context.applicationInstructions.prefix { $0 != "\n" }.split(separator: " ")
+        guard header.count == 2, !context.applicationInstructions.contains("Contents withheld.") else {
+            throw ModelExecutionError.unexpectedResponse
+        }
+        let rows = try JSONDecoder().decode([[String: String]].self, from: Data(targets.utf8))
+        let edits = try rows.map { row -> [String: String] in
+            guard let ref = row["ref"] else { throw ModelExecutionError.unexpectedResponse }
+            guard let text = row["original"] ?? row["excerpt"] else {
+                return ["ref": ref, "op": "create", "new": "after\n"]
+            }
+            guard text.contains("before") else { throw ModelExecutionError.unexpectedResponse }
+            return ["ref": ref, "op": "modify", "old": "before", "new": "after"]
+        }
+        let data = try JSONSerialization.data(withJSONObject: ["offer": String(header[1]), "edits": edits])
+        return ModelOutput(text: String(decoding: data, as: UTF8.self), inputTokens: nil, outputTokens: nil)
+    }
+
     private func pauseFixture() async throws -> Never {
         let pause = AsyncStream<Void>.makeStream()
         defer { pause.continuation.finish() }
