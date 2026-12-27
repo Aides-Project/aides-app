@@ -271,6 +271,7 @@ extension HistoryEvidenceTests {
         _ = try await turn.consume(#"{"requests":[{"op":"load_skill","handle":"s1"}]}"#, latest: fixedState(f.state))
         let next = try turn.plan(.lookup, model: f.model)
         let reply = try turn.plan(.reply, model: f.model)
+        #expect(f.audit.recorded.filter { $0.action == "load_skill" }.count == 1)
         let guide = try next.input.reviewableText()
         #expect(guide.contains(last) && guide.contains("Compare the supplied draft"))
         #expect(!guide.contains(choice) && !guide.contains(change)) // imported, not a committed pair
@@ -290,7 +291,7 @@ extension HistoryEvidenceTests {
         }
         let answer = try reply.input.reviewableText()
         #expect(answer.contains(choice) && answer.contains(change) && answer.contains(last))
-        #expect(f.audit.recorded.filter { $0.action == "load_skill" }.count == 1)
+        #expect(f.audit.recorded.filter { $0.action == "load_skill" }.count == 2) // reopen on recovery
         #expect(reply.trace.restricted && reply.trace.localHistory == nil)
     }
 

@@ -49,6 +49,7 @@ struct VerifiedEvidence: Codable, Sendable {
         case directory(UUID, Int), excerpt(UUID, Int), full(UUID, Int)
         case skill(UUID, Int), entry(UUID, Int), supplement(UUID, Int, String)
         case note(UUID, Int), history(UUID, String), historyAvailable, memoryAvailable
+        case recentChoice(UUID, Int, String)
 
         init(_ source: SourceUse) throws {
             switch source {
@@ -62,6 +63,8 @@ struct VerifiedEvidence: Codable, Sendable {
             case let .skill(id, version, .supplement(name)):
                 self = .supplement(id, version, try TaskBasis.fingerprint(name))
             case let .note(id, version): self = .note(id, version)
+            case let .recentChoice(id, revision, role, text):
+                self = .recentChoice(id, revision, try TaskBasis.fingerprint([role.rawValue, text]))
             case let .history(id, role, text): self = .history(id, try TaskBasis.fingerprint([role.rawValue, text]))
             case .memoryAvailable: self = .memoryAvailable
             case .historyAvailable: self = .historyAvailable
@@ -96,6 +99,10 @@ struct VerifiedEvidence: Codable, Sendable {
                 }
                 return active.use(.supplement(name))
             case let .note(id, version): return .note(id, version)
+            case let .recentChoice(id, revision, digest):
+                guard access.local, let message = access.history?.planningMessage(id, revision: revision),
+                      try TaskBasis.fingerprint([message.role.rawValue, message.text]) == digest else { throw CheckpointError() }
+                return .recentChoice(id, revision, message.role, message.text)
             case let .history(id, digest):
                 guard let message = access.history?.earlier.first(where: { $0.id == id }),
                       try TaskBasis.fingerprint([message.role.rawValue, message.text]) == digest else {

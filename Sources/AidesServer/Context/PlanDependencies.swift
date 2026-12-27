@@ -14,6 +14,7 @@ enum SourceUse: Hashable, Sendable {
     case note(UUID, Int)
     case history(UUID, MessageRole, String)
     case taskQuote(SourceLocation, MessageRole, String, UUID?)
+    case recentChoice(UUID, Int, MessageRole, String)
     case selectedMessage(UUID)
     case record(UUID)
     case attachmentStatus(UUID)
@@ -170,7 +171,7 @@ struct PlanDependencies: Sendable {
 private extension SourceUse {
     var usesHistory: Bool {
         switch self {
-        case .history, .taskQuote, .historyAvailable: true
+        case .history, .taskQuote, .recentChoice, .historyAvailable: true
         default: false
         }
     }
@@ -294,6 +295,9 @@ struct TurnAccess {
                 }
             case let .note(id, version):
                 guard catalog.notes.contains(where: { $0.id == id && $0.version == version }) else { throw changed }
+            case let .recentChoice(id, revision, role, text):
+                guard local, let message = history?.planningMessage(id, revision: revision),
+                      message.role == role, message.text == text else { throw changed }
             case let .taskQuote(source, role, text, choice):
                 guard local, let checked = history?.taskSource(source), checked.choice == choice,
                       checked.message.role == role, checked.message.text == text else { throw changed }

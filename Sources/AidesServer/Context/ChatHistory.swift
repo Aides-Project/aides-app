@@ -197,6 +197,15 @@ struct ChatHistory {
         }.flatMap { $0 } : []
     }
 
+    /// Only ordinary committed originals in the uninterrupted recent tail.
+    /// A planner cannot promote imports, derived turns or a withdrawn grant.
+    func planningMessage(_ id: UUID, revision: Int) -> Message? {
+        guard !previousUnavailable, let pair = localPairs[id], pair.revision == revision,
+              !pair.derived, !restrictedIDs.contains(id),
+              taskTurns.suffix(3).contains(where: { $0.last?.id == pair.reply }) else { return nil }
+        return recent.suffix(6).first { $0.id == id }
+    }
+
     func version(of message: Message) -> Int { localPairs[message.id]?.revision ?? 1 }
 
     func search(_ query: String) -> [Message] {
