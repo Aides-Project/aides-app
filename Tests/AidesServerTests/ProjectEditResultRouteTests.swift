@@ -82,3 +82,73 @@ struct ProjectEditResultRouteTests {
         }
     }
 }
+
+extension ProjectEditResultRouteTests {
+    @Test func exactReviewWakesRunAndDuplicateCannotDispatchTwice() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create daily.md", mode: .ask)
+        let commands = try [tool.edit("daily.md", "checked", new: true)]
+        await #expect(throws: ApprovalWait.self) { try await tool.execute(commands) }
+        let path = f.folder.appending(path: "daily.md")
+        try await routes(f, run: tool.claim.run.id) { client in
+            let pending = try await client.summary()
+            let review = try #require(pending.reviews.first)
+            func decision(_ items: [UUID], revision: Int) throws -> Data {
+                try AppJSON.encoder().encode(ProjectEditReviewRequest(
+                    revision: revision, id: review.id, fingerprint: review.fingerprint,
+                    sequence: review.sequence, selected: items))
+            }
+            let stale = try decision(review.selected, revision: pending.revision + 1)
+            let actual = try decision(review.selected, revision: pending.revision)
+            let duplicate = Data(("{\"sequence\":1," + String(decoding: actual, as: UTF8.self).dropFirst()).utf8)
+            #expect(try await client.send("/decision", data: stale).status == .conflict)
+            #expect(try await client.send("/decision", data: duplicate).status == .badRequest)
+            #expect(try await client.send("/decision", data: actual, version: nil).status == .upgradeRequired)
+            #expect(!FileManager.default.fileExists(atPath: path.path))
+            let result = try await client.summary("/decision", data: actual)
+            #expect(result.files.first?.status == .verified && result.reviews.isEmpty)
+            #expect(await f.service.store.snapshot().runs.last?.status == .queued)
+            #expect(try Data(contentsOf: path) == Data("checked".utf8))
+            try Data("manual".utf8).write(to: path)
+            #expect(try await client.summary("/decision", data: actual).revision == result.revision)
+            let altered = try decision([], revision: pending.revision)
+            #expect(try await client.send("/decision", data: altered).status == .conflict)
+            #expect(try Data(contentsOf: path) == Data("manual".utf8))
+        }
+    }
+}
+
+extension ProjectEditResultRouteTests {
+    @Test func reversalNotifiesOtherDevicesAndRequiresCurrentRevision() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create daily.md")
+        _ = try await tool.execute([tool.edit("daily.md", "checked", new: true)])
+        let path = f.folder.appending(path: "daily.md")
+        try await routes(f, run: tool.claim.run.id) { client in
+            let original = try await client.summary()
+            let file = try #require(original.files.first)
+            try #require(file.canUndo)
+            let cursor = try await f.service.bootstrap(deviceID: f.owner).cursor
+            let reverse = ProjectEditReverseRequest(id: UUID(), revision: original.revision, action: .undo,
+                                                    selected: [file.id])
+            let data = try AppJSON.encoder().encode(reverse)
+            let undo = try await client.summary("/reverse", data: data)
+            #expect(undo.files.first?.undone == true && undo.files.first?.canRedo == true)
+            #expect(!FileManager.default.fileExists(atPath: path.path))
+            let updates = try await f.service.changes(after: cursor, deviceID: f.owner, timeout: .zero)
+            #expect(!updates.commits.isEmpty || updates.reset)
+            #expect(try await client.summary("/reverse", data: data).revision == undo.revision)
+            let stale = ProjectEditReverseRequest(id: UUID(), revision: original.revision, action: .redo,
+                                                  selected: [file.id])
+            let old = try AppJSON.encoder().encode(stale)
+            #expect(try await client.send("/reverse", data: old).status == .conflict)
+            let redo = ProjectEditReverseRequest(id: UUID(), revision: undo.revision, action: .redo, selected: [file.id])
+            let restored = try await f.service.store.editResult(tool.claim.run.id, device: f.peer,
+                                                                 command: .reverse(redo)).summary
+            #expect(restored.files.first?.undone == false)
+            #expect(try Data(contentsOf: path) == Data("checked".utf8))
+        }
+    }
+}
