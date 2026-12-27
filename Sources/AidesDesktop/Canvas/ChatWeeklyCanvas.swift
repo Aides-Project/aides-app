@@ -8,6 +8,7 @@ struct ChatWeeklyCanvas: View {
     let active: Bool
     let send: ((String, ComponentJSON) -> Void)?
     @Environment(\.desktopTypography) private var typography
+    @Environment(\.desktopPalette) private var palette
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -28,10 +29,12 @@ struct ChatWeeklyCanvas: View {
 
     private func minutes(_ key: String, _ label: String, _ number: Int, max: Int) -> some View {
         let value = ccText("\(number) min", "\(number) 分钟")
-        let caption = Text(label).desktopUIFont(.body)
-        let amount = Text(value).monospacedDigit().desktopUIFont(.body)
+        let labelSize = ChatReadingMetrics(typography).bodySize * 0.92
+        let caption = Text(label).font(.system(size: labelSize))
+        let amount = Text(value).monospacedDigit().font(.system(size: labelSize))
         let slider = Slider(value: Binding(get: { Double(number) }, set: { send?(key, .number($0)) }),
                             in: 10...Double(max), step: 5)
+            .tint(palette.link)
             .disabled(!active)
             .accessibilityLabel(Text(label))
             .accessibilityValue(Text(value))
@@ -40,9 +43,9 @@ struct ChatWeeklyCanvas: View {
             if send != nil {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 12) {
-                        caption.fixedSize().frame(minWidth: typography.uiSize * 7, alignment: .leading)
+                        caption.fixedSize().frame(minWidth: labelSize * 6, alignment: .leading)
                         slider.frame(minWidth: 112)
-                        amount.fixedSize().frame(minWidth: typography.uiSize * 5, alignment: .trailing)
+                        amount.fixedSize().frame(minWidth: labelSize * 4.6, alignment: .trailing)
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         HStack { caption; Spacer(); amount }
@@ -58,6 +61,7 @@ struct ChatWeeklyCanvas: View {
 
 struct ChatWeeklyCanvasTitle: View {
     @Environment(\.desktopTypography) private var typography
+    @Environment(\.desktopPalette) private var palette
     let plan: WeeklyCanvasPlan
 
     var body: some View {
@@ -65,7 +69,8 @@ struct ChatWeeklyCanvasTitle: View {
             Text(ccText("Next week’s reading time", "下周预计用时"))
                 .font(.system(size: typography.contentSize, weight: .semibold)).accessibilityAddTraits(.isHeader)
             Text(ChatWeeklyCanvas.duration(plan.total))
-                .monospacedDigit().font(.system(size: typography.contentSize, weight: .semibold))
+                .monospacedDigit().font(.system(size: typography.contentSize, weight: .medium))
+                .foregroundStyle(palette.link)
                 .accessibilityIdentifier("weekly-forecast-total")
         }
     }

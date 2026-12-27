@@ -34,6 +34,8 @@ struct ChatCanvasTransfer: View {
     @ViewState private var failure: String?
 
     var body: some View {
+        let forecast = WeeklyCanvasPlan(document: document) != nil
+        let title = forecast ? L10n.text("Export") : L10n.text("Export or import a canvas")
         DesktopActionMenu {
             Button(imageReady ? L10n.text("Export picture (PNG)…") :
                        canvasLabel("Load the 3D scene to export PNG", "载入三维场景后可导出 PNG"),
@@ -44,15 +46,17 @@ struct ChatCanvasTransfer: View {
             if document.isIndependentExample {
                 Button(L10n.text("Export editable canvas…"), systemImage: "square.and.arrow.up") { save(.package) }
             }
-            Divider()
-            ChatCanvasImportButton(workspace: context.workspace, chat: context.chat)
+            if !forecast {
+                Divider()
+                ChatCanvasImportButton(workspace: context.workspace, chat: context.chat)
+            }
         } label: {
             if pending != nil { ProgressView().controlSize(.small) }
-            else { Text(canvasLabel("Export / Import", "导出与导入")) }
+            else { Text(forecast ? title : canvasLabel("Export / Import", "导出与导入")) }
         }
         .accessibilityIdentifier("canvas-transfer")
-        .accessibilityLabel(L10n.text("Export or import a canvas"))
-        .help(L10n.text("Export or import a canvas"))
+        .accessibilityLabel(title)
+        .help(title)
         .disabled(pending != nil || !context.isCurrent)
         .alert(L10n.text("Could not export canvas"), isPresented: Binding(
             get: { failure != nil }, set: { if !$0 { failure = nil } }
