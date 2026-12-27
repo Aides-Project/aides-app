@@ -1,4 +1,4 @@
-// Appended to QA.swift only for --final. The filter selects just this test.
+// Replaces the independent entry so only one test can open the snapshot.
 // INCLUDE MLX REPLAY
 
 struct OfflineFinalProbe {

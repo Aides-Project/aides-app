@@ -105,12 +105,6 @@ struct OfflineQAProbe {
         }
     }
 
-    @Test func independentQuestions() async throws {
-        try await run("OfflineQAProbe") { index, batch, _, model in
-            try await ask(index, batch: batch, model: model)
-        }
-    }
-
     private func run(_ probe: String, evaluate: (Int, Batch, MLXExperiment, MLXModelLocation) async throws -> Observation) async throws {
         let root = URL(fileURLWithPath: __SYNTHETIC_DIRECTORY__).resolvingSymlinksInPath()
         if try MLXExperiment.relaunchIfNeeded(in: root, probe: probe, denyNetwork: true) { return }
@@ -143,5 +137,14 @@ struct OfflineQAProbe {
             print("QA \(index + 1)/\(batch.questions.count) \(row.error ?? "ok") ms=\(row.ms ?? 0)")
         }
         try await MLXRuntime.shared.unload(modelID: variant.id)
+    }
+}
+
+// INDEPENDENT QA ENTRY
+extension OfflineQAProbe {
+    @Test func independentQuestions() async throws {
+        try await run("OfflineQAProbe") { index, batch, _, model in
+            try await ask(index, batch: batch, model: model)
+        }
     }
 }

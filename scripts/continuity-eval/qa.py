@@ -40,6 +40,20 @@ def inputs(path, final=False, limit=None):
     return rows
 
 
+def probe_source(final):
+    # Swift Testing can match every test in the generated file, including
+    # during the sandboxed relaunch. Register only the requested entry point.
+    common, marker, entry = (HERE / "QA.swift").read_text().partition("// INDEPENDENT QA ENTRY\n")
+    if not marker:
+        raise SystemExit("Missing independent QA entry marker.")
+    if final:
+        entry = (HERE / "Final.swift").read_text()
+    source = common + entry
+    if source.count("@Test ") != 1:
+        raise SystemExit("Expected exactly one offline QA test.")
+    return ("OfflineFinalProbe" if final else "OfflineQAProbe"), source
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -52,7 +66,7 @@ def main():
     parser.add_argument("--variant", help="Expected Aides model ID, otherwise use the verified revision")
     parser.add_argument("--final", action="store_true", help="Replay synthetic Export turns and generate only the final reply")
     parser.add_argument("--respect-peer", action="store_true", help="With --final, follow each peer flag instead of always using the peer")
-    parser.add_argument("--limit", type=int, help="With --final, use only the first N cases")
+    parser.add_argument("--limit", type=int, help="Use only the first N cases")
     parser.add_argument("--context-length", "--mlx-window", dest="mlx_window", type=int, help="Default 512, or 4096 with --final")
     parser.add_argument("--max-output", type=int, help="Default 48, or cap the normal reply limit with --final")
     parser.add_argument("--system", default="", help="Fixed application instructions for every question")
@@ -64,12 +78,14 @@ def main():
     args = parser.parse_args()
     if args.mlx_window is None:
         args.mlx_window = 4096 if args.final else 512
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be positive.")
     if args.final:
-        if args.system or args.mlx_window not in (4096, 8192) or args.limit is not None and args.limit < 1:
-            parser.error("--final requires 4096 or 8192, no --system, and a positive --limit if given.")
+        if args.system or args.mlx_window not in (4096, 8192):
+            parser.error("--final requires 4096 or 8192 and no --system.")
     else:
-        if args.limit is not None or args.respect_peer:
-            parser.error("--limit and --respect-peer require --final.")
+        if args.respect_peer:
+            parser.error("--respect-peer requires --final.")
         if args.max_output is None:
             args.max_output = 48
     if args.max_output is not None and not 1 <= args.max_output <= 131072:
@@ -84,12 +100,10 @@ def main():
         # IDs and answer keys cannot enter the test runner or the model.
         batch = dict(variant=args.variant, system=args.system, thinking=args.thinking, greedy=args.greedy,
                      maxOutput=args.max_output, questions=[row["ask"] for row in rows])
-        probe, src = "OfflineQAProbe", (HERE / "QA.swift").read_text()
+        probe, src = probe_source(args.final)
         if args.final:
             batch["histories"] = [dict(turns=expand(row)["turns"], peer=not args.respect_peer or row.get("peer", False))
                                   for row in rows]
-            probe = "OfflineFinalProbe"
-            src += "\n" + (HERE / "Final.swift").read_text()
         save(directory / "input.json", batch)
         run_probe(args, repo, directory, probe, src, mlx)
         variant = (directory / "variant").read_text()
