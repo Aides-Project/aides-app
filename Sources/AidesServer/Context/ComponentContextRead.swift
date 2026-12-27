@@ -107,7 +107,8 @@ struct ComponentContextRead: Sendable {
                       data.area == binding.area else { return false }
                 switch exec["action"]?.text {
                 case "documents":
-                    guard current, effects == ["read"] else { return false }
+                    guard current, effects == ["read"],
+                          explicit || basis?.suppressAutomaticDocuments != true else { return false }
                     let permissions = local ? ["search","reference"] : ["search","reference","outbound"]
                     return permissions.allSatisfy { permission in
                         (try? state.grantedDocuments(binding, slot: exec["slot"]?.stringValue, permission: permission)) != nil

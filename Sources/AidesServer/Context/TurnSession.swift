@@ -487,13 +487,13 @@ struct TurnSession: Sendable {
         guard !Self.isGreeting(question) else { return false }
         if base.attachments.isEmpty && short.range(of: "^(只检查|仅限|限于|只看|only (check|consider)|scope:|limit to)\\s*[a-z0-9 ._-]+$",
             options: .regularExpression) != nil { return false }
-        let asks = RecallPolicy.direct(question).range(of: "核对|核实|打开|查阅|对照|规范|参考|检索|根据|要求|标准|review|compare|check|verify|according to|look up|[?？]",
+        let asks = RecallPolicy.direct(question).range(of: "核对|核实|打开|查阅|对照|规范|参考|检索|根据|要求|标准|review|compare|check|verify|consult|according to|look up|[?？]",
                                   options: [.regularExpression, .caseInsensitive]) != nil
         if workspaceAvailable {
             // A personal noun or pronoun may simply introduce a progress
             // update. Require retrieval intent or a question as well. Keep
             // explicit scopes, approved cloud discovery and active reads.
-            let personal = question.range(of: #"报销|账单|发票|日程|安排|会议|待办|计划|记录|资料|\b(my|our|meeting|calendar|schedule|reimbursements?|expenses?|records?|tasks?)\b"#,
+            let personal = question.range(of: #"报销|账单|发票|日程|安排|会议|待办|计划|记录|资料|\b(meeting|calendar|schedule|reimbursements?|expenses?|records?|tasks?)\b"#,
                                           options: [.regularExpression, .caseInsensitive]) != nil
             let explicit = question.range(of: #"工作区|领域|查找|搜索|搜一下|有哪些|\b(workspace|find)\b"#,
                                           options: [.regularExpression, .caseInsensitive]) != nil
@@ -505,6 +505,8 @@ struct TurnSession: Sendable {
         }
         if hasSources && (recalls || asks || !base.attachments.isEmpty || comparesLibraryPair ||
                           request.basis?.lookupScope == .namedDocument) { return true }
+        if !catalog.resources.isEmpty, request.basis?.suppressAutomaticDocuments != true,
+           LookupIntent(question).documents { return true }
         let relevant = (available && catalog.operations.contains { rank($0.searchable) > 0 })
             || (available && (conditions?.rowCeiling != nil || conditions?.scope != nil ||
                 question.range(of:#"所选|选中|\bselected\b"#,options:[.caseInsensitive,.regularExpression]) != nil) &&

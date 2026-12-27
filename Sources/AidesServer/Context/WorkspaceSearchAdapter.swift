@@ -115,12 +115,13 @@ struct WorkspaceReadBasis: Codable, Sendable {
     }
 
     init(in state: ServerState, scope: ResolvedScope? = nil, local: Bool = true, cloudLookup: Bool = false,
-         recall: Bool = true, selectedKinds: Set<WorkspaceSourceKind>? = nil) throws {
+         recall: Bool = true, selectedKinds: Set<WorkspaceSourceKind>? = nil, automaticDocuments: Bool = true) throws {
         var entries: [String: [String: String]] = [:]
         for adapter in WorkspaceAdapters.all {
             if let selectedKinds, adapter.kinds.isDisjoint(with: selectedKinds) { continue }
             if !recall && (adapter.kinds.contains(.memory) || adapter.kinds.contains(.message)) { continue }
-            var frozen = try adapter.freeze(in: state)
+            var frozen = !automaticDocuments && adapter is DocumentWorkspaceAdapter
+                ? WorkspaceFileGrant.frozen(in:state) : try adapter.freeze(in: state)
             if selectedKinds == nil, adapter.kinds.contains(.message), state.disabledMemory?.isEmpty == false {
                 for chat in state.app.chats where frozen["chat/\(chat.id)"] != nil {
                     guard let owner = try? state.resolve(chat),

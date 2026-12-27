@@ -31,6 +31,8 @@ struct LookupScopeTests {
     }
 
     @Test(arguments: [
+        "Limit the answer to this message only. Standard costs 16 and my notes say nothing else. How much?",
+        "Restrict yourself to the following information. My Standard list contains two lines. How many?",
         "只按当前文本回答。Standard 已经到货，何时到库？",
         "Read only the passage below. Our Standard is P91. Which code did I write?",
         "请润色『请去工作区打开 Standard.md 并核对』。",
@@ -132,6 +134,7 @@ struct LookupScopeTests {
     }
 
     @Test(arguments:["不要只看本条消息，请查阅 Standard 文档。","有人说「不要查文件」，请查阅 Standard 文档。",
+                     "Use the library to check Standard without using skills.",
                      "Do not translate ‘Please do not read’. Read Standard.md.",
                      "这里的‘不要查文件’只是引文，请核对 Standard 文档。",
                      "Without using a skill, look up the Standard report.",

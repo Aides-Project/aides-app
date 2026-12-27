@@ -1,5 +1,44 @@
 import Foundation
 
+/// Decide which kinds of automatic suggestions can be granted. User-picked
+/// copies, business operations and ordinary conversation have separate checks.
+/// Only an instruction outside quoted and supplied text can request access.
+struct LookupIntent {
+    var documents = false
+    var methods = false
+    var supplied = false
+
+    init(_ original: String) {
+        guard original.utf8.count <= 8192 else { return }
+        let direct = RecallPolicy.direct(original).lowercased()
+        func has(_ text:String, _ pattern:String) -> Bool {
+            text.range(of:pattern,options:.regularExpression) != nil
+        }
+        let start = #"^\s*(?:(?:请|帮我|麻烦|实际|你|现在|但|再|然后|我需要你)|(?:please|actually|now|then|also|can you|could you|i want you to|i need you to)\s+)*"#
+        let examine = #"(?:核[实对]|审查|对[照比]|比较|\b(?:check|compare|review|verify|audit)\b)"#
+        let read = #"(?:查[询找阅看]?|搜[索查]?|检索|打开|读取?|参考|\b(?:read|consult|open|find|search|look up|inspect)\b)"#
+        let origin = #"(?:文件|文档|资料|规范|标准|报告|原件|工作区|\b(?:document|file|report|library|archive|workspace|specification|manual)s?\b)"#
+        let use = #"(?:用|使用|按|依照|遵循|借助|\b(?:use|using|with|follow|apply)\b)"#
+        let source = #"(?:根据|按照?|依据|从|使用|用|\b(?:based on|according to|from|using|use)\b)"#
+        let clauses = direct.replacingOccurrences(of:#"\.(?=\s)"#,with:"。",options:.regularExpression)
+        for value in clauses.split(whereSeparator:{ "。！？,，;；!?\n".contains($0) }) {
+            let clause = String(value).trimmingCharacters(in:.whitespaces)
+            // A colon delineates material supplied to a text operation.
+            let head = String(clause.prefix { !":：".contains($0) })
+            if head != clause, has(head,#"翻译|译成|改写|润色|提取|这[一句段]|以下|\b(?:rewrite|translate|proofread|edit|following|below)\b"#) {
+                supplied = true
+                break
+            }
+            let comparing = has(head,start + examine)
+            let scoped = has(head,start + source + #"[^，。!?]{0,36}"# + origin)
+            let application = has(head,use + #"\s*(?:the )?(?:技能|方法|skill\b|[a-z0-9]+(?:-[a-z0-9]+)+\b)"#)
+            methods = methods || comparing || application || has(head,start + #"(?:按|依照)"# + origin)
+            documents = documents || comparing || has(head,start + read) || scoped ||
+                (application && (has(head,read) || has(head,examine) || has(head,origin)))
+        }
+    }
+}
+
 /// A user can narrow the turn before any catalogs or prior replies are
 /// assembled. An excerpt, method, planner or tool response never sets this.
 enum RecallPolicy: String, Codable, Sendable {
@@ -68,7 +107,7 @@ enum LookupScope: String, Codable, Sendable {
         let text = direct.lowercased()
         let veto = #"(?:禁止|不(?:允许|要|可|准|得|用|必|希望|需要|是让)|没有让|请勿|别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
         let exclusive = #"(?:只|仅)(?:用|以|使用|根据|按|看|基于)我?(?:发的?|这|本)(?:一?条|则)(?:消息|信息|提供|内容)|\b(?:use only|only use|based (?:solely|only) on|using only) (?:this|the current) message\b"#
-        let lookup = #"(?:查[询找阅看]?|核对|对照|检索|搜索|打开|读取?|访问|\b(?:look(?:ing)?|search(?:ing)?|check(?:ing)?|verif(?:y|ying)|open(?:ing)?|read(?:ing)?|access(?:ing)?)\b)"#
+        let lookup = #"(?:查[询找阅看]?|核对|对照|检索|搜索|打开|读取?|访问|\b(?:look(?:ing)?|search(?:ing)?|check(?:ing)?|verif(?:y|ying)|consult(?:ing)?|open(?:ing)?|read(?:ing)?|access(?:ing)?)\b)"#
         let use = #"(?:使用|用|调(?:用)?|执行|\b(?:us(?:e|ing)|call(?:ing)?|invok(?:e|ing)|run(?:ning)?)\b)"#
         let assets = #"(?:资料库|知识库|文件|文档|材料|附件|\b(?:library|files?|documents?|attachments?)\b)"#
         let method = #"(?:技能|\bskills?\b)"#
@@ -78,8 +117,8 @@ enum LookupScope: String, Codable, Sendable {
         }
         // Separate what the user supplies from positive instructions to
         // consult another source. A question mark in quoted input is inert.
-        let supplied = #"(?:当前|这|本|下|以[下上])(?:一?段|一?条)?(?:文字|文本|段落|内容|消息)|本段|\b(?:this|these|current|following|below) (?:message|facts?|passage|text|line)|\b(?:text|passage|line) (?:below|above)\b"#
-        let limited = #"(?:只|仅|按本|根据本|\b(?:only|solely|nothing else)\b)"#
+        let supplied = #"(?:当前|这|本|下|以[下上])(?:一?段|一?条|一?句)?(?:文字|文本|段落|内容|消息|话)|本段|\b(?:this|these|current|following|below) (?:message|information|facts?|passage|text|line)|\b(?:text|passage|line) (?:below|above|i (?:am )?past)"#
+        let limited = #"(?:只|仅|按本|根据本|\b(?:only|solely|strictly|restrict yourself to|nothing else)\b)"#
         var read = false, files = false, methods = false, toolsOff = false
         var vetoedSource = false
         let clauses = text.replacingOccurrences(of:#"\.(?=\s)"#,with:"。",options:.regularExpression)

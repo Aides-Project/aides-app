@@ -63,6 +63,7 @@ struct TaskBasis: Codable, Sendable {
     var recall: RecallPolicy?
     var scopedRecall: Bool?
     var lookupScope: LookupScope?
+    var suppressAutomaticDocuments: Bool?
 
     var blocksDiscovery: Bool { recall == .selectedOnly || lookupScope?.canDiscover == false }
     var isolated: Bool { recall == .selectedOnly || lookupScope == .messageOnly || lookupScope == .namedDocument }
@@ -120,6 +121,9 @@ extension ContextRequest {
         }
         var lookup = LookupScope(message.text)
         let local = model.kind.isLocal
+        let intent = LookupIntent(message.text)
+        if intent.supplied, !intent.documents, !intent.methods, selection == nil, lookup == .standard,
+           state.pendingChatAttachments?[taskID] == nil { lookup = .messageOnly }
         // Resolve a restrictive request against names only. Never use the
         // forbidden clause, an index hit, or a model proposal to expand it.
         var namedID: UUID?
@@ -147,6 +151,7 @@ extension ContextRequest {
         let exclusive = recall == .selectedOnly
         let sources = selection?.workspaceSources ?? []
         let copies = Set(selection?.documents ?? [])
+        let allowDocuments = intent.documents || lookup == .namedDocument || selection?.lookup == true
         if !lookup.canDiscover || lookup == .namedDocument {
             guard sensitiveReply == nil, work.handoffID == nil, projectWork == nil, editIntent == nil,
                   selection?.record == nil, selection?.analysisDocuments == nil, selection?.analysisConnector == nil,
@@ -196,6 +201,7 @@ extension ContextRequest {
             // A method may need a connector installed. Its presence grants
             // neither operation access nor permission to search sibling copies.
             if binding.kind == .skill && !lookup.permitsMethod { continue }
+            if binding.kind == .skill && selection?.skill != binding.id && !intent.methods && selection?.lookup != true { continue }
             if lookup == .namedDocument {
                 guard let namedID, binding.kind == .connector, state.documents?.contains(where:{
                     $0.id == namedID && $0.binding == binding.id
@@ -227,6 +233,7 @@ extension ContextRequest {
         for binding in state.bindings ?? [] where connectors.contains(binding.id) {
             for doc in state.contextDocuments(binding,local:local) where (!report && local) || approved.contains(doc.id) {
                 if lookup == .namedDocument && doc.id != namedID { continue }
+                if !allowDocuments && !copies.contains(doc.id) && !report { continue }
                 if (exclusive || !lookup.canDiscover) && !copies.contains(doc.id) { continue }
                 documents[doc.id.uuidString] = try TaskBasis.fingerprint(doc)
             }
@@ -262,6 +269,7 @@ extension ContextRequest {
             basis?.displayWidgetStamp = stamp
         }
         basis?.lookupScope = lookup
+        if !allowDocuments { basis?.suppressAutomaticDocuments = true }
         basis?.recall = recall
         basis?.scopedRecall = true
         if !skipCatalog, !report, lookup != .namedDocument, (!exclusive && lookup.canDiscover) || !sources.isEmpty, sensitiveReply == nil, work.handoffID == nil, projectWork == nil,
@@ -270,7 +278,8 @@ extension ContextRequest {
             (try? AreaHandoffIntent.parse(message.text, areas: state.app.areas)) != nil {
             let workspaceRead = try WorkspaceReadBasis(in: state, scope: scope, local: local,
                 cloudLookup: work.approvedCloud && selection?.lookup == true, recall: !recall.excludesHistory,
-                selectedKinds: exclusive || !lookup.canDiscover ? Set(sources.map(\.kind)) : nil)
+                selectedKinds: exclusive || !lookup.canDiscover ? Set(sources.map(\.kind)) : nil,
+                automaticDocuments:allowDocuments || sources.contains(where:{ $0.kind == .document }))
             basis?.workspaceRead = workspaceRead
         }
         for source in selection?.workspaceSources ?? [] {
