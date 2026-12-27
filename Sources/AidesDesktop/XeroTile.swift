@@ -12,6 +12,10 @@ struct XeroTile: View {
     @Environment(\.xeroTileFocus) private var focus
     @Environment(\.scenePhase) private var phase
     @Environment(\.appearsActive) private var active
+    @Environment(\.dashboardWidgetSize) private var size
+    @Environment(\.dashboardWidgetTitle) private var widgetTitle
+    @Environment(\.dashboardWidgetPresentation) private var presentation
+    @ViewState private var showingDetails = false
     @ViewState private var visible = false
     @ViewState private var session = ServiceWidgetSession()
     @ViewState private var work: Task<Void,Never>?
@@ -36,17 +40,19 @@ struct XeroTile: View {
     private func clear() {
         work?.cancel()
         work = nil
+        showingDetails = false
         missingView = false
         session.clear()
     }
 
     private func read(_ grant: XeroTileAccess) {
-        guard !session.busy, access == grant else { return }
+        guard work == nil, !session.busy, access == grant else { return }
         clear()
         work = Task {
             await session.load(client,binding:binding,validate:XeroTileWeek.validate,scope:{
                 access == grant ? grant.lease : nil
             })
+            if !Task.isCancelled { work = nil }
         }
     }
 
@@ -63,60 +69,148 @@ struct XeroTile: View {
     var body: some View {
         let grant = access
         let deadline = session.deadline
-        VStack(alignment:.leading,spacing:10) {
-            HStack {
-                Text(verbatim:title).desktopUIFont(.title3,weight:.semibold)
-                    .frame(maxWidth:.infinity,alignment:.leading)
-                ComponentSourceButton(workspace:workspace,client:client,binding:binding)
-            }
-            if !online {
-                Text(ExternalServiceState.offline.message).foregroundStyle(DesktopSecondary())
-            } else if let grant {
-                Text(verbatim:grant.accountLabel).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                let tenant = String(grant.tenant.suffix(8))
-                Text(verbatim:chinese ? "Xero 组织 …\(tenant)" : "Xero organisation …\(tenant)")
-                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                    .accessibilityLabel(Text(verbatim:(chinese ? "Xero 组织 " : "Xero organisation ") + grant.tenant))
-                    .help(grant.tenant)
-                if session.busy {
-                    ProgressView().controlSize(.small).accessibilityLabel(Text(verbatim:chinese ? "读取本周应付" : "Checking bills"))
-                } else {
-                    if let week = grant.week(in:session) {
-                        XeroTileSummary(week:week,chinese:chinese)
-                        Button(chinese ? "打开本周应付筛选" : "Open payable filters") { open(grant,week:week) }
-                            .accessibilityIdentifier("xero-week-open")
-                        if missingView {
-                            Text(L10n.text("Choose a compatible view in Area Settings.")).foregroundStyle(DesktopWarning())
-                        }
-                    } else if let failure = session.failure {
-                        Text(verbatim:failure).foregroundStyle(DesktopWarning())
-                    } else if session.current(grant.lease), let snapshot = session.snapshot {
-                        let issue = snapshot.data["week"].flatMap(ExternalServiceState.notice) ?? .unavailable
-                        Text(verbatim:issue.message).foregroundStyle(DesktopWarning())
-                    }
-                    Button(chinese ? "查询本周应付" : "Check this week’s bills") { read(grant) }
-                        .accessibilityIdentifier("xero-week-read")
+        let face = XeroTileFace(online: online, foreground: visible && active && phase == .active,
+                                grant: grant, session: session)
+        let model = face.model(title: widgetTitle ?? title, size: size, presentation: presentation,
+                               chinese: chinese, missingView: missingView)
+        WidgetFace(model: model, open: openAction(grant, face.week)) {
+            if let grant {
+                Button {
+                    showingDetails = access == grant
+                } label: {
+                    Label(L10n.text("Source details"), systemImage: "info.circle")
+                        .frame(minWidth: 20, minHeight: 20).contentShape(.rect)
                 }
-            } else if visible && active && phase == .active {
-                Text(verbatim:chinese ? "请在领域设置中选择已授权的 Xero 组织，并允许查询本周应付。" :
-                    "In Area Settings, choose a connected Xero organisation and allow this week’s bills.")
-                    .foregroundStyle(DesktopSecondary())
+                .help(L10n.text("Source details"))
+                .accessibilityIdentifier("xero-week-details")
+                .desktopPopover(isPresented: $showingDetails) {
+                    if access == grant { details(grant) }
+                }
+                let check = chinese ? "查询本周应付" : "Check this week’s bills"
+                let scope = grant.accountLabel + "\n" + (chinese ? "Xero 组织 " : "Xero organisation ") + grant.tenant
+                Button { read(grant) } label: {
+                    Text(verbatim: chinese ? "查询" : "Check").desktopUIFont(.callout, weight: .medium)
+                        .frame(minHeight: 20).contentShape(.rect)
+                }
+                .disabled(work != nil || session.busy)
+                .help(Text(verbatim: check + "\n" + scope))
+                .accessibilityLabel(Text(verbatim: check))
+                .accessibilityHint(Text(verbatim: scope))
+                .accessibilityIdentifier("xero-week-read")
+            } else {
+                ComponentSourceButton(workspace: workspace, client: client, binding: binding)
             }
         }
-        .buttonStyle(.desktopFlat)
         .privacySensitive()
-        .fixedSize(horizontal:false,vertical:true)
-        .frame(maxWidth:.infinity,alignment:.leading)
         .onScrollVisibilityChange(threshold:0.01) { shown in
             if !shown { clear() }
             visible = shown
         }
-        .onDisappear { clear() }
+        .onDisappear { clear(); visible = false }
         .onChange(of:grant) { clear() }
         .task(id:deadline) {
             guard let deadline else { return }
             do { try await Task.sleep(for:.seconds(max(0,deadline.timeIntervalSinceNow))) } catch { return }
-            if !Task.isCancelled { session.expire(at:deadline) }
+            guard !Task.isCancelled, session.deadline == deadline else { return }
+            work?.cancel()
+            work = nil
+            session.expire(at: deadline)
+        }
+    }
+
+    private func openAction(_ grant: XeroTileAccess?, _ week: XeroTileWeek?) -> (() -> Void)? {
+        guard let grant, let week else { return nil }
+        return { open(grant, week: week) }
+    }
+
+    private func details(_ grant: XeroTileAccess) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(verbatim: grant.accountLabel).desktopUIFont(.headline)
+                ComponentSourceButton(workspace: workspace, client: client, binding: binding)
+            }
+            Text(verbatim: (chinese ? "Xero 组织 " : "Xero organisation ") + grant.tenant)
+                .desktopUIFont(.callout).textSelection(.enabled)
+            if let week = grant.week(in: session) {
+                XeroTileSummary(week: week, chinese: chinese)
+                Button(chinese ? "打开本周应付筛选" : "Open payable filters") { open(grant, week: week) }
+                    .buttonStyle(.desktopFlat)
+                    .accessibilityIdentifier("xero-week-open")
+                if missingView {
+                    Text(L10n.text("Choose a compatible view in Area Settings.")).foregroundStyle(DesktopWarning())
+                }
+            }
+        }
+        .privacySensitive()
+    }
+}
+
+/// Rebuild the projection from the current lease on every draw. In particular,
+/// an incomplete week may still open its filter, but must never claim zero.
+enum XeroTileFace {
+    case status(WidgetFaceState, String?)
+    case ready(XeroTileAccess, XeroTileWeek?)
+
+    @MainActor
+    init(online: Bool, foreground: Bool, grant: XeroTileAccess?, session: ServiceWidgetSession) {
+        guard online else { self = .status(.offline, ExternalServiceState.offline.message); return }
+        guard foreground else { self = .status(.loading, nil); return }
+        guard let grant else { self = .status(.denied, nil); return }
+        if session.busy { self = .status(.loading, nil) }
+        else if let week = grant.week(in: session) { self = .ready(grant, week) }
+        else if let failure = session.failure {
+            self = .status(session.deadline == nil ? .expired : .error, failure)
+        } else if let snapshot = session.snapshot, session.current(grant.lease) {
+            let issue = snapshot.data["week"].flatMap(ExternalServiceState.notice) ?? .unavailable
+            self = .status(.error, issue.message)
+        } else {
+            self = .ready(grant, nil)
+        }
+    }
+
+    var week: XeroTileWeek? {
+        if case .ready(_, let week) = self { week } else { nil }
+    }
+
+    @MainActor
+    func model(title: String, size: WidgetGridSize, presentation: WidgetPresentation?,
+               chinese: Bool, missingView: Bool) -> WidgetFaceModel {
+        func status(_ state: WidgetFaceState, _ message: String?) -> WidgetFaceModel {
+            WidgetFaceModel(title: title, size: size, state: state,
+                            message: message ?? state.caption(chinese: chinese), presentation: presentation)
+        }
+        switch self {
+        case .status(.denied, _):
+            return status(.denied, chinese ? "请在领域设置中选择 Xero 组织并允许查询本周应付。" :
+                "Choose a Xero organisation and allow bill checks in Area Settings.")
+        case let .status(state, message): return status(state, message)
+        case let .ready(grant, week):
+            let organisation = (chinese ? "组织 …" : "Org …") + String(grant.tenant.suffix(8))
+            guard let week else {
+                let check = chinese ? "查询本周应付" : "Check this week’s bills"
+                return status(.empty, "\(check)\n\(organisation)\n\(grant.accountLabel)")
+            }
+            let warning = missingView ? L10n.text("Choose a compatible view in Area Settings.") : nil
+            guard let count = week.count else {
+                let partial = chinese ? "结果不完整，笔数未知。" : "Incomplete results. Count unknown."
+                return status(.error, [partial, warning].compactMap { $0 }.joined(separator: "\n"))
+            }
+            let locale = Locale(identifier: chinese ? "zh-Hans" : "en")
+            let dates = "\(week.from) – \(week.to)"
+            let stamp = week.fetched.ISO8601Format().replacingOccurrences(of: "T", with: " ")
+                .replacingOccurrences(of: "Z", with: " UTC")
+            // The compact two-column list omits detail labels. Identify the
+            // organisation in its first row even when the card has an alias.
+            let compactList = size == .medium && (presentation?.maxRows(for: size) ?? 3) > 1
+            let label = chinese ? "到期未清应付" : "Unpaid bills due"
+            let rows = [
+                WidgetFaceRow(title: compactList ? label + "\n" + organisation : label,
+                              value: count.formatted(.number.locale(locale)), detail: compactList ? nil : organisation),
+                WidgetFaceRow(title: chinese ? "到期日 UTC" : "Due (UTC)", value: dates),
+                WidgetFaceRow(title: chinese ? "更新于" : "Updated", value: stamp),
+                WidgetFaceRow(title: chinese ? "账户" : "Account", value: grant.accountLabel)
+            ]
+            return WidgetFaceModel(title: title, size: size, rows: rows, message: warning, presentation: presentation)
         }
     }
 }
