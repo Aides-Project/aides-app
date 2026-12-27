@@ -85,7 +85,7 @@ struct HomeAgentSettingsView: View {
                     }
                     Button(L10n.text("Cancel"), role: .cancel) {}
                 } message: {
-                    Text(L10n.text("This removes links, followed items and conversations based on those items across all devices. Pause instead to keep them."))
+                    Text(L10n.text("This keeps event links, snoozed items, follows and conversations. When you turn Home back on, it rechecks sources, access and expiration before showing them."))
                 }
                 if settings.enabled {
                     SettingsActions {

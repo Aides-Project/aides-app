@@ -101,7 +101,7 @@
   "Read, still pending": "已读，仍待处理",
   "Turn off Home Agent for this workspace?": "关闭此工作区的主页助手？",
   "Turn off Home Agent": "关闭主页助手",
-  "This removes links, followed items and conversations based on those items across all devices. Pause instead to keep them.": "将移除所有设备上的日程关联、关注项及相关对话。如需保留，请选择暂停。",
+  "This keeps event links, snoozed items, follows and conversations. When you turn Home back on, it rechecks sources, access and expiration before showing them.": "日程关联、稍后、关注和对话会保留。重新启用时会核对来源、权限和有效期，已过期或失去权限的内容不会恢复。",
   "Changes from another Area": "其他领域的相关变化",
   "Another Area paused an automation": "另一个领域已暂停一项自动化",
   "The pause was confirmed. Return to the original task to decide what comes next?": "已核实暂停结果。回到原任务，看看接下来怎么处理吗？",
