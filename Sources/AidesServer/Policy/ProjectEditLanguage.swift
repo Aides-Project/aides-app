@@ -42,10 +42,15 @@ extension ProjectEditDirective {
     /// A follow-up must repeat the name, operation and version. The prior
     /// request can only veto a mismatched name, never contribute a new one.
     func matchesProposal(_ source: String) -> Bool {
-        guard followsProposal, let change = changes.first, source.utf8.count <= 16_384,
+        guard followsProposal, let change = changes.first, let name = Self.proposalPath(source) else { return false }
+        return name.utf8.elementsEqual(change.name.utf8)
+    }
+
+    static func proposalPath(_ source: String) -> String? {
+        guard source.utf8.count <= 16_384,
               let m = source.editCaptures(#"^(?:please )?(?:preview (?:an? )?(?:edit|change|update|patch)(?:s)? (?:for|to) |(?:请)?(?:先)?(?:预览|拟定|拟个)(?:对)?)\s*([\p{L}\d_./-]+?)(?:\s*的修改|\s*的改动|\s*的补丁|\s+to .+)?[。.]?$"#)
-        else { return false }
-        return m[0].utf8.elementsEqual(change.name.utf8)
+        else { return nil }
+        return path(m[0])
     }
 
     private mutating func accept(_ phrase: String) -> Bool {

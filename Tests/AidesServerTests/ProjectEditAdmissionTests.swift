@@ -121,7 +121,14 @@ struct ProjectEditAdmissionTests {
             try state.completeReply(claim, model: f.model, result: answer, trace: .init())
         }
         let first = try await send("Now apply those changes to the current version of A.swift.", f, device: f.owner)
-        #expect(first.editIntent?.paths == ["A.swift"])
+        let admitted = try #require(first.editIntent)
+        #expect(admitted.paths == ["A.swift"])
+        let state = await f.service.store.snapshot()
+        let context = try admitted.proposalContext(state: state)
+        #expect(context == "Preview an edit to A.swift.")
+        var changed = state
+        changed.context.requests[preview.taskID]?.editPreviewRevision = UUID()
+        #expect(throws: (any Error).self) { try admitted.proposalContext(state: changed) }
         let second = try await send("Now apply those changes to the current version of B.swift.", f, device: f.owner)
         #expect(second.editIntent == nil && second.editBlock == .followup)
     }

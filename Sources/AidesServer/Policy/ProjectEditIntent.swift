@@ -74,7 +74,7 @@ struct ProjectEditIntent: Codable, Equatable, Sendable {
               origin == ChatSubmission.messageID(device: device, chat: chat, request: submission),
               let turn = request.deviceTurn, !turn.clarify, turn.target == nil || turn.target == target,
               turn.host == target, turn.origin == device, request.selection?.canvasRevision == nil,
-              !run.approvedCloud || (request.selection?.lookup == true && !needsDiscovery &&
+              !run.approvedCloud || (request.selection?.lookup == true && !needsDiscovery && !directive.followsProposal &&
                                      directive.changes.allSatisfy { $0.kind == .create || $0.kind == .modify })
         else { throw ProjectIO.changed }
     }
@@ -96,11 +96,23 @@ struct ProjectEditIntent: Codable, Equatable, Sendable {
         try run.checkAuthority(request)
         try state.validateRequest(current, model: model)
         _ = try current.acceptedInput(in: conversation, request: stored)
+        _ = try proposalContext(state: state)
         let grant = try Policy().editGrant(project: project, device: device, state: state,
                                            workspace: directory, revision: revision)
         guard grant.grantor == target, grant.area == area, grant.workspace == workspace,
               try TaskBasis.fingerprint(grant) == grantDigest else { throw ProjectIO.changed }
         return grant
+    }
+
+    /// Only the previous authenticated preview request can supply context.
+    /// Do not send the assistant's generated instructions back to the tool.
+    func proposalContext(state: ServerState) throws -> String? {
+        guard directive.followsProposal else { return nil }
+        guard let conversation = state.app.chats.first(where: { $0.id == chat && $0.archivedAt == nil }),
+              let request = state.context.requests[task], request.editIntent == self,
+              let proposal = request.projectProposal(directive, in: conversation, state: state, revision: revision)
+        else { throw ProjectIO.changed }
+        return proposal
     }
 }
 
@@ -115,17 +127,25 @@ extension ContextRequest {
               input.text.trimmingCharacters(in: .whitespacesAndNewlines).utf8.elementsEqual(message.text.utf8),
               let project = scope.projectID, let area = scope.areaID, chat.projectID == project, chat.areaID == area,
               let submission = input.requestID, run.submissionID == submission, let digest = run.submissionDigest,
-              origin == ChatSubmission.messageID(device: deviceID, chat: chat.id, request: submission),
-              let command = ProjectEditDirective.parse(message.text) else { return }
-        guard !run.approvedCloud || (input.approveCloud == true && selection?.lookup == true &&
-              command.discovery.isEmpty && command.changes.allSatisfy({ $0.kind == .create || $0.kind == .modify }))
-        else { editBlock = .localModel; return }
-        guard !command.followsProposal || followsProjectProposal(command, in: chat, state: state) else {
-            editBlock = .followup
+              origin == ChatSubmission.messageID(device: deviceID, chat: chat.id, request: submission) else { return }
+        guard let command = ProjectEditDirective.parse(message.text) else {
+            if !run.approvedCloud, let path = ProjectEditDirective.proposalPath(message.text),
+               let grant = state.editFolders?[project], grant.binding.access.allows(.modify, path: path),
+               deviceTurn?.clarify == false, deviceTurn?.target == nil || deviceTurn?.target == grant.grantor {
+                editPreviewRevision = grant.binding.revision
+            }
             return
         }
+        guard !run.approvedCloud || (input.approveCloud == true && selection?.lookup == true &&
+              command.discovery.isEmpty && !command.followsProposal && command.changes.allSatisfy({ $0.kind == .create || $0.kind == .modify }))
+        else { editBlock = .localModel; return }
         guard let previous = state.editFolders?[project], previous.binding.access.mode != .readOnly else {
             editBlock = .authorization
+            return
+        }
+        if command.followsProposal,
+           projectProposal(command, in: chat, state: state, revision: previous.binding.revision) == nil {
+            editBlock = .followup
             return
         }
         guard let turn = deviceTurn, !turn.clarify, turn.host == previous.grantor,
@@ -146,15 +166,21 @@ extension ContextRequest {
                                            submission: submission, digest: digest)
     }
 
-    private func followsProjectProposal(_ command: ProjectEditDirective, in chat: Chat, state: ServerState) -> Bool {
-        guard chat.messages.last?.id == origin, let answer = chat.messages.dropLast().last, answer.role == .assistant,
+    fileprivate func projectProposal(_ command: ProjectEditDirective, in chat: Chat,
+                                     state: ServerState, revision: UUID) -> String? {
+        guard let index = chat.messages.firstIndex(where: { $0.id == origin }), index >= 2,
+              let answer = chat.messages.prefix(index).last, answer.role == .assistant,
               let prior = state.runs.first(where: { $0.id == answer.id && $0.chatID == chat.id }),
-              prior.status == .completed, prior.handoffID == nil, prior.submissionID != nil,
+              prior.status == .completed, prior.handoffID == nil, !prior.approvedCloud,
+              let source = prior.submissionID, prior.submissionDigest != nil,
+              prior.inputMessageID == ChatSubmission.messageID(device: deviceID, chat: chat.id, request: source),
               let pin = state.context.requests[prior.id], pin.scope.path == scope.path, pin.deviceID == deviceID,
               pin.scope.workspaceID == scope.workspaceID, pin.sensitiveReply == nil, pin.editIntent == nil,
+              pin.editPreviewRevision == revision, pin.selection == nil, pin.projectWork == nil,
               state.context.forgotten[pin.origin] == nil, state.context.traces[prior.id]?.restricted != true,
               let proposal = try? prior.acceptedInput(in: chat, request: pin),
-              proposal.index + 3 == chat.messages.count else { return false }
-        return command.matchesProposal(proposal.message.text)
+              proposal.index + 2 == index, proposal.message.attachments == nil,
+              command.matchesProposal(proposal.message.text) else { return nil }
+        return proposal.message.text
     }
 }

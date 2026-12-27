@@ -35,6 +35,8 @@ struct ContextRequest: Codable, Sendable {
     var projectWork: ProjectAuthority?
     var editIntent: ProjectEditIntent?
     var editBlock: ProjectEditBlock?
+    /// Identity only. A preview never carries permission to modify a file.
+    var editPreviewRevision: UUID?
     var deviceTurn: DeviceTurn?
     var componentTimeZone: String?
     var componentLocale: String?
