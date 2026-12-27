@@ -69,12 +69,16 @@ struct ProjectToolMultipleStepsTests {
         var file: URL { f.folder.appending(path: "a.md") }
 
         func run(_ resumed: ClaimedReply? = nil,
+                 reply: (@Sendable (ModelRequest) async throws -> String)? = nil,
                  propose: @escaping @Sendable (ModelRequest) async throws -> String) async -> WorkStatus {
             let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
                 exchangeLines: { _, _ in throw ModelExecutionError.unavailable },
                 localGenerate: { request, _, _ in
                     let planning = request.context.applicationInstructions.hasPrefix("AIDES-PROJECT-EDITS/1 ")
-                    let text = planning ? try await propose(request) : "See the recorded project results."
+                    let text: String
+                    if planning { text = try await propose(request) }
+                    else if let reply { text = try await reply(request) }
+                    else { text = "See the recorded project results." }
                     return ModelOutput(text: text, inputTokens: 170, outputTokens: 80)
                 })
             let service = f.service
@@ -264,6 +268,80 @@ extension ProjectToolMultipleStepsTests {
         for name in names {
             #expect(try Data(contentsOf: f.folder.appending(path: name)) == Self.bytes("1 2 3"))
         }
+        try await turn.replay()
+    }
+
+    @Test(arguments: ["queue", "beforeApproval", "approvedBeforeDispatch"])
+    func followUpAtProjectReview(_ scenario: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let turn = try await Turn(f, question: Self.question, mode: .ask)
+        let store = f.service.store
+        let started = await turn.run { try Self.proposal($0, edits: Self.edits) }
+        try #require(started == .waiting)
+        let pending = try await store.routedEditResult(turn.task, device: f.owner).summary
+        let review = try #require(pending.reviews.first)
+        let decision = ProjectEditReviewRequest(revision: pending.revision, id: review.id,
+            fingerprint: review.fingerprint, sequence: review.sequence, selected: review.selected)
+        if scenario == "approvedBeforeDispatch" {
+            _ = try await store.routedEditResult(turn.task, device:f.owner, command:.decide(decision))
+        }
+        let note = "改为只读。只向我说明现状，不要再写文件。"
+        let queued = scenario == "queue"
+        let receipt = try await f.sendFollowUp(to:turn.claim, mode:queued ? .queue : .steer, note, by:f.owner)
+        if queued {
+            #expect(try await store.claimQueuedReply() == nil)
+            let applied = try await store.routedEditResult(turn.task, device:f.owner, command:.decide(decision)).summary
+            let retry = try await store.routedEditResult(turn.task, device:f.owner, command:.decide(decision)).summary
+            #expect(applied == retry)
+        } else if scenario == "beforeApproval" {
+            await #expect(throws:(any Error).self) {
+                try await store.routedEditResult(turn.task, device:f.owner, command:.decide(decision))
+            }
+        }
+        #expect(try Data(contentsOf:turn.file) == Self.bytes("one two three"))
+        let next = try #require(try await store.claimQueuedReply())
+        try #require(next.run.id == turn.task)
+        let finished = await turn.run(next, reply:{ request in
+            let wire = try request.context.reviewableText()
+            #expect(wire.contains(Self.question) && wire.contains(note) == !queued)
+            return "Review complete"
+        }) { _ in
+            Issue.record("A review must not repeat the original proposal")
+            throw CancellationError()
+        }
+        #expect(finished == .completed)
+        #expect(try Data(contentsOf:turn.file) == Self.bytes(queued ? "1 2 3" : "one two three"))
+        let verified = try turn.batches().flatMap { $0.receipts.values }.filter { $0.status == .verified }
+        #expect(verified.count == (queued ? 1 : 0))
+        let after = await store.snapshot()
+        let updates = after.chatState(for:f.peer).chatFollowUps
+        #expect(updates.first { $0.id == receipt.id }?.status == (queued ? .queued : .applied))
+        #expect(after.runs.count == (queued ? 2 : 1))
+        if let child = receipt.queuedTaskID {
+            let successor = try #require(try await store.claimQueuedReply())
+            #expect(successor.run.id == child)
+            _ = try await f.service.cancelTask(child, deviceID:f.owner)
+        }
+    }
+
+    @Test func followUpAfterVerifiedProjectWritesDoesNotRepeatThem() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let turn = try await Turn(f, question: Self.question)
+        let note = "Please keep the edits. Be read-only from now on. Give a brief summary."
+        let completed = await turn.run(reply:{ request in
+            #expect(try Data(contentsOf:turn.file) == Self.bytes("1 2 3"))
+            if try request.context.reviewableText().contains(note) { return "Summary after update." }
+            try await f.sendFollowUp(to:turn.claim, mode:.steer, note, by:f.owner)
+            return "Outdated response."
+        }) { try Self.proposal($0, edits: Self.edits) }
+        #expect(completed == .completed)
+        let after = await f.service.store.snapshot()
+        #expect(after.runs.count == 1)
+        #expect(after.app.chats.first?.messages.last?.text == "Summary after update.")
+        #expect(try turn.batches().flatMap { $0.receipts.values }.filter { $0.status == .verified }.count == 3)
+        #expect(try Data(contentsOf: turn.file) == Self.bytes("1 2 3"))
         try await turn.replay()
     }
 
