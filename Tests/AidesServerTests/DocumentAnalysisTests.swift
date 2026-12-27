@@ -31,7 +31,10 @@ struct DocumentAnalysisTests {
         #expect(!choice.acceptsAnalysis(local: true))
     }
 
-    enum Scenario: CaseIterable { case complete, local, partial, timeout, cancel, revoke, retry, exhausted, ordinary }
+    enum Scenario: CaseIterable {
+        case complete, local, partial, timeout, cancel, revoke, retry, exhausted, ordinary
+        case failedProvider, cancelSecond
+    }
 
     /// Real admission, imported documents, gateway, transport encoding, SQLite
     /// and two paired identities. MLX and HTTP responses are simulated.
@@ -110,6 +113,9 @@ struct DocumentAnalysisTests {
                 let live = try await service.bootstrap(deviceID: viewer)
                 let event = try #require(live.progress.first { $0.taskID == claim.run.id })
                 #expect(event.workers?.map(\.stage) == [.analyzing, .queued])
+                #expect(event.workers?.map(\.assignment) == [.textReview, .textReview])
+                #expect(wire.contains("Check relevant passages"))
+                if scenario == .failedProvider { throw ModelExecutionError.unauthorized }
                 if scenario == .cancel {
                     _ = try await service.cancelTask(claim.run.id, deviceID: viewer)
                 } else if scenario == .revoke {
@@ -119,6 +125,9 @@ struct DocumentAnalysisTests {
                     let current = try await service.taskProgress(claim.run.id, after: 0, deviceID: viewer)
                     _ = try await service.resumeTask(claim.run.id, after: current.summary?.sequence, deviceID: viewer)
                 }
+            }
+            if n == 2 && scenario == .cancelSecond {
+                _ = try await service.cancelTask(claim.run.id, deviceID: viewer)
             }
             if n == 2 && scenario == .timeout { throw LookupTimedOut() }
             if n == 3 && scenario == .exhausted { throw ModelExecutionError.unavailable }
@@ -173,7 +182,21 @@ struct DocumentAnalysisTests {
         }
         let workers = try #require(summary.workers)
         #expect(workers.count == 2 && Set(workers.map(\.id)).count == 2)
-        #expect(!String(decoding: try AppJSON.encoder().encode(page), as: UTF8.self).contains("PrivateNote"))
+        let encoded = String(decoding: try AppJSON.encoder().encode(page), as: UTF8.self)
+        #expect(!encoded.contains("PrivateNote") && !encoded.contains("OnlyFirst"))
+        #expect(AnalysisWorkerProgress.valid(workers, status: summary.status))
+        let snapshots = page.events.filter { $0.attemptID == summary.attemptID }.compactMap(\.workers)
+        #expect(snapshots.allSatisfy { $0.map(\.id) == workers.map(\.id) })
+        if scenario == .failedProvider || scenario == .cancelSecond {
+            if scenario == .failedProvider {
+                #expect(sent.count == 1 && summary.status == .waiting)
+                #expect(workers.map(\.stage) == [.failed, .cancelled])
+            } else {
+                #expect(sent.count == 2 && summary.status == .cancelled)
+                #expect(workers.map(\.stage) == [.completed, .cancelled])
+            }
+            return
+        }
         if scenario == .cancel || scenario == .revoke {
             #expect(sent.count == 1 && result.app.chats.first?.messages.count == 1)
             #expect(workers.map(\.stage) == [.cancelled, .cancelled])

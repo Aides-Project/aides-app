@@ -109,11 +109,18 @@ extension StateStore where State == ServerState {
                 status: .running, phase: phase, stepID: stepID, verified: verified, missing: missing, reason: reason, date: now)
             event.operation = operation?.operation.action
             if let workers {
-                guard pin.selection?.analysisDocuments != nil, operation == nil, checkpoint == nil,
-                      workers.map(\.ordinal) == [1, 2], workers[0].id != workers[1].id,
-                      previous.display.workers.map({ $0.map(\.id) == workers.map(\.id) }) ?? (expectedStep == 0)
+                // A verified project operation may precede delegation. The
+                // attempt and monotonic step were checked above. Only the
+                // first all-queued snapshot can introduce worker identities.
+                guard let selection = pin.selection, let ids = selection.analysisDocuments,
+                      selection.acceptsAnalysis(local: model.kind.isLocal), workers.count == ids.count,
+                      operation == nil, checkpoint == nil,
+                      AnalysisWorkerProgress.advances(workers, from: previous.display.workers, phase: phase)
                 else { throw ObsoleteAttempt() }
                 event.workers = workers
+            } else if let previous = previous.display.workers {
+                guard previous.allSatisfy(\.isFinished) else { throw ObsoleteAttempt() }
+                event.workers = previous
             }
             try ledger.append(event, to: &entry, step: step, checkpointStep: checkpoint?.step ?? previous.checkpointStep)
             try ledger.commit(entry, after: head)
