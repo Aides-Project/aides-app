@@ -95,3 +95,47 @@ struct HomeAgentTests {
         await #expect(throws: (any Error).self) { try await f.service.homeSnapshot(f.owner) }
     }
 }
+
+extension HomeAgentTests {
+    @Test func disablingIsNotErasureAndDoesNotResurrectAResolvedDecision() async throws {
+        let f = try await ActionFixture(cloud: false, storageOnly: true)
+        defer { f.base.cleanup() }
+        try await f.proposeChange()
+        let device = f.base.owner
+        let initial = try await f.service.homeSnapshot(device)
+        let item = try #require(initial.items.first)
+        let id = initial.workspaceID
+        var question = HomeAgentAction(workspaceID: id, action: .ask, item: item)
+        question.conversationID = UUID()
+        question.question = "Why?"
+        _ = try await f.service.homeAction(question, device: device)
+        var follow = HomeAgentAction(workspaceID: id, action: .follow, item: item)
+        follow.until = Date.now.addingTimeInterval(210)
+        _ = try await f.service.homeAction(follow, device: device)
+        var snooze = HomeAgentAction(workspaceID: id, action: .snooze, item: item)
+        snooze.until = Date.now.addingTimeInterval(90)
+        _ = try await f.service.homeAction(snooze, device: device)
+        var toggle = HomeAgentAction(workspaceID: id, action: .settings)
+        toggle.settings = initial.settings
+        toggle.settings?.enabled = false
+        let off = try await f.service.homeAction(toggle, device: device)
+        #expect(off.items.isEmpty && off.snoozed.isEmpty && off.conversations.isEmpty)
+        #expect(await f.latest().homeAgent?.nextCheck == nil)
+        toggle.settings = off.settings
+        toggle.settings?.enabled = true
+        let restored = try await f.service.homeAction(toggle, device: device)
+        #expect(restored.snoozed.first?.followUntil == follow.until)
+        let resume = HomeAgentAction(workspaceID: id, action: .resume, item: item)
+        #expect(try await f.service.homeAction(resume, device: device).conversations.count == 1)
+        toggle.settings = restored.settings
+        toggle.settings?.enabled = false
+        let disabled = try await f.service.homeAction(toggle, device: device)
+        let decision = try await f.review(allow: false)
+        _ = try await f.service.decide(f.request.taskID, input: decision, device: f.base.peer)
+        toggle.settings = disabled.settings
+        toggle.settings?.enabled = true
+        let resolved = try await f.service.homeAction(toggle, device: device)
+        #expect(resolved.items.isEmpty && resolved.conversations.isEmpty && resolved.snoozed.isEmpty)
+        #expect(await f.latest().homeAgent?.following.isEmpty == true)
+    }
+}
