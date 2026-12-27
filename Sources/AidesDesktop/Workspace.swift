@@ -1257,7 +1257,8 @@ final class Workspace {
 
     /// No fallback to /messages, and no retry on a lost acknowledgement.
     /// A subsequent explicit retry reuses the same request ID after readback.
-    func sendFollowUp(_ text: String, to target: ChatFollowUpTarget, mode: ChatFollowUpMode) async -> Bool {
+    func sendFollowUp(_ text: String, to target: ChatFollowUpTarget, mode: ChatFollowUpMode,
+                      review: ChatFollowUpReview? = nil) async -> Bool {
         var sent = false
         await perform {
             let session = try authenticated()
@@ -1268,6 +1269,14 @@ final class Workspace {
                   let chat = state.chats.first(where: { $0.id == id }),
                   turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
                   target.current(in:state,workspace:currentWorkspaceID) else { throw changed }
+            guard ModelContent.classify(message) == .ordinary else {
+                throw ServerError.response(status:400, message:L10n.text("Follow-ups are unavailable for this task or message."))
+            }
+            let reviewed = target.route.kind.isLocal ? review == nil :
+                review?.consume(for: target, mode: mode, text: message, session: ChatSession(self)) == true
+            guard reviewed else {
+                throw ServerError.response(status:403, message:L10n.text("Review this message and the receiving model again."))
+            }
             var attempt = try ChatSubmissionAttempt(workspace:target.workspaceID, device:device, chat:chat,
                 body:FollowUpIdentity(target:target, mode:mode, text:message))
             @MainActor func readback() async throws -> AppState {
@@ -1281,7 +1290,7 @@ final class Workspace {
                 let current = try await readback()
                 if previous.matches(attempt) {
                     attempt = previous
-                    if target.request(attempt.requestID, mode:mode, text:message).accepted(in:current, device:device) {
+                    if target.request(attempt.requestID, mode:mode, text:message, review:review).accepted(in:current, device:device) {
                         pendingFollowUps[id] = nil
                         sent = true
                         return
@@ -1295,7 +1304,7 @@ final class Workspace {
                 }
                 guard target.current(in:current, workspace:currentWorkspaceID) else { throw changed }
             }
-            let body = target.request(attempt.requestID, mode:mode, text:message)
+            let body = target.request(attempt.requestID, mode:mode, text:message, review:review)
             pendingFollowUps[id] = attempt
             do {
                 try await update(chatRoutes.path(.followUp,in:id),body)

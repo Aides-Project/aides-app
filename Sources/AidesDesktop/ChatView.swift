@@ -20,6 +20,7 @@ struct ChatView: View {
     @AppStorage(ChatFollowUpMode.preferenceKey) private var followUpMode = ChatFollowUpMode.initial
     @ViewState private var sendingFollowUp = false
     @ViewState private var unconfirmedFollowUp = false
+    @ViewState private var followUpReview: ChatFollowUpReview?
 
     private struct ContextRequest: Identifiable {
         let id = UUID()
@@ -146,6 +147,15 @@ struct ChatView: View {
                 modelDialog = nil
             }.environment(\.desktopTypography, typography)
         }
+        .sheet(item: $followUpReview, onDismiss: editor.restore) { review in
+            ChatFollowUpReviewSheet(review: review, current: canConfirm(review)) { approved in
+                guard followUpReview?.id == review.id else { return }
+                followUpReview = nil
+                if approved, canConfirm(review) {
+                    submitFollowUp(to: review.target, mode: review.mode, session: review.session, review: review)
+                }
+            }
+        }
         .sheet(item: $remember, onDismiss: editor.restore) { review in
             MemorySettingsView(workspace: workspace, initial: .chat(chat.id), message: review.message, excerpt: review.excerpt)
         }
@@ -205,7 +215,7 @@ struct ChatView: View {
 
     private var timeline: some View {
         let metrics = ChatReadingMetrics(typography)
-        let flow = ChatFollowUpFlow(chat:chat, state:workspace.state)
+        let flow = ChatFollowUpFlow(chat:chat, state:workspace.state, workspaceID:workspace.currentWorkspaceID)
         let history = flow.visibleMessages(in:chat.messages)
         let menu = ChatMenuTarget(chat, in: workspace)
         let preview = workspace.replyPreview(for: chat.id)
@@ -520,7 +530,7 @@ struct ChatView: View {
         } else if !plainTextOnly {
             message = L10n.text("Clear attachments and selections to send a text follow-up.")
         } else if target == nil {
-            message = L10n.text("Follow-ups require a local model and ordinary text.")
+            message = L10n.text("Follow-ups are unavailable for this task or message.")
         } else {
             message = mode.sendLabel + " ↩"
         }
@@ -715,16 +725,37 @@ struct ChatView: View {
     }
 
     private func sendFollowUp(to target: ChatFollowUpTarget?, mode: ChatFollowUpMode) {
-        guard let target, canSendFollowUp, let session = ChatSession(workspace),
+        guard let target, canSendFollowUp, followUpReview == nil, let session = ChatSession(workspace),
               editor.field?.hasMarkedText() != true else { return }
         if let event = NSApp.currentEvent, event.type == .keyDown && event.isARepeat { return }
+        if !target.route.kind.isLocal {
+            guard let review = ChatFollowUpReview(target: target, mode: mode, text: draft.trimmed,
+                                                  session: session) else {
+                workspace.error = L10n.text("Sensitive material was withheld. Remove the details or select a local model.")
+                return
+            }
+            editor.save()
+            followUpReview = review
+            return
+        }
+        submitFollowUp(to: target, mode: mode, session: session)
+    }
+
+    private func canConfirm(_ review: ChatFollowUpReview) -> Bool {
+        canSendFollowUp && review.session == ChatSession(workspace) &&
+            review.matches(review.target, mode: review.mode, text: draft.trimmed) &&
+            activeTask.flatMap(followUpTarget) == review.target
+    }
+
+    private func submitFollowUp(to target: ChatFollowUpTarget, mode: ChatFollowUpMode, session: ChatSession,
+                                review: ChatFollowUpReview? = nil) {
         let original = draft
         sendingFollowUp = true
         unconfirmedFollowUp = false
         Task {
             defer { sendingFollowUp = false }
             guard session == ChatSession(workspace), plainTextOnly else { return }
-            let accepted = await workspace.sendFollowUp(original, to: target, mode: mode)
+            let accepted = await workspace.sendFollowUp(original, to: target, mode: mode, review: review)
             guard draft == original else { return }
             if accepted { draft = "" }
             else { unconfirmedFollowUp = true }

@@ -9,6 +9,7 @@ struct ChatFollowUpTarget: Encodable, Equatable, Sendable {
     let originMessageID: UUID
     let attemptID: UUID?
     let route: ChatModelRoute
+    let cloudPreferenceRevision: Int?
 
     static func active(in chat: UUID, state: AppState) -> RunSummary? {
         state.tasks.first {
@@ -19,7 +20,7 @@ struct ChatFollowUpTarget: Encodable, Equatable, Sendable {
 
     init?(task: RunSummary, chat: Chat, state: AppState, workspaceID: UUID?, route: ChatModelRoute?) {
         guard let workspaceID, state.supportsChatFollowUps, chat.archivedAt == nil,
-              let route, route.kind.isLocal, route.available(in: state),
+              let route, route.available(in: state), route.kind.isLocal || route.method != nil,
               route.modelID == task.modelID, chat.modelID == task.modelID,
               let current = Self.active(in: chat.id, state: state), task.id == current.id,
               current.modelID == task.modelID, current.followUpAttemptID == task.followUpAttemptID,
@@ -31,6 +32,7 @@ struct ChatFollowUpTarget: Encodable, Equatable, Sendable {
         originMessageID = origin
         attemptID = task.followUpAttemptID
         self.route = route
+        cloudPreferenceRevision = route.kind.isLocal ? nil : state.settings.preferenceRevision
     }
 
     func current(in state: AppState, workspace: UUID?) -> Bool {
@@ -39,10 +41,46 @@ struct ChatFollowUpTarget: Encodable, Equatable, Sendable {
         return Self(task: task, chat: chat, state: state, workspaceID: workspace, route: route) == self
     }
 
-    func request(_ key: UUID, mode: ChatFollowUpMode, text: String) -> ChatFollowUpRequest {
-        ChatFollowUpRequest(workspaceID: workspaceID, chatID: chatID, taskID: taskID,
+    func request(_ key: UUID, mode: ChatFollowUpMode, text: String,
+                 review: ChatFollowUpReview? = nil) -> ChatFollowUpRequest {
+        let approved = review?.matches(self, mode: mode, text: text) == true
+        return ChatFollowUpRequest(workspaceID: workspaceID, chatID: chatID, taskID: taskID,
             originMessageID: originMessageID, attemptID: attemptID, requestID: key,
-            mode: mode, text: text, expectedRoute: route, approveCloud: false)
+            mode: mode, text: text, expectedRoute: route, approveCloud: approved,
+            cloudPreferenceRevision: approved ? cloudPreferenceRevision : nil)
+    }
+}
+
+/// Only the active sheet holds the text. Editing it, switching modes or
+/// changing the route or preference revision invalidates the review.
+final class ChatFollowUpReview: Identifiable {
+    let id = UUID()
+    let target: ChatFollowUpTarget
+    let mode: ChatFollowUpMode
+    let text: String
+    let recipient: String
+    let session: ChatSession
+    @MainActor private var consumed = false
+
+    init?(target: ChatFollowUpTarget, mode: ChatFollowUpMode, text: String, session: ChatSession) {
+        guard !target.route.kind.isLocal, let method = target.route.method,
+              !text.trimmed.isEmpty, ModelContent.classify(text) == .ordinary else { return nil }
+        self.target = target
+        self.mode = mode
+        self.text = text
+        self.session = session
+        recipient = method.provider.name + " · " + target.route.model
+    }
+
+    func matches(_ target: ChatFollowUpTarget, mode: ChatFollowUpMode, text: String) -> Bool {
+        target == self.target && self.mode == mode && self.text.utf8.elementsEqual(text.utf8)
+    }
+
+    @MainActor func consume(for target: ChatFollowUpTarget, mode: ChatFollowUpMode,
+                            text: String, session: ChatSession?) -> Bool {
+        guard !consumed, self.session == session, matches(target, mode: mode, text: text) else { return false }
+        consumed = true
+        return true
     }
 }
 

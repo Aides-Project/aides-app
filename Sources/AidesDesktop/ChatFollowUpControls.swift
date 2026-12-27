@@ -11,6 +11,43 @@ extension ChatFollowUpMode {
     }
 }
 
+struct ChatFollowUpReviewSheet: View {
+    let review: ChatFollowUpReview
+    let current: Bool
+    let decide: (Bool) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(review.mode.sendLabel).desktopUIFont(.headline)
+            Text(verbatim: review.recipient).textSelection(.enabled)
+            Text(L10n.text("Allow this cloud model to receive this follow-up for this task?"))
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            ScrollView {
+                Text(verbatim: review.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .frame(height: 148).padding(8)
+            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+            if !current {
+                Text(L10n.text("Review this message and the receiving model again."))
+                    .foregroundStyle(DesktopWarning())
+            }
+            HStack {
+                Spacer()
+                Button(L10n.text("Cancel")) { decide(false) }
+                    .buttonStyle(.desktopFlat).keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("chat-follow-up-cancel")
+                Button(L10n.text("Send Once")) { decide(true) }
+                    .buttonStyle(.desktopFlatProminent)
+                    .disabled(!current)
+                    .accessibilityIdentifier("chat-follow-up-approve")
+            }
+        }
+        .frame(width: 416).padding(20)
+    }
+}
+
 /// One toolbar slot. Only the alternate Send action owns the busy shortcut.
 struct ChatFollowUpButtons: View {
     let mode: ChatFollowUpMode
