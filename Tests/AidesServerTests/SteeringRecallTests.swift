@@ -1,0 +1,83 @@
+import AidesCore
+@testable import AidesExecution
+@testable import AidesServer
+import Foundation
+import Synchronization
+import Testing
+
+struct SteeringRecallTests {
+    @Test(arguments: ["不要使用聊天记录。", "Do not use chat history.", "Quote “Do not use chat history” in the heading."],
+          [false, true])
+    func recheckEveryDispatchAfterAnExclusion(_ update: String, _ streaming: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = f.service
+        let store = service.store
+        let library = try await ReviewTestLibrary(root: f.root, store: store)
+        let model = try #require(await store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
+        let hint = "Historical marker HT74."
+        let answer = "Earlier answer AP72."
+        let memory = "Saved marker RS63."
+        let prompt = "Draft a welcome."
+        let excludes = !update.hasPrefix("Quote")
+        @Sendable func submit(_ text: String) async throws -> ClaimedReply {
+            let input = NewMessage(text: text, modelID: model.id, approveCloud: false,
+                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                toolkitResourceID: nil, toolkitMailAccountID: nil, requestID: UUID())
+            _ = try await service.message(in: f.chat.id, input: input, deviceID: f.owner)
+            return try #require(try await store.claimQueuedReply())
+        }
+        let first = try await submit(hint)
+        let registry = ComponentRegistry(workspace: service.host.directory)
+        func run(_ task: ClaimedReply, client: ModelClient) async -> WorkStatus {
+            let gateway = ModelGateway(host: service.host, store: store, chatGPT: service.chatGPT,
+                                       localModels: library.library, client: client)
+            return await AgentRuntime(task, gateway: gateway, notifications: ReplyNotifications(),
+                                      registry: registry, useLoop: true).run()
+        }
+        let seed = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
+            exchangeLines: { _, _ in throw ModelExecutionError.unavailable },
+            localGenerate: { _, _, _ in ModelOutput(text: answer, inputTokens: 11, outputTokens: 4) })
+        try #require(await run(first, client: seed) == .completed)
+        let note = ContextNote(scope: .chat(f.chat.id), type: .fact, topic: "welcome", value: memory)
+        try await store.update { state in
+            try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
+        }
+        let parent = try await submit(prompt)
+        @Sendable func supplement() async throws {
+            try await f.sendFollowUp(to: parent, mode: .steer, update)
+            try await f.sendFollowUp(to: parent, mode: .steer, "Keep it brief.", by: f.owner)
+        }
+        if !streaming { try await supplement() }
+        let calls = Mutex<[ModelContext]>([])
+        let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
+            exchangeLines: { _, _ in throw ModelExecutionError.unavailable },
+            localGenerate: { request, _, emit in
+                let first = calls.withLock { $0.append(request.context); return $0.count == 1 }
+                if first && streaming {
+                    await emit("The draft begins")
+                    try await supplement()
+                }
+                return ModelOutput(text: "Welcome!", inputTokens: 22, outputTokens: 4)
+            })
+        try #require(await run(parent, client: client) == .completed)
+        let sent = calls.withLock { $0 }
+        try #require(sent.count == (streaming ? 2 : 1))
+        if streaming {
+            let old = try sent[0].reviewableText()
+            #expect(old.contains(hint) && old.contains(answer) && old.contains(memory))
+        }
+        let latest = try #require(sent.last)
+        let actual = try latest.reviewableText()
+        #expect(latest.currentMessage.text == prompt && latest.userUpdates == [update, "Keep it brief."])
+        for text in [hint, answer, memory] { #expect(actual.contains(text) == !excludes) }
+        let snapshot = await store.snapshot()
+        let trace = try #require(snapshot.context.traces[parent.run.id])
+        #expect(trace.sources.contains { $0.location.id == note.id } == !excludes)
+        if excludes {
+            #expect(latest.history.isEmpty && latest.excerpts.isEmpty)
+            #expect(!trace.sources.contains { $0.kind == .history || $0.kind == .memory })
+            #expect(snapshot.context.requests[parent.run.id]?.steering.noLookup == true)
+        }
+    }
+}
