@@ -36,6 +36,20 @@ struct LookupScopeTests {
         #expect(!LookupScope("请在不使用任何方法的情况下查阅项目资料。").permitsMethod)
     }
 
+    @Test(arguments: ["Don't use review-spec. Compare Standard.md and Broken.md.",
+                      "不要使用 review-spec，对照 Standard.md 和 Broken.md。",
+                      "Without using review-spec, check Standard.md against Broken.md."])
+    func aDeniedMethodNameIsNotAnActivation(_ question: String) throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root, question: question, manual: false)
+        #expect(LookupScope(question) == .noMethods)
+        let basis = try #require(f.pin.basis)
+        #expect(Set(basis.documents.keys) == [f.first.id.uuidString, f.missing.id.uuidString])
+        #expect(Set(basis.bindings.keys) == [f.first.binding.uuidString])
+        #expect(LookupIntent("Use lab-audit to compare the records.").namedMethod == "lab-audit")
+    }
+
     @Test(arguments: [
         "请仅核对项目内的备料.md。", "不要使用任何方法，直接读取备料.md。",
         "请在不使用 review-spec 技能的情况下查阅备料.md。",
