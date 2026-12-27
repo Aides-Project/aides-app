@@ -271,7 +271,8 @@ struct FollowUpInteractionTests {
         peer.state.tasks = []
         let chat = peer.chat
         let next = SyncCursor(workspaceID: peer.cursor.workspaceID, generation: UUID(), position: 0)
-        peer.restart = SyncBootstrap(state: peer.state, cursor: next, progress: [])
+        peer.waitForRestart = true
+        peer.contextOptions = ContextOptions(revision: 8, items: [], supportsMessageOnly: true)
         let workspace = Workspace()
         workspace.testingAppleRegistry = { AppleServiceRegistry([]) }
         defer { workspace.stopTestPeer() }
@@ -284,12 +285,25 @@ struct FollowUpInteractionTests {
             var additional = target.initialSelection(8)
             additional.lookup = true
             workspace.turnSelections[UUID()] = additional
-            for _ in 0..<60 where workspace.connectionRevision == old {
-                try await Task.sleep(for: .milliseconds(40))
-            }
+            let view = ChatTimelineFixture(workspace: workspace, chat: chat)
+            defer { view.window.close() }
+            try await view.waitForElement { $0.accessibilityIdentifier?() == "chat-message-only-review" }
+            let editor = try await type("List three rivers.", in: view)
+            try await view.settle { peer.resumeChanges != nil && workspace.chatRoutesSeen[chat.id] == target.route }
+            peer.waitForRestart = false
+            peer.restart = SyncBootstrap(state: peer.state, cursor: next, progress: [])
+            try peer.resumeChanges?()
+            peer.resumeChanges = nil
+            try await view.settle { workspace.connectionRevision > old }
             #expect(workspace.connectionRevision > old && peer.restart == nil)
             #expect(workspace.turnSelections.count == 1)
             #expect(ChatReviewBaseline(choice).matches(workspace.turnSelections[chat.id]))
+            try await view.waitForElement { $0.accessibilityIdentifier?() == "chat-message-only-review" }
+            #expect(editor.string == "List three rivers.")
+            try pressReturn(editor)
+            try await view.settle { !workspace.isWorking }
+            #expect(peer.initialPaths == ["/api/v1/chats/" + chat.id.uuidString + "/message-only"])
+            #expect(editor.string.isEmpty)
         }
     }
 
@@ -936,6 +950,8 @@ struct FollowUpInteractionTests {
     var initialPaths = [String]()
     var contextOptions: ContextOptions?
     var restart: SyncBootstrap?
+    var waitForRestart = false
+    var resumeChanges: (@MainActor () throws -> Void)?
     var missingMessageOnlyRoute = false
     var cancellations = [UUID]()
     var withdrawals = [UUID]()
@@ -1023,6 +1039,7 @@ struct FollowUpInteractionTests {
     }
 
     func close() {
+        resumeChanges = nil
         FollowWindowTransport.peer = nil
         session.invalidateAndCancel()
     }
@@ -1104,6 +1121,9 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
         var status = 200
         var payload: Data?
         switch (request.httpMethod,url.lastPathComponent) {
+        case ("GET", "changes") where peer.waitForRestart:
+            peer.resumeChanges = { try self.deliver() }
+            return
         case ("GET", "changes") where peer.restart != nil:
             status = 404
         case ("GET", "bootstrap") where peer.restart != nil:
