@@ -303,7 +303,7 @@ private struct CanvasVersionSheet: View {
         Text(canvasLabel("Ask for changes", "让助手修改")).desktopUIFont(.headline)
         if let target, let model {
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: model.name)
+                Text(verbatim: model.localPickerName)
                 Text(verbatim: workspace.state.billingLabel(for: model))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }

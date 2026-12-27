@@ -45,7 +45,7 @@ struct LocalModelsSettings: View {
             ForEach(legacyModels) { model in
                 Label {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(model.name).desktopUIFont(.body)
+                        Text(model.localPickerName).desktopUIFont(.body)
                         Text(L10n.text("Needs an MLX model"))
                             .desktopUIFont(.caption)
                             .foregroundStyle(palette.secondary.color)

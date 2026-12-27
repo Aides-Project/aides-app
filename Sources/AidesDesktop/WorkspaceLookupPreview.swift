@@ -220,7 +220,7 @@ struct WorkspaceLookupActions: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Label(draft.title.trimmed.isEmpty ? L10n.text("New Chat") : chatTitle(draft),
                               systemImage: "bubble.left")
-                        Label(model.name, systemImage: target.route.kind.isLocal ? "desktopcomputer" : "cloud")
+                        Label(model.localPickerName, systemImage: target.route.kind.isLocal ? "desktopcomputer" : "cloud")
                         if !target.route.kind.isLocal {
                             Text(ccText("Sending may share this reference with the cloud model.",
                                         "发送消息时，云端模型可能收到此引用的内容。"))

@@ -363,7 +363,7 @@ struct ComponentRules: View {
                 lines.append(AreaDataReview.field(L10n.text("Dataset"), name))
             }
             if let id = rule["model"]?.stringValue {
-                let name = workspace.state.models.first { $0.id.uuidString == id }?.name
+                let name = workspace.state.models.first { $0.id.uuidString == id }?.localPickerName
                 lines.append(AreaDataReview.field(L10n.text("Model"), name ?? L10n.text("Unavailable")))
             }
             lines += binding.strings("resources")
@@ -856,7 +856,7 @@ struct ComponentRuleEditor: View {
                 let models = workspace.state.models.filter { $0.kind.isLocal && workspace.state.canUse($0, interactively: false) }
                 DesktopPicker(L10n.text("Model"), selection: $model,
                               options: [DesktopOption("", L10n.text("None"))] + models.map {
-                                  DesktopOption($0.id.uuidString, $0.name)
+                                  DesktopOption($0.id.uuidString, $0.localPickerName)
                               })
             }
         } header: { DesktopSectionHeader(L10n.text("Trigger and limits")) }

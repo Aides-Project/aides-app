@@ -331,7 +331,7 @@ struct CloudProviderSettings: View {
             Text(L10n.text("Existing history is still available. To run new requests, add and enable a direct model connection for OpenAI or Anthropic."))
                 .foregroundStyle(palette.secondary.color)
             ForEach(legacyModels) { model in
-                SettingsDetail(model.name, value: model.kindLabel)
+                SettingsDetail(model.localPickerName, value: model.kindLabel)
             }
         }
         .desktopUIFont(.callout)

@@ -370,8 +370,13 @@ struct ComponentTranslationForm: View {
 
     private func modelLabel(_ model: ModelProfile) -> String {
         let kind = label(model.kind.isLocal ? "local" : "cloud")
-        let name = "\(model.name) (\(kind))"
-        let peers = session.models.filter { $0.kind.isLocal == model.kind.isLocal && $0.name == model.name }
+        return Self.modelLabel(model, kind: kind, among: session.models)
+    }
+
+    static func modelLabel(_ model: ModelProfile, kind: String, among models: [ModelProfile]) -> String {
+        let title = model.localPickerName
+        let name = "\(title) (\(kind))"
+        let peers = models.filter { $0.kind.isLocal == model.kind.isLocal && $0.localPickerName == title }
         return HandoffDestinationLabel.display(name, id: model.id.uuidString,
             choices: peers.map { ($0.id.uuidString, name) })
     }

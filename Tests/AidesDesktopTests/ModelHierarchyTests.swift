@@ -64,6 +64,23 @@ struct ModelHierarchyTests {
         #expect(choices.last?.title == local.localPickerName)
     }
 
+    @Test func translationDisambiguatesVisibleModelNamesWithoutChangingRouting() {
+        let raw = "Sample · 4-bit"
+        let local = ModelProfile(name: raw, kind: .mlx, endpoint: "", model: "sample-4bit")
+        let alias = ModelProfile(name: "Sample (4-bit)", kind: .mlx, endpoint: "", model: "another")
+        let cloud = ModelProfile(name: alias.name, kind: .openAI, endpoint: "", model: "cloud")
+        let title = "Sample (4-bit) (Local)"
+        let unique = ComponentTranslationForm.modelLabel(local, kind: "Local", among: [local, cloud])
+        #expect(unique == title)
+        let choices = [local, alias, cloud]
+        let first = ComponentTranslationForm.modelLabel(local, kind: "Local", among: choices)
+        let second = ComponentTranslationForm.modelLabel(alias, kind: "Local", among: choices)
+        #expect(first != second)
+        #expect(first.hasPrefix(title) && first.contains(local.id.uuidString.prefix(8)))
+        #expect(second.hasPrefix(title) && second.contains(alias.id.uuidString.prefix(8)))
+        #expect(local.name == raw && local.model == "sample-4bit")
+    }
+
     #if DEBUG
     @Test func switchingShowsBothMethodsAndScopeWithoutCredentials() throws {
         let name = "model-hierarchy-" + UUID().uuidString
