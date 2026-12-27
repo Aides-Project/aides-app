@@ -98,3 +98,34 @@ struct AreaCollectionTests {
         #expect(documents.managers(in: options + [library]) == [library])
     }
 }
+
+extension AreaCollectionTests {
+    @MainActor @Test func lostCreateReplyReconcilesTheScopedListWithoutRepeatingTheChange() async throws {
+        let area = UUID(), workspace = UUID(), id = UUID()
+        var writes = 0
+        let client = ComponentClient(area: area) { request in
+            if request["action"] == .string("createCollection") {
+                #expect(request["workspaceID"] == .string(workspace.uuidString))
+                #expect(request["area"] == .string(area.uuidString))
+                #expect(request["revision"] == .number(1))
+                writes += 1
+                throw URLError(.networkConnectionLost)
+            }
+            #expect(request["action"] == .string("catalog"))
+            let dataset = ComponentJSON.object(["id": .string(id.uuidString), "area": .string(area.uuidString),
+                "name": .string("Notes"), "documents": .bool(true)])
+            return .object(["revision": .number(writes == 0 ? 1 : 2), "copyImportVersion": .number(1),
+                "installations": .array([]), "workspaceID": .string(workspace.uuidString),
+                "datasets": .array(writes == 0 ? [] : [dataset]), "copies": .array([])])
+        }
+        await client.refresh()
+        do {
+            try await client.changeData("createCollection", ["name": .string("Notes")], at: 1)
+            Issue.record("A missing reply is not a confirmed save")
+        } catch let error as StorageError {
+            #expect(error.localizedDescription.contains("\n"))
+        }
+        #expect(writes == 1 && client.revision == 2)
+        #expect(AreaCollection.list(client).map(\.id) == [id.uuidString])
+    }
+}

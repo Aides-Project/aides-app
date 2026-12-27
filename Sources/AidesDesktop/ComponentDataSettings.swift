@@ -135,7 +135,9 @@ struct ComponentDataSettings: View {
                 .onSubmit(create)
                 .accessibilityIdentifier("area-collection-name")
             if draft.tooLong {
-                Text(L10n.text("Use up to 120 characters.")).foregroundStyle(DesktopWarning())
+                Text(verbatim: draft.name.trimmed.count > 120 ? L10n.text("Use up to 120 characters.") :
+                    ccText("Shorten this name to fit the server’s size limit.", "名称超过服务器的大小限制，请缩短。"))
+                    .foregroundStyle(DesktopWarning())
             }
             SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Cancel")) {
@@ -163,7 +165,9 @@ struct ComponentDataSettings: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     DesktopSectionHeader(page.title)
-                    if page.code {
+                    if page.text.trimmed.isEmpty {
+                        Text(L10n.text("No readable content.")).foregroundStyle(DesktopSecondary())
+                    } else if page.code {
                         Text(verbatim: page.text).desktopCodeFont()
                     } else {
                         Text(verbatim: page.text).desktopContentFont()
@@ -462,15 +466,18 @@ struct ComponentDataSettings: View {
             let result: ComponentJSON
             do {
                 result = try await client.requestData("export", ["dataset": .string(dataset.fieldID), "format": .string(format.rawValue)])
-            } catch ServerError.response(403, _) {
-                throw StorageError(ccText("Access to \(dataset.fieldName) was denied. Check access in the source component.",
-                                          "无权访问“\(dataset.fieldName)”，请检查来源组件中的访问权限。"))
+            } catch ServerError.response(403, let reason) {
+                let next = ccText("Access to \(dataset.fieldName) was denied. Check access in the source component.",
+                                  "无权访问“\(dataset.fieldName)”，请检查来源组件中的访问权限。")
+                throw StorageError(next + "\n" + L10n.error(reason))
             }
             guard let value = result["data"] else { throw ServerError.invalidResponse }
             try scope.check(workspace, client: client)
             if preview {
                 let text = await Task.detached {
-                    (value["records"] ?? value.updating("attachments", nil).updating("files", nil)).prettyJSON
+                    if let records = value["records"]?.objectValue,
+                       records.values.allSatisfy({ $0.arrayValue?.isEmpty == true }) { return "" }
+                    return (value["records"] ?? value.updating("attachments", nil).updating("files", nil)).prettyJSON
                 }.value
                 try scope.check(workspace, client: client)
                 let limit = 200_000
@@ -496,7 +503,8 @@ struct ComponentDataSettings: View {
                 "document": .string(row.fieldID), "version": version, "export": .bool(save)])
             try scope.check(workspace, client: client)
             if !save {
-                detail = DatasetDetail(title: row.fieldName, text: result.text("text"), code: false, scope: scope)
+                guard let text = result["text"]?.stringValue else { throw ServerError.invalidResponse }
+                detail = DatasetDetail(title: row.fieldName, text: text, code: false, scope: scope)
                 return
             }
             let bytes = try AreaCopyExport.verifiedBytes(result, for: row)
@@ -545,6 +553,16 @@ extension ComponentClient {
     }
 
     func changeData(_ action: String, _ fields: Payload, at expected: Int) async throws {
-        try await change(action, scopedData(fields), at: expected)
+        let payload = try scopedData(fields)
+        do {
+            try await change(action, payload, at: expected)
+        } catch {
+            // A lost reply can follow a committed change. change() reconciles
+            // the catalog once. Never replay a create, restore or transfer.
+            if case ServerError.response(let status, _) = error, (400..<500).contains(status) { throw error }
+            let next = ccText("The change wasn’t confirmed. Check the collection list before trying again.",
+                              "尚未确认更改结果。请先核对集合列表，再决定是否重试。")
+            throw StorageError(next + "\n" + L10n.error(error.localizedDescription))
+        }
     }
 }
