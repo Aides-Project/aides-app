@@ -77,3 +77,28 @@ extension ServiceRowTextTests {
         #expect(ServiceRowText.qualified("", by: first) == first)
     }
 }
+
+extension ServiceRowTextTests {
+    @Test func statisticalLabelsPreserveUnitsAndExportableProvenance() throws {
+        let economy = try WDIEconomy(.object([
+            "id": .string("AUS"), "iso2Code": .string("AU"), "name": .string("A · B"),
+            "region": .object(["id": .string("EAS")])
+        ]))
+        #expect(economy.label.hasPrefix("A · B"))
+        #expect(economy.label.hasSuffix("(AUS)"))
+        let measure = WDIIndicator.realPerCapita
+        let selection = try WDISelection(.object([
+            "source": .string("2"), "economies": .array([.string("AUS")]),
+            "indicators": .array([.string(measure.rawValue)]), "start": .int(2023), "end": .int(2024)
+        ]), currentYear: 2025)
+        let series = WDISeries(economy: economy, indicator: measure, updated: "2025-12-01", values: [2024: 10])
+        let result = try WDISeries.comparison([series], selection: selection, retrieved: .distantPast)
+        #expect(result["definitions"]?.text.contains(measure.title) == true)
+        #expect(result["coverage"]?.text.contains("10.0 " + measure.unit) == true)
+        #expect(result["items"]?.list.last?["indicator"] == .string(measure.rawValue))
+        let report = try #require(ComparisonReport(source: .worldbank, result: result))
+        let csv = String(decoding: try #require(report.csv()), as: UTF8.self)
+        #expect(csv.contains("\"World Bank, World Development Indicators (2)\nAnnual / 年度\""))
+        #expect(csv.contains("CC BY 4.0"))
+    }
+}

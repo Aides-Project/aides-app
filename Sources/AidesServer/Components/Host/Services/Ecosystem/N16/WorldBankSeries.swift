@@ -24,12 +24,12 @@ enum WDIIndicator: String, CaseIterable, Sendable {
 
     var explanation: String {
         switch self {
-        case .realPerCapita: "Real output per person · 实际人均国内生产总值（2015 年不变美元）"
-        case .currentPerCapita: "Nominal output per person · 名义人均国内生产总值（现价美元）"
-        case .pppPerCapita: "Price-level adjusted output per person · 人均国内生产总值（购买力平价，2021 年不变国际元）"
-        case .real: "Real output · 实际国内生产总值（2015 年不变美元）"
-        case .current: "Nominal output · 名义国内生产总值（现价美元）"
-        case .growth: "Annual change in real output · 实际国内生产总值年度增速（2015 年基期）"
+        case .realPerCapita: "Real output per person / 实际人均国内生产总值（2015 年不变美元）"
+        case .currentPerCapita: "Nominal output per person / 名义人均国内生产总值（现价美元）"
+        case .pppPerCapita: "Price-level adjusted output per person / 人均国内生产总值（购买力平价，2021 年不变国际元）"
+        case .real: "Real output / 实际国内生产总值（2015 年不变美元）"
+        case .current: "Nominal output / 名义国内生产总值（现价美元）"
+        case .growth: "Annual change in real output / 实际国内生产总值年度增速（2015 年基期）"
         }
     }
 
@@ -83,9 +83,10 @@ struct WDIEconomy: Sendable {
     }
 
     var label: String {
-        if aggregate { return "\(code) · \(name) [Aggregate / 汇总]" }
+        if aggregate { return ServiceRowText.qualified(name, by: code) + " [Aggregate / 汇总]" }
         let local = Locale(identifier: "zh-Hans").localizedString(forRegionCode: short)
-        return "\(code) · \(name)" + (local.map { " · " + $0 } ?? "")
+        let title = local.flatMap { $0 == name ? nil : name + " / " + $0 } ?? name
+        return ServiceRowText.qualified(title, by: code)
     }
 }
 
@@ -153,7 +154,8 @@ struct WDISeries: Sendable {
         guard let first = available.first, let last = available.last, let value = values[last] else {
             return id + " —"
         }
-        return "\(id) \(first)–\(last) (n=\(available.count)) · \(last) = \(value) \(indicator.unit)"
+        return ServiceRowText.details(["\(id) \(first)–\(last) (n=\(available.count))",
+                                       "\(last) = \(value) \(indicator.unit)"])
     }
 
     static func comparison(_ series: [Self], selection: WDISelection, retrieved: Date) throws -> CJ {
@@ -167,20 +169,24 @@ struct WDISeries: Sendable {
         let items = years.flatMap { year in series.map { $0.row(year) } }
         let locations = series.filter { $0.indicator == first.indicator }.map(\.economy.short).joined(separator: "-")
         let urls = selection.indicators.map { "https://data.worldbank.org/indicator/\($0.rawValue)?locations=\(locations)" }
-        let definitions = selection.indicators.map { "\($0.rawValue) · \($0.title) · \($0.explanation)" }
+        let definitions = selection.indicators.map {
+            ServiceRowText.details([ServiceRowText.qualified($0.title, by: $0.rawValue), $0.explanation])
+        }
         var credit = "National statistical organizations and central banks, OECD, World Bank"
         if selection.indicators.contains(.pppPerCapita) { credit += ", ICP, Eurostat, IMF" }
         let groups = series.filter(\.economy.aggregate).map(\.economy.code)
-        let source = "World Bank · World Development Indicators (2) · Annual / 年度"
-            + (groups.isEmpty ? "" : " · Aggregate / 汇总 " + Set(groups).sorted().joined(separator: ", "))
+        let source = ServiceRowText.details([
+            "World Bank, World Development Indicators (2)", "Annual / 年度",
+            groups.isEmpty ? "" : "Aggregate / 汇总 " + Set(groups).sorted().joined(separator: ", ")
+        ])
         return .object([
             "items": .array(items), "updated": .string(first.updated), "retrieved": .string(retrieved.ISO8601Format()),
             "source": .string(source), "url": .string(urls.joined(separator: "\n")),
             "license": .string("CC BY 4.0 https://creativecommons.org/licenses/by/4.0/"),
-            "attribution": .string(credit + " · Aides: year alignment, YoY (%) and point changes / 年度对齐、同比与百分点变化"),
-            "coverage": .string(series.map(\.coverage).joined(separator: "\n")),
+            "attribution": .string(credit + "\nAides: year alignment, YoY (%) and point changes / 年度对齐、同比与百分点变化"),
+            "coverage": .string(series.map(\.coverage).joined(separator: "\n\n")),
             "common": .string(common.isEmpty ? "—" : common),
-            "definitions": .string(definitions.joined(separator: "\n"))
+            "definitions": .string(definitions.joined(separator: "\n\n"))
         ])
     }
 }

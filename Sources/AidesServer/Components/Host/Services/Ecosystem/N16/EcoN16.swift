@@ -64,7 +64,7 @@ struct WorldBankAPI: Sendable {
         switch operation {
         case "catalog":
             return try choices(input, WDIIndicator.allCases.map {
-                ($0.rawValue, "\($0.rawValue) · \($0.title) · \($0.explanation) · WDI 2")
+                ($0.rawValue, "\($0.title) / \($0.explanation) [WDI 2, \($0.rawValue)]")
             })
         case "economies":
             let countries = try await directory()
