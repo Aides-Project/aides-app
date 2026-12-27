@@ -19,8 +19,14 @@ extension RunFollowUp {
     // Strip only an entire leading question answered on this run. A phrase
     // inside a quotation or preceded by another instruction is not enough.
     var answeredProgress: (question: String, change: String?)? {
-        guard display.mode == .steer, display.answer != nil, display.progress?.taskID == display.taskID,
-              questionDelivery == nil else { return nil }
+        guard display.answer != nil, display.progress?.taskID == display.taskID else { return nil }
+        return progressRequest
+    }
+
+    // Admission and replay must agree on both the subject and the remaining
+    // instruction before the host can substitute a live ledger receipt.
+    fileprivate var progressRequest: (question: String, change: String?)? {
+        guard display.mode == .steer, questionDelivery == nil else { return nil }
         if TaskProgress.onlyProgress(display.text) { return (display.text, nil) }
         guard let parts = splitQuestion(forProgress: true), TaskProgress.onlyProgress(parts.question) else { return nil }
         return parts
@@ -141,11 +147,8 @@ extension ServerState {
               latest.display.mode == .steer, latest.display.status == .received else { throw ObsoleteAttempt() }
         let pendingApproval = ["ask", "manual", "reviewSuggested", "reviewUnavailable", "componentApproval",
                                "projectEditApproval"].contains(run.error ?? "")
-        let question = latest.questionText
-        if let progress = latest.display.progress, progress.taskID == run.id {
-            latest.display.answer = progress.answer(to: question ?? latest.display.text, approval: pendingApproval)
-        }
-        if let progress = latest.answeredProgress {
+        if let ledger = latest.display.progress, ledger.taskID == run.id, let progress = latest.progressRequest {
+            latest.display.answer = ledger.answer(to: progress.question, approval: pendingApproval)
             if progress.change != nil,
                let user = app.chats.first(where: { $0.id == request.scope.chatID })?.messages.first(where: { $0.id == request.origin }),
                latest.repeatsRequirement(user, in: request) {
@@ -172,7 +175,7 @@ extension ServerState {
         }
         if let answer = latest.display.answer {
             context.requests[run.id]?.followUps?[latest.display.sequence - 1].display.answer = answer
-        } else if question != nil {
+        } else if latest.questionText != nil {
             latest.questionDelivery = .separate
             guard !request.hasQuestion, latest.display.status == .received,
                   let delivery = availableQuestionDelivery(latest) else {
@@ -218,22 +221,18 @@ extension ServerState {
 }
 
 private extension TaskProgress {
-    private static let topic = #"(?:进度(?:如何|怎样|怎么样|到哪了?)?|到哪(?:一?步)?了?|哪一步了?|完成了?吗|任务怎么样了|还(?:剩|要)(?:几|多少)步)(?:了|呢)?$|\b(?:progress|status|how far (?:along )?are (?:we|you)|where are (?:we|you)|what(?:'s| is) left|are you done)$"#
-
     static func onlyProgress(_ text: String) -> Bool {
         // Require the complete clause, including any prefix, before quote removal.
         guard text.utf8.count <= 160 else { return false }
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "?？")))
-        let lead = #"^(?:(?:请问[，, ]*)?(?:现在|目前|当前)?(?:任务)?|(?:what(?:'s| is) (?:the |your |our )?)?)"#
-        return prompt.range(of: lead + "(?:" + topic + ")", options: [.regularExpression, .caseInsensitive]) != nil
+        let zh = #"(?:请问[，, ]*)?(?:现在|目前|当前)?(?:任务的?)?(?:进度(?:如何|怎样|怎么样|到哪了?)?|到哪(?:一?步)?了?|哪一步了?|完成了?吗|任务怎么样了|还(?:剩|要)(?:几|多少)步)(?:了|呢)?"#
+        let task = #"(?:this|the current) task"#
+        let status = #"(?:what(?:['’]s| is) )?(?:(?:the |your |our )?(?:progress|status)(?: of \#(task))?|\#(task)['’]s (?:progress|status))"#
+        let en = #"how far (?:along )?are (?:we|you)|where are (?:we|you)|what(?:['’]s| is) left|are you done|is \#(task) (?:complete|done)"#
+        return prompt.range(of: "^(\(zh)|\(status)|\(en))$", options: [.regularExpression, .caseInsensitive]) != nil
     }
 
-    func answer(to text: String, approval: Bool) -> String? {
-        // Inspect the actual question, never a quoted example or an
-        // unrelated calculation that merely asks how much remains.
-        let direct = RecallPolicy.direct(text)
-        let prompt = String(direct.prefix { !"？?\n".contains($0) }).trimmingCharacters(in: .whitespaces)
-        guard prompt.range(of: Self.topic, options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
+    func answer(to text: String, approval: Bool) -> String {
         let zh = text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
         switch phase {
         case .queued: return zh ? "你发来消息时，任务还在排队。" : "The task was queued when you asked."

@@ -12,6 +12,8 @@ struct ProgressSubjectTests {
         ("插问：", "上个任务完成了吗？", false),
         ("Side question: ", "What is the previous task's status?", false),
         ("插问：", "当前任务完成了吗？", true),
+        ("插问：", "当前任务的进度如何？", true),
+        ("Quick question: ", "What is the status of this task?", true),
         ("Side question: ", "What is the current task's status?", true)
     ])
     func liveProgressBelongsOnlyToTheRunningTask(_ prefix: String, _ question: String, _ current: Bool) async throws {
