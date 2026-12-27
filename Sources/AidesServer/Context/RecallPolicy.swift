@@ -136,6 +136,14 @@ enum RecallPolicy: String, Codable, Sendable {
         return result as String
     }
 
+    /// “Do not ignore” does not prohibit the named source. This changes
+    /// only exclusion checks and never adds a positive request to read.
+    static func vetoText(_ direct: String) -> String {
+        direct.replacingOccurrences(
+            of:#"(?:不要|请勿|别|不必)忽略|\b(?:do not|don['’]t|never) (?:ignore|disregard)\b"#,
+            with:" ",options:[.regularExpression,.caseInsensitive])
+    }
+
     init(_ text: String) {
         func matches(_ pattern: String, in value: String) -> Bool {
             value.range(of:pattern,options:[.caseInsensitive,.regularExpression]) != nil
@@ -149,6 +157,7 @@ enum RecallPolicy: String, Codable, Sendable {
             english + #"|"# + english + #"\s+(?:only|alone|in isolation|as (?:the )?(?:sole|only) source)\b)"#
         let compare = #"(?:结合|沿用|对照|根据|参照)(?:本?项目的?|我[们的]*)?(?:记忆|上次|之前|以往|已保存)|\b(?:using|use|apply|against|with|compare to)\s+(?:(?:my|our|the|project)\s+)*(?:saved|prior|previous|last|memor(?:y|ies))\b"#
         let direct = Self.direct(text)
+        let explicit = Self.vetoText(direct)
         // Apply the exclusion to the whole chat only when the chat itself
         // is the object, not a topic within it or a quoted instruction.
         // The user may put the object before the prohibition in Chinese.
@@ -165,10 +174,7 @@ enum RecallPolicy: String, Codable, Sendable {
         let help = #"^\s*(?:(?:请问)?(?:如何|怎样|怎么)\s*(?:只|仅)|how (?:can|do|would) (?:i|we) (?:use only|only use)\b)"#
         if matches(only,in:affirmative) && !matches(help,in:affirmative) {
             self = .selectedOnly
-        } else if matches(veto + #"[^，。！？,;.!?\n]{0,40}"# + subject,in:direct) ||
-                    matches(whole,in:direct.replacingOccurrences(
-                        of:#"(?:不要|请勿|别|不必)忽略|\b(?:do not|don['’]t|never) (?:ignore|disregard)\b"#,
-                        with:" ",options:[.regularExpression,.caseInsensitive])) {
+        } else if matches(veto + #"[^，。！？,;.!?\n]{0,40}"# + subject,in:explicit) || matches(whole,in:explicit) {
             self = .excluded
         } else if direct.utf8.count <= 2048, matches(compare,in:direct) {
             self = .compare
@@ -236,6 +242,7 @@ enum LookupScope: String, Codable, Sendable {
             // or an unrelated directive in the next clause.
             if let stop = clause.range(of:veto,options:.regularExpression) {
                 let object = String(clause[stop.upperBound...].prefix(60))
+                if has(object,#"^(?:忽略|ignore\b|disregard\b)"#), !has(RecallPolicy.vetoText(clause),veto) { continue }
                 // “If you have no record…” requires a verified premise. It
                 // does not prohibit a search. Retain any independent veto.
                 if clause[stop].trimmingCharacters(in:.whitespaces) == "no",
