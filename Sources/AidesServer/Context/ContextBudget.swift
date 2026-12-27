@@ -36,7 +36,8 @@ struct ContextBudget {
     }
 
     func fit(_ input: ModelContext, blocks: [ContextBlock], scores: [String: Int],
-             evidence: Set<String> = [], messages: Set<UUID> = [], lowerPriority: Set<UUID> = []) throws -> ModelContext {
+             evidence: Set<String> = [], messages: Set<UUID> = [], lowerPriority: Set<UUID> = [],
+             comparisonSources: [String: Set<SourceUse>] = [:]) throws -> ModelContext {
         let required = blocks.filter { scores[$0.citation] == nil }
         let fixed = ModelContext(applicationInstructions: input.applicationInstructions, preference: input.preference,
             currentMessage: input.currentMessage, attachments: input.attachments)
@@ -49,6 +50,14 @@ struct ContextBudget {
         let optional = blocks.filter { scores[$0.citation] != nil }.sorted {
             (scores[$0.citation] ?? 0) > (scores[$1.citation] ?? 0)
         }
+        var priority = evidence
+        if local, !comparisonSources.isEmpty, priority.isEmpty, messages.isEmpty, lowerPriority.isEmpty {
+            try Task.checkCancellation()
+            let sides = Self.comparison(ordered: optional, sources: comparisonSources)
+            if !sides.isEmpty, accommodates(fixed.including(required + sides, localOnly: true, removalOrder: [])) {
+                priority.formUnion(sides.map(\.citation))
+            }
+        }
         for block in optional {
             let bucket: Bucket = switch block.kind {
             case .skill: .methods
@@ -56,7 +65,7 @@ struct ContextBudget {
             default: .evidence
             }
             let cost = Self.cost(block.text) + Self.cost(block.label) + 60
-            if evidence.contains(block.citation) || usage[bucket, default: 0] + cost <= available * bucket.share / 100 {
+            if priority.contains(block.citation) || usage[bucket, default: 0] + cost <= available * bucket.share / 100 {
                 usage[bucket, default: 0] += cost
                 keep.insert(block.citation)
             } else { overflow.append((block, cost)) }
@@ -80,7 +89,9 @@ struct ContextBudget {
         var final = try ModelContext(applicationInstructions: input.applicationInstructions, preference: input.preference,
             history: history, currentMessage: input.currentMessage, attachments: input.attachments)
             .including(chosen, localOnly: local, removalOrder: removal)
-            .prioritizing(citations: evidence, messages: messages, lowerPriority: lowerPriority).fittingRequestLimit()
+            .prioritizing(citations: priority, messages: messages, lowerPriority: lowerPriority).fittingRequestLimit()
+        // A comparison alone does not force estimated trims. The rendered
+        // MLX template can often carry both originals and recent dialogue.
         if !local || !evidence.isEmpty || !messages.isEmpty || !lowerPriority.isEmpty {
             while !accommodates(final) {
                 guard let smaller = final.discardingOldestOptionalContent() else { throw ModelExecutionError.inputLimit }
@@ -88,5 +99,19 @@ struct ContextBudget {
             }
         }
         return final
+    }
+
+    /// Only a document comparison with no competing optional source type.
+    /// Protect the strongest already authorized hit per original, then let
+    /// additional passages compete for unused space. Never invent a side.
+    private static func comparison(ordered: [ContextBlock], sources: [String: Set<SourceUse>]) -> [ContextBlock] {
+        var documents = Set<UUID>()
+        var sides = [ContextBlock]()
+        for block in ordered {
+            guard block.kind == .reference, let uses = sources[block.citation], uses.count == 1,
+                  case let .document(id, _, .excerpt)? = uses.first else { return [] }
+            if documents.insert(id).inserted { sides.append(block) }
+        }
+        return sides.count > 1 ? sides : []
     }
 }

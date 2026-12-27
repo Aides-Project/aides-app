@@ -283,7 +283,8 @@ extension TurnSession {
             instructions += "\nIf the user asks for just a value, give only the value. Otherwise cite relevant pages, lines or times. Use locations as references unless asked for them. Use only included evidence. OCR and transcripts can be wrong. Never infer visual properties without matching images."
         }
         if let constraint = readConstraint { instructions += "\n" + constraint }
-        if !lookup, catalog.resources.count > 1, comparingDocuments {
+        let comparison = !lookup && catalog.resources.count > 1 && comparingDocuments
+        if comparison {
             instructions += "\nA requested comparison requires evidence for each side. Distinguish missing documentation from failed tests. Never infer that an unverified requirement passed."
         }
         if plainLocal && !favored.isEmpty {
@@ -316,7 +317,8 @@ extension TurnSession {
             currentMessage: base.currentMessage, attachments: lookup ? [] : base.attachments)
         let budget = ContextBudget(model: model, purpose: purpose)
         let chosen = try budget.fit(input, blocks: blocks, scores: Dictionary(uniqueKeysWithValues: optional),
-                 evidence: priority, messages: retained, lowerPriority: lowerPriority)
+                 evidence: priority, messages: retained, lowerPriority: lowerPriority,
+                 comparisonSources: comparison ? dependencies.blocks : [:])
         let fitted = dependencies.compactTask(in: chosen, trace: &trace, budget: budget)
         for message in fitted.history {
             guard let id = message.sourceMessageID else { throw StorageError("History lost its original message.") }
