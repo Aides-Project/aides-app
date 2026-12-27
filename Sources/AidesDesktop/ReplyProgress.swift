@@ -9,6 +9,43 @@ extension RunSummary {
     }
 
     var isPendingReply: Bool { isChatReply && (status == .running || status == .queued) }
+
+    func showsOperationDetails(editSummary: Bool, event: TaskProgress?) -> Bool {
+        guard projectEditReview != true else { return false }
+        return event?.operation != nil || (hasOperations == true && (!editSummary || hasOperationDetails == true))
+    }
+
+    // Waiting for an edit decision and waiting after an interruption have
+    // different controls. Mixed runs already have their own operation row.
+    func editInterruption(event: TaskProgress?) -> EditInterruption? {
+        guard isChatReply, projectEditReview == false, status == .waiting || status == .failed,
+              !showsOperationDetails(editSummary: true, event: event) else { return nil }
+        if let issue = projectEditPlanningIssue { return .planning(issue) }
+        if event?.unresolvedDelivery == true { return .unconfirmed }
+        if event?.requiresReview == true { return .review }
+        return .interrupted
+    }
+}
+
+enum EditInterruption: Equatable {
+    case planning(ProjectEditPlanningIssue)
+    case unconfirmed, review, interrupted
+
+    var guidance: String {
+        switch self {
+        case .planning(let issue):
+            L10n.error(issue.rawValue)
+        case .unconfirmed:
+            ccText("Delivery is unconfirmed and may count toward usage. Check the target files before sending another request.",
+                   "尚未确认请求是否送达，可能已计入用量。请先核对目标文件，再决定是否另发请求。")
+        case .review:
+            ccText("Check the target files, folder access and sources before sending a new message.",
+                   "请先核对目标文件、文件夹权限和来源，再发送新消息。")
+        case .interrupted:
+            ccText("Check the target files, model and connection before sending a new message.",
+                   "请先核对目标文件，检查模型和连接，再发送新消息。")
+        }
+    }
 }
 
 /// A resumed reply can belong to an earlier message in the same chat.

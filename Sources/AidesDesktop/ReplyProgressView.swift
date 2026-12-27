@@ -1,13 +1,6 @@
 import AidesCore
 import SwiftUI
 
-extension RunSummary {
-    func showsOperationDetails(editSummary: Bool, event: TaskProgress?) -> Bool {
-        guard projectEditReview != true else { return false }
-        return event?.operation != nil || (hasOperations == true && (!editSummary || hasOperationDetails == true))
-    }
-}
-
 struct ReplyProgressView: View {
     struct Identity: Hashable { let taskID: UUID }
 
@@ -96,6 +89,9 @@ struct ReplyProgressView: View {
                 }
             } else if turn == nil, hasHistory {
                 disclosure(resolved)
+            } else if turn == nil, edits, task.status == .waiting || task.status == .failed || task.status == .cancelled {
+                Text(task.projectEditReview == true
+                     ? ccText("File changes awaiting review", "文件更改待确认") : fallbackTitle)
             }
             if session != nil {
                 if restore {
@@ -106,13 +102,7 @@ struct ReplyProgressView: View {
                     }
                 } else {
                     if turn == nil, edits, task.status != .completed {
-                        if let issue = task.projectEditPlanningIssue {
-                            Text(L10n.error(issue.rawValue))
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityIdentifier("project-edit-planning-issue")
-                        } else {
-                            ChatProjectEditSummary(workspace: workspace, task: task)
-                        }
+                        ChatProjectEditSummary(workspace: workspace, task: task)
                     }
                     if project {
                         if turn != nil || expanded || !hasHistory || task.status == .waiting ||

@@ -47,30 +47,53 @@ private struct EditResultReader: View {
     }
     private var request: Request { .init(revision: workspace.state.revision, reload: reload) }
 
+    private var task: RunSummary? { workspace.state.tasks.first { $0.id == scope.run } }
+
+    private var interruption: EditInterruption? {
+        guard let task else { return nil }
+        let event = workspace.taskProgress?[scope.run]
+        let matches = event?.belongs(to: task, workspace: scope.workspaceID, origin: scope.origin) == true
+        return task.editInterruption(event: matches ? event : nil)
+    }
+
     var body: some View {
         let key = request
+        let pause = interruption
+        let issue = task?.projectEditPlanningIssue
+        let cancel = scope.awaiting || (pause != nil && task?.status == .waiting)
         VStack(alignment: .leading, spacing: 6) {
+            if let guidance = pause?.guidance ?? issue.map({ L10n.error($0.rawValue) }) {
+                Text(guidance)
+                    .accessibilityIdentifier(issue == nil ? "project-edit-interruption" : "project-edit-planning-issue")
+            }
             if loaded == key.revision, let result {
                 let reading = EditReading(result.files)
                 if !reading.files.isEmpty {
                     EditSummaryCard(workspace: workspace, results: result, reading: reading, archived: scope.archived,
                                     disclosure: $disclosure, refresh: refresh)
                 }
-            } else if failed || (scope.awaiting && empty) {
+            } else if failed || (empty && (scope.awaiting || (pause != nil && issue == nil))) {
                 Text(ccText("Can’t verify these changes. Check the target Mac and project access.",
                             "暂时无法核实更改，请检查目标设备和项目授权。"))
                     .foregroundStyle(DesktopWarning())
                 Button(ccText("Check again", "重新核对"), action: refresh).desktopLink()
+                    .accessibilityIdentifier("project-edit-recheck")
             } else if scope.awaiting {
                 ProgressView(ccText("Checking the requested changes", "正在核对待确认的更改")).controlSize(.small)
             }
-            if scope.awaiting && !scope.archived {
+            if cancel && !scope.archived {
+                if !scope.awaiting {
+                    Text(ccText("Canceling stops the remaining steps and keeps any changes already made.",
+                                "取消只会停止后续步骤，已写入的更改会保留。"))
+                }
                 Button(L10n.text("Cancel run")) {
                     Task {
-                        guard EditReadScope(workspace, run: scope.run) == scope else { return }
+                        guard key == request, EditReadScope(workspace, run: scope.run) == scope,
+                              task?.status == .waiting, pause == interruption else { return }
                         await workspace.cancel(scope.run)
                     }
                 }.desktopLink().disabled(workspace.isWorking)
+                    .accessibilityIdentifier("project-edit-cancel")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
