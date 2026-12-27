@@ -61,13 +61,9 @@ struct LocalRefinement: Sendable {
                   text.contains(value), ServerState.safeNote(value) else { return nil }
             return value
         }
-        guard let decision = quote("decision"),
-              !state.context.notes.values.contains(where: { $0.source == turn.user && $0.type == .decision }) else { return }
-        var note = ContextNote(scope: .chat(turn.chatID), type: .decision, value: decision, source: turn.user)
-        note.status = .candidate
-        note.automatic = true
-        note.revision = state.app.revision + 1
-        note.version = 1
-        state.context.notes[note.id] = note
+        // A literal substring can still belong to a quoted instruction.
+        // A short message keeps any qualifications the model left out.
+        guard let decision = quote("decision"), RecallPolicy.direct(text).contains(decision) else { return }
+        state.suggestDecision(text.count <= 320 ? text : decision, from: turn, direct: false)
     }
 }

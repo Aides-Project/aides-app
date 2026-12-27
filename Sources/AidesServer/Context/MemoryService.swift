@@ -130,7 +130,9 @@ extension ServerState {
                 guard let chat = app.chats.first(where: { $0.messages.contains { $0.id == source } }),
                       let message = chat.messages.first(where: { $0.id == source }),
                       try resolve(chat).path.contains(record.scope), record.type != .instruction,
-                      message.role == .user || (record.scope == .chat(chat.id) && context.traces[source]?.restricted != true)
+                      message.privateReplyExpiry == nil, message.handoff == nil,
+                      message.role == .user || (message.role == .assistant && record.scope == .chat(chat.id)
+                          && context.traces[source]?.restricted != true)
                 else { throw Abort(.forbidden) }
                 // Sharing an explicit fact does not grant replay or export permission to its chat.
                 record.eligible = false
@@ -148,6 +150,15 @@ extension ServerState {
             record.replaces = prior?.scope == record.scope && prior?.topic == record.topic ? prior?.replaces : nil
             if !record.topic.isEmpty && record.status == .confirmed {
                 supersede(&record)
+            }
+            if let source = record.source {
+                // The message menu creates a separate fact ID. Close this
+                // original's pending review, not other user-authored notes,
+                // even when another chat contains exactly the same words.
+                for (id, note) in context.notes where note.source == source && note.automatic && note.status == .candidate {
+                    context.notes[id] = nil
+                }
+                for (id, turn) in context.summaries where turn.user == source { context.summaries[id] = nil }
             }
             context.notes[record.id] = record
         }
@@ -197,10 +208,20 @@ extension ServerState {
               message.text.utf8.count <= 8000, Self.safeNote(message.text) else { return }
         // A summary is not a user-approved value. Never discard the exception
         // at the end of an explicit request to fit the old preview field.
-        var note = ContextNote(scope: .chat(turn.chatID), type: .decision, value: message.text, source: turn.user)
-        note.id = work.id
+        suggestDecision(message.text, from: turn, direct: true)
+    }
+
+    /// One pending review per original, shared by direct capture and the
+    /// optional local extractor. Neither path may replace a manual decision.
+    mutating func suggestDecision(_ value: String, from turn: TurnSummary, direct: Bool) {
+        // The short excerpt is a staging row, not another durable memory.
+        context.summaries[turn.reply] = nil
+        guard context.notes[turn.reply] == nil,
+              !context.notes.values.contains(where: { $0.source == turn.user && !$0.isGoalPreview }) else { return }
+        var note = ContextNote(scope: .chat(turn.chatID), type: .decision, value: value, source: turn.user)
+        if direct { note.id = turn.reply }
         note.version = 1
-        note.revision = turn.revision
+        note.revision = direct ? turn.revision : app.revision + 1
         note.automatic = true
         note.status = .candidate
         context.notes[note.id] = note
