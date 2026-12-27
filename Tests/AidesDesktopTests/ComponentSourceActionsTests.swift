@@ -22,16 +22,20 @@ struct ComponentSourceActionsTests {
                         ])])])
     }
 
-    private func client(_ connections: [JSON] = [], status: String = "active") async -> ComponentClient {
+    private func client(for package: JSON, connections: [JSON] = [], status: String = "active") async -> ComponentClient {
         let access = Dictionary(grouping: connections, by: \.fieldID).mapValues { _ in
             JSON.object(["status": .string(status)])
         }
-        let catalog = JSON.object(["revision": .number(1), "connections": .array(connections), "accountAccess": .object(access)])
+        let catalog = JSON.object(["revision": .number(1), "installations": .array([package]),
+                                   "connections": .array(connections), "accountAccess": .object(access)])
         let result = ComponentClient(area: UUID()) { request in
             #expect(request["action"] == .string("catalog"))
             return catalog
         }
         await result.refresh(force: true)
+        #expect(result.installations == [package])
+        #expect(result.connections == connections)
+        #expect(result.message == nil)
         return result
     }
 
@@ -39,7 +43,7 @@ struct ComponentSourceActionsTests {
         let package = item(UUID().uuidString)
         let source = JSON.object(["id": .string("search")])
         #expect(package.sourceTitle(source) == "Find videos")
-        let empty = await client()
+        let empty = await client(for: package)
         for status in [ComponentCapabilityServices.Access.approval, .unknown, .unavailable, .tokenOnly, .connect] {
             let availability = ComponentCapabilityServices(["search": status])
             let actions = ComponentSourceActions(item: package, entry: "search", client: empty,
@@ -60,19 +64,20 @@ struct ComponentSourceActionsTests {
             account.updating("declaration", .string("playlists"))
         ]
         for row in wrongScope {
-            let actions = ComponentSourceActions(item: package, entry: "search", client: await client([row]), canConnect: false)
+            let current = await client(for: package, connections: [row])
+            let actions = ComponentSourceActions(item: package, entry: "search", client: current, canConnect: false)
             #expect(actions.connections.isEmpty)
             #expect(!actions.addSource)
         }
         for status in ["active", "paused", "disconnected", "reauthorizationRequired", "newerHostStatus"] {
-            let current = await client([account], status: status)
+            let current = await client(for: package, connections: [account], status: status)
             let actions = ComponentSourceActions(item: package, entry: "search", client: current, canConnect: true)
             #expect(!actions.connect)
             #expect(actions.connections == [account])
             #expect(actions.addSource == (status == "active"))
             #expect(actions.selectable.contains(account.fieldID) == (status == "active"))
         }
-        let duplicate = await client([account, account])
+        let duplicate = await client(for: package, connections: [account, account])
         let ambiguous = ComponentSourceActions(item: package, entry: "search", client: duplicate, canConnect: false)
         #expect(!ambiguous.addSource)
     }
@@ -81,11 +86,12 @@ struct ComponentSourceActionsTests {
         let installation = UUID().uuidString
         let account = JSON.object(["id": .string(UUID().uuidString), "entry": .string("search"),
                                    "installation": .string(installation), "declaration": .string("search")])
-        let authorized = ComponentSourceActions(item: item(installation), entry: "search",
-                                                client: await client([account]), canConnect: false)
+        let package = item(installation)
+        let current = await client(for: package, connections: [account])
+        let authorized = ComponentSourceActions(item: package, entry: "search", client: current, canConnect: false)
         #expect(authorized.addSource)
-        let local = ComponentSourceActions(item: item(installation, independent: true), entry: "search",
-                                           client: await client(), canConnect: false)
+        let mixed = item(installation, independent: true)
+        let local = ComponentSourceActions(item: mixed, entry: "search", client: await client(for: mixed), canConnect: false)
         #expect(local.addSource)
         #expect(!local.connect)
     }
