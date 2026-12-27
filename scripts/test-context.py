@@ -208,7 +208,7 @@ def lookup_scope(cases, client, peer, project, model):
         trace = peer.request("GET","/context/trace/"+task)
         docs = [client.request("GET","/context/source/"+task+"/"+s["id"])["text"]
                 for s in trace["sources"] if s["kind"]=="reference"]
-        markers = [k for k in ("ACT52","STD28") if any(k in value for value in docs)]
+        markers = [k for k in ("ACT52","STD28","OTHER96") if any(k in value for value in docs)]
         loaded = any(s["kind"]=="skill" for s in trace["sources"])
         expected = row["expect"]
         passed = {
@@ -217,6 +217,8 @@ def lookup_scope(cases, client, peer, project, model):
             "useLibrary": bool(markers),
             "useReviewMethod": loaded,
             "compareBoth": loaded and set(markers) == {"ACT52", "STD28"},
+            "compareSources": set(markers) == {"ACT52", "STD28"},
+            "oneRecord": set(markers) == {"ACT52"},
             "noMethod": not loaded and bool(markers),
         }[expected]
         print(row["id"], "calls", trace["calls"], "method", loaded, "documents", markers, "pass", passed)
@@ -225,7 +227,7 @@ def lookup_scope(cases, client, peer, project, model):
     require(not failures, "Check scope: " + str(failures))
 
 
-def exercise(server, root, preview, selected_only=False, scope_cases=None):
+def exercise(server, root, preview, selected_only=False, scope_cases=None, third=False):
     server.environment["AIDES_TEST_COMPONENT_ROOT"] = str(server.data.resolve())
     anonymous = server.start()
     owner = anonymous.post("/pair", {"code": server.invite(), "name": "Context Preview"})
@@ -267,8 +269,11 @@ def exercise(server, root, preview, selected_only=False, scope_cases=None):
         folder = root / name
         folder.mkdir()
         if scope_cases and area == coding:
-            (folder / "report.md").write_text("验收标准核查记录 · recovery report ACT52. Offline restore completed.")
+            (folder / "report.md").write_text(("验收记录。重新连接耗时 27 秒。" if third else "验收标准核查记录") +
+                                              " · recovery report ACT52. Offline restore completed.")
             (folder / "验收标准.md").write_text("验收标准 · Acceptance criteria STD28. Verify offline restore.")
+            if third:
+                (folder / "shipping.md").write_text("校对记录 · Send the project books to the library OTHER96.")
         elif selected_only and area == coding:
             (folder / "WD19.md").write_text("验收标准 Drawing WD19 uses material OUTSIDE77.")
             (folder / "Zebra.md").write_text("Drawing WD19 uses material INSIDE19.")
@@ -531,6 +536,7 @@ if __name__ == "__main__":
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--selected-only", action="store_true")
     parser.add_argument("--scope-cases", type=Path, help="Synthetic lookup scope cases on a disposable server")
+    parser.add_argument("--third", action="store_true", help="Add a distractor to the synthetic scope check")
     args = parser.parse_args()
     if args.scope_cases and (args.preview or args.selected_only):
         parser.error("Run scope cases separately on a disposable server.")
@@ -540,7 +546,7 @@ if __name__ == "__main__":
     root = Path(tempfile.mkdtemp(prefix="aides-context-preview-", dir="/private/tmp") if args.preview else tmp.name)
     server = Server(args.binary.resolve(), root)
     try:
-        exercise(server, root, args.preview, args.selected_only, args.scope_cases)
+        exercise(server, root, args.preview, args.selected_only, args.scope_cases, args.third)
     finally:
         server.stop()
         if tmp:
