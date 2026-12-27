@@ -66,7 +66,8 @@ struct UsageSettingsTests {
         for method in CloudConnectionMethod.allCases {
             let row = WorkspaceUsage.Connection.cloud(method, enabled: method == .openAIKey)
             #expect(usage.connections.contains(row))
-            #expect(row.name == method.provider.name + " · " + L10n.lookup(expectedMethods[method] ?? "API Key"))
+            #expect(row.name == method.provider.name)
+            #expect(row.method == L10n.lookup(expectedMethods[method] ?? "API Key"))
             #expect(row.status == (method == .openAIKey ? L10n.text("Enabled") : L10n.text("Disabled")))
             #expect(usage.usageLink(for: row) == (method == .chatGPTSubscription ? ChatGPTLinks.usage : nil))
         }
@@ -86,6 +87,8 @@ struct UsageSettingsTests {
         state.models = [local(ready: false), local(.ollama, ready: true)]
         let localOnly = WorkspaceUsage(state, allowProviderLinks: true)
         #expect(localOnly.connections == [.local(.mlx, available: false), .local(.ollama, available: false)])
+        #expect(localOnly.connections.map(\.name) == [ProviderKind.mlx.label, ProviderKind.ollama.label])
+        #expect(localOnly.connections.allSatisfy { $0.method == L10n.text("Local execution") })
         #expect(!localOnly.hasLegacyCloudModels)
         state.models.append(ModelProfile(name: "ChatGPT Subscription", kind: .chatGPT, endpoint: "", model: "Legacy"))
         state.chatGPTAccount = "private-account@example.test"

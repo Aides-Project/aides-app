@@ -45,8 +45,15 @@ struct WorkspaceUsage: Equatable {
 
         var name: String {
             switch self {
-            case .cloud(let method, _): method.provider.displayLabel + " · " + method.displayLabel
-            case .local(let kind, _): kind.label + " · " + L10n.text("Local execution")
+            case .cloud(let method, _): method.provider.displayLabel
+            case .local(let kind, _): kind.label
+            }
+        }
+
+        var method: String {
+            switch self {
+            case .cloud(let method, _): method.displayLabel
+            case .local: L10n.text("Local execution")
             }
         }
 
@@ -99,18 +106,25 @@ struct WorkspaceUsage: Equatable {
 struct UsageSettingsView: View {
     let workspace: Workspace
     @Environment(\.desktopPalette) private var palette
-    let canManageModels: Bool
-    let manageModels: () -> Void
+    let openServer: (() -> Void)?
+    let manageModels: (() -> Void)?
 
     var body: some View {
         switch UsagePageState(workspace) {
         case .syncing:
             ProgressView(L10n.text("Syncing workspace usage…"))
         case .disconnected:
-            ContentUnavailableView(
-                L10n.text("Not connected"), systemImage: "network.slash",
-                description: Text(L10n.text("Connect to the workspace to see recorded usage and billing methods."))
-            )
+            ContentUnavailableView {
+                Label(L10n.text("Not connected"), systemImage: "network.slash")
+            } description: {
+                Text(L10n.text("Connect to the workspace to see recorded usage and billing methods."))
+            } actions: {
+                if let openServer {
+                    Button(L10n.text("Server"), action: openServer)
+                        .buttonStyle(.desktopFlatProminent)
+                        .accessibilityIdentifier("usage-open-server")
+                }
+            }
         case .loaded(let usage):
             Form {
                 recordedUsage(usage.totals)
@@ -132,29 +146,24 @@ struct UsageSettingsView: View {
         } header: {
             DesktopSectionHeader(L10n.text("Recorded workspace usage"))
         } footer: {
-            Text(L10n.text("Aides records cumulative usage across the workspace, including local models and automations. Some models may not report token counts."))
-                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
-                .multilineTextAlignment(.leading)
+            if totals != nil {
+                Text(ccText(
+                    "Cumulative totals include all connections, local models and automations. Some models omit token counts. Check your provider’s bill for charges.",
+                    "工作区累计用量包含本地模型和自动化，不按连接拆分。部分模型未返回 Token 数，费用以服务商账单为准。"
+                ))
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 
     private func usageRow(_ title: String, _ number: Int) -> some View {
-        let count = Text(WorkspaceUsage.Totals.display(number))
-            .desktopUIFont(.body, monospacedDigit: true)
-            .textSelection(.enabled)
-        return ViewThatFits(in: .horizontal) {
-            HStack {
-                Text(title).fixedSize()
-                Spacer(minLength: 8)
-                count.fixedSize()
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                count
-            }.fixedSize(horizontal: false, vertical: true)
+        SettingsPairLayout {
+            Text(title)
+            Text(WorkspaceUsage.Totals.display(number))
+                .desktopUIFont(.body, monospacedDigit: true)
+                .textSelection(.enabled)
         }
+        .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
     }
 
@@ -166,17 +175,14 @@ struct UsageSettingsView: View {
             ForEach(usage.connections.indices, id: \.self) { index in
                 let connection = usage.connections[index]
                 VStack(alignment: .leading, spacing: 5) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack {
-                            Text(connection.name).fixedSize()
-                            Spacer(minLength: 8)
-                            Text(connection.status).desktopUIFont(.callout).fixedSize()
-                        }
+                    SettingsPairLayout {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(connection.name)
-                            Text(connection.status).desktopUIFont(.callout)
+                            Text(connection.method).desktopUIFont(.callout)
                         }
+                        Text(connection.status).desktopUIFont(.callout)
                     }
+                    .accessibilityElement(children: .combine)
                     Text(connection.billing).desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                     if let url = usage.usageLink(for: connection) {
                         Link(L10n.text("Manage ChatGPT plan usage"), destination: url).desktopLink()
@@ -190,18 +196,17 @@ struct UsageSettingsView: View {
                 Text(L10n.text("Older model records have no cloud connection details."))
                     .foregroundStyle(palette.secondary.color)
             }
-            if canManageModels {
-                Button(L10n.text("Manage models…"), action: manageModels)
-                    .accessibilityIdentifier("usage-manage-models")
-            }
         } header: {
-            DesktopSectionHeader(L10n.text("Current connections and billing methods"))
-        } footer: {
-            Text(L10n.text("Workspace totals are not split by connection. Check with each provider for your bill."))
-                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            SettingsPairLayout {
+                DesktopSectionHeader(L10n.text("Current connections and billing methods"))
+                if let manageModels {
+                    Button(L10n.text("Manage models…"), action: manageModels)
+                        .buttonStyle(.desktopFlat)
+                        .desktopUIFont(.body, weight: .regular)
+                        .accessibilityIdentifier("usage-manage-models")
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

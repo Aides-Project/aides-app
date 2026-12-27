@@ -295,9 +295,11 @@ struct SettingsOverlay: View {
         switch pane {
         case .general: GeneralSettingsView()
         case .usage:
-            UsageSettingsView(workspace: workspace, canManageModels: isAvailable(.models)) {
-                leave(.pane(.models))
-            }
+            UsageSettingsView(
+                workspace: workspace,
+                openServer: isAvailable(.server) ? { leave(.pane(.server)) } : nil,
+                manageModels: isAvailable(.models) ? { leave(.pane(.models)) } : nil
+            )
         case .models, .permissions:
             modelPage.id(history.visit.model)
         case .memory: MemorySettingsView(workspace: workspace)
