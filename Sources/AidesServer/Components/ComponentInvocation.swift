@@ -1084,7 +1084,10 @@ extension ServerState {
             guard let origin = row["device"]?.uuid, row["area"]?.uuid == area,
                   let pageID = row["page"]?.uuid, let page = try? activeBinding(pageID),
                   page.projects.isEmpty || project.map(page.projects.contains) == true,
-                  page.area == area, page.generation == row["pageGeneration"]?.uuid, page.version == row["pageVersion"]?.intValue,
+                  page.area == area, page.generation == row["pageGeneration"]?.uuid,
+                  page.version == row["pageVersion"]?.intValue ||
+                    (row["status"] == .string("unknown") && page.generation != nil &&
+                     page.version == row["statusPageVersion"]?.intValue),
                   let binding = try? pageConnector(page), binding.id == row["binding"]?.uuid,
                   binding.generation == row["generation"]?.uuid, binding.version == row["version"]?.intValue,
                   let name = row["operation"],
@@ -1107,7 +1110,7 @@ extension ServerState {
                     guard (try? reviewPage(id, payload:.object(lookup), device:device)) != nil else { return nil }
                 }
                 summary = explicit ? name : display
-            case "unknown","dispatching": summary = .string(name.text+" · "+id.uuidString)
+            case "unknown","dispatching": summary = .string(name.text + "\n" + id.uuidString)
             default: return nil
             }
             var item: [String:CJ] = ["id":.id(id),"status":.string(status == "waiting" ? "waiting" : "unknown"),

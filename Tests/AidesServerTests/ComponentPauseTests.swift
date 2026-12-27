@@ -249,6 +249,18 @@ extension ComponentPauseTests {
                 "requestID":.id(UUID()), "readOnly":.bool(true), "input":.object([:])]), device:f.peer)
         }
         for page in pages { #expect(try await read(page)["status"] == .string("ok")) }
+        let uncertain = UUID()
+        let view = try #require(pages.first { $0.kind == .view })
+        let connector = try before.pageConnector(view)
+        try await f.service.store.update { state in
+            state.components.receipts[uncertain] = .object([
+                "source": .string("view"), "device": .id(f.peer), "status": .string("dispatching"),
+                "page": .id(view.id), "area": .id(area), "pageVersion": .int(view.version),
+                "pageGeneration": .id(try #require(view.generation)), "binding": .id(connector.id),
+                "generation": .id(try #require(connector.generation)), "version": .int(connector.version),
+                "operation": .string("recent"), "timestamp": .int(123), "payload": .string("private")
+            ])
+        }
         try await toggle(false)
         for page in pages { await #expect(throws: (any Error).self) { try await read(page) } }
         try await toggle(true)
@@ -259,6 +271,18 @@ extension ComponentPauseTests {
             #expect(reopened.version == page.version + 1)
             #expect(try await read(reopened)["status"] == .string("ok"))
         }
+        let inbox = try current.projectedReceipts(area:area, device:f.owner)
+        let row = try #require(inbox["items"]?.list.first { $0["id"] == .id(uncertain) })
+        #expect(row["status"] == .string("unknown") && row["payload"] == nil && row["review"] == .null)
+        #expect(row["version"] == .int(view.version + 1))
+        #expect(current.components.receipts[uncertain]?["pageVersion"] == .int(view.version))
+        #expect(throws: (any Error).self) {
+            try current.pageReceipt(uncertain, payload:.object(["binding":.id(view.id), "area":.id(area),
+                "version":.int(view.version + 1)]), device:f.peer)
+        }
+        var rebound = current
+        try rebound.bind(current.activeBinding(view.id))
+        #expect(try rebound.projectedReceipts(area:area, device:f.owner)["items"]?.list.isEmpty == true)
         #expect(before.components.settings == current.components.settings)
     }
 }

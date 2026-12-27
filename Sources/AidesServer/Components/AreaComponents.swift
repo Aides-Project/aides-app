@@ -195,8 +195,11 @@ extension ServerState {
 
     private mutating func suspendComponentWork(_ ids: Set<UUID>) throws -> Set<UUID> {
         // Retire open pages without changing connector dependencies or grants.
+        var retired = [UUID:ComponentBinding]()
         for i in (bindings ?? []).indices {
             guard let b = bindings?[i], ids.contains(b.id), b.kind == .view || b.kind == .widget else { continue }
+            guard b.version < Int.max else { throw Abort(.conflict) }
+            retired[b.id] = b
             bindings?[i].version += 1
         }
         var revoked = Set<UUID>()
@@ -207,12 +210,19 @@ extension ServerState {
             context.pageResults[id] = nil
             if row["status"] == .string("waiting"), let task = row["task"]?.uuid { waiting.insert(task) }
             // A remote effect may already have escaped. Do not claim cancellation.
-            if row["status"] == .string("dispatching") {
+            if row["status"] == .string("dispatching") || row["status"] == .string("unknown") {
                 var receipt = row.objectValue ?? [:]
                 receipt["status"] = .string("unknown")
                 for key in ["payload","summary","review","evidence"] { receipt[key] = nil }
+                if row["status"] == .string("dispatching") { revoked.insert(id) }
+                // Only the read-only status may follow an otherwise unchanged
+                // page after resume. Never update the original approval pin.
+                if let pageID = row["page"]?.uuid, let page = retired[pageID],
+                   let generation = page.generation, row["pageGeneration"] == .id(generation),
+                   (row["statusPageVersion"] ?? row["pageVersion"]) == .int(page.version) {
+                    receipt["statusPageVersion"] = .int(page.version + 1)
+                }
                 components.receipts[id] = .object(receipt)
-                revoked.insert(id)
             }
         }
         cancelComponentReviews(ids)
