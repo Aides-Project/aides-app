@@ -9,13 +9,14 @@ struct MetPreviewPanel: View {
     @ViewState private var visible = false
     @ViewState private var inWindow = false
     @ViewState private var requested = false
+    @ViewState private var closedByUser = false
 
     private var available: Bool { visible && inWindow && phase == .active && preview.active() }
     private func label(_ english: String, _ chineseText: String) -> String { chinese ? chineseText : english }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: preview.detail.title.isEmpty ? "The Met · " + preview.detail.objectID : preview.detail.title)
+            Text(verbatim: preview.detail.title.isEmpty ? "The Met #" + preview.detail.objectID : preview.detail.title)
                 .desktopUIFont(.headline).fixedSize(horizontal: false, vertical: true)
             if preview.phase == .ready {
                 Button { if available { requested = true } } label: {
@@ -34,10 +35,13 @@ struct MetPreviewPanel: View {
                     .accessibilityHidden(true)
                 Text(verbatim: preview.detail.citation)
                     .desktopUIFont(.caption).fixedSize(horizontal: false, vertical: true)
-                Button(label("Close preview", "关闭预览")) { preview.end() }.buttonStyle(.desktopFlat)
+                Button(label("Close preview", "关闭预览")) { closedByUser = true; preview.end() }.buttonStyle(.desktopFlat)
+            } else if closedByUser {
+                Text(label("Preview closed. Open the object details again to request a new preview.",
+                           "预览已关闭。再次打开作品详情可申请新的预览。")).foregroundStyle(DesktopSecondary())
             } else {
-                Text(label("Preview unavailable or closed. Request the object details again to check its current rights.",
-                           "预览不可用或已关闭。请再次查看作品详情，核对当前图像权利。"))
+                Text(label("Preview unavailable or expired. Request the object details again to check its current rights.",
+                           "预览不可用或已过期。请再次查看作品详情，核对当前图像权利。"))
                     .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
             }
         }

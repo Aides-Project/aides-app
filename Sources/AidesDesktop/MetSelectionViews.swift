@@ -29,21 +29,25 @@ struct MetOptions: View {
                       alignment: .leading, spacing: 6) {
                 ForEach(rows[start..<end]) { option in
                     let selected = state.text(department ? "departmentId" : "objectID") == option.id
-                    let name = department ? option.name + " · " + option.id : option.id
+                    let name = department ? option.name : option.id
                     Button {
                         if let updated = selection.select(option, department: department, fields: state) {
                             state = updated
                         }
                     } label: {
                         Label {
-                            Text(verbatim: name).multilineTextAlignment(.leading)
-                                .fixedSize(horizontal: false, vertical: true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: name).multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if department { Text(verbatim: "#" + option.id).desktopUIFont(.caption) }
+                            }
                         } icon: {
                             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                         }
                     }
                     .buttonStyle(.desktopFlat)
-                    .accessibilityLabel(Text(verbatim: title + " · " + name))
+                    .accessibilityLabel(Text(verbatim: title))
+                    .accessibilityValue(Text(verbatim: department ? name + " (#" + option.id + ")" : name))
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityIdentifier((department ? "met-department-" : "met-object-") + option.id)
                 }
@@ -80,17 +84,21 @@ struct MetComparisonPanel: View {
                 let title = included ? label("In comparison", "已加入比较") :
                     (full ? label("Remove a work to add another", "移除一件作品后可继续添加") :
                         label("Add to comparison", "加入比较"))
+                NativePanelFact(label("Object","作品"), candidate.title.isEmpty ? "#" + candidate.id : candidate.title)
                 Button { selection.include(candidate) } label: {
-                    Label(title + " · " + candidate.id, systemImage: included ? "checkmark" : "plus.circle")
+                    Label(title, systemImage: included ? "checkmark" : "plus.circle")
                         .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 }
                 .buttonStyle(.desktopFlat)
+                .accessibilityValue("#" + candidate.id)
                 .disabled(full || included)
                 .accessibilityIdentifier("met-compare-" + candidate.id)
             }
             if !works.isEmpty {
-                Text(verbatim: label("Compare works", "作品比较") + " · \(works.count)/\(MetChoices.capacity)")
-                    .desktopUIFont(.headline)
+                HStack(alignment: .firstTextBaseline) {
+                    Text(verbatim: label("Compare works", "作品比较")).desktopUIFont(.headline)
+                    Text(verbatim: "\(works.count)/\(MetChoices.capacity)").monospacedDigit()
+                }
                 Text(verbatim: label("Temporary metadata from The Met. Rights are as recorded at retrieval. Check the work again before using an image.",
                     "仅在此页临时比较大都会艺术博物馆的元数据。权利状态以抓取时为准，使用图像前请重新查看原作。"))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
@@ -108,8 +116,13 @@ struct MetComparisonPanel: View {
 
     private func card(_ work: MetChoices.Work) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text(verbatim: [work.title, "#" + work.id, work.accession].filter { !$0.isEmpty }.joined(separator: " · "))
+            Text(verbatim: work.title.isEmpty ? "#" + work.id : work.title)
                 .desktopUIFont(.headline).fixedSize(horizontal: false, vertical: true)
+            if !work.title.isEmpty { NativePanelFact(label("Object ID","作品编号"), work.id) }
+            NativePanelFact(label("Accession","藏品编号"), work.accession)
+            Button(label("Remove from comparison", "从比较中移除")) { selection.remove(work.id) }
+                .buttonStyle(.desktopFlat).accessibilityValue("#" + work.id)
+                .accessibilityIdentifier("met-remove-" + work.id)
             field(label("Artist", "作者"), work.artist)
             field(label("Date", "年代"), work.date)
             field(label("Medium", "材质与技法"), work.medium)
@@ -117,14 +130,12 @@ struct MetComparisonPanel: View {
             field(label("Image at retrieval", "抓取时图像状态"),
                   work.wasOpen ? label("Open access (CC0)", "开放图像（CC0）") : label("Metadata only", "仅元数据"))
             if !work.notice.isEmpty { field(label("Rights", "权利说明"), work.notice) }
-            field(label("Retrieved", "抓取时间"), work.fetched)
-            field(label("Revision", "修订时间"), work.revision)
-            DisclosureGroup(label("Citation", "图注与出处")) {
+            DisclosureGroup(label("Source and dates", "来源与时间")) {
+                field(label("Retrieved", "抓取时间"), work.fetched)
+                field(label("Revision", "修订时间"), work.revision)
                 Text(verbatim: work.citation).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Button(label("Remove", "移除") + " · " + work.id) { selection.remove(work.id) }
-                .buttonStyle(.desktopFlat).accessibilityIdentifier("met-remove-" + work.id)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
