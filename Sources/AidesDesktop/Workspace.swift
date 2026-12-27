@@ -612,7 +612,7 @@ final class Workspace {
         // A journal restart can leave an unsent draft in its window. Retain
         // only a restriction with no grants, on the very same paired host.
         // The composer must check the new host options before enabling Send.
-        let sameHost = service.endpoint == client?.endpoint && service.credential?.deviceID == deviceID &&
+        let sameHost = service.endpoint.url == client?.endpoint.url && service.credential?.deviceID == deviceID &&
             currentWorkspaceID == initial.sync?.cursor.workspaceID
         serviceReviews.values.forEach { $0.discard() }
         serviceReviews.removeAll()
