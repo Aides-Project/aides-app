@@ -1,4 +1,10 @@
 {
+  "Check delivery": "核对送达状态",
+  "Discard draft": "放弃草稿",
+  "Dismiss check": "放弃核对",
+  "Check the previous follow-up before sending again.": "再次发送前，请先核对上一条跟进消息的送达状态。",
+  "The host has not confirmed this follow-up.": "主机尚未确认收到这条跟进消息。",
+  "This does not cancel a message the host already received.": "此操作不会撤销主机已收到的消息。",
   "Waiting to start. Open the queue to withdraw a message.": "正在等待启动。可展开队列撤回消息。",
   "Review this message and the receiving model again.": "请重新核对消息和接收模型。",
   "Follow-ups are unavailable for this task or message.": "此任务或消息不支持跟进。",

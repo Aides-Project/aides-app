@@ -127,6 +127,26 @@ struct ChatFollowUpTests {
             workspaceID: s.id, route: s.target.route) != nil)
     }
 
+    @Test func pendingDeliveryRequiresTheSameRequestAndPayloadAfterTheParentEnds() throws {
+        var s = try Scenario()
+        let text = "Keep the comparison read-only."
+        let delivery = try ChatFollowUpDelivery(target: s.target, mode: .steer, text: text,
+            device: s.device, chat: s.state.chats[0])
+        #expect(delivery.matches(text, in: s.state.chats[0]))
+        #expect(!delivery.matches("Next draft", in: s.state.chats[0]))
+        #expect(!delivery.matches(text, in: Chat(title: "Other", role: .task)))
+        s.receipt(for: s.target.request(UUID(), mode: .steer, text: text))
+        s.state.tasks[0].status = .cancelled
+        #expect(!delivery.confirmed(in: s.state))
+        var tampered = s
+        tampered.receipt(for: s.target.request(delivery.id, mode: .steer, text: "Something else"))
+        #expect(!delivery.confirmed(in: tampered.state))
+        s.receipt(for: s.target.request(delivery.id, mode: .steer, text: text))
+        s.state.chatFollowUps[1].status = .unapplied
+        #expect(delivery.confirmed(in: s.state))
+        #expect(ChatFollowUpTarget.active(in: s.target.chatID, state: s.state) == nil)
+    }
+
     @Test func withdrawalIsOnlyForTheSelectedUnstartedChild() throws {
         var s = try Scenario()
         let target = s.target

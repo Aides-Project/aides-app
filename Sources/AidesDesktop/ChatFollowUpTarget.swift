@@ -61,6 +61,45 @@ struct ChatFollowUpTarget: Encodable, Equatable, Sendable {
     }
 }
 
+/// Survives switching chats without retaining the text or a cloud approval.
+/// A transport failure is only resolved by a matching host receipt or an
+/// explicit decision to discard the local attempt.
+struct ChatFollowUpDelivery: Identifiable {
+    private struct Fingerprint: Encodable {
+        let target: ChatFollowUpTarget
+        let mode: ChatFollowUpMode
+        let text: String
+    }
+
+    let target: ChatFollowUpTarget
+    let mode: ChatFollowUpMode
+    private let attempt: ChatSubmissionAttempt
+    var id: UUID { attempt.requestID }
+    var device: UUID { attempt.device }
+
+    init(target: ChatFollowUpTarget, mode: ChatFollowUpMode, text: String, device: UUID, chat: Chat) throws {
+        self.target = target
+        self.mode = mode
+        attempt = try ChatSubmissionAttempt(workspace: target.workspaceID, device: device, chat: chat,
+            body: Fingerprint(target: target, mode: mode, text: text.trimmed))
+    }
+
+    func matches(_ text: String, in chat: Chat) -> Bool {
+        guard let candidate = try? Self(target: target, mode: mode, text: text, device: device, chat: chat) else {
+            return false
+        }
+        return attempt.matches(candidate.attempt)
+    }
+
+    func confirmed(in state: AppState) -> Bool {
+        let key = ChatSubmission.messageID(device: device, chat: target.chatID, request: id)
+        guard let receipt = state.chatFollowUps.first(where: { $0.id == key }),
+              let chat = state.chats.first(where: { $0.id == target.chatID }),
+              matches(receipt.text, in: chat) else { return false }
+        return target.request(id, mode: mode, text: receipt.text).accepted(in: state, device: device)
+    }
+}
+
 /// Only the active sheet holds the text. Editing it, switching modes or
 /// changing the route or preference revision invalidates the review.
 final class ChatFollowUpReview: Identifiable {
@@ -70,15 +109,17 @@ final class ChatFollowUpReview: Identifiable {
     let text: String
     let recipient: String
     let session: ChatSession
+    let retryID: UUID?
     @MainActor private var consumed = false
 
-    init?(target: ChatFollowUpTarget, mode: ChatFollowUpMode, text: String, session: ChatSession) {
+    init?(target: ChatFollowUpTarget, mode: ChatFollowUpMode, text: String, session: ChatSession, retryID: UUID? = nil) {
         guard !target.route.kind.isLocal, let method = target.route.method,
               !text.trimmed.isEmpty, ModelContent.classify(text) == .ordinary else { return nil }
         self.target = target
         self.mode = mode
         self.text = text
         self.session = session
+        self.retryID = retryID
         recipient = method.provider.name + " · " + target.route.model
     }
 

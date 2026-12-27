@@ -150,7 +150,8 @@ struct ChatView: View {
                 guard followUpReview?.id == review.id else { return }
                 followUpReview = nil
                 if approved, canConfirm(review) {
-                    submitFollowUp(to: review.target, mode: review.mode, session: review.session, review: review)
+                    submitFollowUp(to: review.target, mode: review.mode, session: review.session,
+                                   review: review, retryID: review.retryID)
                 }
             }
         }
@@ -451,7 +452,9 @@ struct ChatView: View {
                     .foregroundStyle(DesktopSecondary())
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if sendingFollowUp || unconfirmedFollowUp || active != nil {
+            if let delivery = workspace.pendingFollowUps[chat.id], !sendingFollowUp {
+                recovery(for: delivery, target: target)
+            } else if sendingFollowUp || unconfirmedFollowUp || active != nil {
                 followUpNotice(target, mode: mode)
             } else if pendingReply != nil {
                 Text(L10n.text("Waiting to start. Open the queue to withdraw a message."))
@@ -522,6 +525,47 @@ struct ChatView: View {
             L10n.text("Send this message and approved context to \(model.name) in the cloud once")
     }
 
+    private func recovery(for delivery: ChatFollowUpDelivery, target: ChatFollowUpTarget?) -> some View {
+        let connected = ChatSession(workspace) != nil
+        let same = delivery.matches(draft, in: chat)
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(L10n.text("Check the previous follow-up before sending again."))
+            HStack(spacing: 12) {
+                Button(L10n.text("Check delivery")) {
+                    Task {
+                        if await workspace.checkFollowUp(delivery) {
+                            clearAttempt(delivery)
+                        }
+                    }
+                }
+                .disabled(!connected)
+                .accessibilityIdentifier("chat-follow-up-check")
+                if same, target == delivery.target, !delivery.confirmed(in: workspace.state) {
+                    Button(L10n.text("Retry")) {
+                        sendFollowUp(to: target, mode: delivery.mode, retryID: delivery.id)
+                    }
+                    .disabled(!connected)
+                    .accessibilityIdentifier("chat-follow-up-retry")
+                }
+                Button(same ? L10n.text("Discard draft") : L10n.text("Dismiss check")) {
+                    if workspace.discardFollowUp(delivery) { clearAttempt(delivery) }
+                }
+                .help(L10n.text("This does not cancel a message the host already received."))
+                .accessibilityIdentifier("chat-follow-up-discard")
+            }
+            .disabled(workspace.isWorking)
+            .buttonStyle(.plain)
+            .foregroundStyle(.tint)
+        }
+        .desktopUIFont(.callout)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func clearAttempt(_ delivery: ChatFollowUpDelivery) {
+        unconfirmedFollowUp = false
+        if delivery.matches(draft, in: chat) { draft = "" }
+    }
+
     private func followUpNotice(_ target: ChatFollowUpTarget?, mode: ChatFollowUpMode) -> some View {
         let message: String
         if sendingFollowUp {
@@ -549,7 +593,7 @@ struct ChatView: View {
                                          mode: ChatFollowUpMode, target: ChatFollowUpTarget?) -> some View {
         if let active {
             let session = ChatSession(workspace)
-            ChatFollowUpButtons(mode: mode, canSend: target != nil && canSendFollowUp,
+            ChatFollowUpButtons(mode: mode, canSend: target != nil && canSendFollowUp(retryID: nil),
                                 canStop: session != nil && !workspace.isWorking) {
                 sendFollowUp(to: target, mode: $0)
             } stop: {
@@ -720,22 +764,24 @@ struct ChatView: View {
 
     private var canSendDraft: Bool {
         workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil &&
+            workspace.pendingFollowUps[chat.id] == nil &&
             !workspace.isWorking && pendingReply == nil && !sendingFollowUp && !isPickingFiles && !draft.trimmed.isEmpty &&
             modelPrompt == .ready && contextReady && attachmentWarning == nil && !staleProjectCheck
     }
 
-    private var canSendFollowUp: Bool {
-        !sendingFollowUp && !workspace.isWorking && ChatSession(workspace) != nil &&
+    private func canSendFollowUp(retryID: UUID?) -> Bool {
+        workspace.pendingFollowUps[chat.id]?.id == retryID &&
+            !sendingFollowUp && !workspace.isWorking && ChatSession(workspace) != nil &&
             plainTextOnly && !draft.trimmed.isEmpty
     }
 
-    private func sendFollowUp(to target: ChatFollowUpTarget?, mode: ChatFollowUpMode) {
-        guard let target, canSendFollowUp, followUpReview == nil, let session = ChatSession(workspace),
+    private func sendFollowUp(to target: ChatFollowUpTarget?, mode: ChatFollowUpMode, retryID: UUID? = nil) {
+        guard let target, canSendFollowUp(retryID: retryID), followUpReview == nil, let session = ChatSession(workspace),
               editor.field?.hasMarkedText() != true else { return }
         if let event = NSApp.currentEvent, event.type == .keyDown && event.isARepeat { return }
         if !target.route.kind.isLocal {
             guard let review = ChatFollowUpReview(target: target, mode: mode, text: draft.trimmed,
-                                                  session: session) else {
+                                                  session: session, retryID: retryID) else {
                 workspace.error = L10n.text("Sensitive material was withheld. Remove the details or select a local model.")
                 return
             }
@@ -743,24 +789,24 @@ struct ChatView: View {
             followUpReview = review
             return
         }
-        submitFollowUp(to: target, mode: mode, session: session)
+        submitFollowUp(to: target, mode: mode, session: session, retryID: retryID)
     }
 
     private func canConfirm(_ review: ChatFollowUpReview) -> Bool {
-        canSendFollowUp && review.session == ChatSession(workspace) &&
+        canSendFollowUp(retryID: review.retryID) && review.session == ChatSession(workspace) &&
             review.matches(review.target, mode: review.mode, text: draft.trimmed) &&
             activeTask.flatMap(followUpTarget) == review.target
     }
 
     private func submitFollowUp(to target: ChatFollowUpTarget, mode: ChatFollowUpMode, session: ChatSession,
-                                review: ChatFollowUpReview? = nil) {
+                                review: ChatFollowUpReview? = nil, retryID: UUID? = nil) {
         let original = draft
         sendingFollowUp = true
         unconfirmedFollowUp = false
         Task {
             defer { sendingFollowUp = false }
             guard session == ChatSession(workspace), plainTextOnly else { return }
-            let accepted = await workspace.sendFollowUp(original, to: target, mode: mode, review: review)
+            let accepted = await workspace.sendFollowUp(original, to: target, mode: mode, review: review, retryID: retryID)
             guard draft == original else { return }
             if accepted { draft = "" }
             else { unconfirmedFollowUp = true }
