@@ -250,6 +250,8 @@ private struct AccountRecoveryReview: View {
         .accountPanel(width: 540, height: 480)
         .desktopUIFont(.body)
         .interactiveDismissDisabled(saving)
+        // Neither “Leave all off” nor “Restore selected” is an implicit exit.
+        .modalBackdropDismiss(disabled: saving || (selection != nil && !failed && payload != nil))
         .task(id:revision) {
             preview = nil
             selection = nil

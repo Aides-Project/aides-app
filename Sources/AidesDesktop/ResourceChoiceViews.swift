@@ -253,7 +253,8 @@ private struct ResourceChoiceSheet: View {
     @ViewState private var available = [ResourceOption]()
     @ViewState private var failure: String?
     @ViewState private var pending: UUID?
-    @ViewState private var busy = true
+    @ViewState private var listing = true
+    @ViewState private var starting = false
     @ViewState private var retry = UUID()
     @ViewState private var closed = false
 
@@ -270,7 +271,7 @@ private struct ResourceChoiceSheet: View {
                     } else if pending != nil {
                         ProgressView(ccText("Waiting for the resource Mac…", "正在等待资源所在的 Mac 选择…")).controlSize(.small)
                         Text(L10n.text("On the resource Mac, open Aides → Settings → Devices. Select the item in the system dialog and allow access if macOS asks. Return here to review and save."))
-                    } else if busy {
+                    } else if listing || starting {
                         ProgressView().controlSize(.small)
                     } else {
                         if !available.isEmpty {
@@ -288,23 +289,31 @@ private struct ResourceChoiceSheet: View {
                 }.frame(maxWidth:.infinity,alignment:.leading).fixedSize(horizontal:false,vertical:true)
             }
             Divider()
-            Button(L10n.text("Cancel"),role:.cancel) { closed = true; dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
+            Button(L10n.text("Cancel"), role: .cancel, action: close)
+                .keyboardShortcut(.cancelAction).disabled(starting)
         }
         .desktopUIFont(.body).privacySensitive().padding(18)
         .managementSheetSize(SourcePanel.size(height: 460))
         .onChange(of: current, initial: true) {
-            if !current { closed = true; dismiss() }
+            if !current { close() }
         }
-        .interactiveDismissDisabled(busy)
+        // Leaving while a ticket is live would ask the host to cancel it.
+        // Allow browsing (including discovery) to close, require explicit
+        // Cancel once an actual selection has been requested.
+        .interactiveDismissDisabled(starting || pending != nil)
+        .modalBackdropDismiss(disabled: starting || pending != nil || closed) {
+            guard !starting, pending == nil else { return }
+            close()
+        }
         .task(id: retry) {
-            guard current else { return }
+            guard current, !closed else { return }
             failure = nil
             if pending == nil {
-                busy = true
-                defer { busy = false }
+                listing = true
+                defer { listing = false }
                 do {
                     let reply = try await send(scope.request("available"))
-                    guard current, !Task.isCancelled else { return }
+                    guard current, !closed, !Task.isCancelled else { return }
                     available = try ResourceNotice.options(reply, scope: scope)
                 } catch ServerError.response(400, _) where scope.purpose == "projectEdit" {
                     failure = L10n.text("Update Aides on the workspace host to choose resources from this device.")
@@ -347,11 +356,17 @@ private struct ResourceChoiceSheet: View {
         try await workspace.resourceChoice(body,session:session,target:scope.target)
     }
 
+    private func close() {
+        guard !closed else { return }
+        closed = true
+        dismiss()
+    }
+
     private func begin(reuse: UUID?) {
-        guard current, !closed, !busy, pending == nil else { return }
-        busy = true
+        guard current, !closed, !listing, !starting, pending == nil else { return }
+        starting = true
         Task {
-            defer { busy = false }
+            defer { starting = false }
             do {
                 if let reuse, scope.purpose == "projectEdit" {
                     let resume = ComponentJSON.object(["op": .string("status"), "id": .string(reuse.uuidString)])
