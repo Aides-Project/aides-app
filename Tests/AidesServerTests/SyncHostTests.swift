@@ -315,7 +315,7 @@ struct SyncHostTests {
         #expect(result.status == .completed)
     }
 
-    @Test(arguments:["pause","area","disconnect","remove","device"])
+    @Test(arguments:["pause","leave","disconnect","remove","device"])
     func latePageCannotOutliveGrant(_ event: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -330,11 +330,16 @@ struct SyncHostTests {
             #expect(try state.components.checkpoint(id)?.draft?.next == "p2")
             switch event {
             case "pause": _ = try await f.manage("pauseRule",["rule":.id(id),"enabled":.bool(false)],as:f.remote.id)
-            case "area":
+            case "leave":
                 let gateway = OperationGateway(registry:ComponentRegistry(workspace:f.service.host.directory))
-                _ = try await gateway.manage(.object(["action":.string("areaEnabled"), "area":.id(f.area.id),
-                    "enabled":.bool(false), "revision":.int(state.contextRevision ?? 0),
+                let generation = try #require(state.installed?[source.component]?.generation)
+                _ = try await gateway.manage(.object(["action":.string("leave"), "area":.id(f.area.id),
+                    "installation":.string(source.component), "generation":.id(generation),
+                    "revision":.int(state.contextRevision ?? 0),
                     "workspaceID":.id(try #require(state.workspaceID))]), device:f.remote.id, service:f.service)
+                let left = await f.service.store.snapshot()
+                #expect(left.componentMembership[f.area.id]?.contains(source.component) != true)
+                #expect(left.componentMembership[f.second.id]?.contains(source.component) == true)
             case "disconnect": _ = try await f.manage("disconnect",["connection":.id(account.id)])
             case "remove": _ = try await f.manage("remove",["binding":.id(source.id)])
             case "device": _ = try await f.service.revoke(f.remote.id)

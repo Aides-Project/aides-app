@@ -119,15 +119,22 @@ struct DriveAgentConsentTests {
             await GoogleDriveAgentReview.$installed.withValue(nil) {
                 await #expect(throws:ComponentAdapterError.unavailable) { try await client.call(Self.finish,withdrawn) }
             }
-            let paused = try await begin(client,fields,denied:true)
-            try await client.f.service.store.update { $0.components.pausedAreas = [client.f.area.id] }
-            await #expect(throws:(any Error).self) { try await client.call(Self.finish,paused) }
-            try await client.f.service.store.update { $0.components.pausedAreas = [] }
-            await #expect(throws:ComponentAdapterError.denied) { try await client.call(Self.finish,paused) }
-            let invalidated = try await begin(client,fields,denied:true)
+            let removed = try await begin(client,fields,denied:true)
+            let before = await client.f.service.store.snapshot()
+            let generation = try #require(before.installed?[client.installation.uuidString]?.generation)
+            var membership: [String:CJ] = ["installation":.id(client.installation),"area":.id(client.f.area.id),
+                                            "generation":.id(generation),"revision":.int(before.contextRevision ?? 0)]
+            _ = try await client.call("leave",membership)
+            await #expect(throws:ComponentAdapterError.denied) { try await client.call(Self.finish,removed) }
+            membership["revision"] = .int(await client.f.service.store.snapshot().contextRevision ?? 0)
+            _ = try await client.call("join",membership)
+            await #expect(throws:ComponentAdapterError.denied) { try await client.call(Self.finish,removed) }
+            var current = fields
+            current["revision"] = .int(await client.f.service.store.snapshot().contextRevision ?? 0)
+            let invalidated = try await begin(client,current,denied:true)
             await OAuthCoordinator.current.invalidate(store:client.f.service.store,device:client.f.owner.id)
             await #expect(throws:ComponentAdapterError.denied) { try await client.call(Self.finish,invalidated) }
-            let revoked = try await begin(client,fields,denied:true)
+            let revoked = try await begin(client,current,denied:true)
             try await client.f.service.store.update { $0.app.devices.removeAll { $0.id == client.f.remote.id } }
             await #expect(throws:(any Error).self) { try await client.call(Self.finish,revoked) }
         }

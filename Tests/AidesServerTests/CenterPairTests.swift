@@ -214,9 +214,19 @@ struct CenterPairTests {
             _ = try await send(second,"join",member)
             let joined = try await send(first,"catalog")
             try #require(joined["installations"]?.list.first?["memberAreas"] == .array([.id(f.area.id)]))
-            var pause: [String:CJ] = ["workspaceID":workspace,"area":.id(f.area.id),"enabled":.bool(false)]
-            pause["revision"] = joined["revision"]
-            _ = try await send(first,"areaEnabled",pause)
+            try #require(joined["componentsAlwaysOn"] == .int(1) && joined["componentPause"] == nil)
+            for enabled in [false, true] {
+                var action = member
+                action["revision"] = joined["revision"]
+                action["enabled"] = .bool(enabled)
+                _ = try await send(second,"componentEnabled",action,status:409)
+                action["installation"] = nil
+                action["generation"] = nil
+                _ = try await send(first,"areaEnabled",action,status:409)
+                let unchanged = try await send(third,"catalog")
+                #expect(unchanged["revision"] == joined["revision"])
+                #expect(unchanged["installations"] == joined["installations"])
+            }
             let fresh = ["workspaceID":workspace,"fresh":CJ.bool(true)]
             try await f.remote.publish("1.0.1")
             await f.remote.truncateDownload()
@@ -231,7 +241,7 @@ struct CenterPairTests {
             try #require(updated["id"] == id && updated["generation"] != generation)
             #expect(updated["manifest"]?["version"] == .string("1.0.1"))
             #expect(updated["memberAreas"] == .array([.id(f.area.id)]))
-            #expect(updated["pausedMemberAreas"] == updated["memberAreas"])
+            #expect(updated["pausedMemberAreas"] == .array([]) && updated["pausedComponentAreas"] == .array([]))
             member["revision"] = after["revision"]
             _ = try await send(second,"leave",member,status:409)
             member["generation"] = updated["generation"]
