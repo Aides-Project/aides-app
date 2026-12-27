@@ -1,4 +1,5 @@
 import AidesCore
+import Darwin
 import Foundation
 import Testing
 @testable import AidesDesktop
@@ -6,7 +7,9 @@ import Testing
 @MainActor struct ChatProjectEditOriginalTests {
     @Test(arguments: ["", "\u{feff}第一行\r\nno newline"])
     func exclusiveVerifiedTextCopy(_ text: String) throws {
-        let home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let base = try #require(realpath(FileManager.default.temporaryDirectory.path, nil))
+        defer { free(base) }
+        let home = URL(filePath: String(cString: base)).appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: home) }
         let file = home.appending(path: "copy.txt")
