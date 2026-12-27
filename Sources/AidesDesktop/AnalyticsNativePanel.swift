@@ -140,9 +140,14 @@ struct AnalyticsNativeControls: View {
             }
             if session.busy { ProgressView().controlSize(.small) }
             if let problem = session.problem {
-                Text(problem == "denied" ? text("Permission denied.","权限已被拒绝。") :
-                     text("Check access, dates and the connection, then retry.","请核对权限、日期与连接后重试。"))
-                    .foregroundStyle(DesktopWarning())
+                if problem == "denied" {
+                    Text(text("Permission denied.","权限已被拒绝。")).foregroundStyle(DesktopWarning())
+                } else if let issue = ExternalServiceState(rawValue:problem), issue != .unavailable {
+                    Text(issue.message).foregroundStyle(DesktopWarning())
+                } else {
+                    Text(text("Check access, dates and the connection, then retry.","请核对权限、日期与连接后重试。"))
+                        .foregroundStyle(DesktopWarning())
+                }
             }
             if let receipt = session.receipt {
                 AnalyticsNativeResult(page:page,receipt:receipt,turn:session.turn,select:{ id in

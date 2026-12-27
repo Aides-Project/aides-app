@@ -19,13 +19,15 @@ final class HealthTileSession {
     }
 
     enum Result: Equatable {
-        case loading, empty, offline, rateLimited, unavailable
+        case loading, empty, offline, rateLimited, timedOut, denied, unavailable
         case average(Double, days: Int, partial: Bool, fetched: Date)
 
         init(_ response: ComponentJSON, metric: Metric) {
             switch response.text("status") {
             case "empty": self = .empty
             case "offline": self = .offline
+            case "timeout", "timedOut": self = .timedOut
+            case "denied", "forbidden": self = .denied
             case "rateLimited": self = .rateLimited
             case "ok", "partial":
                 guard let current = response["current"],
@@ -36,7 +38,7 @@ final class HealthTileSession {
                     self = .unavailable
                     return
                 }
-                if days == 0 { self = .empty; return }
+                if days == 0 { self = response.text("status") == "partial" ? .unavailable : .empty; return }
                 guard case .number(let value) = current["mean"], value.isFinite, value >= 0,
                       value < Double(Int.max), metric != .weight || value <= 2205 else {
                     self = .unavailable
@@ -78,11 +80,25 @@ final class HealthTileSession {
         work = Task {
             guard token == id, !Task.isCancelled else { return }
             guard current(), cutoff > .now else { clear(); return }
-            let response = try? await read()
+            let response: ComponentJSON
+            do { response = try await read() }
+            catch {
+                guard token == id, !Task.isCancelled else { return }
+                work = nil
+                guard current(), cutoff > .now else { clear(); return }
+                switch ExternalServiceState.classify(error) {
+                case .timedOut: result = .timedOut
+                case .offline: result = .offline
+                case .rateLimited: result = .rateLimited
+                case .insufficientPermissions: result = .denied
+                default: result = .unavailable
+                }
+                return
+            }
             guard token == id, !Task.isCancelled else { return }
             work = nil
             guard current(), cutoff > .now else { clear(); return }
-            guard let response, response.text("source") == source, let expires = response["expires"]?.intValue
+            guard response.text("source") == source, let expires = response["expires"]?.intValue
             else { result = .unavailable; return }
             let expiry = Date(timeIntervalSince1970: Double(expires))
             guard expiry > .now else { clear(); return }

@@ -183,7 +183,8 @@ struct SentryNativeContent: View {
         case "rateLimited": t("Sentry has limited requests. Wait before retrying.","Sentry 已限制请求频率，请稍后重试。")
         case "expired": t("Results expired. Run a new query.","结果已过期，请重新查询。")
         case "unavailable": t("Data unavailable. Check access and refresh the list.","数据不可用，请核对权限并刷新列表。")
-        default: t("Could not verify the result. Check your connection and retry.","无法验证结果，请检查连接并重试。")
+        default: ExternalServiceState(rawValue: session.notice)?.message ??
+            t("Could not verify the result. Check your connection and retry.","无法验证结果，请检查连接并重试。")
         }
     }
 

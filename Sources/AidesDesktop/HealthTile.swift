@@ -130,7 +130,11 @@ struct HealthTile: View {
         switch result {
         case .loading: ProgressView().controlSize(.small).accessibilityLabel(metric.name)
         case .empty: Text(ccText("No measured days in the last 7 days.", "近 7 天没有可用的测量数据。"))
-        case .offline: Text(L10n.text("Offline"))
+        case .offline: Text(ExternalServiceState.offline.message)
+        case .denied: Text(ccText("Check access to this metric in Area Settings.",
+                                  "请在领域设置中检查此项指标的查看权限。"))
+        case .timedOut: Text(ccText("Reading timed out. Hide it and choose a metric to try again.",
+                                    "读取超时。隐藏读数后可重新选择指标重试。"))
         case .rateLimited: Text(ccText("Request limit reached. Try again later.", "已达到请求上限，请稍后再试。"))
         case .unavailable: Text(ccText("Reading unavailable. Check access in the view.", "读数不可用，请打开页面检查访问权限。"))
         case let .average(value,days,partial,fetched):

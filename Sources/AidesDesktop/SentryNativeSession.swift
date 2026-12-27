@@ -151,7 +151,7 @@ final class SentryNativeSession {
                 if case ServerError.response(let code,_) = error, [401,403,404,409].contains(code) {
                     close()
                     await client.refresh(force:true)
-                } else { notice = "failed" }
+                } else { notice = ExternalServiceState.classify(error)?.rawValue ?? "failed" }
             }
         }
     }

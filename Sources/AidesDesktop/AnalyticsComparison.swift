@@ -195,7 +195,8 @@ private struct AnalyticsComparisonSheet: View {
         } catch {
             guard key == ticket, !Task.isCancelled else { return }
             clear()
-            message = ccText("Check access and the connection, then try again.", "请检查权限和连接后重试。")
+            message = ExternalServiceState.classify(error)?.message ??
+                ccText("Check access and the connection, then try again.", "请检查权限和连接后重试。")
         }
     }
 }

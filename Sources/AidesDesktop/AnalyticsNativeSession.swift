@@ -188,7 +188,7 @@ final class AnalyticsNativeSession {
                 if case ServerError.response(let status,_) = error, [401,403,404].contains(status) {
                     close()
                     await client.refresh(force:true)
-                } else { problem = "unavailable" }
+                } else { problem = ExternalServiceState.classify(error)?.rawValue ?? "unavailable" }
             }
         }
     }

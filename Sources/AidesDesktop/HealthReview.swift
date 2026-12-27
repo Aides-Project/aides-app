@@ -80,7 +80,7 @@ private struct HealthReviewSheet: View {
     @ViewState private var deadline: Date?
     @ViewState private var report: ComponentJSON?
     @ViewState private var reviewed: HealthReviewFilter?
-    @ViewState private var failed = false
+    @ViewState private var failure: String?
 
     private var current: Bool {
         active && phase == .active && ChatSession(workspace) != nil &&
@@ -108,10 +108,7 @@ private struct HealthReviewSheet: View {
                     metricControls
                     periodControls
                     actions
-                    if failed {
-                        Text(ccText("Check access and connectivity, or try a shorter period.",
-                                    "请检查授权和连接，或缩短查询区间重试。")).foregroundStyle(DesktopSecondary())
-                    }
+                    if let failure { Text(verbatim: failure).foregroundStyle(DesktopWarning()) }
                     if current, reviewed == filter, let report, let deadline, deadline > .now {
                         Text(ccText("Readings hidden at ", "读数将隐藏于 ") +
                              deadline.formatted(.dateTime.locale(L10n.locale).hour().minute().second()))
@@ -190,7 +187,7 @@ private struct HealthReviewSheet: View {
 
     private var actions: some View {
         NativeReportLine {
-            Button(failed ? ccText("Try again", "重试") :
+            Button(failure != nil ? ccText("Try again", "重试") :
                     report == nil ? ccText("Run report", "生成报告") : ccText("Refresh", "刷新")) {
                 clear()
                 deadline = .now.addingTimeInterval(180)
@@ -211,7 +208,7 @@ private struct HealthReviewSheet: View {
         deadline = nil
         report = nil
         reviewed = nil
-        failed = false
+        failure = nil
     }
 
     private func load(_ id: UUID) async {
@@ -239,7 +236,12 @@ private struct HealthReviewSheet: View {
             report = value
             ticket = nil
         } catch {
-            if ticket == id && !Task.isCancelled { clear(); failed = true }
+            if ticket == id && !Task.isCancelled {
+                clear()
+                failure = ExternalServiceState.classify(error)?.message ??
+                    ccText("Check access and connectivity, or try a shorter period.",
+                           "请检查授权和连接，或缩短查询区间重试。")
+            }
         }
     }
 }
