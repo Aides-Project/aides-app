@@ -1,4 +1,5 @@
 import AidesCore
+import AidesExecution
 import Foundation
 import Testing
 @testable import AidesServer
@@ -98,13 +99,11 @@ extension ProjectEditDirectoryTests {
         defer { f.cleanup() }
         let store = f.service.store
         let target: URL
-        let gateway: OperationGateway
         let claim: ClaimedReply
         var listener: Task<Int, any Error>?
         if remote {
             let session = try await RemoteProjectEditRunTests.Session(f, mode: .direct,
                                                                        prompt: "Please create folder docs/a/b.")
-            gateway = session.gateway
             claim = session.claim
             target = f.root.appending(path: "remote").appending(path: f.folder.lastPathComponent)
             try fm.createDirectory(at: target, withIntermediateDirectories: true)
@@ -113,7 +112,6 @@ extension ProjectEditDirectoryTests {
         } else {
             let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "请新建目录 docs/a/b")
             target = f.folder
-            gateway = tool.gateway
             claim = tool.claim
         }
         defer { listener?.cancel() }
@@ -121,13 +119,12 @@ extension ProjectEditDirectoryTests {
             let docs = target.appending(path: "docs")
             try fm.createDirectory(at: docs, withIntermediateDirectories: false)
             let run = claim.run.id
-            let offer = try await gateway.projectToolOffer(claim: claim, model: f.model, store: store)
-            let operation = try ProjectToolEdit.operation(run: run)
-            let command = try offer.directoryCommand("docs/a/b", operation: operation)
-            await #expect(throws: ApprovalWait.self) {
-                try await gateway.runProjectEdits(claim: claim, model: f.model, store: store,
-                                                  operation: operation, commands: [command])
-            }
+            let model = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
+                                     localModels: f.service.localModels, client: ModelClient())
+            let status = await AgentRuntime(claim, gateway: model, notifications: ReplyNotifications(),
+                                            registry: .init(workspace: f.service.host.directory), useLoop: true).run()
+            try #require(status == .waiting)
+            #expect(await store.snapshot().app.metrics.requests == 0)
             let pending = try await store.routedEditResult(run, device: f.owner).summary
             let review = try #require(pending.reviews.first)
             #expect(pending.files.first?.directoryPaths == ["docs/a", "docs/a/b"])
