@@ -116,7 +116,7 @@ private struct TravelPlanner: View {
                 Text(title("Plan a trip", "行程协作")).desktopUIFont(.title2, weight:.semibold)
                 if work != nil { ProgressView().controlSize(.small) }
                 Spacer()
-                Button(L10n.text("Done")) { dismiss() }
+                Button(L10n.text("Done")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if !notice.isEmpty { Text(verbatim:notice).foregroundStyle(DesktopSecondary()) }
             if current {
@@ -136,6 +136,7 @@ private struct TravelPlanner: View {
             }
         }
         .padding(20).frame(minWidth:460, idealWidth:600, maxWidth:720, minHeight:400, idealHeight:575)
+        .buttonStyle(.desktopFlat)
         .privacySensitive()
         .environment(\.selectionSource, Value.null)
         .onChange(of: current) { if !$1 { dismiss() } }
@@ -164,7 +165,7 @@ private struct TravelPlanner: View {
         .sheet(isPresented:Binding(get:{ waiting != nil }, set:{ if !$0 { waiting = nil } })) {
             if let request = waiting, let page = reviewing, let purpose {
                 ComponentApprovalSheet(source:client.pagePresentation(page).label, approval:request, waiting:$waiting,
-                    devices:DecisionDevices.localReview(in: workspace)) { review, approved in
+                    devices:DecisionDevices(request).labels(in: workspace, reviewing: true)) { review, approved in
                     launch {
                         guard let id = review["approval"] else { throw ServerError.invalidResponse }
                         let response = try await client.pageRequest("approve",binding:page,
@@ -185,7 +186,9 @@ private struct TravelPlanner: View {
     }
 
     @ViewBuilder private var plans: some View {
-        Button(title("Load active trips", "载入未归档行程")) { launch { try await loadTrips() } }
+        Button(trips.isEmpty ? title("Load active trips", "载入未归档行程") : L10n.text("Reload")) {
+            launch { try await loadTrips() }
+        }.buttonStyle(.desktopFlatProminent)
         if !trips.isEmpty {
             DesktopPicker(title("Trip", "行程"), selection: $trip, options:
                 [.init("", "—")] + trips.map { .init($0.fieldID, $0.text("title")) })
@@ -198,7 +201,7 @@ private struct TravelPlanner: View {
         if !items.isEmpty {
             let available = items.filter { $0.text("status") != "cancelled" && !$0.text("start").isEmpty }
             DesktopPicker(title("Departure or stay", "出发或住宿"), selection: $item, options:
-                [.init("", "—")] + available.map { .init($0.fieldID, $0.text("title") + " · " + $0.text("start")) })
+                [.init("", "—")] + available.map { .init($0.fieldID, $0.text("title") + " (" + $0.text("start") + ")") })
             .onChange(of: item) { weather = ""; maps = ""; owner = "" }
         }
     }
@@ -224,8 +227,11 @@ private struct TravelPlanner: View {
                                              input:.object(["id":id,"version":version]), purpose:.openMail)
                         }
                     } label: {
-                        Text(verbatim:[message.text("date"),message.text("sender"),message.text("subject")].joined(separator:" · "))
-                            .lineLimit(2)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: message.text("subject")).fixedSize(horizontal: false, vertical: true)
+                            Text(verbatim: message.text("sender")).desktopUIFont(.callout)
+                            Text(verbatim: message.text("date")).desktopUIFont(.caption)
+                        }.multilineTextAlignment(.leading)
                     }
                 }
             }
@@ -249,7 +255,7 @@ private struct TravelPlanner: View {
     @ViewBuilder private var calendar: some View {
         Text(title("Calendar", "日历")).desktopUIFont(.headline)
         if let departure {
-            Text(verbatim:"Travel · " + departure.date + " " + departure.time + " · " + departure.zone)
+            ReviewField(title: title("Departure", "出发时间"), value: departure.date + " " + departure.time + " " + departure.zone)
             ForEach(sources("calendar",["calendar"]), id:\.fieldID) { page in
                 Button(title("Review in ", "复核并添加到 ") + client.pagePresentation(page).label) {
                     launch { try await add(departure, to: page) }
@@ -355,10 +361,10 @@ private extension TravelPlanner {
     }
 
     func loadTrips() async throws {
-        trip = ""; revision = nil; trips = []; items = []; clearMail()
+        trip = ""; item = ""; owner = ""; revision = nil; trips = []; items = []; clearMail()
         let result = try await read(itinerary,source:"trips",operation:"trips",
             input:.object(["limit":.number(500),"sort":.string("title")]))
-        let all = result.items("items")
+        guard let all = result["items"]?.arrayValue else { throw ServerError.invalidResponse }
         guard result["total"]?.intValue == all.count else { throw ServerError.invalidResponse }
         trips = all.filter { !$0.flag("archived") }
         if trips.isEmpty { notice = title("Create a trip in Itinerary first.", "请先在行程页面新建行程。") }
@@ -367,11 +373,12 @@ private extension TravelPlanner {
     func loadItems(_ choice: String) async throws {
         let result = try await read(itinerary,source:"items",operation:"items",
             input:.object(["limit":.number(500),"filter":.object(["trip":.string(choice)])]))
-        let all = result.items("items")
+        guard let all = result["items"]?.arrayValue else { throw ServerError.invalidResponse }
         guard trip == choice, result["total"]?.intValue == all.count,
               all.allSatisfy({ $0.text("trip") == choice }) else { throw ServerError.invalidResponse }
+        guard let version = result["revision"]?.intValue else { throw ServerError.invalidResponse }
         items = all
-        revision = result["revision"]?.intValue
+        revision = version
     }
 
     func find(_ page: Value) async throws {
@@ -390,7 +397,8 @@ private extension TravelPlanner {
             notice = title("Inbox unavailable. Check access and try later.", "收件箱不可用，请检查权限后稍后重试。")
             return
         }
-        messages = result.items("items")
+        guard let results = result["items"]?.arrayValue else { throw ServerError.invalidResponse }
+        messages = results
         expiry = UUID()
         if result.text("status") == "partial" || !result.text("next").isEmpty {
             notice = title("Partial results. Narrow the date range.", "仅显示部分结果，请缩小日期范围。")
@@ -401,7 +409,8 @@ private extension TravelPlanner {
         let result = try await read(page,source:"rows",operation:"list",
             input:.object(["limit":.number(1),"ids":.array([.string(departure.eventID)])]))
         guard let revision = result["revision"] else { throw ServerError.invalidResponse }
-        if !result.items("items").isEmpty {
+        guard let existing = result["items"]?.arrayValue else { throw ServerError.invalidResponse }
+        if !existing.isEmpty {
             notice = title("Already linked. Check the existing calendar event.", "已关联，请核对已有日程。")
             return
         }
