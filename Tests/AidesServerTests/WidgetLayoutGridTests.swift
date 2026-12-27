@@ -22,7 +22,7 @@ struct WidgetLayoutGridTests {
             gateway = OperationGateway(registry: registry)
             let manifest = #"""
             {"id":"counts","name":"Counters","schemaVersion":1,"minAidesVersion":"0.5.0","version":"1.0.0",
-             "connectors":[{"id":"source","name":"Source","entry":"connectors/source.json"}],
+             "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}],
              "widgets":[{"id":"card","name":"Card","entry":"widgets/card.json","requires":["connector:source"]}]}
             """#
             let source = #"""
@@ -36,7 +36,7 @@ struct WidgetLayoutGridTests {
             setup.app.devices += [local, peer]
             setup.app.areas = [first, other]
             try registry.install(LocalImport(source: "test", files: ["component.json": Data(manifest.utf8),
-                "connectors/source.json": Data(source.utf8), "widgets/card.json": Data(page.utf8)]), state: &setup)
+                "connector/source.json": Data(source.utf8), "widgets/card.json": Data(page.utf8)]), state: &setup)
             let key = try #require(setup.installed?.values.first?.storageKey)
             setup.components.areaMembers = [first.id: [key], other.id: [key]]
             var ids = [UUID]()
