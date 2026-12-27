@@ -157,12 +157,17 @@ struct ChatProjectEditActionSheet: View {
             Text(verbatim: name).fixedSize(horizontal: false, vertical: true)
             Text(verbatim: status(file, options: options)).foregroundStyle(ReviewSecondary())
         }
-        let open = expanded.contains(file.id)
-        Button(open ? ccText("Collapse changes", "收起更改") : ccText("View changes", "查看更改")) {
-            if open { expanded.remove(file.id) } else { expanded.insert(file.id) }
-        }.desktopLink().accessibilityHint(Text(verbatim: path))
-        if open {
-            ChatProjectEditDiff(workspace: workspace, results: results, file: file, refresh: refresh)
+        if file.status == .unknown {
+            ChatProjectEditOriginal(workspace: workspace, results: results, file: file, refresh: refresh)
+        }
+        if file.status != .unknown || (file.expires ?? .distantPast) > .now {
+            let open = expanded.contains(file.id)
+            Button(open ? ccText("Collapse changes", "收起更改") : ccText("View changes", "查看更改")) {
+                if open { expanded.remove(file.id) } else { expanded.insert(file.id) }
+            }.desktopLink().accessibilityHint(Text(verbatim: path))
+            if open {
+                ChatProjectEditDiff(workspace: workspace, results: results, file: file, refresh: refresh)
+            }
         }
     }
 
