@@ -194,6 +194,7 @@ extension ServerState {
                                      fallback: zh ? "每日阅读时长" : "Daily reading time") {
                     blocks.append(chart)
                 }
+                if let groups = week.groupedSummary { blocks.append(groups) }
                 blocks += week.quotes
                 blocks += week.explanation
                 if let file = stage(week.download, blockID: "weekly-report", kind: "file",

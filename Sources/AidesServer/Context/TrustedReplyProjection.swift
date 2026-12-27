@@ -120,6 +120,9 @@ struct TrustedReplyProjection: Sendable {
                     table = VerifiedReplyTable(storage: result)
                     origin = identifier
                 }
+            case let .workspace(locator):
+                guard location == locator.location, (try? state.validateWorkspaceSource(locator, for: request)) != nil
+                else { continue }
             case let .selectedMessage(id):
                 guard id == location.id, basis.reference != nil else { continue }
             case let .skill(id, version, .supplement(name)):
@@ -142,7 +145,7 @@ struct TrustedReplyProjection: Sendable {
             totalSource = first.identity
             verifiedTotal = summary
             week = WeeklyReply(request: weekly, identity: first.identity, source: origin,
-                               table: table, reading: reading, summary: summary, quotes: quotes)
+                               table: table, reading: reading, quotes: quotes)
             return
         }
         // Calculation and display use exactly the same digest-checked rows.
@@ -259,6 +262,12 @@ struct TrustedReplyProjection: Sendable {
         return result
     }
 
+    func tableAttachment(_ block: PresentationProposal.Block) -> ReplyAttachment? {
+        guard block.kind == "table", canvasInput == nil,
+              let item = allowed(block), let source = item.origin, let table = item.table else { return nil }
+        return .init(data: table.csv, format: .csv, source: source)
+    }
+
     /// Pin the final inline value only after the proposal identity has been
     /// checked. Generated tables cannot attach their own source key.
     func pinInline(_ block: MessageBlock) -> MessageBlock? {
@@ -297,6 +306,9 @@ struct TrustedReplyProjection: Sendable {
                 requests.append(.init(id: "source-chart", kind: "chart", fallback: "Chart",
                                      payload: .object(["kind": .string(kind)]), source: item.key))
             }
+        }
+        if offer.kinds.contains("table") {
+            requests.append(.init(id: "source-table", kind: "table", fallback: "Table", source: item.key))
         }
         if exportRequested {
             requests.append(.init(id: "source-file", kind: "file", fallback: "CSV", source: item.key))
@@ -378,6 +390,8 @@ extension ServerState {
         var match: LibraryDocument?
         for binding in bindings ?? [] where binding.kind == .connector && binding.area == request.scope.areaID {
             if let choice = request.selection?.scopedCanvasSummary, choice.bindingID != binding.id { continue }
+            if let choice = request.selection?.reportCanvas, choice.documentID == location.id,
+               choice.bindingID != binding.id || choice.version != location.version { continue }
             guard componentsAllowed(binding), bindingInTime(binding.id),
                   basis.epoch(for: binding) == componentEpoch(binding),
                   binding.projects.isEmpty || binding.projects.contains(where: { $0 == request.scope.projectID }),

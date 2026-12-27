@@ -173,3 +173,31 @@ extension MixedReplySourceTests {
         #expect(redacted.presentation?.blocks.contains { $0.kind == "math" } == true)
     }
 }
+
+extension MixedReplySourceTests {
+    @Test func alteredRecordsDistinguishZeroFromUnreportedReadings() async throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Fixtures/ReadingBaseline/week.csv")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        for missing in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let csv = missing ? text.split(separator: "\n").dropLast().joined(separator: "\n")
+                : text.replacingOccurrences(of: ",45", with: ",0")
+            var f = try await Fixture(root, question: "给我一份阅读周报，附上均值公式和明细。", csv: csv)
+            let message = try f.complete("999")
+            #expect(message.text.contains("235"))
+            #expect(!message.text.contains("999"))
+            let blocks = try #require(message.presentation?.blocks)
+            if missing {
+                #expect(message.text.contains("缺少") && !message.text.contains("33.57"))
+                #expect(!blocks.contains { $0.kind == "math" })
+                #expect(!blocks.contains { $0.id.hasSuffix(":groups") })
+            } else {
+                #expect(message.text.contains("33.57"))
+                #expect(blocks.contains { $0.kind == "math" && $0.text?.contains("235") == true })
+                #expect(blocks.contains { $0.id.hasSuffix(":groups") && $0.text?.contains("65") == true })
+            }
+        }
+    }
+}

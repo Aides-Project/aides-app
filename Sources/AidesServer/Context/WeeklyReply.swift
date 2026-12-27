@@ -10,7 +10,6 @@ struct WeeklyReply: Sendable {
     let source: ArtifactSource
     let table: VerifiedReplyTable
     let reading: VerifiedWeeklyReading
-    let summary: String
     let quotes: [MessageBlock]
 
     private var chinese: Bool { request.chinese }
@@ -32,6 +31,16 @@ struct WeeklyReply: Sendable {
     var download: ReplyAttachment? {
         guard request.download, let data = table.weeklyReport(chinese: chinese) else { return nil }
         return ReplyAttachment(data: data, format: .markdown, source: source)
+    }
+
+    var groupedSummary: MessageBlock? {
+        guard request.details, let weekend = reading.weekend, reading.mean != nil else { return nil }
+        let values = [(chinese ? "工作日" : "Weekdays", reading.total - weekend),
+                      (chinese ? "周末" : "Weekend", weekend)]
+        let columns = chinese ? "| 时段 | 分钟 |" : "| Period | Minutes |"
+        let rows = values.map { "| \($0.0) | \($0.1) |" }
+        let text = ([columns, "| --- | ---: |"] + rows).joined(separator: "\n")
+        return identity.pin(.init(id: "groups", kind: "markdown", fallback: text, text: text))
     }
 
     var explanation: [MessageBlock] {
