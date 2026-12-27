@@ -50,10 +50,12 @@ struct ComponentSetupTarget: Identifiable, Equatable {
         return conflicts.contains { $0.id.hasPrefix(short) } ? title.id : short
     }
 
+    static var importedPackage: String { ccText("Imported package", "本地导入") }
+
     var source: String {
         switch origin {
         case "official": L10n.text("Official")
-        case "local": L10n.text("Local")
+        case "local": Self.importedPackage
         default: L10n.text("Community")
         }
     }
@@ -195,6 +197,8 @@ struct ComponentSetupFlow: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         Text(L10n.text("Choose an Area")).desktopUIFont(.title3, weight: .semibold)
+                        SettingsDetail(L10n.text("Workspace host"), value: workspace.componentHostName)
+                            .accessibilityIdentifier("setup-workspace-host")
                         Text(ccText("Choose where to use this component. Review actions and data before enabling it.",
                                     "选择使用此组件的领域，启用前可核对操作和数据。"))
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())

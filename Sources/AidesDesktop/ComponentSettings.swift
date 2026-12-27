@@ -319,7 +319,7 @@ struct ComponentConfirmation {
 
 extension ComponentJSON {
     var packageOrigin: String {
-        isOfficial ? L10n.text("Official") : (text("source") == "local" ? L10n.text("Local") : L10n.text("Community"))
+        isOfficial ? L10n.text("Official") : (text("source") == "local" ? ComponentSetupTarget.importedPackage : L10n.text("Community"))
     }
 
     var trustedPackageLabel: String {

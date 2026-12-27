@@ -85,7 +85,7 @@ extension ComponentSetupTests {
     @Test func setupShowsOneLocalizedOriginAndDistinguishesOnlySameNameInstallations() throws {
         let local = row(instance, generation).updating("source", .string("local"))
         let target = try #require(ComponentSetupTarget.resolve(receipt, in: [local], device: device, reset: 0))
-        #expect(target.subtitle(area: nil) == L10n.text("Local"))
+        #expect(target.subtitle(area: nil) == ccText("Imported package", "本地导入"))
         #expect(target.subtitle(area: "Work") == "Work")
         #expect(target.disambiguation == nil)
         let unverified = local.updating("source", .string("official"))
@@ -97,6 +97,23 @@ extension ComponentSetupTests {
         let collision = other.updating("id", .string(samePrefix))
         let precise = try #require(ComponentSetupTarget.resolve(receipt, in: [local, collision], device: device, reset: 0))
         #expect(precise.disambiguation == instance.uuidString)
+    }
+
+    @MainActor @Test func importedPackageOriginNeverClaimsToBeTheWorkspaceHost() throws {
+        let suite = "aides.setup-origin." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let localization = DesktopLocalization(preferences: defaults)
+        let local = row(instance, generation).updating("source", .string("local"))
+        let target = try #require(ComponentSetupTarget(local, device: device, reset: 0))
+        DesktopLocalization.$shared.withValue(localization) {
+            for (language, label) in [(AppLanguage.english, "Imported package"), (.simplifiedChinese, "本地导入")] {
+                localization.language = language
+                #expect(target.subtitle(area: nil) == label)
+                #expect(local.packageOrigin == label)
+                #expect(target.subtitle(area: "Coding") == "Coding")
+            }
+        }
     }
 
     @MainActor @Test func fixedActivationActionChangesWithThePreviewAndDisabledState() throws {
