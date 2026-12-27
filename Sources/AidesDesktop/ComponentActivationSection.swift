@@ -377,8 +377,12 @@ struct ComponentActivationSection: View {
             }
             if !removed.isEmpty {
                 delta(removed, model: choice, prefix: ccText("Turn off", "将关闭"))
-                Text(ccText("Dependent features and automations may stop in this Area.",
-                            "此领域中依赖这些权限的功能和自动化可能停止运行。"))
+                Text(ccText("Dependent features may stop in this Area.", "此领域中依赖这些权限的功能可能停止运行。"))
+            }
+            if let notice = ComponentActivationRuleImpact.notice(row, item: item, client: client) {
+                Text(verbatim: notice).foregroundStyle(DesktopWarning())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("activation-automation-impact-" + row.activationKey)
             }
             ForEach(row.items("resources"), id: \.activationResourceKey) { resource in
                 resourcePicker(row, resource: resource)

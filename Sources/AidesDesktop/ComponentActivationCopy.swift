@@ -77,6 +77,9 @@ enum ComponentActivationCopy {
                 lines.append(choice.options.filter { selected.contains($0.fieldID) }.map(choice.label)
                     .joined(separator: ccText(", ", "、")))
                 lines.append(contentsOf: choice.targets(for: selected))
+                if let notice = ComponentActivationRuleImpact.notice(row, item: item, client: client) {
+                    lines.append(notice)
+                }
             }
             lines.append(unavailable(row, item: item))
             for resource in row.items("resources") {
