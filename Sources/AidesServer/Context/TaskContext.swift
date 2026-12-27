@@ -103,7 +103,11 @@ struct TaskContext {
         let query = question.trimmingCharacters(in: .whitespacesAndNewlines)
         if historical(query) && !continuesWithoutRead(query) { return result }
         if gap { return Self(suppressed: hits, clarify: true) }
-        let continuing = continues(query)
+        // A bare directional follow-up can refer to the immediately
+        // preceding continuation. Do not infer this from punctuation,
+        // a newly named subject or turns on the far side of a gap.
+        let continuing = continues(query) || (turns.last.map { continues($0[0].text) } == true &&
+            matches(query, #"^(?:(?:接|往|向)(?:下|后|前)(?:来|走|面)?(?:呢|怎么做)?|(?:what(?:'s| is)? )?next|then what)[？?。.!！]*$"#))
         let present = matches(query, #"当前|现在|现用|最新|现行|目前|有效|\b(?:current|currently|latest|now|active|in force)\b"#)
         let picking = matches(query, #"^(?:就)?(?:按|选|采用|用|第|(?:take|use|choose|pick|the)\b)"#) &&
             (choice(query) || matches(query, #"最后|上一个|\blast (?:one|choice|option)\b"#))
