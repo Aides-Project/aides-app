@@ -37,7 +37,12 @@ struct ProjectEditBatch: Codable, Equatable, Sendable {
     var revision = 0
     private(set) var receipts = [UUID: ProjectEditReceipt]()
     private(set) var approver: UUID?
-    private(set) var decision: ProjectEditDecision?
+    // The legacy wire decoder limits a selection to 16 items. Persist the
+    // approved IDs independently so a larger private review remains readable.
+    var decision: ProjectEditDecision? {
+        guard approver != nil, let selected else { return nil }
+        return .init(id: plan.id, fingerprint: plan.fingerprint, sequence: 1, selected: selected)
+    }
     private(set) var automatic = false
     private(set) var selected: [UUID]?
     private(set) var expires: Date
@@ -136,7 +141,6 @@ struct ProjectEditBatch: Codable, Equatable, Sendable {
                   Set(choice.selected).isSubset(of: ids) else { throw ProjectIO.changed }
             selected = choice.selected
             approver = device
-            decision = choice
         } else {
             guard device == requester else { throw ProjectIO.changed }
             selected = ids
