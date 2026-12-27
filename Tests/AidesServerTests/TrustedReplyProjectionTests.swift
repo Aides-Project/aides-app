@@ -75,7 +75,7 @@ struct TrustedReplyProjectionTests {
     @Test func textReplyGetsRealCitationButCannotPromoteAnExcerptOrSurviveTrim() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let f = try LookupFixture(root, question: "Export CSV", file: "Expenses.csv", contents: "type,n\nBooks,1")
+        let f = try LookupFixture(root, question: "Read the project archive and export CSV", file: "Expenses.csv", contents: "type,n\nBooks,1")
         var turn = try await f.session()
         _ = try turn.plan(.lookup, model: f.model)
         _ = try await turn.consume(#"{"requests":[{"op":"search_resources","handle":"r1","query":"Books"}]}"#,

@@ -24,7 +24,7 @@ struct LookupScopeTests {
         #expect(f.audit.physicalReads.isEmpty)
     }
 
-    @Test(arguments:["How many minutes are in an hour?", "今天星期几？", "Proofread: ‘Review the Standard document.’",
+    @Test(arguments:["Export CSV", "How many minutes are in an hour?", "今天星期几？", "Proofread: ‘Review the Standard document.’",
                      "Compare 240 with 90. Which is greater?", "请比较橙色和黄色。",
                      "Check this phrase for typos: Standard reports a problem.", "Read this line and fix spelling: Standard.",
                      "参考下面的说明，把它改写成白话。说明是大家好。",
@@ -50,6 +50,23 @@ struct LookupScopeTests {
         var turn = try await f.session()
         #expect(turn.needsLookup && turn.catalog.skills.isEmpty)
         #expect(try turn.plan(.reply,model:f.model).input.reviewableText().contains("Offline evidence"))
+    }
+
+    @Test(arguments:["Do not search previous conversations. Check the Standard report.",
+                     "不要查之前的对话，请打开项目的报告。"])
+    func independentDocumentsRemainAvailableWithoutPreviousChats(_ text:String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try LookupFixture(root,question:text)
+        let turn = try await f.session()
+        #expect(f.pin.basis?.recall?.excludesHistory == true)
+        #expect(turn.needsLookup && !turn.catalog.resources.isEmpty)
+    }
+
+    @Test func oneFileVetoDoesNotSuppressAnExplicitHistoryRequest() {
+        let text = "Do not open Standard.md. Which ticket did I choose earlier in this chat?"
+        #expect(LookupScope(text) == .noDocuments)
+        #expect(!RecallPolicy(text).excludesHistory)
     }
 
     @Test(arguments: [
