@@ -186,29 +186,84 @@ extension ProjectEditJournal {
         }
     }
 
+    /// An inverse consumes only the first recovery slot of a folded segment.
+    /// Replaying its *evidence* still needs the later verified edits, including
+    /// any intervening round that restored an inode with a different ctime.
+    /// Keep the journal facts without renewing any item's vault deadline.
+    private func retainedBatches(_ index: BatchIndex, now: Date) throws -> Set<UUID> {
+        struct Turn: Hashable { let project, binding, run: UUID }
+        struct Location: Hashable {
+            let project, binding: UUID
+            let key: String
+        }
+        struct Dependency {
+            let predecessor: UUID
+            let order: Int
+            let locations: [Location]
+        }
+        var owners = [UUID: (batch: UUID, order: Int?)]()
+        var turns = [UUID: Turn](), verified = [Turn: [UUID]]()
+        var history = [Location: [(batch: UUID, order: Int)]]()
+        var dependencies = [UUID: [Dependency]]()
+        var keep = Set<UUID>()
+        for (id, entry) in index.entries {
+            let batch = try readBatch(id, entry)
+            let turn = Turn(project: entry.project, binding: batch.grant.binding.revision, run: batch.plan.run)
+            turns[id] = turn
+            if entry.expires > now || !entry.unresolved.isEmpty { keep.insert(id) }
+            if batch.plan.items.contains(where: { $0.status == .verified }) {
+                verified[turn, default: []].append(id)
+            }
+            for item in batch.plan.items {
+                let order = batch.receipts[item.id]?.order
+                guard owners.updateValue((id, order), forKey: item.id) == nil else { throw Self.batchError }
+                let locations = [batch.targets[item.id], batch.destinations[item.id]].compactMap { target in
+                    target.map { Location(project: turn.project, binding: turn.binding, key: $0.path.key) }
+                }
+                if item.status == .verified, let order {
+                    for location in locations { history[location, default: []].append((id, order)) }
+                }
+                if let predecessor = batch.predecessors[item.id] {
+                    let reviewing = item.status == .pending && batch.plan.expires > now
+                    let link = Dependency(predecessor: predecessor, order: order ?? (reviewing ? Int.max : 0),
+                                          locations: locations)
+                    dependencies[id, default: []].append(link)
+                }
+            }
+        }
+
+        var pending = Array(keep)
+        func retain(_ id: UUID) {
+            if keep.insert(id).inserted { pending.append(id) }
+        }
+        while let id = pending.popLast() {
+            if let turn = turns[id] {
+                for sibling in verified.removeValue(forKey: turn) ?? [] { retain(sibling) }
+            }
+            for link in dependencies[id] ?? [] {
+                guard let parent = owners[link.predecessor] else { continue }
+                retain(parent.batch)
+                guard let start = parent.order else { continue }
+                // Moves affect both stacks. Match only the same grant and
+                // folded location used by ProjectEditLineage, never revision
+                // timestamps or an unrelated edit to another file.
+                for location in link.locations {
+                    for step in history[location] ?? [] where start < step.order && step.order < link.order {
+                        retain(step.batch)
+                    }
+                }
+            }
+        }
+        return keep
+    }
+
     func purgeBatches(now: Date = .now) throws {
         var index = try batchIndex()
         try discardBlobs(index)
         let dirty = !index.discard.isEmpty
         index.discard = []
         if index.entries.values.contains(where: { $0.unresolved.isEmpty && $0.expires <= now }) {
-            var owners = [UUID: UUID](), dependencies = [UUID: [UUID]](), keep = Set<UUID>()
-            for (id, entry) in index.entries {
-                let batch = try readBatch(id, entry)
-                for item in batch.plan.items {
-                    guard owners.updateValue(id, forKey: item.id) == nil else { throw Self.batchError }
-                    if item.status == .dispatched || item.status == .unknown { keep.insert(id) }
-                }
-                if batch.expires > now { keep.insert(id) }
-                dependencies[id] = Array(batch.predecessors.values)
-            }
-            // Retain the full ancestry, even across multiple undo/redo steps.
-            var pending = Array(keep)
-            while let id = pending.popLast() {
-                for source in dependencies[id] ?? [] {
-                    if let owner = owners[source], keep.insert(owner).inserted { pending.append(owner) }
-                }
-            }
+            let keep = try retainedBatches(index, now: now)
             for (id, entry) in index.entries where !keep.contains(id) {
                 index.discard.append(entry.blob)
                 index.entries[id] = nil
