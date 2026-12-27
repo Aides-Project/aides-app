@@ -123,6 +123,16 @@ def exercise(server, root, preview, linux, reviewer, previous):
         # Opening a review must not opt other requests into receiving private content.
         metadata = {"sequence", "originDevice", "executionDevice", "approver", "decisionStatus"}
         summary = {key: value for key, value in review.items() if key in metadata}
+        # The public progress projection contains the sealed action sequence.
+        # Check its complete shape before comparing every recipient's summary.
+        plan = review["plan"]
+        require(plan["taskID"] == task and plan["sequence"] == review["sequence"]
+                and set(plan) <= {"workspaceID", "taskID", "chatID", "originMessageID", "attemptID",
+                                   "sequence", "status", "steps"}
+                and all(set(step) <= {"id", "action", "status", "exitCode"}
+                        and ("exitCode" not in step or (step["action"] == "validate" and step.get("status") == "verified"))
+                        for step in plan["steps"]), "Unexpected private fields in public progress")
+        summary["plan"] = plan
         summary["entries"] = []
         for reader, query in ((peer, ""), (peer, "?review=0"), (peer, "?pending=1"),
                               (peer, "?pending=1&review=1"), (client, "?pending=1")):
