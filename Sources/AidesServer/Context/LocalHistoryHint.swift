@@ -10,7 +10,10 @@ enum LocalHistoryHint {
     private static let busy = Mutex(false)
 
     static func candidates(_ question: String, history: ChatHistory) async throws -> [UUID]? {
-        guard question.utf8.count <= 512, !history.earlier.isEmpty || history.taskTurns.count * 2 > history.recent.count,
+        // A recent pair can still be evicted by the actual template. Reuse
+        // the same bounded local hint to prioritize its IDs when under pressure.
+        let pressure = history.earlier.isEmpty && history.recent.count > 16 && history.recent.reduce(0) { $0 + $1.text.utf8.count } > 2500
+        guard question.utf8.count <= 512, pressure || !history.earlier.isEmpty || history.taskTurns.count * 2 > history.recent.count,
               !history.previousUnavailable, !HistoryQuery(question).hasIdentifier,
               question.contains(where: { $0 == "?" || $0 == "？" }) || TaskContext.recalls(question),
               !TaskContext.continues(question), !TaskContext.endsScope(question),
@@ -37,7 +40,7 @@ enum LocalHistoryHint {
                 var words = [String]()
                 _ = match.score(user.text,matches:&words)
                 if match.coversSubject(words), !user.text.contains(where: { "“「『\">".contains($0) }) { return [] }
-            } else if !recent.contains(user.id) {
+            } else if pressure || !recent.contains(user.id) {
                 originals.append(user)
             }
         }

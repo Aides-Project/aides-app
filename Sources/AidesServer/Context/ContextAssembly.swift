@@ -116,6 +116,11 @@ extension TurnSession {
                     task.recoverLocalHit(question, in: history, recent: recentIDs, ranked: ranked, related: relatedOriginals)
                 }
                 retained = task.retained.union(TaskContext.compactPairs(history.recent).intersection(recentIDs))
+                if !gap, task.quotes.isEmpty, task.retained.isEmpty, ranked.isEmpty, task.suppressed.isEmpty,
+                   !task.clarify, recent.count > 8 {
+                    let allowed = history.recent.filter { recentIDs.contains($0.id) }
+                    retained.formUnion(TaskContext.recentEvidence(question,recent:allowed,related:relatedOriginals))
+                }
             }
             candidates.removeAll { $0.kind == .history && task.suppressed.contains($0.source.id) }
             if task.clarify {

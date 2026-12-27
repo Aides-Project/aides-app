@@ -229,6 +229,47 @@ struct TaskContext {
 }
 
 extension TaskContext {
+    /// Even when the chat fits the byte cap, the actual template can be
+    /// smaller. Tag already accepted pairs for the existing removal order.
+    /// This never authorizes a history lookup or copies text into a block.
+    static func recentEvidence(_ question: String, recent: [Message], related: [UUID]) -> Set<UUID> {
+        guard recent.count > 8, question.utf8.count <= 1024, !continues(question),
+              !endsScope(question), !hasChoice(question),
+              question.contains(where:{ "?？".contains($0) }) || recalls(question) || historical(question)
+        else { return [] }
+        let subject = HistoryQuery(String(question.prefix { !"?？".contains($0) }))
+        var hits = [(index:Int,score:Int)]()
+        for i in stride(from:recent.count-2,through:max(0,recent.count-2*limit),by:-2) {
+            let user = recent[i]
+            guard user.role == .user, recent[i+1].role == .assistant else { break }
+            if endsScope(user.text) && !historical(question) { break }
+            guard user.text.utf8.count + recent[i+1].text.utf8.count <= 1200 else { continue }
+            var words = [String]()
+            let score = subject.score(user.text,matches:&words)
+            if related.contains(user.id) || score >= 512 || (words.count >= 2 && score >= 5) {
+                hits.append((i,related.contains(user.id) ? max(score,8) : score))
+            }
+        }
+        let original = historical(question)
+        let ranked = hits.sorted {
+            $0.score != $1.score ? $0.score > $1.score : (original ? $0.index < $1.index : $0.index > $1.index)
+        }
+        var evidence = Set<UUID>()
+        var room = 1800
+        for hit in ranked.prefix(2) {
+            let i = hit.index
+            var pair = [i]
+            if i+3 < recent.count, adjacentResponse(recent[i+1],reply:recent[i+2]),
+               amendment(recent[i+2].text) { pair.append(i+2) }
+            let extra = pair.filter { !evidence.contains(recent[$0].id) }
+            let cost = extra.reduce(0) { $0 + recent[$1].text.utf8.count + recent[$1+1].text.utf8.count }
+            guard cost <= room else { continue }
+            room -= cost
+            evidence.formUnion(extra.map { recent[$0].id })
+        }
+        return evidence
+    }
+
     /// The recent window may contain several very large progress pairs
     /// and one compact exchange with the actual decision. Keep roles and
     /// caveats together even when the query paraphrases the decision.
