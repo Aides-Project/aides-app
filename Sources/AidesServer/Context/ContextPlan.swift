@@ -241,9 +241,10 @@ struct ContextPlan: Sendable {
         }
         guard presentationOffer == nil, let smaller = input.discardingOldestOptionalContent(),
               purpose != .reply || dependencies.keepsReference(in: smaller) else { return false }
-        try dependencies.fit(smaller, trace: &trace)
+        let next = dependencies.compactTask(in: smaller, trace: &trace)
+        try dependencies.fit(next, trace: &trace)
         restrictUpdates()
-        input = smaller
+        input = next
         return true
     }
 }

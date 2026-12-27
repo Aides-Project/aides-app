@@ -156,6 +156,42 @@ struct TaskContext {
         matches(question, #"上次|之前|回顾|earlier|last time|previous|recall|remember"#)
     }
 
+    private static func asksCurrent(_ question: String) -> Bool {
+        matches(question, #"当前|现在|现用|最新|现行|目前|有效|\b(?:current|currently|latest|now|active|in force)\b"#)
+    }
+
+    /// A declared field and its explicit revision can stand on the user's
+    /// own words. An ordinal, a proposal or an embedded example cannot.
+    static func authoredRevision(_ question: String, turns: ArraySlice<[Message]>) -> [Message] {
+        guard question.utf8.count <= 2048, turns.count >= 2,
+              turns.suffix(2).contains(where: { $0[1].text.utf8.count > 768 }),
+              !historical(question), !choice(question), continues(question) || asksCurrent(question)
+        else { return [] }
+        var edits = Set<String>()
+        var users = [Message]()
+        for pair in turns.suffix(6).reversed() {
+            let text = pair[0].text
+            guard text.utf8.count <= 512, !choice(text), !text.contains(/[?？]/),
+                  !matches(text, #"前一个|后一个|上一[款种项个]|下一[款种项个]|\b(?:former|latter)\b"#) else { return [] }
+            let parsed = lines(text)
+            guard !parsed.isEmpty, parsed.map(\.1).joined(separator: "\n") == text else { return [] }
+            users.append(pair[0])
+            if case .boundary("task") = parsed[0].0 {
+                guard !edits.isEmpty else { return [] }
+                var declared = Set<String>()
+                for entry in parsed.dropFirst() {
+                    guard case let .field(name) = entry.0, declared.insert(name).inserted else { return [] }
+                }
+                return edits.isSubset(of: declared) ? Array(users.reversed()) : []
+            }
+            for entry in parsed {
+                guard case let .correction(name) = entry.0 else { return [] }
+                edits.insert(name)
+            }
+        }
+        return []
+    }
+
     /// A broken adjacency still allows an independently named saved fact.
     /// Require a subject in the current question, never in a retrieved hint.
     static func namesFact(_ question: String, topic: String, value: String) -> Bool {
@@ -195,7 +231,7 @@ struct TaskContext {
         // a newly named subject or turns on the far side of a gap.
         let continuing = continues(query) || (turns.last.map { continues($0[0].text) } == true &&
             matches(query, #"^(?:(?:接|往|向)(?:下|后|前)(?:来|走|面)?(?:呢|怎么做)?|(?:what(?:'s| is)? )?next|then what)[？?。.!！]*$"#))
-        let present = matches(query, #"当前|现在|现用|最新|现行|目前|有效|\b(?:current|currently|latest|now|active|in force)\b"#)
+        let present = asksCurrent(query)
         let picking = matches(query, #"^(?:就)?(?:按|选|采用|用|第|(?:take|use|choose|pick|the)\b)"#) &&
             (choice(query) || matches(query, #"最后|上一个|\blast (?:one|choice|option)\b"#))
         let window = turns.suffix(limit)

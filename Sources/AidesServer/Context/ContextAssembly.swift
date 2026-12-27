@@ -117,6 +117,23 @@ extension TurnSession {
                     task.recoverLocalHit(question, in: history, recent: recentIDs, ranked: ranked, related: relatedOriginals)
                 }
                 retained = task.retained
+                if !gap, recent.count >= 4, task.quotes.isEmpty, ranked.isEmpty {
+                    let originals = TaskContext.authoredRevision(question, turns: history.taskTurns)
+                    let ids = Set(originals.map(\.id))
+                    if !ids.isEmpty, ids.isSubset(of: recentIDs), retained.isSubset(of: ids) {
+                        let checked = originals.compactMap { user -> (SourceLocation, String, String)? in
+                            guard let pair = history.localPairs[user.id], pair.updatedAssistantText == nil,
+                                  recentIDs.contains(pair.reply) else { return nil }
+                            let source = SourceLocation(user.id, version: pair.revision, position: "task")
+                            guard history.taskSource(source)?.message.text == user.text else { return nil }
+                            return (source, user.text, HistoryExcerpt.label(for:user, partial:false, dated:dated))
+                        }
+                        if checked.count == originals.count {
+                            retained = ids
+                            dependencies.authored = checked
+                        }
+                    }
+                }
                 if !gap, recent.count > 2 {
                     lowerPriority = TaskContext.longAnswers(history.recent,lookingBack:TaskContext.historical(question))
                         .intersection(recentIDs)
@@ -267,9 +284,10 @@ extension TurnSession {
         let input = ModelContext(applicationInstructions: instructions,
             preference: lookup ? nil : base.preference, history: lookup ? [] : recent,
             currentMessage: base.currentMessage, attachments: lookup ? [] : base.attachments)
-        let fitted = try ContextBudget(model: model, purpose: purpose)
-            .fit(input, blocks: blocks, scores: Dictionary(uniqueKeysWithValues: optional),
+        let budget = ContextBudget(model: model, purpose: purpose)
+        let chosen = try budget.fit(input, blocks: blocks, scores: Dictionary(uniqueKeysWithValues: optional),
                  evidence: priority, messages: retained, lowerPriority: lowerPriority)
+        let fitted = dependencies.compactTask(in: chosen, trace: &trace, budget: budget)
         for message in fitted.history {
             guard let id = message.sourceMessageID else { throw StorageError("History lost its original message.") }
             dependencies.history[id] = .history(id, message.role == .user ? .user : .assistant, message.text)

@@ -52,6 +52,34 @@ struct PlanDependencies: Sendable {
     var mandatory = Set<SourceUse>()
     var blocks = [String: Set<SourceUse>]()
     var history = [UUID: SourceUse]()
+    // A smaller rendering of the same checked, recent user originals. The
+    // dormant copy is neither a new grant nor an independent search result.
+    var authored: [(source: SourceLocation, text: String, label: String)] = []
+
+    mutating func compactTask(in input: ModelContext, trace: inout ContextTrace,
+                              budget: ContextBudget? = nil) -> ModelContext {
+        guard !authored.isEmpty, input.history.isEmpty else { return input }
+        defer { authored.removeAll() }
+        guard local, input.localOnly, !input.blocks.contains(where: { $0.kind == .history }) else { return input }
+        let quotes = authored.enumerated().map { index, original in
+            ContextBlock(.history, citation: "R\(trace.sources.count + index + 1)",
+                         label: original.label, text: original.text)
+        }
+        let keys = quotes.map(\.citation)
+        guard Set(input.blocks.map(\.citation)).isDisjoint(with: keys) else { return input }
+        // Reaching this point required dropping the entire protected group.
+        // Keep the originals atomic on any further template retry as well.
+        let compact = input.including(input.blocks + quotes, localOnly: true, removalOrder: keys)
+            .prioritizing(citations: Set(keys), messages: [])
+        guard budget?.accommodates(compact) != false else { return input }
+        for (quote, original) in zip(quotes, authored) {
+            blocks[quote.citation] = [.taskQuote(original.source, .user, original.text, nil)]
+            trace.sources.append(.init(id: quote.citation, kind: .history,
+                location: original.source, label: original.label))
+        }
+        trace.omissions.append("Retained the user's task and revisions without the assistant replies.")
+        return compact
+    }
 
     var uses: Set<SourceUse> {
         blocks.values.reduce(into: lookup.union(mandatory).union(history.values)) { $0.formUnion($1) }
