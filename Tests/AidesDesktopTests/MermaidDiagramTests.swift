@@ -207,3 +207,54 @@ extension MermaidDiagramTests {
         #expect(layout.links[2].points.contains { $0.x != a.midX })
     }
 }
+
+extension MermaidDiagramTests {
+    @Test func englishReadingNodesWrapAtWordBoundariesBeforeStacking() throws {
+        let title = "Compute mean and population deviation"
+        let diagram = try MermaidDiagram.parse("""
+        flowchart LR
+        A[Check dates] --> B[Group minutes by day] --> C[\(title)] --> D[Weekly report]
+        """)
+        let full = MermaidLayout(diagram)
+        let narrow = full.forReading(width: 286, scale: 1.3)
+        for layout in [full, narrow] {
+            let lines = layout.nodes[2].title.text.components(separatedBy: "\n")
+            #expect(lines.count > 1)
+            #expect(lines.joined(separator: " ") == title)
+            #expect(lines.allSatisfy { $0 == $0.trimmingCharacters(in: .whitespaces) })
+            #expect(layout.diagram.nodes[2].label == title)
+        }
+        #expect(narrow.size.width <= 286)
+        #expect(narrow.nodes[2].rect.maxY < narrow.nodes[3].rect.minY)
+    }
+
+    @Test func chineseReadingNodesKeepPunctuationAndMixedWordsIntact() throws {
+        let title = "请先核对日期，再计算每日平均值和总体标准差。"
+        let diagram = try MermaidDiagram.parse("flowchart LR;A[每日记录]-->B[\(title)]-->C[生成周报]")
+        let layout = MermaidLayout(diagram).forReading(width: 286, scale: 1.3)
+        let lines = layout.nodes[1].title.text.components(separatedBy: "\n")
+        #expect(lines.count > 1)
+        #expect(lines.joined() == title)
+        #expect(lines.allSatisfy { !$0.hasPrefix("，") && !$0.hasPrefix("。") })
+        #expect(layout.nodes[0].rect.maxY < layout.nodes[1].rect.minY)
+        #expect(layout.nodes[1].rect.maxY < layout.nodes[2].rect.minY)
+        let mixed = MermaidLayout.Label("来自 Aides 的 population deviation", width: 100)
+        #expect(mixed.text.contains("population"))
+    }
+
+    @Test func oversizedWordsStillWrapWithoutDroppingOrSplittingClusters() {
+        for title in [String(repeating: "Y", count: 128), String(repeating: "e\u{301}", count: 96),
+                      String(repeating: "👨‍👩‍👦", count: 12)] {
+            let label = MermaidLayout.Label(title, width: 100)
+            let lines = label.text.components(separatedBy: "\n")
+            #expect(lines.count > 1)
+            #expect(lines.joined().utf8.elementsEqual(title.utf8))
+            #expect(lines.flatMap { Array($0) } == Array(title))
+            #expect(label.size.width <= 106)
+            #expect(label.size.height == CGFloat(lines.count) * (label.font + 6))
+        }
+        let narrow = MermaidLayout.Label("👨‍👩‍👦甲", width: 1)
+        #expect(narrow.text == "👨‍👩‍👦\n甲")
+        #expect(narrow.size.width > 6)
+    }
+}

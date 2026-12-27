@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 
 /// Logical points at the default reading size. The same layout is used for
 /// the inline, expanded and exported drawing, with no persisted image cache.
@@ -12,21 +13,24 @@ struct MermaidLayout {
         init(_ value: String, width: CGFloat = 168, font: CGFloat = 16) {
             self.font = font
             let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: font, weight: .medium)]
+            let source = value as NSString
+            let typesetter = CTTypesetterCreateWithAttributedString(NSAttributedString(string: value, attributes: attributes))
             var lines: [String] = []
-            var line = ""
             var measured: CGFloat = 0
-            for character in value {
-                let proposed = line + String(character)
-                let advance = (proposed as NSString).size(withAttributes: attributes).width
-                if advance > width, !line.isEmpty {
+            var offset = 0
+            // Respect word boundaries and CJK line-break rules. When even
+            // one cluster cannot fit, consume it intact and measure it.
+            while offset < source.length {
+                let suggested = CTTypesetterSuggestLineBreak(typesetter, offset, width)
+                let count = max(suggested, source.rangeOfComposedCharacterSequence(at: offset).length)
+                let raw = source.substring(with: NSRange(location: offset, length: count))
+                let line = raw.trimmingCharacters(in: .whitespaces)
+                if !line.isEmpty {
                     lines.append(line)
-                    line = String(character)
-                } else {
-                    line = proposed
-                    measured = max(measured, advance)
+                    measured = max(measured, (line as NSString).size(withAttributes: attributes).width)
                 }
+                offset += count
             }
-            if !line.isEmpty { lines.append(line) }
             text = lines.joined(separator: "\n")
             size = CGSize(width: ceil(measured) + 6, height: CGFloat(lines.count) * (font + 6))
         }
