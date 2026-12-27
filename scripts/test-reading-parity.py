@@ -115,6 +115,10 @@ def send(caller, viewer, chat, model, text, *, legacy=False, expected="completed
     state = caller(endpoint, body, legacy=legacy)
     run = state["tasks"][-1]["id"]
     wait(viewer, run, expected)
+    if legacy:
+        # New negotiation on a reconnect must never upgrade a legacy submission.
+        replay = caller(endpoint, body)
+        assert replay["tasks"][-1]["id"] == run and len(replay["tasks"]) == len(state["tasks"])
     return f"/tasks/{run}/edit-results"
 
 
@@ -267,6 +271,32 @@ def batch(clients, folder, chat, model):
           [r["revision"] for r in (receipt, undo, redo, partial)])
 
 
+def dropped_submission(clients, proxy, folder, chat, model):
+    a, b, c = clients
+    file = folder / "docs/drop.md"
+    file.write_bytes(b"Heading\nbefore\nKeep this line\n")
+    messages = f"/chats/{chat}/messages"
+    body = dict(text="Please replace before in docs/drop.md with after.", modelID=model, requestID=uid())
+    prior = {t["id"] for t in c("/state")["tasks"]}
+    proxy.drop = "/api/v1" + messages
+    b(messages, body, 0)
+    assert proxy.drop is None
+    run, = [t["id"] for t in c("/state")["tasks"] if t["id"] not in prior]
+    wait(a, run)
+    path = f"/tasks/{run}/edit-results"
+    receipt = b(path)
+    verify(clients, path, receipt)
+    assert file.read_bytes() == b"Heading\nafter\nKeep this line\n"
+    saved = stamp(file)
+    retry = b(messages, body)
+    assert [t["id"] for t in retry["tasks"] if t["id"] not in prior] == [run]
+    b(messages, dict(body, text="Edit docs/A.md."), 409)
+    send(c, a, chat, model, "刚才改了哪些文件？")
+    verify(clients, path, receipt)
+    assert stamp(file) == saved
+    print("PASS dropped chat acknowledgement, durable run, duplicate ID, changed intent refused and read-only recap.")
+
+
 def approval(clients, proxy, folder, chat, model):
     a, b, c = clients
     file = folder / "docs/A.md"
@@ -292,7 +322,7 @@ def approval(clients, proxy, folder, chat, model):
     patches = [patch["message"] for commit in commits for patch in commit["patches"] if "message" in patch]
     assert len([m for m in patches if m.get("id") == run and m["role"] == "assistant"]) == 1
     assert "Unrelated text" not in str(commits)
-    assert not any(r["status"] != "completed" for r in a("/state")["tasks"] if r["id"] == run)
+    assert next(t for t in a("/state")["tasks"] if t["id"] == run)["status"] == "completed"
     print("PASS simultaneous approval, dropped sync page, one durable answer and one write. A/B/C revisions",
           [pending["revision"], accepted["revision"]])
 
@@ -379,6 +409,7 @@ def exercise(binary):
 
         history, redone = rotation(clients, server, proxy, folder, chat, model, revision)
         batch(clients, folder, chat, model)
+        dropped_submission(clients, proxy, folder, chat, model)
         approval(clients, proxy, folder, chat, model)
         revoke(root, server, proxy, clients, endpoint, area, revision, history, redone, chat, model, folder)
 
