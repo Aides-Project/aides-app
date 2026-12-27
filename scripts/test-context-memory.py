@@ -114,6 +114,8 @@ def run(server):
     task = accepted["tasks"][-1]["id"]
     fixtures["wait_for_task"](a,task,"completed")
     require(origin in snapshot(b)["excluded"],"Manual selection restored an exchange")
+    chat = uid()
+    a.post("/chats", {"id":chat,"title":"New reminder","role":"task","projectID":project})
     _, english, _ = ask(a,"Remember this project currently uses proofing board V47.")
     require(fixtures["find"](snapshot(b)["notes"], id=english) is not None,"English reminder performed an empty lookup")
     require(updated,"Re-asking after correction did not carry the current version")

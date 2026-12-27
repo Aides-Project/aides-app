@@ -95,7 +95,17 @@ extension TurnSession {
                 retained = task.retained.union(TaskContext.compactPairs(history.recent).intersection(recentIDs))
             }
             candidates.removeAll { $0.kind == .history && task.suppressed.contains($0.source.id) }
-            if task.clarify { candidates.removeAll { $0.kind == .memory && !$0.required } }
+            if task.clarify {
+                let facts = direct ? catalog.notes.filter {
+                    !$0.automatic && $0.availableForRead(through: request.cutoff) && $0.type != .instruction
+                } : []
+                candidates.removeAll { item in
+                    guard item.kind == .memory, !item.required else { return false }
+                    guard let fact = facts.first(where: { $0.id == item.source.id && $0.version == item.source.version })
+                    else { return true }
+                    return !TaskContext.namesFact(question, topic: fact.topic, value: fact.value)
+                }
+            }
             for quote in task.quotes {
                 let message = quote.original
                 guard let pair = history.localPairs[message.id] else { continue }

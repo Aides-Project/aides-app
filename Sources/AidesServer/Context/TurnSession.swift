@@ -421,7 +421,8 @@ struct TurnSession: Sendable {
         let hasSources = available || !supplements.isEmpty || !catalog.resources.isEmpty || catalog.skills.contains { !$0.binding.manual && !loaded.contains($0.binding.id) }
         let continuing = local && selection == nil && request.projectWork == nil && base.attachments.isEmpty &&
             calls == 0 && consulted.isEmpty && !history.taskTurns.isEmpty && TaskContext.continuesWithoutRead(question)
-        let recalls = !continuing && TaskContext.recalls(question)
+        let reminder = ServerState.requestsMemory(question) && !question.contains("?") && !question.contains("？")
+        let recalls = !continuing && !reminder && TaskContext.recalls(question)
         let short = question.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
         guard !Self.isGreeting(question) else { return false }
         if base.attachments.isEmpty && short.range(of: "^(只检查|仅限|限于|只看|only (check|consider)|scope:|limit to)\\s*[a-z0-9 ._-]+$",

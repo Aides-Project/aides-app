@@ -97,6 +97,17 @@ struct TaskContext {
         matches(question, #"上次|之前|回顾|earlier|last time|previous|recall|remember"#)
     }
 
+    /// A broken adjacency still allows an independently named saved fact.
+    /// Require a subject in the current question, never in a retrieved hint.
+    static func namesFact(_ question: String, topic: String, value: String) -> Bool {
+        guard question.utf8.count <= 2048, !continues(question), !choice(question), !recalls(question) else { return false }
+        var matches = [String]()
+        _ = HistoryQuery(question).score(topic + " " + value, matches: &matches)
+        return matches.count >= 2 || matches.first.map {
+            $0.count >= 3 && ($0 == topic.lowercased() || $0.contains { $0.isASCII && $0.isNumber })
+        } == true
+    }
+
     /// A missing exchange breaks adjacency. Only the contiguous checked
     /// local suffix may contribute a choice or an update.
     static func select(_ question: String, turns: ArraySlice<[Message]>, recent: Set<UUID>,
