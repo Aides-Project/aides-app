@@ -60,9 +60,11 @@ extension AidesService {
             return try await prepareCopy(plan,device:device)
         case .pending(let requested,let area,let project):
             guard requested == workspace else { throw ComponentAdapterError.denied }
-            let ids = state.pendingCopies(area:area,project:project)
             try state.requireArea(area)
-            guard state.componentsEnabled(area) else { throw ComponentAdapterError.denied }
+            if let project { _ = try state.chatArea(area, projectID: project) }
+            // Every pending grant must still pass both live endpoint checks.
+            // Prior participants can reconcile an interrupted write by ID.
+            let ids = state.pendingCopies(area:area,project:project)
             let recent = (state.components.fileCopies ?? [:]).filter { id, row in
                 row.workspace == workspace && row.area == area && row.project == project &&
                     (row.origin == device || row.approver == device) && !ids.contains(id) &&

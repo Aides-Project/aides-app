@@ -39,10 +39,9 @@ struct MastodonBindingChoice {
 extension ServerState {
     func mastodonBindingChoice(_ request: CJ, device: UUID?) throws -> CJ {
         let choice = try MastodonBindingChoice(request)
-        // The setup sheet can be open before the user joins the Area. It is
-        // still tied to an existing, enabled Area and a verified installation.
+        // A display request precedes connector creation. Require current
+        // membership just as for the other native resource pickers.
         guard let device, choice.workspace == workspaceID, choice.revision == (contextRevision ?? 0),
-              componentsEnabled(choice.area), !componentPaused(choice.installation.uuidString, in: choice.area),
               let package = installed?[choice.installation.uuidString],
               request["hostCapabilities"]?[HostCapability.serviceGroups]?.intValue == HostCapability.version,
               HostCapability.accepts(package.hostRequirements, advertised:request["hostCapabilities"]),
@@ -50,7 +49,7 @@ extension ServerState {
               let account = try? HostAccount.decode(live), account.entry == "mastodon"
         else { throw ComponentAdapterError.denied }
         try requirePairedDevice(device)
-        try requireArea(choice.area)
+        try requireMember(choice.installation.uuidString, in: choice.area)
         try requireActiveConnection(choice.connection)
         try account.validateOwner(in: self)
         try account.validateAuthorization(in: self)

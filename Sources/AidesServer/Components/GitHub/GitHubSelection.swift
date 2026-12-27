@@ -30,10 +30,14 @@ struct GitHubSelection: Sendable {
     let account: HostAccount
     let lease: UUID
     let generation: UUID
+    let area: UUID
+    let memberEpoch: UUID?
     let repository: GitHubAppRepository
 
     func check(in state:ServerState) throws {
-        guard try state.connectionLease(account.id) == lease,
+        try state.requireMember(account.installation.uuidString, in: area)
+        guard state.componentEpoch(account.installation.uuidString, in: area) == memberEpoch,
+              try state.connectionLease(account.id) == lease,
               state.components.connections[account.id] == (try CJ.encoding(account)),
               state.installed?[account.installation.uuidString]?.generation == generation
         else { throw ComponentAdapterError.conflict }
@@ -51,7 +55,8 @@ extension OperationGateway {
         let actor = try policy.page(device,in:state)
         let account = try HostAccount.decode(row)
         let installation = try raw.identifier("installation")
-        try state.requireMember(installation.uuidString,in:raw.identifier("area"))
+        let area = try raw.identifier("area")
+        try state.requireMember(installation.uuidString, in: area)
         guard account.id == id, account.installation == installation, raw["entry"] == .string(account.entry),
               registry.workspace == service.host.directory, let package = state.installed?[installation.uuidString],
               let generation = package.generation, let appID = GitHubAppOAuth.appID
@@ -60,7 +65,8 @@ extension OperationGateway {
         try registry.verifyContents(package)
         let target = try GitHubAppRepository.selection(raw,for:account)
         guard target.scopes.isSubset(of:account.scopes), target.permits(raw["operations"]?.strings ?? [],for:account) else { throw ComponentAdapterError.denied }
-        let proof = try GitHubSelection(account:account,lease:state.connectionLease(id),generation:generation,repository:target)
+        let proof = try GitHubSelection(account: account, lease: state.connectionLease(id), generation: generation,
+            area: area, memberEpoch: state.componentEpoch(installation.uuidString, in: area), repository: target)
         let revision = state.contextRevision
         let check: @Sendable () async throws -> Void = {
             try Task.checkCancellation()
@@ -99,7 +105,7 @@ extension ServerState {
                prior["resources"] == raw["resources"] { fields["githubRepository"] = prior["githubRepository"] }
             return
         }
-        guard let proof, proof.account.id == raw["connection"]?.uuid,
+        guard let proof, proof.area == binding.area, proof.account.id == raw["connection"]?.uuid,
               proof.account.installation.uuidString == binding.component,
               proof.repository == (try GitHubAppRepository.selection(raw,for:proof.account)),
               proof.repository.permits(raw["operations"]?.strings ?? [],for:proof.account)

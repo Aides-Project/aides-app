@@ -21,6 +21,7 @@ extension OperationGateway {
         try state.requireMember(installation.uuidString, in: area)
         try package.requireClient(input)
         let lease = try state.connectionLease(connection)
+        let memberEpoch = state.componentEpoch(installation.uuidString, in: area)
         let account = try HostAccount.decode(row)
         guard account.id == connection, account.installation == installation, !account.expired,
               GitHubAppOAuth.validSubject(account.subject) else { throw Abort(.forbidden) }
@@ -34,6 +35,7 @@ extension OperationGateway {
             let current = await store.snapshot()
             guard current.contextRevision == revision, try policy.page(device, in: current) == actor,
                   current.installed?[installation.uuidString]?.generation == generation,
+                  current.componentEpoch(installation.uuidString, in: area) == memberEpoch,
                   current.components.connections[connection] == row,
                   try current.connectionLease(connection) == lease, !account.expired,
                   GitHubAppOAuth.appID == appID else { throw ComponentAdapterError.conflict }

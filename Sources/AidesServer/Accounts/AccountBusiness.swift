@@ -59,7 +59,8 @@ extension ServerState {
     /// was disabled and bumped. Never follow a replacement connector.
     func unavailablePage(_ page: ComponentBinding, connector: ComponentBinding) -> Bool {
         guard page.enabled, page.kind == .widget || page.kind == .view, page.projects.isEmpty,
-              componentsEnabled(page.area), !componentPaused(page.component, in: page.area), bindingInTime(page.id), bindingInTime(connector.id),
+              (try? requireMember(page.component, in: page.area)) != nil,
+              bindingInTime(page.id), bindingInTime(connector.id),
               page.area == connector.area, page.component == connector.component, connector.projects.isEmpty,
               connector.kind == .connector, let config = components.settings[page.id],
               config["connector"]?.uuid == connector.id,
@@ -81,12 +82,11 @@ extension ServerState {
     /// Only describe a missing tool to its authenticated chooser, never as a
     /// selectable TurnOption. A stale client thus cannot approve it for a model.
     func unavailableAccountTools(in scope: ResolvedScope) -> [AccountAccessIssue] {
-        guard let area = scope.areaID, componentsEnabled(area), let workspaceID else { return [] }
-        let members = componentMembership[area] ?? []
+        guard let area = scope.areaID, let workspaceID else { return [] }
         var issues = [AccountAccessIssue]()
         for binding in bindings ?? [] where binding.kind == .connector && binding.area == area &&
             (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID })) &&
-            members.contains(binding.component) && !componentPaused(binding.component, in: area) && bindingInTime(binding.id) {
+            bindingInTime(binding.id) && (try? requireMember(binding.component, in: area)) != nil {
             guard let settings = components.settings[binding.id], let id = settings["connection"]?.uuid,
                   let names = connectionNames(id), let package = installed?[binding.component],
                   let row = components.connections[id] ?? accounts.links[id]?.recovery?["row"],

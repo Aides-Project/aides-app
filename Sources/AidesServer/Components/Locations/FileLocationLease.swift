@@ -14,6 +14,7 @@ extension ResolvedFileLocation {
               reference.project == nil || state.app.projects.contains(where:{ $0.id == reference.project && $0.areaID == reference.area }),
               state.components.settings[binding.id] == settings, let current = try? state.activeBinding(binding.id),
               current.generation == binding.generation, current.version == binding.version,
+              current.component == binding.component, current.area == binding.area, state.componentEpoch(current) == areaEpoch,
               settings["resources"]?.strings.contains(resource) == true, operations[.browse]?.page.id == page.id
         else { throw ComponentAdapterError.denied }
         if let target = location.device { try state.requirePairedDevice(target) }
