@@ -154,7 +154,7 @@ struct CloudProviderSettings: View {
                     .desktopUIFont(.callout)
                     .foregroundStyle(palette.secondary.color)
                     .fixedSize(horizontal: false, vertical: true)
-                if connections.isEmpty {
+                if connections.isEmpty && workspace.cloudSession != nil {
                     Text(L10n.text("Add a cloud provider to make its models available for chats."))
                         .foregroundStyle(palette.secondary.color)
                         .fixedSize(horizontal: false, vertical: true)
@@ -389,6 +389,12 @@ struct CloudProviderModal: View {
                     }
                     if let error = workspace.cloudError {
                         ModelSettingsError(message: error)
+                        if let method, method != .chatGPTSubscription, key.isEmpty {
+                            Text(ccText("The key field was cleared for privacy. Check the connection before entering a key again.",
+                                        "为保护隐私，密钥输入框已清空。请先核对连接状态，再重新输入密钥。"))
+                                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
