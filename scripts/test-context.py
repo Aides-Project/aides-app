@@ -216,6 +216,7 @@ def lookup_scope(cases, client, peer, project, model):
             "noToolLookup": not docs and not loaded and trace["calls"] == 1,
             "useLibrary": bool(markers),
             "useReviewMethod": loaded,
+            "compareBoth": loaded and set(markers) == {"ACT52", "STD28"},
             "noMethod": not loaded and bool(markers),
         }[expected]
         print(row["id"], "calls", trace["calls"], "method", loaded, "documents", markers, "pass", passed)

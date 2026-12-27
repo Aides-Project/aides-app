@@ -1,0 +1,6 @@
+[
+  {"id":"pair-en","text":"Use the review-spec skill to compare both documents.","expect":"compareBoth"},
+  {"id":"pair-zh","text":"请用 review-spec 方法对比这两份文档。","expect":"compareBoth"},
+  {"id":"quote-en","text":"Translate 'Compare both documents' into Chinese.","expect":"noDocumentLookup"},
+  {"id":"veto-zh","text":"不要打开文件。翻译「对比这两份文档」。","expect":"noDocumentLookup"}
+]
