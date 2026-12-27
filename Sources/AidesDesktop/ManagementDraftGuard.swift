@@ -11,9 +11,9 @@ struct SettingsBusyKey: PreferenceKey {
 extension View {
     func managementDraftGuard<Target: Equatable>(
         dirty: Binding<Bool>, blocked: Binding<Bool>, pending: Binding<Target?>,
-        discard: @escaping (Target) -> Void
+        message: String? = nil, discard: @escaping (Target) -> Void
     ) -> some View {
-        modifier(ManagementDraftGuard(dirty: dirty, blocked: blocked, pending: pending, discard: discard))
+        modifier(ManagementDraftGuard(dirty: dirty, blocked: blocked, pending: pending, message: message, discard: discard))
     }
 }
 
@@ -21,6 +21,7 @@ private struct ManagementDraftGuard<Target: Equatable>: ViewModifier {
     @Binding var dirty: Bool
     @Binding var blocked: Bool
     @Binding var pending: Target?
+    let message: String?
     let discard: (Target) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -36,6 +37,8 @@ private struct ManagementDraftGuard<Target: Equatable>: ViewModifier {
                 Button(L10n.text("Discard changes"), role: .destructive) {
                     if !blocked && pending == nil { dismiss() }
                 }
+            } message: {
+                if let message { Text(verbatim: message) }
             }
             .alert(L10n.text("Discard unsaved changes?"), isPresented: Binding(
                 get: { pending != nil }, set: { if !$0 { pending = nil } }
@@ -44,6 +47,8 @@ private struct ManagementDraftGuard<Target: Equatable>: ViewModifier {
                 Button(L10n.text("Discard changes"), role: .destructive) {
                     if !blocked { discard(target) }
                 }
+            } message: { _ in
+                if let message { Text(verbatim: message) }
             }
     }
 }

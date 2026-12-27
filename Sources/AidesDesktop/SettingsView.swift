@@ -87,16 +87,7 @@ struct SettingsOverlay: View {
         if let destination = target(direction) { leave(destination) }
     }
 
-    private var title: String {
-        switch history.visit.model {
-        case .catalog: L10n.text("Download model")
-        case .add: L10n.text("Connect provider")
-        case .replace(let id, _):
-            workspace.state.cloudConnections?.first(where: { $0.id == id })?.method == .chatGPTSubscription
-                ? L10n.text("Sign in again") : L10n.text("Replace key")
-        case nil: pane.title
-        }
-    }
+    private var title: String { history.visit.title(in: workspace.state) }
 
     private func escape() {
         if searching {
@@ -152,7 +143,8 @@ struct SettingsOverlay: View {
                     setupDeparture = nil
                     leave(destination)
                 }
-                .managementDraftGuard(dirty: $history.dirty, blocked: $history.blocked, pending: $history.pending) {
+                .managementDraftGuard(dirty: $history.dirty, blocked: $history.blocked, pending: $history.pending,
+                                      message: history.dirty ? history.discardMessage(in: workspace.state) : nil) {
                     leave($0, discarding: true)
                 }
             }

@@ -32,6 +32,10 @@ struct ManagementHistory<Page: Equatable> {
 
     init(entry: Page) { visits = [Visit(page: entry)] }
 
+    fileprivate func page(at index: Int) -> Page? {
+        visits.indices.contains(index) ? visits[index].page : nil
+    }
+
     func previous(ifMatching page: Page) -> Int? {
         position > 0 && visits[position - 1].page == page ? position - 1 : nil
     }
@@ -107,6 +111,17 @@ struct SettingsHistory {
         var archived: UUID?
         var model: ModelStep?
 
+        func title(in state: AppState) -> String {
+            switch model {
+            case .catalog: L10n.text("Download model")
+            case .add: L10n.text("Connect provider")
+            case .replace(let id, _):
+                state.cloudConnections?.first(where: { $0.id == id })?.method == .chatGPTSubscription
+                    ? L10n.text("Sign in again") : L10n.text("Replace key")
+            case nil: pane.title
+            }
+        }
+
         func isCurrent(in state: AppState, workspace: UUID?) -> Bool {
             if let location { return location.workspace == workspace }
             if let archived {
@@ -145,6 +160,32 @@ struct SettingsHistory {
     var accountLocation: AccountLocation? { history.page.location }
 
     init(entry: SettingsPane) { history = .init(entry: Visit(pane: entry)) }
+
+    /// Derive both labels from the live route. Do not store credentials, form
+    /// text or user-selected names in the history or the confirmation.
+    func discardMessage(in state: AppState) -> String {
+        let source = visit.title(in: state)
+        let destination: String? = switch pending {
+        case .pane(let page): page.title
+        case .revisit(let index): history.page(at: index)?.title(in: state)
+        case .archived: SettingsPane.archivedChats.title
+        case .account: SettingsPane.accounts.title
+        case .model(let step): Visit(pane: .models, model: step).title(in: state)
+        case .components: L10n.text("Components")
+        case .openArea: L10n.text("Area")
+        case .close, nil: nil
+        }
+        if destination == source {
+            return ccText("Continuing in “\(source)” will discard your current edits.",
+                          "继续在「\(source)」中操作将放弃当前编辑。")
+        }
+        if let destination {
+            return ccText("You’ll leave “\(source)” without saving and open “\(destination)”.",
+                          "将放弃「\(source)」中尚未保存的更改，并打开「\(destination)」。")
+        }
+        return ccText("Settings will close without saving changes in “\(source)”.",
+                      "将关闭设置，并放弃「\(source)」中尚未保存的更改。")
+    }
 
     var accountsListTarget: Departure { parentTarget(.accounts) }
 
