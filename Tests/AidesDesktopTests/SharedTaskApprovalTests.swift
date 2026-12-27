@@ -153,15 +153,26 @@ struct SharedTaskApprovalTests {
         try await DesktopLocalization.$shared.withValue(language) {
             for dark in [false, true] {
                 language.language = dark ? .simplifiedChinese : .english
-                let lines = [L10n.text("Initiator") + " · Laptop A", L10n.text("Executor") + " · Studio",
-                             L10n.text("Reviewing on") + " · Laptop B"]
+                let fixture = ProjectActivityInboxTests.Fixture()
+                fixture.translation = true
+                let inbox = await fixture.open()
+                let item = try #require(inbox.items.first)
+                await inbox.inspect(item)
+                let review = try #require(inbox.reviewing)
+                let workspace = Workspace(preview: true)
+                let reviewer = PairedDevice(name: "Laptop B")
+                workspace.previewConnection(.init(mode: .remote("https://fixture.example.invalid")))
+                workspace.state.devices = [fixture.laptop, fixture.desktop, reviewer]
+                workspace.state.projects = [Project(name: "Planning", areaID: fixture.area, id: fixture.project)]
+                workspace.deviceID = reviewer.id
+                workspace.files.board.host = fixture.desktop.id
+                let lines = review.item.devices.labels(in: workspace, reviewing: true)
+                #expect(lines.count == 4 && lines.contains(workspace.workspaceHostLabel))
+                #expect(!lines.joined().contains(" · ") && !review.item.source.contains(" · "))
                 let service = ServiceApprovalSheet(prompt: question(UUID()), devices: lines) { _ in Issue.record("Unexpected submission") }
-                let summary = "translate\nexecute, outbound\nModel Demo\nSynthetic\nSelection\n{}"
-                let review = ComponentJSON.object(["operation": .string("translate"),
-                    "effects": .array([.string("execute"), .string("outbound")]), "target": .string("Model Demo"),
-                    "account": .string("Synthetic"), "resources": .array([.string("Selection")]), "arguments": .string("{}")])
-                let component = ComponentApprovalSheet(source: "Demo · Version 3", summary: summary, detail: review,
-                    devices: lines) { _ in Issue.record("Unexpected submission") }
+                let component = ComponentApprovalSheet(source: item.source, summary: review.summary, detail: review.detail,
+                    devices: lines, expires: item.expires, operationTitle: inbox.operationTitle(item),
+                    project: inbox.projectName(in: workspace)) { _ in Issue.record("Unexpected submission") }
                 for (name, content) in [("service", AnyView(service)), ("component", AnyView(component))] {
                     let root = content.background(Color(nsColor: .windowBackgroundColor))
                         .environment(\.desktopTypography, DesktopTypography(ui: dark ? 20 : 13))
@@ -185,7 +196,7 @@ struct SharedTaskApprovalTests {
                         try bytes.write(to: folder.appending(path: name + suffix + ".png"))
                     }
                     try capture(dark ? "-zh-dark" : "-en-light")
-                    if dark && name == "service" {
+                    if dark {
                         @MainActor func scrollView(in parent: NSView) -> NSScrollView? {
                             if let scroll = parent as? NSScrollView { return scroll }
                             for child in parent.subviews {

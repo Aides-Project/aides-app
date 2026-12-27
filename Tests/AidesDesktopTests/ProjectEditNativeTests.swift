@@ -15,7 +15,15 @@ struct ProjectEditNativeTests {
                             after: "Ready\n", beforeDigest: nil, afterDigest: nil, beforeBytes: 8, afterBytes: 6,
                             status: .pending)
         }
-        let plan = ProjectEditPlan(id: UUID(), run: UUID(), project: UUID(), device: UUID(), undoOf: nil,
+        let studio = PairedDevice(name: "Studio"), laptop = PairedDevice(name: "Laptop")
+        let workspace = Workspace(preview: true)
+        let project = Project(name: "Planning", areaID: UUID())
+        workspace.state.projects = [project]
+        workspace.state.devices = [studio, laptop]
+        workspace.deviceID = laptop.id
+        workspace.files.board.host = studio.id
+        workspace.previewConnection(.init(mode: .remote("https://fixture.example.invalid")))
+        let plan = ProjectEditPlan(id: UUID(), run: UUID(), project: project.id, device: studio.id, undoOf: nil,
                                    expires: .now.addingTimeInterval(300), recoveryExpires: .now.addingTimeInterval(86400),
                                    sequence: 1, fingerprint: String(repeating: "a", count: 64), items: items)
         let suite = "test.project.review." + UUID().uuidString
@@ -27,13 +35,20 @@ struct ProjectEditNativeTests {
         if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
             NSApplication.shared.finishLaunching()
         }
+        let key = UserDefaults.argumentDomain
+        let original = UserDefaults.standard.volatileDomain(forName: key)
+        defer { UserDefaults.standard.setVolatileDomain(original, forName: key) }
         try await DesktopLocalization.$shared.withValue(language) {
             for dark in [false, true] {
                 language.language = dark ? .simplifiedChinese : .english
+                let args = original.merging(["aides.language": language.language.rawValue]) { _, new in new }
+                UserDefaults.standard.setVolatileDomain(args, forName: key)
                 #expect(ProjectEditKind.modify.reviewTitle == (dark ? "替换文件内容" : "Replace contents"))
                 var decisions = [ProjectEditDecision]()
-                let root = ChatProjectEditReview(plan: plan, device: "Studio", undoable: false,
-                    decide: { decisions.append($0) }, reverse: { Issue.record("Unexpected undo") })
+                let context = ProjectEditContext(scope: workspace.state.projects.first { $0.id == plan.project }?.name,
+                                                 host: workspace.workspaceHostLabel, warning: nil, chains: [])
+                let root = ChatProjectEditReview(plan: plan, device: workspace.deviceLabel(plan.device), undoable: false,
+                    decide: { decisions.append($0) }, reverse: { Issue.record("Unexpected undo") }, context: context)
                     .padding(18).frame(width: dark ? 460 : 750, height: 600)
                     .desktopUIFont(.body).background(Color(nsColor: .windowBackgroundColor))
                     .environment(\.desktopTypography, DesktopTypography(ui: dark ? 18 : 14))
