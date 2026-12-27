@@ -11,6 +11,24 @@ struct RelatedOriginalTests {
         }
     }
 
+    @Test(arguments: [true,false])
+    func aCoincidenceCannotJoinTwoTopics(_ repeatCode: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture:f)
+        let anchor = try await chat.reply("The riverside festival and nearby theater both use logo D4V.",answer:"OK.")
+        try await shift(chat,3)
+        let other = try await chat.reply(repeatCode ? "My dog wears tag D4V. Do I need a leash?" : "茶样 P8L 和水杯 R6G 到了。",
+                                         answer:repeatCode ? "Check local rules." : "需要留茶样还是水杯？")
+        if !repeatCode { try await chat.reply("Both, please.",answer:"OK.") }
+        try await shift(chat,6,10)
+        let query = try await chat.submit("Which logo is assigned to the riverside festival?",peer:true)
+        let plan = try await chat.plan(query)
+        let ids = plan.trace.sources.map(\.location.id)
+        #expect(ids.contains(anchor.claim.origin))
+        #expect(!ids.contains(other.claim.origin))
+    }
+
     @Test(arguments: ["undo", "fragment", "candidate", "limited", "both", "gap", "unrelated"])
     func revisionsStayWithTheirOriginals(_ scenario: String) async throws {
         let f = try await OperationFixture()
