@@ -1,4 +1,8 @@
 {
+  "Follow-up behavior": "跟进消息行为",
+  "Queue": "排队",
+  "Steer": "追加",
+  "While Aides is working, queue the next message or steer the current task. Press ⌘↩ to switch for one message.": "Aides 运行时，后续消息可排队等待，或追加到当前任务。按 ⌘↩ 仅本条使用另一种方式。",
   "Copy verification failed. Access is paused until the collection can be verified on restart.": "资料副本校验失败，已暂停访问。重启时将再次校验。",
   "This local time is missing or ambiguous. Choose another time.": "此当地时间不存在或有歧义。请选择其他时间。",
   "Share one numeric cell with this widget. If the file changes, choose it again and save the widget again.": "仅向此小组件授权一个数值单元格。文件更改后，请重新选择文件，再次保存小组件。",
