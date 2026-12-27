@@ -5,17 +5,17 @@ extension OperationGateway {
     /// Internal capability of the running agent. Neither the selection API nor
     /// a review client can submit a tool command or an automatic decision.
     func runProjectEdits(claim: ClaimedReply, model: ModelProfile, store: StateStore<ServerState>,
-                         operation: UUID, commands: [ProjectToolEdit]?) async throws -> ProjectEditPlan? {
+                         operation: UUID, commands: [ProjectToolEdit]?, step: Int = 0) async throws -> ProjectEditPlan? {
         let state = await store.snapshot()
         if let intent = state.context.requests[claim.run.id]?.editIntent,
            state.editFolders?[intent.project]?.remoteSelection != nil {
-            guard operation == (try ProjectToolEdit.operation(run: claim.run.id)) else { throw ProjectIO.changed }
+            guard step == 0, operation == (try ProjectToolEdit.operation(run: claim.run.id, step: step)) else { throw ProjectIO.changed }
             let scope = try toolScope(claim, model, state)
             let tool = RemoteProjectTool(gateway: self, store: store, claim: claim, model: model,
                                          grant: scope.grant, intent: scope.intent)
             return try await tool.perform(commands)
         }
-        return try await store.applyRunEdits(self, claim: claim, model: model, operation: operation, commands: commands)
+        return try await store.applyRunEdits(self, claim: claim, model: model, operation: operation, commands: commands, step: step)
     }
 
     func toolScope(_ claim: ClaimedReply, _ model: ModelProfile,
@@ -54,7 +54,7 @@ extension OperationGateway {
                         device: UUID, state: ServerState, journal: ProjectEditJournal) throws {
         try state.requirePairedDevice(device)
         guard batch.action == .apply, batch.grant.workspace == journal.workspace, batch.grant.remoteSelection == nil,
-              batch.plan.id == (try ProjectToolEdit.operation(run: batch.plan.run)),
+              batch.plan.id == (try state.waitingEditID(batch.plan.run)),
               decision.id == batch.plan.id else { throw ProjectIO.changed }
         let (claim, model) = try waitingEdit(run: batch.plan.run, workspace: journal.workspace, state: state)
         let scope = try toolScope(claim, model, state, status: .waiting)
@@ -67,9 +67,7 @@ extension OperationGateway {
         if !decision.selected.isEmpty {
             let history = try journal.batches(project: scope.grant.project)
             try batch.rejectUnresolvedOverlap(history)
-            let prior = history.filter {
-                $0.plan.run == claim.run.id && $0.action == .apply && $0.plan.id != batch.plan.id
-            }.flatMap { $0.plan.items }
+            let prior = try ProjectEditStep.recheck(batch, intent: scope.intent, history: history)
             let items = batch.plan.items
             let risk = ProjectEditRiskPolicy.risk(items, prior: prior)
             guard try policy.editRule(grant: scope.grant, setting: scope.intent.setting,
@@ -99,9 +97,9 @@ extension StateStore where State == ServerState {
     /// and completion. On retry, return the durable result even if a provider
     /// failed after the write. Never regenerate or redispatch an old plan.
     fileprivate func applyRunEdits(_ gateway: OperationGateway, claim: ClaimedReply, model: ModelProfile,
-                                   operation: UUID, commands: [ProjectToolEdit]?) throws -> ProjectEditPlan? {
+                                   operation: UUID, commands: [ProjectToolEdit]?, step: Int) throws -> ProjectEditPlan? {
         guard gateway.registry.workspace.standardizedFileURL == storageDirectory.standardizedFileURL,
-              operation == (try ProjectToolEdit.operation(run: claim.run.id)) else { throw ProjectIO.changed }
+              operation == (try ProjectToolEdit.operation(run: claim.run.id, step: step)) else { throw ProjectIO.changed }
         let state = snapshot()
         let scope = try gateway.toolScope(claim, model, state)
         guard scope.grant.remoteSelection == nil else { throw ProjectIO.changed }
@@ -116,7 +114,8 @@ extension StateStore where State == ServerState {
                 return existing
             }
             guard let commands else { return nil }
-            let proposal = try scope.prepare(commands, operation: operation, history: history)
+            guard step > 0 || !history.contains(where: { $0.plan.run == claim.run.id }) else { throw ProjectIO.changed }
+            let proposal = try scope.prepare(commands, operation: operation, history: history, step: step)
             var batch = proposal.batch
             _ = try gateway.toolScope(claim, model, state)
             try journal.saveBatch(&batch)
@@ -137,6 +136,7 @@ extension StateStore where State == ServerState {
             try update { live in
                 _ = try gateway.toolScope(claim, model, live)
                 try live.stopReply(claim, status: .waiting, reason: "projectEditApproval")
+                live.context.requests[claim.run.id]?.editWaitID = operation
             }
             throw ApprovalWait()
         }
@@ -152,20 +152,27 @@ extension StateStore where State == ServerState {
     /// Persist the decision before releasing the wait. Both denial and
     /// approval produce a real observation for the next claimed attempt.
     func resumeRunEdits(_ batch: ProjectEditBatch) throws {
+        let state = snapshot()
         guard batch.action == .apply, batch.selected != nil,
-              let run = snapshot().runs.first(where: { $0.id == batch.plan.run }),
-              run.status == .waiting, run.error == "projectEditApproval" else { return }
+              let run = state.runs.first(where: { $0.id == batch.plan.run }),
+              run.status == .waiting, run.error == "projectEditApproval",
+              batch.plan.id == (try state.waitingEditID(run.id)) else { return }
         try releaseEditWait(run: run.id, origin: batch.origin, chat: batch.chat, grant: batch.grant, operation: batch.plan.id)
     }
 
     /// Called only with the authenticated target's journal projection. A
     /// pending, expired or unavailable review cannot release a suspended run.
-    func resumeRemoteReview(_ results: ProjectEditResults, grant: ProjectEditGrant) throws {
+    func resumeRemoteReview(_ results: ProjectEditResults, grant: ProjectEditGrant, settled: [UUID]? = nil) throws {
         let state = snapshot()
         guard let run = state.runs.first(where: { $0.id == results.run }),
               run.status == .waiting, run.error == "projectEditApproval" else { return }
-        let operation = try ProjectToolEdit.operation(run: run.id)
-        let rows = results.files.filter { $0.operation == operation && $0.action == .apply }
+        let operation = try state.waitingEditID(run.id)
+        // A net change can retain the first operation's identity even after
+        // the second step commits. Only a terminal private receipt on the
+        // resource device may attest to a folded step.
+        let exact = results.files.filter { $0.operation == operation && $0.action == .apply }
+        let rows = exact.isEmpty && settled?.contains(operation) == true
+            ? results.files.filter { $0.action == .apply } : exact
         guard !rows.isEmpty, !results.reviews.contains(where: { $0.id == operation }),
               rows.allSatisfy({ $0.status != .pending && $0.status != .unavailable && $0.status != .dispatched })
         else { return }
@@ -187,7 +194,8 @@ extension StateStore where State == ServerState {
                   state.runs[i].inputMessageID == origin, state.runs[i].chatID == chat,
                   state.workspaceID == grant.workspace, state.editFolders?[grant.project] == grant,
                   state.context.requests[run]?.editIntent?.revision == grant.binding.revision,
-                  try ProjectToolEdit.operation(run: run) == operation else { throw ProjectIO.changed }
+                  try state.waitingEditID(run) == operation else { throw ProjectIO.changed }
+            state.context.requests[run]?.editWaitID = nil
             state.transitionRun(at: i, to: .queued)
             state.runs[i].updatedAt = .now
             state.runs[i].error = nil

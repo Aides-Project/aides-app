@@ -103,7 +103,10 @@ extension StateStore where State == ServerState {
             // Recover a committed decision whose response and queue transition
             // were lost. No attempt to run a pending or dispatched item here.
             if scope.editable, scope.run.status == .waiting, scope.run.error == "projectEditApproval",
-               let decided = batches.first(where: { scope.contains($0) && $0.action == .apply && $0.selected != nil }) {
+               let decided = batches.first(where: {
+                   scope.contains($0) && $0.action == .apply && $0.selected != nil &&
+                       $0.plan.id == (try? state.waitingEditID(run))
+               }) {
                 try resumeRunEdits(decided)
             } else if previous != batches.map(\.revision) {
                 // Wake other clients through the usual revision journal. No

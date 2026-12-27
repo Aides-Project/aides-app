@@ -20,8 +20,8 @@ struct ProjectEditToolPlan {
     }
 
     func prepare(_ commands: [ProjectToolEdit], operation: UUID,
-                 history: [ProjectEditBatch]) throws -> (batch: ProjectEditBatch, rule: OperationRule) {
-        try localPlan().prepare(commands, operation: operation, history: history)
+                 history: [ProjectEditBatch], step: Int = 0) throws -> (batch: ProjectEditBatch, rule: OperationRule) {
+        try localPlan().prepare(commands, operation: operation, history: history, step: step)
     }
 }
 
@@ -46,7 +46,7 @@ struct ProjectEditLocalPlan {
                 input.kind.rawValue, input.name, TaskBasis.fingerprint(input.destination),
                 TaskBasis.fingerprint(input.text), TaskBasis.fingerprint(command.source.local),
                 TaskBasis.fingerprint(command.destination?.local)
-            ]))
+            ] + (command.forceReview ? ["review"] : [])))
         }
         return try TaskBasis.fingerprint([
             "project.tool.1", intent.task.uuidString, intent.origin.uuidString, TaskBasis.fingerprint(intent),
@@ -55,12 +55,14 @@ struct ProjectEditLocalPlan {
     }
 
     func prepare(_ commands: [ProjectToolEdit], operation: UUID,
-                 history: [ProjectEditBatch]) throws -> (batch: ProjectEditBatch, rule: OperationRule) {
+                 history: [ProjectEditBatch], step: Int = 0) throws -> (batch: ProjectEditBatch, rule: OperationRule) {
         let seal = try fingerprint(commands)
         let names = commands.flatMap { [$0.input.name, $0.input.destination].compactMap { $0 } }
-        guard intent.covers(names), Set(try names.map { try ProjectRelativePath($0).key }).count == names.count,
+        guard (step == 0 ? intent.covers(names) : intent.directoryPath == nil), Set(try names.map { try ProjectRelativePath($0).key }).count == names.count,
               names.allSatisfy({ ProjectEditRiskPolicy.target($0) != .blocked }) else { throw ProjectIO.changed }
-        let prior = history.filter { $0.plan.run == intent.task && $0.action == .apply }.flatMap { $0.plan.items }
+        let dependency = try step == 0 ? nil : ProjectEditStep(step, grant: grant, intent: intent, history: history)
+        let prior = dependency?.prior ?? history.filter { $0.plan.run == intent.task && $0.action == .apply }
+            .sorted { $0.revision < $1.revision }.flatMap { $0.plan.items }
         var targets = [UUID: ProjectEditTarget]()
         var destinations = [UUID: ProjectEditTarget]()
         var items = [ProjectEditItem]()
@@ -83,6 +85,7 @@ struct ProjectEditLocalPlan {
                   input.destination.map({ Data($0.utf8) }) == destination.map({ Data($0.path.value.utf8) }),
                   destination?.pin == nil, (source.pin == nil) == (input.kind == .create),
                   writes == (input.text != nil) else { throw ProjectIO.changed }
+            try dependency?.validate(source, kind: input.kind)
             try source.validate(grant: grant)
             try destination?.validate(grant: grant)
             let before: String?
@@ -114,7 +117,8 @@ struct ProjectEditLocalPlan {
         var rule: OperationRule = .routine
         if !items.isEmpty {
             var risk = ProjectEditRiskPolicy.risk(items, prior: prior)
-            if risk == .ordinary && (intent.directoryPath != nil || intent.requiresReview || executable) { risk = .review }
+            if risk == .ordinary && (intent.directoryPath != nil || intent.requiresReview || executable ||
+                commands.contains(where: \.forceReview)) { risk = .review }
             rule = try Policy().editRule(grant: grant, setting: intent.setting, items: items, prior: prior, risk: risk)
             guard rule == .routine || rule == .human else { throw ProjectIO.changed }
         }
@@ -130,7 +134,7 @@ struct ProjectEditLocalPlan {
     }
 }
 
-private extension ProjectEditTarget {
+extension ProjectEditTarget {
     func requiresExecutableReview(_ grant: ProjectEditGrant) throws -> Bool {
         try withParent(grant: grant) { parent, leaf in
             guard faccessat(parent, ".", W_OK | X_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW) == 0 else {

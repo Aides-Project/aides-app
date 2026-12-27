@@ -35,6 +35,8 @@ struct ContextRequest: Codable, Sendable {
     var projectWork: ProjectAuthority?
     var editIntent: ProjectEditIntent?
     var editBlock: ProjectEditBlock?
+    /// Private operation currently awaiting review, independent of the attempt.
+    var editWaitID: UUID?
     /// Identity only. A preview never carries permission to modify a file.
     var editPreviewRevision: UUID?
     var deviceTurn: DeviceTurn?
