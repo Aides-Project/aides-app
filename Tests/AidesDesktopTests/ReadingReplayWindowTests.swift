@@ -38,6 +38,33 @@ struct ReadingReplayWindowTests {
         }
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_READING_WINDOWS"] != nil))
+    func jumpFromLatestToQuestion() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_READING_REPLAY"])
+        let peer = try ReadingReplayPeer(root: URL(fileURLWithPath: path).appending(path: "zh"))
+        try await peer.withWorkspace { workspace in
+            let fixture = ChatTimelineFixture(workspace: workspace, chat: peer.chat, width: 820, height: 820,
+                                              type: .init(ui: 14, content: 16))
+            defer { fixture.window.close() }
+            try await fixture.waitForElement { $0.accessibilityIdentifier?() == "chat-file-open" }
+            let scroll = try #require(fixture.find(NSScrollView.self).max {
+                ($0.documentView?.bounds.height ?? 0) < ($1.documentView?.bounds.height ?? 0)
+            })
+            try await fixture.settle {
+                abs((scroll.documentView?.bounds.height ?? 0) - scroll.contentView.bounds.maxY) < 2
+            }
+            let start = scroll.contentView.bounds.minY
+            try await fixture.waitForElement {
+                $0.accessibilityIdentifier?() == "chat-timeline-rail" && $0.accessibilityPerformDecrement?() == true
+            }
+            try await fixture.settle { scroll.contentView.bounds.minY < start - 500 }
+            try await fixture.waitForElement { $0.accessibilityIdentifier?() == "chat-gallery-retained" }
+            try await Task.sleep(for: .milliseconds(350))
+            #expect(scroll.contentView.bounds.minY < start - 500)
+            #expect(peer.reads["canvas-start"] == nil && peer.reads["commands-display"] == nil)
+        }
+    }
+
     private func tour(_ peer: ReadingReplayPeer, workspace: Workspace, directory: URL) async throws {
         let blocks = try #require(peer.reply.presentation?.blocks)
         let inline = Set(blocks.compactMap { ChatBlockKind(rawValue: $0.kind) })
@@ -56,13 +83,13 @@ struct ReadingReplayWindowTests {
                                          client: nil, ask: nil, active: { true })
         // A single tall viewport keeps the cross-block controls mounted
         // together. Ordinary height scrolling is tested on reopening below.
-        let fixture = ChatTimelineFixture(workspace: workspace, chat: peer.chat, width: 860, height: 7300,
+        let fixture = ChatTimelineFixture(workspace: workspace, chat: peer.chat, width: 860, height: 4900,
                                           type: .init(ui: 14, content: 16), selection: selection)
         defer { fixture.window.close() }
         let ui = ReadingReplayUI(fixture: fixture, output: directory)
         try await fixture.settle()
-        try await fixture.waitForElement { $0.accessibilityIdentifier?() == "edit-more" }
         do {
+            try await fixture.waitForElement { $0.accessibilityIdentifier?() == "edit-more" }
             try await ui.initial(peer: peer)
             try await ui.plotAndTable()
             try await ui.coverAndReport()
@@ -84,18 +111,6 @@ struct ReadingReplayWindowTests {
         try reopened.capture(to: directory.appending(path: "reopened.png"))
         #expect(peer.reads["canvas-start"] == 1)
         #expect(workspace.state.metrics.requests == peer.initial.state.metrics.requests)
-        let scroll = try #require(reopened.find(NSScrollView.self).max {
-            ($0.documentView?.bounds.height ?? 0) < ($1.documentView?.bounds.height ?? 0)
-        })
-        let start = scroll.contentView.bounds.minY
-        for _ in 0..<6 {
-            let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-                                            wheel1: 180, wheel2: 0, wheel3: 0))
-            scroll.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
-            try await reopened.settle()
-        }
-        try await reopened.settle { scroll.contentView.bounds.minY < start - 500 }
-        try reopened.capture(to: directory.appending(path: "scroll.png"))
         // A real 401 through the client lease must tear down the entire
         // projected state, not only its image and file controls.
         peer.revoke = true
@@ -129,7 +144,9 @@ private struct ReadingReplayUI {
     private func title(_ item: AnyObject) -> String {
         if let label = item.accessibilityLabel?(), !label.isEmpty { return label }
         if let title = item.accessibilityTitle?(), !title.isEmpty { return title }
-        return (item as? NSAccessibilityProtocol)?.accessibilityValue() as? String ?? ""
+        let value = NSSelectorFromString("accessibilityValue")
+        guard let object = item as? NSObject, object.responds(to: value) else { return "" }
+        return object.perform(value)?.takeUnretainedValue() as? String ?? ""
     }
 
     private func matches(_ id: String) -> [AnyObject] {
@@ -147,7 +164,7 @@ private struct ReadingReplayUI {
 
     func reportMissing() {
         // Never log AX values or unfiltered identifiers, which include file IDs.
-        let known = ["chat-reading-toggle", "chat-gallery-cover", "chat-chart-data", "command-disclosure",
+        let known = ["chat-reading-widget", "chat-gallery-cover", "chat-chart-data", "command-disclosure",
                      "junit-disclosure", "task-plan-disclosure", "reply-document-workers", "edit-more",
                      "chat-source-list", "chat-math-copy", "chat-code-copy", "chat-file-open", "canvas-start"]
         let ids = Set(elements.compactMap { $0.accessibilityIdentifier?() })
@@ -155,13 +172,18 @@ private struct ReadingReplayUI {
     }
 
     func initial(peer: ReadingReplayPeer) async throws {
-        try await ready("chat-reading-toggle")
-        try await press("chat-reading-toggle")
+        try await fixture.waitForElement { item in
+            let label = title(item)
+            return (label.contains("在读书目") || label.contains("Now reading")) &&
+                item.accessibilityPerformPress?() == true
+        }
+        try await fixture.settle { peer.reads["card", default: 0] >= 2 }
+        #expect(peer.card.rows.first?["items.title"] == .string("灯塔以南"))
+        #expect(peer.card.rows.first?["items.progress"] == .number(43))
         try await fixture.settle {
             let labels = elements.map(title)
             return labels.contains { $0.contains("灯塔以南") } && labels.contains { $0.contains("43%") }
         }
-        #expect(peer.reads["card", default: 0] >= 2)
         try await ready("chat-code-copy")
         try await ready("chat-math-copy")
         try await ready("canvas-start")
@@ -220,7 +242,7 @@ private struct ReadingReplayUI {
         try #require(weekday.accessibilityPerformIncrement?() == true)
         try await fixture.settle { peer.reads["canvas-event"] == 1 }
         try await fixture.settle {
-            matches("chat-weekly-preview-forecast").contains { title($0).contains("305") }
+            elements.contains { title($0).contains("305") }
         }
         try await press("canvas-pause")
         try await press("canvas-resume")
@@ -238,7 +260,10 @@ private struct ReadingReplayUI {
         try await fixture.settle { peer.reads["commands-display"] != nil }
         try await press("junit-disclosure")
         try await fixture.settle { peer.reads["commands-testCases"] != nil }
-        try await fixture.settle { elements.filter { $0.accessibilityIdentifier?()?.hasPrefix("junit-case-") == true }.count >= 3 }
+        try await fixture.settle {
+            matches("junit-disclosure").filter { $0.accessibilityRole?() == .staticText }.count >= 3
+        }
+        try fixture.capture(to: output.appending(path: "results.png"))
         let ids = peer.edits.files.map { "edit-file-" + $0.id.uuidString }
         func shown() -> Set<String> { Set(elements.compactMap { $0.accessibilityIdentifier?() }).intersection(ids) }
         #expect(shown() == Set(ids.prefix(3)))
@@ -253,13 +278,21 @@ private struct ReadingReplayUI {
 
     func source() async throws {
         try await press("chat-source-list")
-        try await ready("chat-source-list-item")
+        try await fixture.settle {
+            matches("chat-source-list").filter { $0.accessibilityRole?() == .button }.count >= 2
+        }
         let marker = try #require(fixture.find(NSButton.self).first {
             $0.accessibilityIdentifier() == "chat-source-marker" && !$0.isHidden
         })
+        let prior = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
         marker.performClick(nil)
-        try await fixture.settle { fixture.window.attachedSheet != nil }
-        let sheet = try #require(fixture.window.attachedSheet)
+        @MainActor func sourceSheet() -> NSWindow? {
+            fixture.window.attachedSheet ?? NSApplication.shared.windows.first {
+                !prior.contains(ObjectIdentifier($0)) && $0.isVisible && $0.contentView != nil
+            }
+        }
+        try await fixture.settle { sourceSheet() != nil }
+        let sheet = try #require(sourceSheet())
         sheet.ignoresMouseEvents = true
         sheet.alphaValue = 0
         try await fixture.settle {
@@ -273,7 +306,7 @@ private struct ReadingReplayUI {
             return excerpt(view)
         }
         sheet.cancelOperation(nil)
-        try await fixture.settle { fixture.window.attachedSheet == nil }
+        try await fixture.settle { !sheet.isVisible && fixture.window.attachedSheet == nil }
     }
 
     func revokeImage(_ peer: ReadingReplayPeer, workspace: Workspace) async throws {

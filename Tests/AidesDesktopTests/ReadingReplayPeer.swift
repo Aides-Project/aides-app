@@ -52,7 +52,7 @@ final class ReadingReplayPeer {
         let authorization = "Bearer " + token
         ReadingReplayTransport.peers[authorization] = self
         defer {
-            workspace.files.stop()
+            workspace.stopTestPeer()
             ReadingReplayTransport.peers[authorization] = nil
             session.invalidateAndCancel()
         }
