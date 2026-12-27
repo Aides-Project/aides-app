@@ -109,10 +109,8 @@ struct HomeAgentRow: View {
             let choices = Self.snoozeDates(for: item, now: .now)
             if !choices.isEmpty {
                 DesktopActionMenu(L10n.text("Later")) {
-                    ForEach(choices, id: \.self) { date in
-                        Button(date.formatted(.dateTime.month().day().hour().minute().timeZone().locale(L10n.locale))) {
-                            event(.change(.snooze, date))
-                        }
+                    ForEach(choices.indices, id: \.self) { index in
+                        HomeSnoozeChoice(item: item, index: index) { event(.change(.snooze, $0)) }
                     }
                 }
                 .accessibilityValue(source)
@@ -143,6 +141,29 @@ struct HomeAgentRow: View {
     static func snoozeDates(for item: HomeAgentItem, now: Date) -> [Date] {
         let deadline = min(item.expiresAt ?? .distantFuture, item.eventDate ?? .distantFuture)
         return [1, 2, 15, 60, 240].map { now.addingTimeInterval(Double($0 * 60)) }.filter { $0 < deadline }
+    }
+}
+
+/// The native popup mounts these rows only when opened. Calculate dates
+/// here, even if the user spent several minutes reading the page first.
+/// Closed menus and the rest of Home do not run a periodic timer.
+private struct HomeSnoozeChoice: View {
+    let item: HomeAgentItem
+    let index: Int
+    let choose: (Date) -> Void
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 2)) { context in
+            let available = HomeAgentRow.snoozeDates(for: item, now: context.date)
+            if available.indices.contains(index) {
+                let date = available[index]
+                Button(date.formatted(.dateTime.month().day().hour().minute().timeZone().locale(L10n.locale))) {
+                    choose(date)
+                }
+            } else if index == 0 {
+                Text(L10n.text("Too close to the deadline to snooze.")).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 

@@ -115,5 +115,8 @@
   "Drafts ([[1]])": "草稿（[[1]]）",
   "Unsent drafts in this window": "本窗口未发送的草稿",
   "This item changed. Your draft stays with the old version and can’t be sent.": "事项已更新。草稿保留在原版本中，不能发送。",
-  "View the updated item": "查看新版本"
+  "View the updated item": "查看新版本",
+  "Too close to the deadline to snooze.": "即将到期，已无法移到稍后。",
+  "Show 1 update": "查看 1 项更新",
+  "Show again": "重新显示"
 }

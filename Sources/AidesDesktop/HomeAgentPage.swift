@@ -242,7 +242,8 @@ struct HomeAgentPage: View {
         let current = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
         let visibleItems = ids.compactMap { current[$0] }
         if list.count > visibleItems.count {
-            Button(L10n.text("Show \(list.count - visibleItems.count) updates")) { order = list.map(\.id) }
+            let count = list.count - visibleItems.count
+            Button(count == 1 ? L10n.text("Show 1 update") : L10n.text("Show \(count) updates")) { order = list.map(\.id) }
                 .desktopLink()
         }
         ForEach(Array(visibleItems.prefix(reading.showAll ? visibleItems.count : 3))) { item in
@@ -305,7 +306,17 @@ struct HomeAgentPage: View {
         if !snapshot.settings.muted.isEmpty {
             DesktopSectionHeader(L10n.text("Muted"))
             ForEach(HomeAgentItem.Kind.allCases.filter { snapshot.settings.muted.contains($0) }, id: \.self) { kind in
-                Text(verbatim: kind.preferenceTitle)
+                SettingsActions {
+                    Text(verbatim: kind.preferenceTitle)
+                    Button(L10n.text("Show again")) {
+                        var settings = snapshot.settings
+                        settings.muted.remove(kind)
+                        var action = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .settings)
+                        action.settings = settings
+                        perform(action)
+                    }
+                    .accessibilityValue(kind.preferenceTitle)
+                }
             }
         }
         SettingsActions {
