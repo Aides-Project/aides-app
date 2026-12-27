@@ -186,6 +186,39 @@ struct ModalBackdropTests {
         #expect(first.card && !second.card)
     }
 
+    @Test func nativeTransientAndInterveningSheetOwnTheGesture() async throws {
+        let model = Model()
+        let window = makeWindow(model)
+        defer { window.close() }
+        model.card = true
+        try await settle()
+        let panel = NSPanel(contentRect: NSRect(x: 200, y: 200, width: 220, height: 130),
+                            styleMask: .borderless, backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.alphaValue = 0
+        defer { panel.close() }
+        window.addChildWindow(panel, ordered: .above)
+        panel.orderBack(nil)
+        try send(.leftMouseDown, window, margin)
+        window.removeChildWindow(panel)
+        panel.orderOut(nil)
+        try send(.leftMouseUp, window, margin)
+        #expect(model.card)
+
+        // Even a system sheet that appears and disappears between down and
+        // up invalidates the original layer's gesture.
+        try send(.leftMouseDown, window, margin)
+        window.beginSheet(panel, completionHandler: nil)
+        try await settle()
+        try #require(window.attachedSheet === panel)
+        window.endSheet(panel)
+        try await settle()
+        try send(.leftMouseUp, window, margin)
+        #expect(model.card)
+        try click(window, margin)
+        #expect(!model.card)
+    }
+
     @Test func appKitPanelRetainsSourceSelectionAndRetiresCallbacks() async throws {
         let model = Model()
         let window = makeWindow(model)

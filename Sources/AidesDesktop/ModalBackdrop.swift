@@ -120,11 +120,30 @@ enum ModalBackdrop {
         }
     }
 
-    private struct Press {
+    @MainActor private final class Press: NSObject {
         weak var source: NSWindow?
         weak var registration: Registration?
         let origin: CGPoint
         var cancelled: Bool
+
+        init(source: NSWindow, registration: Registration?, origin: CGPoint, cancelled: Bool) {
+            self.source = source
+            self.registration = registration
+            self.origin = origin
+            self.cancelled = cancelled
+            super.init()
+            guard !cancelled, let top = registration?.window else { return }
+            // A temporary system decision can disappear before mouse-up,
+            // leaving precisely the same token and coordinates underneath.
+            for name in [NSWindow.willBeginSheetNotification, NSWindow.didEndSheetNotification,
+                         NSWindow.willCloseNotification, NSWindow.didResignKeyNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(cancel), name: name, object: top)
+            }
+        }
+
+        @objc private func cancel(_ notification: Notification) { cancelled = true }
+
+        deinit { NotificationCenter.default.removeObserver(self) }
     }
 
     private static var entries = [WeakEntry]()
