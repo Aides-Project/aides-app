@@ -144,11 +144,17 @@ private final class EditActionTransport: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
 
-    override func startLoading() {
-        Task { @MainActor in
-            do { try deliver() }
-            catch { client?.urlProtocol(self, didFailWithError: error) }
+    private struct Delivery: Sendable {
+        let request: EditActionTransport
+        @MainActor func run() {
+            do { try request.deliver() }
+            catch { request.client?.urlProtocol(request, didFailWithError: error) }
         }
+    }
+
+    override func startLoading() {
+        let delivery = Delivery(request: self)
+        Task { @MainActor in delivery.run() }
     }
 
     @MainActor private func deliver() throws {
