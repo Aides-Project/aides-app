@@ -74,13 +74,14 @@ extension RunFollowUp {
         if tail.isEmpty { return marker == nil ? nil : (question, nil) }
         let handoff = #"^(?:(?:请)?(?:先(?:回答|答复|答)(?:我|这[个一][问点题])?[，, ]*)?(?:再|然后)?(?:继续|接着)|(?:please )?(?:answer (?:this )?first[, ]+)?(?:(?:and )?then )?(?:continue|resume)\b)"#
         guard let resume = tail.range(of: handoff, options: options) else { return nil }
-        let rest = String(tail[resume.upperBound...])
-        let simple = #"^(?:(?:做|写)?(?:你?(?:之前|刚才|原来?)的?)?[\p{Han}]{0,3}| (?:with )?(?:the |your )?(?:original )?[a-z-]+)(?=$|[，,。.!！;；\n])"#
-        // Never discard an unfamiliar modifier or a second clause.
-        guard let plain = rest.range(of: simple, options: options) else {
-            return (question, rest.isEmpty ? nil : tail)
-        }
-        let change = rest[plain.upperBound...].drop { $0.isWhitespace || "，,。.!！;；".contains($0) }
+        let rest = tail[resume.upperBound...]
+        let boundary = rest.firstIndex { "，,。.!！;；\n".contains($0) } ?? rest.endIndex
+        let object = rest[..<boundary].trimmingCharacters(in: .whitespaces)
+        // Only bare resumption or a direct reference to the task is
+        // disposable. Even one word may change language, style or scope.
+        let task = #"^(?:(?:做|写)?(?:你?(?:之前|刚才|原来?)的?)?(?:任务|清单|提纲)|(?:with )?(?:the|your) (?:original )?(?:task|checklist|outline))$"#
+        guard object.isEmpty || object.range(of: task, options: options) != nil else { return (question, tail) }
+        let change = rest[boundary...].drop { $0.isWhitespace || "，,。.!！;；".contains($0) }
         return (question, change.isEmpty ? nil : String(change))
     }
 }
