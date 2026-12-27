@@ -8,7 +8,7 @@ struct ComponentContactsPanel: View {
     let binding: ComponentJSON
     let alias: String
     @ViewState private var session: ComponentContactSession?
-    @ViewState private var failed = false
+    @ViewState private var failure: String?
     @ViewState private var reload = UUID()
 
     private var connected: Bool {
@@ -28,7 +28,7 @@ struct ComponentContactsPanel: View {
                 ComponentSourceButton(workspace: workspace, client: client, binding: binding)
                 Button { reload = UUID() } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.labelStyle(.iconOnly).help(L10n.text("Reload"))
+                }.labelStyle(.iconOnly).help(L10n.text("Reload")).buttonStyle(DesktopIconButtonStyle())
                     .disabled(!connected || session?.busy == true || session?.waiting != nil)
             }.buttonStyle(.plain)
             if !connected {
@@ -41,8 +41,8 @@ struct ComponentContactsPanel: View {
                 }
                 if let source { Text(verbatim: source).desktopUIFont(.callout).foregroundStyle(DesktopSecondary()) }
                 ComponentContactsForm(workspace: workspace, session: session)
-            } else if failed || session != nil {
-                Text(L10n.text("Review required")).foregroundStyle(DesktopWarning())
+            } else if failure != nil || session != nil {
+                Text(failure ?? L10n.text("Review required")).foregroundStyle(DesktopWarning())
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -52,7 +52,7 @@ struct ComponentContactsPanel: View {
             clear()
             guard connected else { return }
             guard let target, workspace.state.devices.contains(where: { $0.id == target }) else {
-                failed = true
+                failure = L10n.text("Review required")
                 return
             }
             let epoch = client.epoch, reset = workspace.workspaceResetRevision, device = workspace.deviceID
@@ -69,7 +69,7 @@ struct ComponentContactsPanel: View {
                     workspace.workspaceResetRevision == reset && workspace.deviceID == device &&
                     workspace.state.devices.contains { $0.id == target }
                 }
-            } catch { if !Task.isCancelled { failed = true } }
+            } catch { if !Task.isCancelled { failure = AppleBindingSummary.loadFailure(error) } }
         }
         .onChange(of: workspace.workspaceResetRevision) { clear(); reload = UUID() }
         .onChange(of: workspace.deviceID) { clear(); reload = UUID() }
@@ -80,7 +80,7 @@ struct ComponentContactsPanel: View {
     private func clear() {
         session?.close()
         session = nil
-        failed = false
+        failure = nil
     }
 }
 
@@ -210,7 +210,9 @@ struct ComponentContactsForm: View {
     }
 
     @ViewBuilder private var matches: some View {
-        Text(label(session.rows.isEmpty ? "noMatches" : "matches")).desktopUIFont(.headline)
+        if !session.rows.isEmpty || (!session.busy && session.message == nil) {
+            Text(label(session.rows.isEmpty ? "noMatches" : "matches")).desktopUIFont(.headline)
+        }
         ForEach(Array(session.rows.enumerated()), id: \.element.fieldID) { index, row in
             Divider()
             HStack {
@@ -218,7 +220,7 @@ struct ComponentContactsForm: View {
                 if session.permits(.get) {
                     Button(label("select")) { session.choose(row) }
                 }
-            }.accessibilityElement(children: .combine)
+            }.accessibilityElement(children: .contain)
         }
     }
 
@@ -284,7 +286,7 @@ struct ComponentContactsForm: View {
     }
 
     @ViewBuilder private var values: some View {
-        if session.rows.isEmpty { Text(label("noValues")).foregroundStyle(DesktopSecondary()) }
+        if !session.busy && session.message == nil && session.rows.isEmpty { Text(label("noValues")).foregroundStyle(DesktopSecondary()) }
         ForEach(session.rows, id: \.fieldID) { entry in
             let selected = session.selected == entry
             Button { session.choose(entry) } label: {

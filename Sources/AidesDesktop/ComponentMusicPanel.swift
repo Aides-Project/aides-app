@@ -7,7 +7,7 @@ struct ComponentMusicPanel: View {
     let binding: ComponentJSON
     let alias: String
     @ViewState private var session: ComponentMusicSession?
-    @ViewState private var failed = false
+    @ViewState private var failure: String?
     @ViewState private var reload = UUID()
 
     private var connected: Bool {
@@ -19,17 +19,18 @@ struct ComponentMusicPanel: View {
             HStack {
                 Text(verbatim: alias).desktopUIFont(.title2, weight: .semibold)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                ComponentSourceButton(workspace: workspace, client: client, binding: binding)
                 Button { reload = UUID() } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.labelStyle(.iconOnly).help(L10n.text("Reload")).buttonStyle(.plain)
+                }.labelStyle(.iconOnly).help(L10n.text("Reload")).buttonStyle(DesktopIconButtonStyle())
                     .disabled(!connected || session?.busy == true || session?.waiting != nil)
             }
             if !connected {
                 Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
             } else if let session, session.current {
                 ComponentMusicForm(workspace: workspace, session: session)
-            } else if failed || session != nil {
-                Text(L10n.text("Review required")).foregroundStyle(DesktopWarning())
+            } else if failure != nil || session != nil {
+                Text(failure ?? L10n.text("Review required")).foregroundStyle(DesktopWarning())
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -55,7 +56,7 @@ struct ComponentMusicPanel: View {
                     workspace.workspaceResetRevision == reset && workspace.deviceID == device &&
                     workspace.state.devices.contains { $0.id == target }
                 }
-            } catch { if !Task.isCancelled { failed = true } }
+            } catch { if !Task.isCancelled { failure = AppleBindingSummary.loadFailure(error) } }
         }
         .onChange(of: workspace.workspaceResetRevision) { clear(); reload = UUID() }
         .onChange(of: workspace.deviceID) { clear(); reload = UUID() }
@@ -66,7 +67,7 @@ struct ComponentMusicPanel: View {
     private func clear() {
         session?.close()
         session = nil
-        failed = false
+        failure = nil
     }
 }
 
@@ -98,7 +99,7 @@ struct ComponentMusicForm: View {
         let target = UUID(uuidString: grant?.text("device") ?? "")
         var parts = [AppleSourceCopy.title("apple.music"), workspace.deviceLabel(target)]
         if let name = grant?.text("label"), name != parts.first { parts.append(name) }
-        return parts.joined(separator: " · ")
+        return parts.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     var body: some View {
@@ -212,7 +213,7 @@ struct ComponentMusicForm: View {
             if let heading { Text(verbatim: heading).desktopUIFont(.callout).foregroundStyle(metadataInk) }
             Text(verbatim: row.name).desktopUIFont(.headline)
             let details = [row.artist, row.album].filter { !$0.isEmpty }
-            if !details.isEmpty { Text(verbatim: details.joined(separator: " · ")).foregroundStyle(metadataInk) }
+            if !details.isEmpty { Text(verbatim: details.joined(separator: "\n")).foregroundStyle(metadataInk) }
             if row.kind == .playlist {
                 HStack {
                     if row.isPublic { Text(label("isPublic")) }
@@ -227,7 +228,7 @@ struct ComponentMusicForm: View {
     }
 
     private func item(_ row: Item, index: Int? = nil, detail: Bool = false, saved: Bool = false) -> some View {
-        let title = (index.map { "#\($0) · " } ?? "") + label(row.kind.rawValue)
+        let title = (index.map { "#\($0) " } ?? "") + label(row.kind.rawValue)
         let selected = row == session.song || row == session.playlist
         let writable = detail && session.result?.writable == true
         return columns {
@@ -240,10 +241,10 @@ struct ComponentMusicForm: View {
                 }
             }
             .layoutPriority(1)
-            .accessibilityHint(Text(verbatim: [row.name, row.artist, row.album].filter { !$0.isEmpty }.joined(separator: " · ")))
+            .accessibilityHint(Text(verbatim: [row.name, row.artist, row.album].filter { !$0.isEmpty }.joined(separator: ", ")))
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text(verbatim: title + " · " + row.name))
+        .accessibilityLabel(Text(verbatim: title + ", " + row.name))
     }
 
     @ViewBuilder private func actions(_ row: Item, detail: Bool, saved: Bool, writable: Bool, selected: Bool) -> some View {
@@ -269,7 +270,7 @@ struct ComponentMusicForm: View {
             Button { session.back() } label: { Label(label("back"), systemImage: "chevron.backward") }
         }
         if let parent = result.item { item(parent, detail: true) }
-        if result.rows.isEmpty && (result.item == nil || result.item?.kind.children != nil) {
+        if !session.busy && session.message == nil && result.rows.isEmpty && (result.item == nil || result.item?.kind.children != nil) {
             Text(label("noItems")).foregroundStyle(metadataInk)
         }
         ForEach(Array(result.rows.enumerated()), id: \.element.id) { index, row in

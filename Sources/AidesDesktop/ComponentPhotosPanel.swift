@@ -8,7 +8,7 @@ struct ComponentPhotosPanel: View {
     let alias: String
     var scroll: ScrollViewProxy? = nil
     @ViewState private var session: ComponentPhotoSession?
-    @ViewState private var failed = false
+    @ViewState private var failure: String?
     @ViewState private var reload = UUID()
 
     private var connected: Bool {
@@ -29,12 +29,12 @@ struct ComponentPhotosPanel: View {
                 ComponentSourceButton(workspace: workspace, client: client, binding: binding)
                 Button { reset() } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.labelStyle(.iconOnly).help(L10n.text("Reload"))
+                }.labelStyle(.iconOnly).help(L10n.text("Reload")).buttonStyle(DesktopIconButtonStyle())
                     .disabled(!connected || session?.busy == true || session?.waiting != nil)
             }.buttonStyle(.plain).id("photos-heading")
             if !connected {
                 Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
-            } else if !workspace.state.devices.contains(where: { $0.id == target }) {
+            } else if let target, !workspace.state.devices.contains(where: { $0.id == target }) {
                 Text(L10n.text("Device no longer paired")).foregroundStyle(DesktopWarning())
             } else if let session, session.current {
                 if let source = AppleBindingSummary.label(session.connector, page: binding, deviceName: { id in
@@ -44,8 +44,8 @@ struct ComponentPhotosPanel: View {
                 }
                 ComponentPhotosForm(workspace: workspace, session: session)
                     .onChange(of: session.selection?.id) { scroll?.scrollTo("photos-heading", anchor: .top) }
-            } else if failed || session != nil {
-                Text(L10n.text("Review required")).foregroundStyle(DesktopWarning())
+            } else if failure != nil || session != nil {
+                Text(failure ?? L10n.text("Review required")).foregroundStyle(DesktopWarning())
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -53,7 +53,8 @@ struct ComponentPhotosPanel: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: connected ? reload : nil) {
             clear()
-            guard connected, let device = workspace.deviceID, let target else { failed = connected; return }
+            guard connected else { return }
+            guard let device = workspace.deviceID, let target else { failure = L10n.text("Review required"); return }
             let epoch = client.epoch, reset = workspace.workspaceResetRevision
             do {
                 let response = try await client.pageRequest("page", binding: binding)
@@ -69,7 +70,7 @@ struct ComponentPhotosPanel: View {
                     workspace.state.devices.contains(where: { $0.id == device }) &&
                     workspace.state.devices.contains(where: { $0.id == target })
                 }
-            } catch { if !Task.isCancelled { failed = true } }
+            } catch { if !Task.isCancelled { failure = AppleBindingSummary.loadFailure(error) } }
         }
         .onChange(of: workspace.workspaceResetRevision) { reset() }
         .onChange(of: workspace.deviceID) { reset() }
@@ -80,7 +81,7 @@ struct ComponentPhotosPanel: View {
     private func clear() {
         session?.close()
         session = nil
-        failed = false
+        failure = nil
     }
 
     private func reset() {
@@ -185,7 +186,7 @@ struct ComponentPhotosForm: View {
             Text(verbatim: label("invalidDates")).foregroundStyle(DesktopWarning())
         }
         if session.listed {
-            if session.rows.isEmpty { hint("empty") }
+            if !session.busy && session.message == nil && session.rows.isEmpty { hint("empty") }
             if session.more || session.offset > 0 {
                 columns {
                     Button(label("previous")) { session.perform(.list, start: session.offset - 20) }
@@ -262,7 +263,7 @@ struct ComponentPhotosForm: View {
                             Text(verbatim: results[index].confidence.formatted(.percent.precision(.fractionLength(0...1)).locale(locale)))
                                 .monospacedDigit()
                         }.accessibilityElement(children: .combine)
-                            .accessibilityLabel(results[index].label + " · " + label("confidence"))
+                            .accessibilityLabel(results[index].label + ", " + label("confidence"))
                             .accessibilityValue(results[index].confidence.formatted(.percent.precision(.fractionLength(0...1)).locale(locale)))
                     }
                 }

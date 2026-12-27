@@ -5,6 +5,22 @@ import Foundation
 /// a stale page may not inherit the title of a newly selected calendar.
 @MainActor
 enum AppleBindingSummary {
+    /// Page loading is read-only. A transport outage cannot establish a permission change.
+    static func loadFailure(_ error: Error) -> String {
+        switch ExternalServiceState.classify(error) {
+        case .timedOut:
+            ccText("The workspace took too long to respond. Reload to try again.", "工作区响应超时，请重新加载。")
+        case .offline:
+            ExternalServiceState.offline.message
+        case .rateLimited:
+            ExternalServiceState.rateLimited.message
+        case .signInRequired, .insufficientPermissions:
+            ccText("Review this component’s access in Area Settings.", "请在领域设置中核对该组件的访问权限。")
+        default:
+            ccText("Couldn’t load this view. Reload or check its source in Area Settings.", "未能加载页面，请重新加载或在领域设置中检查来源。")
+        }
+    }
+
     static func label(_ connector: ComponentJSON?, page: ComponentJSON?,
                       deviceName: (@MainActor (UUID) -> String?)?) -> String? {
         guard let connector, let source = connector["apple"] else { return nil }
