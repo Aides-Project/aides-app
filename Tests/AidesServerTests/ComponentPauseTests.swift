@@ -88,8 +88,11 @@ struct ComponentPauseTests {
         }
         #expect(f.state.componentPaused(key, in: area))
         #expect(try f.state.activeBinding(peer.id).component == duplicate)
+        let previous = f.state.componentEpoch(connector)
         try change("leave")
         try change("join")
+        let rejoined = try #require(f.state.componentEpoch(connector))
+        #expect(previous != rejoined && rejoined != f.state.components.areaEpochs?[area])
         #expect(!f.state.componentPaused(key, in: area))
         #expect(throws: (any Error).self) { try f.state.activeBinding(connector.id) }
         #expect(f.state.documents?.contains { $0.id == f.first.id } == true)

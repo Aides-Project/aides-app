@@ -79,7 +79,8 @@ extension ServerState {
         })
         purgeConnectionContent(connections.union(recoveries))
         for id in connections.union(recoveries) { accounts.links[id] = nil }
-        for area in components.areaMembers?.keys ?? [:].keys {
+        let memberAreas = Set(components.areaMembers?.keys ?? [:].keys)
+        for area in memberAreas.union(components.memberPauses?.keys ?? [:].keys) {
             removeMember(key, from: area)
         }
         let ids = Set((bindings ?? []).filter { $0.component == key }.map(\.id))

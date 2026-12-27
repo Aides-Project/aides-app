@@ -26,7 +26,10 @@ extension ServerState {
         components.areaEpochs = components.areaEpochs?.filter { valid.contains($0.key) }
         for (area, pauses) in components.memberPauses ?? [:] {
             let members = Set(components.areaMembers?[area] ?? [])
-            let remaining = pauses.filter { members.contains($0.key) }
+            let remaining = pauses.filter {
+                valid.contains(area) && installed?[$0.key]?.storageKey == $0.key &&
+                    (!$0.value.paused || members.contains($0.key))
+            }
             components.memberPauses?[area] = remaining.isEmpty ? nil : remaining
         }
     }
@@ -125,6 +128,10 @@ extension ServerState {
             detach(ids)
             bindings?.removeAll { ids.contains($0.id) }
             removeMember(key, from: area)
+            // Source-selection tickets can predate a binding. Keep a fresh
+            // fence while the installation exists, including after rejoin.
+            if components.memberPauses == nil { components.memberPauses = [:] }
+            components.memberPauses?[area, default: [:]][key] = .init(paused: false, epoch: UUID())
         default: throw Abort(.badRequest)
         }
         return []
@@ -151,8 +158,10 @@ extension ServerState {
                 components.areaEpochs?[area] = UUID()
                 // The new Area epoch supersedes every prior per-member lease.
                 // Keep the user's independent pauses across the Area toggle.
-                components.memberPauses?[area] = components.memberPauses?[area]?.compactMapValues {
-                    $0.paused ? .init(paused: true, epoch: UUID()) : nil
+                if let previous = components.memberPauses?[area] {
+                    components.memberPauses?[area] = previous.compactMapValues {
+                        $0.paused ? .init(paused: true, epoch: UUID()) : nil
+                    }
                 }
             }
         }
@@ -207,6 +216,11 @@ extension ServerState {
             }
         }
         cancelComponentReviews(ids)
+        // editContext runs before this mutation. Drop temporary material
+        // against the new permissions inside the same transaction.
+        pruneChatCards()
+        if !context.appleReviews.isEmpty { pruneAppleReviews() }
+        pruneServicePreviews()
         for task in waiting where runs.contains(where: {
             $0.id == task && ($0.status == .waiting || $0.status == .queued) && $0.error != "componentUnknown"
         }) {

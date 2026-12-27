@@ -9,12 +9,14 @@ struct ServiceDisplayUse: Sendable {
     let resource: String?
     let grant: DataPurposeGrant
     private let botPin: BotPagePin?
+    private let memberEpoch: UUID?
 
     init(_ operation: CJ, binding: ComponentBinding, input: CJ, in state: ServerState) throws {
         let resource = input["resource"]?.stringValue
         guard let live = try DataPurposePolicy.grant(for: operation, binding: binding, state: state, resource: resource),
               live.permits(.display, current: live.sources) else { throw ComponentAdapterError.denied }
         self.bindingID = binding.id
+        memberEpoch = state.componentEpoch(binding)
         botPin = BotPagePin(entry: binding.entry, connector: binding.id, operation: operation["id"]?.text ?? "",
                             access: state.context.botPages)
         self.operation = operation
@@ -32,7 +34,7 @@ struct ServiceDisplayUse: Sendable {
 
     func valid(in state: ServerState) -> Bool {
         guard botPin?.valid(in: state.context.botPages) != false,
-              let binding = try? state.activeBinding(bindingID),
+              let binding = try? state.activeBinding(bindingID), memberEpoch == state.componentEpoch(binding),
               let name = operation["id"]?.stringValue,
               state.components.settings[bindingID]?["operations"]?.strings.contains(name) == true,
               state.installed?[binding.component]?.definition(binding)?["operations"]?.list.contains(operation) == true,
