@@ -54,7 +54,12 @@ extension ProjectEditInquiryTests {
             let entry = try #require(recalled.files.first)
             #expect(entry.status == .verified && !entry.canUndo && !entry.canRedo && entry.added == 1)
             let repeated = try await store.editHistory(query.id, device: f.peer)
-            #expect(repeated == recalled)
+            // The HTTP representation uses ISO 8601 seconds. Compare it to
+            // the same wire projection, and check full precision separately.
+            let projected = try AppJSON.decoder().decode(ProjectEditResults.self, from: AppJSON.encoder().encode(repeated))
+            #expect(projected == recalled)
+            let deadline = try #require(saved.receipts[entry.id]?.expires)
+            #expect(repeated.files.first?.expires == deadline)
             let live = await store.snapshot()
             #expect(live.app.revision == revision)
             let scope = try ProjectEditResultScope(run: source, device: f.peer, state: live, gateway: tool.gateway)
@@ -65,7 +70,7 @@ extension ProjectEditInquiryTests {
 
             let reopened = try await AidesService(host: f.service.host)
             let replay = try await reopened.store.editHistory(query.id, device: f.owner)
-            #expect(replay == recalled)
+            #expect(replay == repeated)
             _ = try await f.service.setProjectEditFolder(tool.grant.project, change: .init(
                 area: tool.grant.area, target: tool.grant.grantor, previous: tool.grant.binding.revision,
                 ticket: nil, access: nil, remove: true), device: f.peer)
