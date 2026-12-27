@@ -82,6 +82,60 @@ def synthesize(schema, key=""):
     return value.ljust(schema.get("minLength", 0), "0")[:schema.get("maxLength")]
 
 
+def supports_connector_root(minimum):
+    match = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+                         r"(?:-([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*))?(?:\+[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?", minimum)
+    if not match:
+        return False
+    release = tuple(map(int, match.groups()[:3]))
+    prerelease = match[4]
+    if prerelease and any(re.fullmatch("0[0-9]+", part) for part in prerelease.split(".")):
+        return False
+    return release > (0, 8, 6) or (release == (0, 8, 6) and not prerelease)
+
+
+def connector_definitions(archive, manifest):
+    """Check the entire connector tree before extracting anything to disk."""
+    names = set()
+    for info in archive.infolist():
+        name = info.filename
+        parts = name.split("/")
+        check(not stat.S_ISLNK(info.external_attr >> 16) and not info.is_dir()
+              and len(name) <= 240 and len(parts) <= 7 and name.lower() not in names
+              and all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", part)
+                      and not part.endswith(".") for part in parts), name)
+        names.add(name.lower())
+    connectors = {}
+    declared = set()
+    root = None
+    for entry in manifest.get("connectors", []):
+        name = entry["entry"]
+        if root is None:
+            root = name.split("/")[0]
+            check(root in {"connector", "connectors"}, name)
+            if root == "connectors":
+                check(supports_connector_root(manifest["minAidesVersion"]), name)
+        check(name.startswith(root + "/") and name.endswith(".json") and ".." not in name
+              and name not in declared and entry["id"] not in connectors, name)
+        declared.add(name)
+        body = json.loads(archive.read(name))
+        connectors[entry["id"]] = body
+        for operation in body.get("operations", []):
+            execution = operation["execution"]
+            if execution["adapter"] != "javascript":
+                check("script" not in execution, name)
+                continue
+            script = execution["script"]
+            check(script.startswith(root + "/scripts/") and script.endswith(".js"), script)
+            if script not in declared:
+                check(archive.read(script).decode("utf-8").strip(), script)
+                declared.add(script)
+    for name in archive.namelist():
+        if name.split("/")[0].lower() in {"connector", "connectors"}:
+            check(name in declared, name)
+    return connectors
+
+
 def prepare(archive, repos, output):
     data = archive.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
@@ -91,15 +145,11 @@ def prepare(archive, repos, output):
         manifest = json.loads(z.read("component.json"))
         package = manifest["id"]
         check(re.fullmatch("[a-z0-9-]+", package) and archive.name == package + "-" + manifest["version"] + ".zip", package)
-        for entry in manifest["connectors"]:
-            name = entry["entry"]
-            check(name.startswith("connector/") and ".." not in Path(name).parts, name)
+        connectors = connector_definitions(z, manifest)
         root = output / package
         root.mkdir()
         for info in z.infolist():
             name = info.filename
-            check(not stat.S_ISLNK(info.external_attr >> 16) and not name.startswith("/")
-                  and ".." not in Path(name).parts and not info.is_dir(), name)
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("xb") as out:
@@ -108,7 +158,6 @@ def prepare(archive, repos, output):
     check(test.is_dir() and test.resolve().is_relative_to(repos.resolve()), test)
     fixtures = [(p.relative_to(test), json.loads(p.read_text())) for p in sorted(test.rglob("*.json"))
                 if p.resolve().is_relative_to(test.resolve())]
-    connectors = {item["id"]: json.loads((root / item["entry"]).read_text()) for item in manifest["connectors"]}
     entries = []
     for kind in ("views", "widgets", "skills"):
         for item in manifest.get(kind, []):
