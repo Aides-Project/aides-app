@@ -27,6 +27,7 @@ struct ChatProjectEditInquiry: View {
     let workspace: Workspace
     let turn: ChatTurnIdentity
     let source: UUID
+    @ViewState private var more = false
 
     struct Scope: Hashable {
         let turn: ChatTurnIdentity
@@ -56,10 +57,10 @@ struct ChatProjectEditInquiry: View {
 
     var body: some View {
         if let scope = Scope(workspace, turn: turn, source: source) {
-            InquiryRows(workspace: workspace, scope: scope).id(scope)
+            InquiryRows(workspace: workspace, scope: scope, more: $more).id(scope)
         } else {
-            Text(ccText("Reconnect to the workspace to check the original edit record.",
-                        "请重新连接工作区，核对原始编辑记录。"))
+            Text(ccText("Can’t access the original record. Check the workspace connection and project access.",
+                        "暂时无法读取原始记录，请检查工作区连接和项目权限。"))
                 .foregroundStyle(DesktopSecondary())
         }
     }
@@ -71,7 +72,8 @@ private struct InquiryRows: View {
     @ViewState private var reading: EditReading?
     @ViewState private var failed = false
     @ViewState private var reload = 0
-    @ViewState private var more = false
+    @Binding var more: Bool
+    @Environment(\.holdReadingPosition) private var holdPosition
     @Environment(\.desktopTypography) private var type
 
     var body: some View {
@@ -96,6 +98,7 @@ private struct InquiryRows: View {
                     let count = reading.files.count - 3
                     Button(more ? ccText("Show fewer", "收起其余项") :
                         ccText(count == 1 ? "Show 1 more item" : "Show \(count) more items", "展开其余 \(count) 项")) {
+                        holdPosition?()
                         more.toggle()
                     }.desktopLink()
                 }
@@ -114,6 +117,7 @@ private struct InquiryRows: View {
         .fixedSize(horizontal: false, vertical: true)
         .textSelection(.enabled)
         .privacySensitive()
+        .preference(key: ChatOpenBlockKey.self, value: more && (reading?.files.count ?? 0) > 3)
         .accessibilityIdentifier("chat-project-edit-history")
         .task(id: reload) { await read() }
         .onDisappear { reading = nil }
