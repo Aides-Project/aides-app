@@ -788,6 +788,8 @@ extension AgentScaleTests {
             #expect(!resumed.needsLookup)
             let recovered = try resumed.plan(.reply, model: f.model)
             #expect(recovered.input.blocks.contains { $0.text == actual })
+            #expect(recovered.input.applicationInstructions == reply.input.applicationInstructions)
+            #expect(!recovered.input.applicationInstructions.contains("prerequisite for this read is unavailable"))
             #expect((await latest()).agentReceipts(claim.run.id).count == 1)
             if size > 4 { #expect(recovered.input.applicationInstructions.contains("4 of the requested 5")) }
             var stale = live
