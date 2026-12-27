@@ -257,12 +257,13 @@ extension TaskContext {
         var bytes = 24_000
         var candidates = [Int]()
         var headings = [String: [Int]]()
+        let lookBack = Self.recalls(question) || Self.historical(question)
         for i in window.indices.reversed() {
             let user = window[i][0]
             bytes -= user.text.utf8.count
             guard bytes >= 0, !Self.endsScope(user.text) else { break }
             candidates.append(i)
-            if !ranked.isEmpty, user.text.utf8.count <= 128 {
+            if !ranked.isEmpty || lookBack, user.text.utf8.count <= 128 {
                 let title = user.text.lowercased().trimmingCharacters(in: .decimalDigits.union(.whitespacesAndNewlines))
                 if !title.isEmpty { headings[title, default: []].append(i) }
             }
@@ -283,16 +284,30 @@ extension TaskContext {
                   !history.restrictedIDs.contains(id), window[i][0].text.utf8.count <= 1024 else { continue }
             anchors.append(i)
         }
+        // The only two substantive turns can be a referenced pair even
+        // across repeated progress updates. A demonstrative cannot pick
+        // among several topics or bridge a missing or derived turn.
+        let substantive = candidates.reversed().filter { !noise.contains($0) }
+        func paired(_ i: Int, _ j: Int) -> Bool {
+            guard substantive.count == 2, substantive.first == i, substantive.last == j,
+                  history.localPairs[window[j][0].id]?.derived == false,
+                  !history.restrictedIDs.contains(window[j][0].id),
+                  Self.adjacentResponse(window[i][1], reply: window[j][0]),
+                  history.order[window[i][1].id].map({ $0 + 2 * (j - i) - 1 }) == history.order[window[j][0].id]
+            else { return false }
+            return Self.matches(window[j][0].text, #"^\s*(?:(?:这|那)(?:[两二三四五六七八九]|[2-9])|(?:these|those|both)\b)"#)
+        }
         // A change of script can erase every lexical hit. Only an explicit
         // look-back with one compact, isolated exchange is a usable fallback.
-        if anchors.isEmpty, ranked.allSatisfy(suppressed.contains), Self.recalls(question) || Self.historical(question) {
-            let small = candidates.reversed().filter { i in
-                !noise.contains(i) && window[i][0].text.utf8.count <= 512 && window[i][1].text.utf8.count <= 768
+        if anchors.isEmpty, ranked.allSatisfy(suppressed.contains), lookBack {
+            let small = substantive.filter { i in
+                window[i][0].text.utf8.count <= 512 && window[i][1].text.utf8.count <= 768
             }
             if let i = small.first, small.count <= 2, !recent.contains(window[i][0].id),
                history.localPairs[window[i][1].id]?.derived == false, !history.restrictedIDs.contains(window[i][1].id),
                Self.matches(question, #"\p{Han}"#) != Self.matches(window[i][0].text, #"\p{Han}"#),
-               small.count == 1 || (small.last == i + 1 && Self.adjacentResponse(window[i][1], reply: window[i + 1][0])) {
+               small.count == 1 || (small.last == i + 1 && Self.adjacentResponse(window[i][1], reply: window[i + 1][0])) ||
+                paired(i, small[1]) {
                 anchors.append(i)
             }
         }
@@ -320,7 +335,7 @@ extension TaskContext {
                 let next = window[j][0]
                 guard history.order[answer.id].map({ $0 + 2 * (j - i) - 1 }) == history.order[next.id],
                       Self.adjacentResponse(answer, reply: next) else { continue }
-                if (j == i + 1 && !acknowledgement) || HistoryQuery(user.text).score(next.text) >= 2 ||
+                if (j == i + 1 && !acknowledgement) || paired(i, j) || HistoryQuery(user.text).score(next.text) >= 2 ||
                     HistoryQuery.repeatsSubject(user.text, in: next.text) { keep(next) }
             }
         }

@@ -63,15 +63,6 @@ struct HistoryQuery {
         let words = Set(next.split(whereSeparator: { !$0.isLetter }))
         var seen = Set<Substring>()
         var endings = [Character: Substring]()
-        // A head can occur inside two clauses rather than at either end.
-        // Require a repeated pair and an explicit possessive in the reply.
-        var repeated = Set<String>()
-        var found = false
-        enumerate(original) { part in
-            if part.count == 2, let last = part.last, last.unicodeScalars.first?.properties.isIdeographic == true,
-               !repeated.insert(part).inserted, next.contains(String(last) + "的") { found = true }
-        }
-        if found { return true }
         for word in original.lowercased().split(whereSeparator: { !$0.isLetter }) {
             if let end = word.last, end.unicodeScalars.first?.properties.isIdeographic == true {
                 if let prior = endings[end], prior != word, next.contains(end) { return true }
