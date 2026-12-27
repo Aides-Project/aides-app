@@ -166,6 +166,7 @@ struct AppleSourcePicker: View {
             DesktopSectionHeader(L10n.text("Source"))
         }
         .task(id: retry) { await discover() }
+        .preference(key: SettingsBusyKey.self, value: pending != nil)
         .task(id: pending) { if let pending { await select(pending) } }
         .task(id: draft.appleTicket?.id) {
             guard let selected = draft.appleTicket else { return }

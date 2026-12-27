@@ -379,6 +379,15 @@ struct BindingDraft: Identifiable {
         return true
     }
 
+    /// Some source choices are staged before a host-issued reference exists.
+    /// They must protect departure without being treated as saveable grants.
+    func hasUnsavedAccess(from initial: BindingDraft?, files: ComponentFileChoices, remote: Bool) -> Bool {
+        if vercelTarget != nil || appleTicket != nil || ecosystemFile != nil || files.changed { return true }
+        if remote && (!files.metricSheet.isEmpty || !files.metricCell.isEmpty || files.actions != ["list"]) { return true }
+        guard let initial else { return false }
+        return value != initial.value || appleTarget != initial.appleTarget
+    }
+
     func candidates(for entry: ComponentJSON, in bindings: [ComponentJSON]) -> [ComponentJSON] {
         let requirements = entry.strings("requires").filter { $0.hasPrefix("connector:") }
         let accepted = requirements.isEmpty ? entry.strings("optionalRequires") : requirements
@@ -426,7 +435,8 @@ struct ComponentBindingEditor: View {
     private var mastodonResource: String? {
         mastodonChoice?.current(client:client,selected:selectedAccount)
     }
-    @ViewState private var original: ComponentJSON?
+    @ViewState private var original: BindingDraft?
+    @ViewState private var pickingSource = false
     @ViewState private var confirmDiscard = false
 
     private var savingOrChecking: Bool { client.busy || saving || verifyingDrive || reviewingSource || choosingFolder != nil }
@@ -450,7 +460,7 @@ struct ComponentBindingEditor: View {
     }
 
     private var exitBlocked: Bool {
-        savingOrChecking || sourceReview != nil || impactReview != nil || choosingDrive || confirmDiscard
+        savingOrChecking || sourceReview != nil || impactReview != nil || choosingDrive || pickingSource || confirmDiscard
     }
 
     private func cancel() {
@@ -460,7 +470,7 @@ struct ComponentBindingEditor: View {
     }
 
     private var hasEdits: Bool {
-        draft.vercelTarget != nil || draft.appleTicket != nil || fileChoices.changed || directorySelected || (original != nil && original != draft.value)
+        directorySelected || draft.hasUnsavedAccess(from: original, files: fileChoices, remote: !workspace.isLocalMode)
     }
     @ViewState private var choosingFolder: Task<Void, Never>?
     @ViewState private var directory: URL?
@@ -868,6 +878,9 @@ struct ComponentBindingEditor: View {
                     }
                 }
             }.formStyle(.desktopSettings).disabled(savingOrChecking || scopeChanged)
+            // Observe only the inner pickers, never this editor’s own busy
+            // preference. Their Cancel buttons must stay usable.
+            .onPreferenceChange(SettingsBusyKey.self) { pickingSource = $0 }
             Divider()
             SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Cancel"), action: cancel)
@@ -879,12 +892,12 @@ struct ComponentBindingEditor: View {
                               fileChoices.metric?.isValid == false || invalidSystemAccess || blockedSelection)
             }
             .padding(12)
-            .disabled(savingOrChecking)
+            .disabled(savingOrChecking || pickingSource)
         }
         .onExitCommand(perform: cancel)
         .preference(key: SettingsDraftKey.self, value: hasEdits)
         .preference(key: SettingsBusyKey.self, value: exitBlocked)
-        .onAppear { if original == nil { original = draft.value } }
+        .onAppear { if original == nil { original = draft } }
         .onChange(of: additionalScope) { _, scope in
             guard let scope, let defaults = draft.sourceDefaults else { return }
             let wanted = defaults.selection(current: Set(draft.value.strings("operations")),
@@ -972,7 +985,8 @@ struct ComponentBindingEditor: View {
             for value in scopedResources { workspace.discardResource(value) }
             if let old = draft.appleTicket { client.cancelAppleSelection(old.id, workspace: old.workspace) }
         }
-        .accountEditorExit(inline: close != nil, blocked: exitBlocked, dirty: hasEdits, requestClose: cancel)
+        .accountEditorExit(inline: close != nil, lease: WorkspaceRouteLease(workspace),
+                           blocked: exitBlocked, dirty: hasEdits, requestClose: cancel)
         .alert(L10n.text("Discard unsaved changes?"), isPresented: $confirmDiscard) {
             Button(L10n.text("Keep editing"), role: .cancel) {}.keyboardShortcut(.defaultAction)
             Button(L10n.text("Discard changes"), role: .destructive) { if !savingOrChecking { leave() } }
