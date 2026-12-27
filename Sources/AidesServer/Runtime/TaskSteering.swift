@@ -1,0 +1,108 @@
+import AidesCore
+import Foundation
+
+/// A changed generation invalidates an unsent proposal, not the attempt or
+/// its receipts. Queue entries and display-only changes never participate.
+struct SteeringChanged: Error {}
+
+struct SteeringSnapshot: Sendable, Equatable {
+    struct Entry: Sendable, Equatable {
+        let id: UUID
+        let device: UUID
+        let sequence: Int
+        let text: String
+    }
+
+    private(set) var entries: [Entry] = []
+    private(set) var noLookup = false
+    private(set) var readOnly = false
+    var sequence: Int { entries.last?.sequence ?? 0 }
+
+    init(_ additions: [RunFollowUp]? = nil) {
+        guard let additions else { return }
+        for item in additions where item.display.mode == .steer {
+            let update = item.display
+            guard update.status == .received || update.status == .applied else { continue }
+            entries.append(.init(id: update.id, device: item.deviceID, sequence: update.sequence, text: update.text))
+            // A supplement is never permission. Preserve every previous
+            // restriction, including on attempt recovery and approval resume.
+            let direct = update.text.replacingOccurrences(
+                of: #"(?m)^[ \t]*>.*$|\x60[^\x60]*\x60|“[^”]*”|「[^」]*」|‘[^’]*’|"[^"]*""#,
+                with: " ", options: .regularExpression)
+            let limits = ReadConditions(direct, operations: [])
+            noLookup = noLookup || limits.forbidden
+            readOnly = readOnly || noLookup || limits.readOnly || direct.range(
+                of: #"(?:不要|别|不再|不许|禁止|勿)(?:再)?(?:写|改|删|发|建|创建|保存|执行)|\b(?:no (?:writes?|edits?|changes?)|(?:do not|don['’]t|never|without) (?:save|delete|send|create|edit|run))\b"#,
+                options: [.regularExpression, .caseInsensitive]) != nil
+        }
+    }
+
+    func validateDevices(in state: ServerState) throws {
+        for id in Set(entries.map(\.device)) { try state.requirePairedDevice(id) }
+    }
+}
+
+extension ContextRequest {
+    var steering: SteeringSnapshot { SteeringSnapshot(followUps) }
+}
+
+extension ServerState {
+    /// Called by admission inside the same transaction that records the
+    /// supplement. Do not resume an unknown delivery or an expired grant.
+    mutating func reviewSteering(at index: Int) throws {
+        let run = runs[index]
+        guard let request = context.requests[run.id], request.steering.sequence > 0 else {
+            throw ObsoleteAttempt()
+        }
+        guard run.status == .waiting, request.needsNewApproval != true,
+              request.steering.readOnly,
+              ["ask", "manual", "reviewSuggested", "reviewUnavailable", "componentApproval",
+               "projectEditApproval"].contains(run.error ?? "") else { return }
+        context.requests[run.id]?.editWaitID = nil
+        transitionRun(at: index, to: .queued)
+        runs[index].error = nil
+        runs[index].updatedAt = .now
+        context.replyRevision = app.revision + 1
+    }
+
+    /// Acknowledge exactly the ordered prefix actually handed to the model.
+    /// The interim answer is a host observation, never a draft or tool output.
+    mutating func applySteering(_ snapshot: SteeringSnapshot, to id: UUID) throws {
+        guard snapshot.sequence > 0 else { return }
+        guard let request = context.requests[id], request.steering == snapshot,
+              var items = request.followUps else { throw SteeringChanged() }
+        try snapshot.validateDevices(in: self)
+        var changed = false
+        for i in items.indices where items[i].display.mode == .steer && items[i].display.status == .received {
+            let item = items[i].display
+            if let progress = item.progress, progress.taskID == id {
+                items[i].display.answer = progress.answer(to: item.text)
+            }
+            items[i].display.continued = true
+            changed = true
+        }
+        guard changed else { return }
+        context.requests[id]?.followUps = items
+        try markSteering(id, through: snapshot.sequence, as: .applied)
+        revise()
+    }
+}
+
+private extension TaskProgress {
+    func answer(to text: String) -> String? {
+        guard text.range(of: #"进度|到哪|哪一步|完成了?吗|怎么样了|还(?:剩|要)|\b(?:progress|status|how (?:far|much)|where are|what(?:'s| is) left|are you done)\b"#,
+                         options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
+        let zh = text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+        switch phase {
+        case .queued: return zh ? "你发来消息时，任务还在排队。" : "The task was queued when you asked."
+        case .waiting: return zh ? "你发来消息时，任务正等待处理。" : "The task was waiting for a decision or recovery when you asked."
+        case .ready: return zh ? "正在准备最终回复。" : "Preparing the final reply."
+        default:
+            if verified == 0 && missing == 0 {
+                return zh ? "任务已启动，还没有核验结果。" : "The task has started. No results have been verified yet."
+            }
+            return zh ? "你发来消息时已核验 \(verified) 项，尚缺 \(missing) 项。"
+                : "When you asked, \(verified) items were verified and \(missing) were still missing."
+        }
+    }
+}

@@ -6,7 +6,7 @@ enum LookupFailure: Error { case invalidResponse }
 
 /// User constraints can only narrow an existing grant. Derive them from
 /// this request, never from a search result, method description or reply.
-private struct ReadConditions: Sendable {
+struct ReadConditions: Sendable {
     var forbidden = false
     var prior = false
     var method = false
