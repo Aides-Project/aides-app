@@ -162,3 +162,58 @@ extension HomeAgentDesktopTests {
     }
     #endif
 }
+
+extension HomeAgentDesktopTests {
+    @Test @MainActor func taskCitationsRequireTheLiveTurnAndItsOriginalMessage() throws {
+        var state = AppState()
+        var chat = Chat(title: "Presentation", role: .task)
+        let input = Message("Prepare the presentation", role: .user)
+        chat.messages = [input]
+        let run = RunSummary(title: "Slides", chatID: chat.id, inputMessageID: input.id)
+        state.chats = [chat]
+        state.tasks = [run]
+        let task = HomeAgentTaskReference(chatID: chat.id, taskID: run.id, messageID: input.id, version: "v1")
+        var thread = HomeAgentConversation()
+        var turn = HomeAgentConversation.Turn(question: "What changed?", answer: "A task is waiting.")
+        turn.tasks = [task]
+        thread.turns = [turn]
+        var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 2)
+        snapshot.conversations = [thread]
+        let reading = HomeAgentReading()
+        reading.select(thread)
+        let action = try #require(reading.openTask(task, conversation: thread.id, in: snapshot))
+        #expect(action.action == .openTask)
+        #expect(action.task == task)
+        #expect(action.conversationID == thread.id)
+        #expect(task.link(in: state)?.message == input.id)
+        state.tasks = [RunSummary(title: "Slides", chatID: chat.id, id: run.id, inputMessageID: UUID())]
+        #expect(task.link(in: state) == nil)
+        state.tasks = [run]
+        state.chats[0].archivedAt = .now
+        #expect(task.link(in: state) == nil)
+        snapshot.conversations[0].turns[0].tasks = [
+            .init(chatID: chat.id, taskID: run.id, messageID: input.id, version: "v2")
+        ]
+        #expect(reading.openTask(task, conversation: thread.id, in: snapshot) == nil)
+        snapshot.conversations = [thread]
+        reading.overview()
+        #expect(reading.openTask(task, conversation: thread.id, in: snapshot) == nil)
+    }
+
+    @Test @MainActor func aVerifiedDependencyGoesBackToTheCompletedSourceOnly() {
+        var state = AppState()
+        let chat = Chat(title: "Presentation", role: .task)
+        var run = RunSummary(title: "Hand off", chatID: chat.id)
+        state.chats = [chat]
+        run.status = .waiting
+        state.tasks = [run]
+        var item = HomeAgentItem(id: "handoff", version: "checked", kind: .dependency)
+        item.chatID = chat.id
+        item.taskID = run.id
+        #expect(item.sourceTask(in: state) == nil)
+        state.tasks[0].status = .completed
+        #expect(item.sourceTask(in: state)?.id == run.id)
+        state.chats[0].archivedAt = .now
+        #expect(item.sourceTask(in: state) == nil)
+    }
+}
