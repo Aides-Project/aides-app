@@ -12,7 +12,7 @@ extension StateStore where State == ServerState {
         let scope = try ProjectEditResultScope(run: run, device: device, state: state, gateway: gateway)
         let grant = scope.grant
         guard grant.remoteSelection != nil else {
-            return try editResult(run, device: device, page: page, command: command)
+            return try await editResult(run, device: device, page: page, command: command)
         }
         let action: RemoteDiskHistory.Action
         if let command {
@@ -23,7 +23,7 @@ extension StateStore where State == ServerState {
             case .decide(let request):
                 // A previous committed decision can be queried idempotently.
                 // Without a live waiting intent a new apply is impossible.
-                let operation = try ProjectToolEdit.operation(run: run)
+                let operation = try state.waitingEditID(run)
                 let intent = request.id == operation && scope.history.waiting
                     ? try gateway.validateRemoteReview(run: run, grant: grant, state: state) : nil
                 action = .decide(request, intent)
@@ -83,7 +83,7 @@ extension StateStore where State == ServerState {
         }
         try recordRemoteEdits(reply.summary, grant: grant, device: device)
         if scope.history.waiting && scope.editable {
-            try resumeRemoteReview(reply.summary, grant: grant)
+            try resumeRemoteReview(reply.summary, grant: grant, settled: reply.settled)
         }
         return .init(summary: reply.summary, detail: reply.detail)
     }
@@ -107,9 +107,10 @@ extension RemoteDiskHistory {
         case .commit(let request):
             permit = request
         case .decide(let request, let intent):
-            if request.id == (try ProjectToolEdit.operation(run: scope.run)) {
+            if try ProjectToolEdit.step(run: scope.run, operation: request.id) != nil {
                 if let intent {
-                    guard try gateway.validateRemoteReview(run: scope.run, grant: grant, state: state) == intent
+                    guard request.id == (try state.waitingEditID(scope.run)),
+                          try gateway.validateRemoteReview(run: scope.run, grant: grant, state: state) == intent
                     else { throw ProjectIO.changed }
                     permit = request
                 } else {

@@ -52,7 +52,7 @@ struct RemoteProjectTool: Sendable {
               file.original.map({ ProjectEditRiskPolicy.content($0) != .blocked }) ?? true else { throw ProjectIO.changed }
         let target = ProjectToolTarget.remote(try ProjectRelativePath(path), grant: grant, seal: file.seal, original: file.original)
         try target.validate(grant: grant)
-        return .init(reference: reference, target: target, original: file.original)
+        return .init(reference: reference, target: target, original: file.original, forceReview: file.forceReview ?? true)
     }
 }
 
@@ -60,44 +60,47 @@ extension RemoteProjectTool {
     /// Only a newly prepared proposal can reach .apply. On restart, a pending
     /// journal entry requires manual review even if it had been routine.
     func perform(_ commands: [ProjectToolEdit]?, step: Int = 0) async throws -> ProjectEditPlan? {
-        guard step == 0, commands?.contains(where: \.forceReview) != true else { throw ProjectIO.changed }
         let response: RemoteDiskPlan
         let batch: RemoteProjectToolBatch?
         if let commands {
-            batch = try RemoteProjectToolBatch(commands, grant: grant, intent: intent)
+            batch = try RemoteProjectToolBatch(commands, grant: grant, intent: intent, step: step)
             let edits = try commands.map { command -> RemoteDiskEdit in
                 func seal(_ target: ProjectToolTarget) throws -> String {
                     guard case .remote(_, _, let value, _) = target else { throw ProjectIO.changed }
                     return value
                 }
                 return try .init(input: command.input, source: seal(command.source),
-                                 destination: command.destination.map(seal))
+                                 destination: command.destination.map(seal),
+                                 forceReview: command.forceReview ? true : nil)
             }
-            response = try await send(.prepare(intent, edits))
+            let legacy = step == 0 && !commands.contains(where: \.forceReview)
+            response = try await send(legacy ? .prepare(intent, edits) : .prepareStep(intent, step, edits))
         } else {
             batch = nil
-            response = try await send(.status(intent))
+            response = try await send(step == 0 ? .status(intent) : .statusStep(intent, step))
             if response.plan == nil {
                 guard !response.automatic, !response.decided, response.results == nil else { throw ProjectIO.changed }
                 return nil
             }
         }
-        let plan = try checked(response)
+        let plan = try checked(response, step: step)
+        try batch?.verifyPrior(response.prior ?? [], step: step, automatic: response.automatic)
         try batch?.verify(plan.items)
         if response.automatic {
             guard let batch, batch.routine, !response.decided else { throw ProjectIO.changed }
             let result = try await apply(plan)
-            let final = try checked(result)
-            guard result.decided, !result.automatic, final.fingerprint == plan.fingerprint else { throw ProjectIO.uncertain }
+            let final = try checked(result, step: step)
+            guard result.decided, !result.automatic, result.prior == response.prior,
+                  final.fingerprint == plan.fingerprint else { throw ProjectIO.uncertain }
             try batch.verify(final.items)
             return try await finish(result, plan: final)
         }
         return try await finish(response, plan: plan)
     }
 
-    private func checked(_ response: RemoteDiskPlan) throws -> ProjectEditPlan {
+    private func checked(_ response: RemoteDiskPlan, step: Int) throws -> ProjectEditPlan {
         guard let plan = response.plan, let results = response.results,
-              plan.id == (try ProjectToolEdit.operation(run: claim.run.id)), plan.run == intent.task,
+              plan.id == (try ProjectToolEdit.operation(run: claim.run.id, step: step)), plan.run == intent.task,
               plan.project == grant.project, plan.device == grant.grantor, plan.undoOf == nil,
               plan.fingerprint.utf8.count == 64, plan.fingerprint.allSatisfy(\.isHexDigit),
               results.run == plan.run, results.chat == intent.chat, results.area == grant.area,
@@ -153,6 +156,7 @@ extension RemoteProjectTool {
                 try validate(state)
                 guard plan.expires > .now else { throw ProjectIO.changed }
                 try state.stopReply(claim, status: .waiting, reason: "projectEditApproval")
+                state.context.requests[claim.run.id]?.editWaitID = plan.id
             }
             throw ApprovalWait()
         }

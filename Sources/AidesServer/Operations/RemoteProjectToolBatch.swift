@@ -9,16 +9,18 @@ struct RemoteProjectToolBatch {
     let routine: Bool
     private let intent: ProjectEditIntent
 
-    init(_ commands: [ProjectToolEdit], grant: ProjectEditGrant, intent: ProjectEditIntent) throws {
+    init(_ commands: [ProjectToolEdit], grant: ProjectEditGrant, intent: ProjectEditIntent, step: Int = 0) throws {
         self.intent = intent
         guard grant.remoteSelection != nil, intent.target == grant.grantor,
               intent.revision == grant.binding.revision, intent.project == grant.project,
               intent.workspace == grant.workspace, intent.area == grant.area,
               (1...ProjectEditBudget.hardItems).contains(commands.count) else { throw ProjectIO.changed }
         let names = commands.flatMap { [$0.input.name, $0.input.destination].compactMap { $0 } }
-        guard intent.covers(names), Set(try names.map { try ProjectRelativePath($0).key }).count == names.count,
+        guard (step == 0 ? intent.covers(names) :
+               intent.directoryPath == nil && commands.allSatisfy { $0.input.kind == .modify }),
+              Set(try names.map { try ProjectRelativePath($0).key }).count == names.count,
               names.allSatisfy({ ProjectEditRiskPolicy.target($0) != .blocked }) else { throw ProjectIO.changed }
-        let operation = try ProjectToolEdit.operation(run: intent.task)
+        let operation = try ProjectToolEdit.operation(run: intent.task, step: step)
         var items = [ProjectEditItem]()
         for command in commands {
             try Task.checkCancellation()
@@ -55,8 +57,41 @@ struct RemoteProjectToolBatch {
             let risk = ProjectEditRiskPolicy.risk(items)
             let rule = try Policy().editRule(grant: grant, setting: intent.setting, items: items, risk: risk)
             guard rule == .routine || rule == .human else { throw ProjectIO.changed }
-            routine = !intent.requiresReview && rule == .routine
+            routine = !intent.requiresReview && !commands.contains(where: \.forceReview) && rule == .routine
         }
+    }
+
+    /// Do not infer the number of writes from the net summary. Verify each
+    /// non-merged operation and its byte counts before issuing a permit.
+    func verifyPrior(_ history: [[ProjectEditItem]], step: Int, automatic: Bool) throws {
+        guard history.count == step else { throw ProjectIO.changed }
+        guard step > 0 else { return }
+        var latest = [String: ProjectEditItem]()
+        for (i, group) in history.enumerated() {
+            let operation = try ProjectToolEdit.operation(run: intent.task, step: i)
+            guard ProjectEditBudget.classify(group) != .blocked else { throw ProjectIO.changed }
+            for row in group {
+                let id = try OperationGateway.operationID(TaskBasis.fingerprint([operation.uuidString, row.name]))
+                guard row.id == id, row.status == .verified, row.before == nil, row.after == nil,
+                      row.directoryPaths == nil, intent.allows(row.kind, path: row.name, destination: row.destination)
+                else { throw ProjectIO.changed }
+                if i > 0 { try Self.continues(row, latest: latest) }
+                latest[try ProjectRelativePath(row.name).key] = row
+            }
+        }
+        for item in items { try Self.continues(item, latest: latest) }
+        if automatic {
+            guard ProjectEditBudget.classify(items, prior: history.flatMap { $0 }) == .ordinary else {
+                throw ProjectIO.changed
+            }
+        }
+    }
+
+    private static func continues(_ item: ProjectEditItem, latest: [String: ProjectEditItem]) throws {
+        guard item.kind == .modify, let previous = latest[try ProjectRelativePath(item.name).key],
+              previous.kind == .modify, previous.name.utf8.elementsEqual(item.name.utf8),
+              item.beforeDigest != nil, item.beforeDigest == previous.afterDigest,
+              item.beforeBytes == previous.afterBytes else { throw ProjectIO.changed }
     }
 
     /// The helper returns digests and byte counts only. Match UTF-8 exactly,

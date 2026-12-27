@@ -34,6 +34,7 @@ struct RemoteHistoryReply: Codable, Sendable {
     let summary: ProjectEditResults
     let detail: ProjectEditPage?
     let automatic: Bool
+    var settled: [UUID]?
 }
 
 extension RemoteEditDisk {
@@ -109,7 +110,7 @@ extension RemoteEditDisk {
                   intent.origin == scope.origin, intent.device == batch.requester,
                   intent.setting == scope.setting, intent.workspace == grant.workspace, intent.area == grant.area,
                   intent.project == grant.project, intent.target == grant.grantor, intent.revision == grant.binding.revision,
-                  request.id == (try ProjectToolEdit.operation(run: scope.run)) else { throw ProjectIO.changed }
+                  try ProjectToolEdit.step(run: scope.run, operation: request.id) != nil else { throw ProjectIO.changed }
             try decide(&batch, intent: intent, decision: decision, journal: journal)
             return
         }
@@ -142,6 +143,13 @@ extension RemoteEditDisk {
             detail = try ProjectLineDiff.page(before: entry.before, after: entry.after, file: file,
                                               revision: revision, offset: offset)
         }
-        return .init(summary: records.summary, detail: detail, automatic: automatic)
+        let settled = batches.filter { batch in
+            batch.action == .apply && scope.contains(batch, grant: grant) && batch.selected != nil &&
+                !batch.plan.items.isEmpty && batch.plan.items.allSatisfy {
+                    $0.status != .pending && $0.status != .dispatched && $0.status != .unavailable
+                }
+        }
+        return .init(summary: records.summary, detail: detail, automatic: automatic,
+                     settled: scope.waiting ? settled.map(\.plan.id) : nil)
     }
 }
