@@ -67,6 +67,24 @@ struct MemoryWorkspaceAreaReadTests {
         }
     }
 
+    @Test func disabledConversationDoesNotOfferAnEmptyPlanningRound() async throws {
+        var f = Fixture()
+        let request = try f.request()
+        func eligible(_ state:ServerState) throws -> Bool {
+            try WorkspaceReadBasis(in:state,scope:request.scope).hasSearchTargets
+        }
+        #expect(try eligible(f.state))
+        let change = ContextScope.chat(f.task.chatID)
+        try f.state.editMemory(.init(0,.automatic(change,false)),device:f.owner.id)
+        #expect(try !eligible(f.state))
+        // The user can still select the original in a manual search.
+        #expect(try await f.search(.message).count == 2)
+        try f.state.editMemory(.init(1,.automatic(change,true)),device:f.owner.id)
+        #expect(try eligible(f.state))
+        try f.state.editMemory(.init(2,.exclude(f.user.id,true)),device:f.owner.id)
+        #expect(try !eligible(f.state))
+    }
+
     @Test func excludingAndRestoringAnExchangeInvalidatesOldSearchResults() async throws {
         var f = Fixture()
         let hits = try await f.search(.message)
