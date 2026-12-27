@@ -40,108 +40,179 @@ struct ComponentFeatureRow: View {
 
     var body: some View {
         if choices.isSource {
-            ForEach(choices.filtered(query), id: \.fieldID) { option in
+            ComponentFeatureOperations(choices: choices, query: query) { option in
                 let limit = summary.group(for: row, option: option)
-                let selected = choices.selected.contains(option.fieldID)
                 let reason = summary.operationNote(row, option: option)
-                let editable = choices.editable && limit?.serviceBlocked != true
-                feature(choices.label(option), reason: reason, enabled: editable, selected: selected,
-                        identifier: "activation-" + row.activationKey + "-" + option.fieldID,
-                        hint: reason == nil ? limit?.title : nil) { on in
+                ComponentFeatureLine(
+                    title: choices.label(option), selected: choices.selected.contains(option.fieldID),
+                    identifier: "activation-" + row.activationKey + "-" + option.fieldID,
+                    reason: reason, hint: reason == nil ? limit?.title : nil,
+                    editable: allowsSwitching && choices.editable && limit?.serviceBlocked != true
+                ) { on in
                     update("operations", row.text("entry"), choices.selecting(option, enabled: on))
                 }
             }
         } else if row.text("reason") != "binding" {
-            feature(choices.name, reason: kind, enabled: choices.editable && group?.serviceBlocked != true,
-                    selected: !choices.switchedOff, identifier: "activation-" + row.activationKey,
-                    hint: group?.title) { on in
+            ComponentFeatureLine(
+                title: choices.name, selected: !choices.switchedOff,
+                identifier: "activation-" + row.activationKey, hint: group?.title,
+                editable: allowsSwitching && choices.editable && group?.serviceBlocked != true
+            ) { on in
                 update("enabled", row.activationKey, .bool(on))
             }
         }
     }
+}
 
-    private var kind: String {
-        switch row.text("kind") {
-        case "skill": ccText("Chat skill", "聊天技能")
-        case "view": L10n.text("Page")
-        default: L10n.text("Widget")
-        }
-    }
+/// Keep operation identity when a filter changes its position. The first
+/// visible option follows its source label without an extra separator.
+private struct ComponentFeatureOperations<Content: View>: View {
+    let choices: ComponentFeatureChoices
+    let query: String
+    @ViewBuilder let content: (ComponentJSON) -> Content
 
-    private func feature(_ title: String, reason: String?, enabled: Bool, selected: Bool,
-                         identifier: String, hint: String?, changed: @escaping (Bool) -> Void) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: title).desktopUIFont(.body)
-                if let reason {
-                    Text(verbatim: reason).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                }
+    var body: some View {
+        let options = choices.visibleOptions(query)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(options, id: \.fieldID) { option in
+                if option.fieldID != options.first?.fieldID { ComponentFeatureSeparator() }
+                content(option)
             }
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityHidden(true)
-            Spacer(minLength: 0)
-            Toggle(isOn: Binding(get: { selected }, set: { value in
-                guard allowsSwitching, enabled, value != selected else { return }
-                changed(value)
-            })) { Text(verbatim: title) }
-                .toggleStyle(.switch).labelsHidden().fixedSize()
-                .disabled(!allowsSwitching || !enabled)
-                .accessibilityLabel(Text(verbatim: title))
-                .accessibilityHint(Text(verbatim: [reason, hint].compactMap { $0 }.joined(separator: "\n")))
-                .accessibilityIdentifier(identifier)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 3)
     }
 }
 
-/// A paused Area cannot run activationPreview. Read only the host's saved
-/// choices, retaining the distinction between configured and effective state.
-struct PausedComponentFeatures: View {
+private struct ComponentFeatureLine: View {
+    let title: String
+    let selected: Bool?
+    let identifier: String
+    var reason: String?
+    var hint: String?
+    var editable = false
+    var changed: ((Bool) -> Void)?
+
+    var body: some View {
+        if let selected {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: title).desktopUIFont(.body, weight: .regular)
+                    if let reason {
+                        Text(verbatim: reason).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityHidden(true)
+                Spacer(minLength: 0)
+                Toggle(isOn: Binding(get: { selected }, set: { value in
+                    guard editable, value != selected else { return }
+                    changed?(value)
+                })) { Text(verbatim: title) }
+                    .toggleStyle(.switch).labelsHidden().fixedSize()
+                    .disabled(!editable || changed == nil)
+                    .accessibilityLabel(Text(verbatim: title))
+                    .accessibilityHint(Text(verbatim: [reason, hint].compactMap { $0 }.joined(separator: "\n")))
+                    .accessibilityIdentifier(identifier)
+            }
+            .frame(maxWidth: .infinity)
+        } else {
+            SettingsDetail(title, value: L10n.text("Unknown"))
+                .accessibilityIdentifier(identifier)
+        }
+    }
+}
+
+/// A saved choice describes intent only. A legacy host may omit the saved
+/// state or restrict access even when the user has selected the operation.
+struct ComponentSavedFeature {
+    let binding: ComponentJSON?
+
+    static func bindings(in bindings: [ComponentJSON], item: ComponentJSON, area: UUID?,
+                         row: ComponentJSON) -> [ComponentJSON] {
+        guard let area, !item.fieldID.isEmpty else { return [] }
+        return bindings.filter {
+            $0["installation"] == item["id"] && $0.text("area") == area.uuidString &&
+            $0.activationKey == row.activationKey && ($0["projects"] == nil || $0["projects"] == .array([]))
+        }
+    }
+
+    func selected(operation: String? = nil) -> Bool? {
+        guard let binding, let enabled = binding["configuredEnabled"]?.boolValue else { return nil }
+        guard enabled, let operation else { return enabled }
+        guard let ids = binding["operations"]?.arrayValue, ids.allSatisfy({ $0.stringValue != nil }) else { return nil }
+        return ids.contains(.string(operation))
+    }
+
+    var note: String? {
+        guard selected() == true else { return nil }
+        return binding?["enabled"] == .bool(false)
+            ? ccText("Selected, currently unavailable", "已选，暂不可用")
+            : ccText("Saved selection", "已保存的选择")
+    }
+
+    func operationNote(_ id: String) -> String? {
+        guard selected(operation: id) == true, let binding, binding["enabled"] != .bool(false),
+              let available = binding["availableOperations"]?.arrayValue, !available.contains(.string(id))
+        else { return nil }
+        return ccText("Selected, currently unavailable", "已选，暂不可用")
+    }
+}
+
+/// The grouped compatibility path renders every declared entry, even if the
+/// host did not return a binding. Never substitute a disabled switch for an
+/// unknown choice or merge accounts into a single apparent permission.
+struct ReadOnlyComponentFeatureRow: View {
     let item: ComponentJSON
     let client: ComponentClient
     let workspace: Workspace
-    var paused = true
+    let row: ComponentJSON
+    let query: String
 
     var body: some View {
-        let bindings = client.bindings.filter {
-            $0["installation"] == item["id"] && $0.text("area") == client.area?.uuidString && $0.items("projects").isEmpty
-        }
-        if !bindings.isEmpty {
-            Section {
+        let choices = ComponentFeatureChoices(row: row, item: item)
+        let bindings = ComponentSavedFeature.bindings(in: client.bindings, item: item, area: client.area, row: row)
+        VStack(alignment: .leading, spacing: 0) {
+            if choices.isSource && !choices.options.isEmpty {
+                Text(verbatim: choices.name).desktopUIFont(.callout, weight: .medium)
+                    .foregroundStyle(DesktopSecondary()).accessibilityAddTraits(.isHeader)
+                    .padding(.bottom, 6)
+            }
+            if bindings.isEmpty {
+                saved(choices, selection: .init(binding: nil))
+            } else {
                 ForEach(bindings, id: \.fieldID) { binding in
-                    let enabled = binding["configuredEnabled"]?.boolValue
+                    if binding.fieldID != bindings.first?.fieldID { ComponentFeatureSeparator() }
                     let source = client.bindingSource(binding, workspace: workspace)
-                    let name = client.entryTitle(binding)
-                    VStack(alignment: .leading, spacing: 6) {
-                        if binding.text("kind") == "connector" {
-                            Text(verbatim: name).desktopUIFont(.body, weight: .medium)
-                            if !source.isEmpty {
-                                Text(verbatim: source).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                            }
-                            let operations = item["connectors"]?[binding.text("entry")]?.items("operations") ?? []
-                            let choices = ComponentFeatureChoices(row: binding, item: item)
-                            ForEach(operations, id: \.fieldID) { op in
-                                saved(choices.label(op),
-                                      on: enabled.map { $0 && binding.strings("operations").contains(op.fieldID) })
-                            }
-                        } else {
-                            saved(name, on: enabled)
-                        }
+                    if !source.isEmpty {
+                        Text(verbatim: source).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                            .fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
                     }
+                    saved(choices, selection: .init(binding: binding),
+                          suffix: bindings.count > 1 ? "-" + binding.fieldID : "")
                 }
-            } header: {
-                DesktopSectionHeader(paused ? ccText("Saved permissions while paused", "暂停期间保留的授权") : ccText("Saved permissions", "已保存的授权"))
             }
         }
     }
 
-    @ViewBuilder private func saved(_ name: String, on: Bool?) -> some View {
-        if let on {
-            Toggle(isOn: .constant(on)) { Text(verbatim: name).fixedSize(horizontal: false, vertical: true) }
-                .toggleStyle(.switch).disabled(true)
+    @ViewBuilder private func saved(_ choices: ComponentFeatureChoices, selection: ComponentSavedFeature,
+                                    suffix: String = "") -> some View {
+        let key = "activation-" + row.activationKey
+        if choices.isSource && !choices.options.isEmpty {
+            if let note = selection.note {
+                Text(verbatim: note).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
+            }
+            ComponentFeatureOperations(choices: choices, query: query) { option in
+                let selected = selection.selected(operation: option.fieldID)
+                let reason = selection.operationNote(option.fieldID)
+                ComponentFeatureLine(
+                    title: choices.label(option), selected: selected,
+                    identifier: key + "-" + option.fieldID + suffix, reason: reason,
+                    hint: selected == true && reason == nil ? selection.note : nil
+                )
+            }
         } else {
-            SettingsDetail(name, value: L10n.text("Unknown"))
+            ComponentFeatureLine(title: choices.name, selected: selection.selected(), identifier: key + suffix,
+                                 reason: selection.note)
         }
     }
 }
