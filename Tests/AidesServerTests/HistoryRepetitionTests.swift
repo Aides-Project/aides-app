@@ -128,3 +128,56 @@ struct HistoryRepetitionTests {
         #expect(turn.reads == 2 && f.audit.opened == [f.first.id, f.first.id])
     }
 }
+
+extension HistoryRepetitionTests {
+    @Test(arguments: [false, true], [false, true])
+    func repeatedUnverifiedValueCannotVoteAgainstTheUser(_ adopt: Bool, _ delayed: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let change = "山顶乐团的演出曲目改为 R73。"
+        try await chat.reply(change, answer: "收到。")
+        let sent = [
+            ("Should we put up a poster?", "山顶乐团的演出曲目是 F29，海报可以放在入口。"),
+            ("灯光要调暗吗？", "排练摘要指出山顶乐团的演出曲目定为 F29，应该调暗。"),
+            ("Is a rehearsal worthwhile?", "建议山顶乐团的演出曲目用 F29，先排练。")
+        ]
+        var proposals = [UUID]()
+        for (question, answer) in sent {
+            let entry = try await chat.reply(question, answer: answer)
+            proposals.append(entry.claim.run.id)
+        }
+        let decision = adopt ? "山顶乐团的演出曲目正式采用你刚才建议的那首。" : "不采用建议，山顶乐团的演出曲目仍用我的决定。"
+        let choice = try await chat.reply(decision, answer: "OK.")
+        if delayed {
+            for i in 0..<8 {
+                try await chat.reply("临摹练习 \(i)", answer: String(repeating: "A tall tree. ", count: 405))
+            }
+        }
+        let claim = try await chat.submit("山顶乐团目前的演出曲目是哪首？", peer: true)
+        let initial = try await chat.plan(claim)
+        let state = await chat.service.store.snapshot()
+        for plan in [initial, try fit(initial, model: f.model)] {
+            let body = try plan.input.reviewableText()
+            let ids = plan.trace.sources.map(\.location.id) + plan.input.history.compactMap(\.sourceMessageID)
+            #expect(body.contains(change) && body.contains(decision))
+            #expect(body.components(separatedBy: "F29").count == 2)
+            #expect(ids.filter(proposals.contains) == Array(proposals.suffix(1)))
+            #expect(body.contains(sent[2].1) && ids.contains(choice.claim.origin))
+            try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
+        }
+    }
+
+    @Test func sameWordsOnDifferentDevicesAreNotOneAttempt() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let command = "Can the receiver see a signal?"
+        let answer = "No signal yet."
+        let local = try await chat.reply(command, answer: answer)
+        let peer = try await chat.reply(command, peer: true, answer: answer)
+        let next = try await chat.reply("Which devices are still waiting?")
+        #expect(next.plan.input.history.compactMap(\.sourceMessageID) ==
+            [local.claim.origin, local.claim.run.id, peer.claim.origin, peer.claim.run.id])
+    }
+}
