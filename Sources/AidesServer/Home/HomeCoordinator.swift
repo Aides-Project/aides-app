@@ -8,7 +8,7 @@ actor HomeCoordinator {
     private var assessment: (token: UUID, work: HomeObservation, task: Task<Void, Never>)?
     private var timer: Task<Void, Never>?
     private var deadline: Date?
-    private var attempted = Set<String>()
+    private var retries = HomeBackoff()
 
     func interrupt() {
         assessment?.task.cancel()
@@ -42,14 +42,18 @@ actor HomeCoordinator {
                     continue
                 }
             }
-            schedule(state.homeAgent?.nextCheck, wake: wake)
+            let selected = state.homeAgent?.settings.modelID
+            retries.retain(Set(state.homeAgent?.entries.keys.map { $0 } ?? []), model: selected)
+            let retry = state.homeAgent?.active(now) == true && state.homeAgent?.settings.suggestions == true
+                ? retries.next(after: now) : nil
+            schedule([state.homeAgent?.nextCheck, retry].compactMap { $0 }.min(), wake: wake)
             if let assessment {
                 if !assessment.work.valid(in: state, now: .now) { assessment.task.cancel() }
                 continue
             }
             guard let ledger = state.homeAgent, let model = HomeInference.profile(ledger.settings.modelID, in: state.app),
                   ledger.settings.suggestions, ledger.active(now), !ledger.entries.isEmpty else { continue }
-            attempted.formIntersection(ledger.entries.keys)
+            let attempted = retries.blocked(model: model.id, now: now)
             guard let work = HomeObservation.next(in: state, model: model, now: now, excluding: attempted) else { continue }
             let token = UUID()
             assessment = (token, work, Task(priority: .background) {
@@ -68,10 +72,12 @@ actor HomeCoordinator {
                         state.revise()
                     }
                 } catch is CancellationError {
-                    // A changed source can be reconsidered only by its new version.
+                    // Back off even if a different MLX user preempted the GPU
+                    // without a durable task transition.
+                    retries.deferAttempt(work.item.version, model: model.id, now: .now, interrupted: true)
                 } catch {
                     // No tight retry loop on a cold model, power restriction or timeout.
-                    attempted.insert(work.item.version)
+                    retries.deferAttempt(work.item.version, model: model.id, now: .now, interrupted: false)
                 }
                 if assessment?.token == token { assessment = nil }
                 wake.yield(())
@@ -131,7 +137,7 @@ private struct HomeObservation: Sendable {
               let entry = ledger.entries[item.version], !entry.read, entry.assessedBy != model.id,
               let selected = HomeInference.profile(ledger.settings.modelID, in: state.app),
               selected.id == model.id, selected.model == model.model,
-              !state.runs.contains(where: { $0.status == .queued || $0.status == .running }) else { return false }
+              !state.homeForegroundBusy else { return false }
         return state.homeCandidates(for: device, now: now).contains(item)
     }
 }
@@ -144,5 +150,43 @@ extension AidesService {
             state.revise()
             state.reconcileHome(now: now, force: true)
         }
+    }
+}
+
+extension ServerState {
+    /// A queued addition behind a waiting parent does not own the worker.
+    var homeForegroundBusy: Bool {
+        runs.contains { $0.status == .running } || claimableReply != nil
+    }
+}
+
+/// In-memory deferrals only. Successful decisions are persisted by instance.
+/// Switching models or resolving the source invalidates a prior deferral.
+struct HomeBackoff {
+    private struct Delay {
+        let model: UUID
+        let until: Date
+        let attempts: Int
+    }
+    private var delays = [String: Delay]()
+
+    mutating func deferAttempt(_ version: String, model: UUID, now: Date, interrupted: Bool) {
+        let prior = delays[version]
+        let attempts = prior?.model == model ? (prior?.attempts ?? 0) + 1 : 1
+        let seconds = interrupted ? [2, 10, 60, 300] : [60, 300, 600, 900]
+        let delay = seconds[min(attempts, seconds.count) - 1]
+        delays[version] = Delay(model: model, until: now.addingTimeInterval(Double(delay)), attempts: attempts)
+    }
+
+    mutating func retain(_ versions: Set<String>, model: UUID?) {
+        delays = delays.filter { versions.contains($0.key) && $0.value.model == model }
+    }
+
+    func blocked(model: UUID, now: Date) -> Set<String> {
+        Set(delays.compactMap { $0.value.model == model && $0.value.until > now ? $0.key : nil })
+    }
+
+    func next(after now: Date) -> Date? {
+        delays.values.lazy.map(\.until).filter { $0 > now }.min()
     }
 }

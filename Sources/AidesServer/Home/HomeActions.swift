@@ -71,7 +71,7 @@ extension ServerState {
             let source = try homeSource(action, device: device, now: now)
             guard var entry = ledger.entries[source.version], !entry.dismissed,
                   ledger.active(now), !ledger.settings.muted.contains(source.kind),
-                  action.action == .resume || (entry.snoozedUntil ?? .distantPast) <= now else {
+                  action.action == .resume || action.action == .unfollow || (entry.snoozedUntil ?? .distantPast) <= now else {
                 throw Abort(.conflict)
             }
             switch action.action {
