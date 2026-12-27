@@ -290,6 +290,10 @@ struct ProjectOperationRow: View {
                 .accessibilityIdentifier("check-operation-outcome")
             }
         } else if task.status == .waiting && !archived {
+            if let target = details.homeEvent, target.workspace == workspace.currentWorkspaceID,
+               target.task == task.id, details.control(at: .now) == .review {
+                HomeEventLinkPicker(workspace: workspace, target: target)
+            }
             TimelineView(.periodic(from: .now, by: 1)) { tick in
                 controls(details, at: tick.date, pause: pause)
             }
