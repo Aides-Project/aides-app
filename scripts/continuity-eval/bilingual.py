@@ -34,6 +34,18 @@ for i, (first, latest, answer) in enumerate([
     ("谈过东侧小组。", "更正，比赛日期是周三。", None),
     ("先按原先的办法。", "更正，最后约定的是东侧小组。", 3),
     ("Use the initial proposal.", "Correction, we chose the west group.", 6),
+    ("Use the west group.", "Correction, our final choice is the east group.", 3),
+    ("Use the east group.", "My actual decision is to use the west group for the sampling.", 6),
+    ("初选西侧小组。", "我的决定是把这次取样改到东侧组，按这个办。", 3),
+    ("Use west.", "Our choice is either the east or the west group.", None),
+    ("Use the east group.", "Our final choice is probably the west group.", None),
+    ("Use east.", "My actual decision is to wait until we know the group.", None),
+    ("先选东侧组。", "我的决定是西侧组或者东侧组，还没定。", None),
+    ("先选东侧组。", "我的决定是暂时观望。", None),
+    ("先选东侧组。", "我的决定是选西侧组。也可能是东侧组。", None),
+    ("Use east.", "Correction, our final choice is the west group. Or use east.", None),
+    ("The concert is Wednesday.", "Correction, our final choice is Friday for the concert.", None),
+    ("看比赛。", "更正，我决定周五去看比赛。", None),
 ]):
     name = "d" + str(i)
     guide = "For the east group use limit 3. For the west group use limit 6."
