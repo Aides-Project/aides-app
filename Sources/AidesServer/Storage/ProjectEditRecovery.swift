@@ -186,6 +186,13 @@ struct ProjectEditRecovery {
                 entry.slot = try capture(saved, operation: operation, item: leaf)
             } else {
                 try requireEmpty(entry, item: item)
+                // Undoing a deletion installs the old inode exclusively. No
+                // replacement takes its place in the predecessor's slot.
+                for id in entry.dependencies {
+                    guard let prior = index.entries[id]?.slot else { continue }
+                    if try restored(prior) { index.entries[id]?.transferred = true }
+                    else { try check(prior) }
+                }
             }
             entry.candidate = nil
             entry.verified = at
@@ -237,6 +244,23 @@ struct ProjectEditRecovery {
                 return true
             }
         ) == true else { throw Self.invalid }
+    }
+
+    private func restored(_ slot: Slot) throws -> Bool {
+        guard let empty = try ComponentFilePin.withRecoveryFolder(
+            workspace: directory, workspaceID: workspace, operation: slot.operation, create: false,
+            { folder, _, fd in
+                let name = Self.name(slot.item)
+                guard folder.identity == slot.pin.identity, folder.root == slot.pin.root,
+                      slot.pin.name == name else { throw Self.invalid }
+                var info = stat()
+                if fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 { return false }
+                guard errno == ENOENT else { throw Self.invalid }
+                try FileSaveDisk.vacant(name, in: fd)
+                return true
+            }
+        ) else { throw Self.invalid }
+        return empty
     }
 
     private func capture(_ pin: ComponentFilePin, operation: UUID, item: UUID) throws -> Slot {

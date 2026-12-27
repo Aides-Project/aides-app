@@ -249,4 +249,37 @@ struct ProjectEditRecoveryTests {
             #expect(!FileManager.default.fileExists(atPath: folder.root.path))
         }
     }
+
+    @Test func restoringADeletionConsumesItsSlotAndRedoGetsAnIndependentLease() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let deletion = UUID(), undo = UUID(), redo = UUID()
+        let original = try f.vault.reserve(operation: UUID(), item: deletion, root: f.project, bytes: 5)
+        let bytes = Data("draft".utf8)
+        let pin = try f.install(bytes, deletion, in: original)
+        let start = Date.now
+        let deadline = try f.vault.verify(item: deletion, saved: pin, at: start)
+        _ = try f.vault.reserve(operation: UUID(), item: undo, root: f.project, bytes: 5,
+                                dependencies: [deletion])
+        let file = f.project.root.appending(path: "restored.txt")
+        try original.withParent(recovery: true) { fd in
+            let name = try #require(pin.name)
+            try #require(renameatx_np(fd, name, AT_FDCWD, file.path, UInt32(RENAME_EXCL)) == 0)
+        }
+        _ = try f.vault.verify(item: undo, saved: nil, at: start.addingTimeInterval(10))
+        #expect(try f.vault.saved(item: deletion) == nil)
+        #expect(try Data(contentsOf: file) == bytes)
+        let folder = try f.vault.reserve(operation: UUID(), item: redo, root: f.project, bytes: 5, dependencies: [undo])
+        let redoPin = try folder.withParent(recovery: true) { fd in
+            let name = redo.uuidString + ".txt"
+            try #require(renameatx_np(AT_FDCWD, file.path, fd, name, UInt32(RENAME_EXCL)) == 0)
+            return try folder.child(name, at: fd)
+        }
+        let end = try f.vault.verify(item: redo, saved: redoPin, at: start.addingTimeInterval(20))
+        try f.vault.purgeExpired(now: deadline)
+        #expect(try f.vault.saved(item: redo, now: deadline) == redoPin)
+        #expect(try redoPin.chunk(0..<5, recovery: true) == bytes)
+        try f.vault.purgeExpired(now: end)
+        #expect(!FileManager.default.fileExists(atPath: folder.root.path))
+    }
 }
