@@ -214,6 +214,43 @@ struct HomeAgentClientTests {
         #expect(peer.claims == 1 && peer.posts.isEmpty)
     }
 
+    @Test func tapWaitsForAnUnobstructedWindowAndOnlyOneWindowConsumesIt() async throws {
+        let home = HomeAgentClient(), peer = HomePeer()
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { peer.actions == [.delivered] }
+        let identifier = try #require(peer.posts.first)
+        home.queueSelection(identifier)
+        #expect(home.pendingSelection == identifier && peer.actions == [.delivered])
+        await home.resumeSelection()
+        let item = try #require(home.snapshot?.items.first)
+        #expect(item.isRead && home.pendingSelection != nil)
+        // A sheet temporarily blocked the first window while its network
+        // request was in flight. A second window must resolve the tap again.
+        let reads = peer.reads
+        await home.resumeSelection()
+        #expect(peer.reads == reads + 1)
+        #expect(home.consumeSelection(item))
+        #expect(!home.consumeSelection(item) && home.pendingSelection == nil)
+        #expect(peer.actions == [.delivered, .open])
+    }
+
+    @Test func pendingTapDoesNotFollowAChangedSourceOrRetiredLease() async throws {
+        let home = HomeAgentClient(), peer = HomePeer()
+        peer.attach(home)
+        try await waitFor { peer.actions == [.delivered] }
+        let identifier = try #require(peer.posts.first)
+        home.queueSelection(identifier)
+        let item = try #require(home.snapshot?.items.first)
+        peer.state.items = []
+        peer.advance()
+        await home.resumeSelection()
+        #expect(!home.consumeSelection(item) && home.pendingSelection == nil)
+        home.queueSelection(identifier)
+        home.disconnect()
+        #expect(home.pendingSelection == nil)
+    }
+
     @Test func losingTheClaimToAnotherDeviceShowsItsLatestStateWithoutRetrying() async throws {
         let home = HomeAgentClient(), peer = HomePeer()
         peer.grant = false
