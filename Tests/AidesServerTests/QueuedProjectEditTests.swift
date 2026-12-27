@@ -20,11 +20,12 @@ struct QueuedProjectEditTests {
         }
     }
 
-    private func queue(_ f: OperationFixture, after parent: ClaimedReply) async throws -> ChatFollowUpRequest {
+    private func queue(_ f: OperationFixture, after parent: ClaimedReply,
+                       text: String? = nil) async throws -> ChatFollowUpRequest {
         let state = await f.service.store.snapshot()
         return ChatFollowUpRequest(workspaceID: parent.owner.workspaceID, chatID: parent.chatID,
             taskID: parent.run.id, originMessageID: parent.origin, attemptID: parent.owner.attemptID,
-            requestID: UUID(), mode: .queue, text: prompt,
+            requestID: UUID(), mode: .queue, text: text ?? prompt,
             expectedRoute: try #require(ChatModelRoute(f.model, in: state.app)), approveCloud: false,
             expectedApproval: state.app.chats.first { $0.id == parent.chatID }?.approval?.version)
     }
@@ -99,12 +100,14 @@ struct QueuedProjectEditTests {
         defer { f.cleanup() }
         try await bind(f, mode: .readOnly)
         let parent = try await ContinuityConversation(fixture: f).submit("Write a poem.")
-        let accepted = try await submit(queue(f, after: parent), in: f)
+        // This form also matches the generic device folder action.
+        let command = try await queue(f, after: parent, text: "Create folder reading/weekly.")
+        let accepted = try await submit(command, in: f)
         let child = try #require(accepted.chatFollowUps.first?.queuedTaskID)
         let state = await f.service.store.snapshot()
         let request = try #require(state.context.requests[child])
         #expect(request.editBlock == .authorization && request.editIntent == nil)
-        #expect(request.deviceTurn?.action == nil)
+        #expect(request.deviceTurn?.action == nil && request.deviceTurn?.target == f.owner)
         #expect(accepted.tasks.first { $0.id == child }?.projectEditAccessNeeded == true)
         #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: "reading").path))
     }
@@ -156,7 +159,7 @@ struct QueuedProjectEditTests {
         defer { f.cleanup() }
         try await bind(f)
         let parent = try await ContinuityConversation(fixture: f).submit("Suggest a title.")
-        let request = try await queue(f, after: parent)
+        let request = try await queue(f, after: parent, text: "Create folder reading/weekly.")
         do {
             _ = try await f.service.followUp(in: f.chat.id, input: request, deviceID: f.peer)
             Issue.record("Queued an edit without review support.")
