@@ -7,6 +7,7 @@ struct WorkspaceView: View {
     @Bindable var workspace: Workspace
     let updates: DesktopUpdates
     @Environment(\.desktopPalette) private var palette
+    @Environment(\.desktopTypography) private var typography
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @ViewState private var presentation = WorkspacePresentation()
@@ -55,7 +56,8 @@ struct WorkspaceView: View {
     private var activity: SidebarActivity {
         guard let active else { return SidebarActivity(receipts: [], runs: []) }
         return SidebarActivity(receipts: active.inbox?.items ?? [],
-                               runs: AreaRunFeed(workspace: workspace, area: active.scope.id).rows)
+                               runs: AreaRunFeed(workspace: workspace, area: active.scope.id).rows,
+                               servicePending: active.inbox?.servicePending ?? [])
     }
 
     private var scopedChats: [Chat] {
@@ -571,7 +573,7 @@ struct WorkspaceView: View {
             ZStack(alignment: .leading) {
                 // Lay out the chat once at its destination width. Only the navigation panel slides.
                 VStack(spacing: 0) {
-                    connectionBanner
+                    connectionBanner(width: geometry.size.width - navigationWidth)
                     detailPage
                         .environment(\.chatTimelineWindowHeight, geometry.size.height)
                         .id(workspace.workspaceResetRevision)
@@ -765,33 +767,40 @@ struct WorkspaceView: View {
     }
 
     @ViewBuilder
-    private var connectionBanner: some View {
+    private func connectionBanner(width: CGFloat) -> some View {
         if !workspace.isConnected || workspace.connectionError != nil || workspace.hasPendingTransition {
-            HStack(alignment: .center, spacing: 10) {
-                if workspace.isConnectionBusy {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "wifi.slash").accessibilityHidden(true)
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(connectionTitle).fontWeight(.medium)
-                    if let message = workspace.connectionError {
-                        Text(L10n.error(message)).foregroundStyle(palette.warning)
+            let stacked = width < max(520, typography.uiSize * 38)
+            let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                                 : AnyLayout(HStackLayout(spacing: 10))
+            layout {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    if workspace.isConnectionBusy {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "wifi.slash").accessibilityHidden(true)
                     }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(connectionTitle).fontWeight(.medium)
+                        if let message = workspace.connectionError, L10n.error(message) != connectionTitle {
+                            Text(L10n.error(message)).foregroundStyle(palette.warning)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 if !workspace.isConnectionBusy {
-                    SettingsActions(alignment: .trailing) {
+                    SettingsActions(alignment: stacked ? .leading : .trailing) {
                         LocalPairingRecoveryButton(workspace: workspace)
-                        Button(L10n.text("Retry")) { Task { await workspace.retryConnection() } }
+                        Button(workspace.hasPendingTransition ? ccText("Resume switch", "继续切换") : L10n.text("Retry")) {
+                            Task { await workspace.retryConnection() }
+                        }
                         if !workspace.isLocalMode && !workspace.hasPendingTransition {
                             Button(L10n.text("Server")) {
                                 openSettings(.server)
                             }
                         }
                     }
-                    .fixedSize(horizontal: true, vertical: false)
+                    .fixedSize(horizontal: !stacked, vertical: false)
                     .disabled(workspace.isWorking)
                 }
             }
@@ -805,10 +814,16 @@ struct WorkspaceView: View {
     }
 
     private var connectionTitle: String {
-        if workspace.localRecovery != nil { return L10n.text("Pairing required") }
+        if workspace.localRecovery != nil && !workspace.hasPendingTransition { return L10n.text("Pairing required") }
         if workspace.isConnectionBusy {
             return workspace.isLocalMode && !workspace.hasPendingTransition
                 ? L10n.text("Starting the local server…") : L10n.text("Connecting to the workspace…")
+        }
+        if workspace.hasPendingTransition {
+            return ccText("Workspace switch incomplete", "工作区切换尚未完成")
+        }
+        if workspace.isConnected {
+            return ccText("Check your workspace connection", "请检查工作区连接")
         }
         return workspace.isLocalMode ? L10n.text("Local server unavailable") : L10n.text("Remote server disconnected")
     }
