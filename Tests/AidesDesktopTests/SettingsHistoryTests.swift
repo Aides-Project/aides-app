@@ -7,7 +7,7 @@ struct SettingsHistoryTests {
 
     @Test func everyPaneAppearsOnceInItsGroup() {
         #expect(SettingsGroup.app.panes == [.general, .appearance])
-        #expect(SettingsGroup.ai.panes == [.models, .usage, .memory, .permissions])
+        #expect(SettingsGroup.ai.panes == [.models, .homeAgent, .usage, .memory, .permissions])
         #expect(SettingsGroup.workspace.panes == [.server, .devices, .accounts, .archivedChats])
         #expect(SettingsGroup.about.panes == [.application])
         let panes = SettingsGroup.allCases.flatMap(\.panes)
