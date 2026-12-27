@@ -1,0 +1,223 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesDesktop
+
+/// No real URL, macOS notification center, settings, or device pairing.
+@MainActor
+private final class HomePeer {
+    var state = HomeAgentSnapshot(workspaceID: UUID(), revision: 1)
+    let device = UUID()
+    var permission = "authorized"
+    var prompts = 0
+    var reads = 0
+    var claims = 0
+    var grant = true
+    var failPost = false
+    var onClaim: (() -> Void)?
+    var onPost: (() -> Void)?
+    var delayed: CheckedContinuation<HomeAgentSnapshot, Never>?
+    var hold = false
+    var actions = [HomeAgentAction.Action]()
+    var delivered = Set<String>()
+    var posts = [String]()
+
+    init() {
+        var item = HomeAgentItem(id: "private-source", version: "private-version", kind: .meeting)
+        item.eligible = true
+        item.expiresAt = Date.now.addingTimeInterval(600)
+        state.items = [item]
+        state.settings.notifications = true
+    }
+
+    func attach(_ home: HomeAgentClient) {
+        let api = HomeAgentAPI(fetch: {
+            self.reads += 1
+            if self.hold { return await withCheckedContinuation { self.delayed = $0 } }
+            return self.state
+        }, action: { request in
+            self.actions.append(request.action)
+            if let settings = request.settings { self.state.settings = settings }
+            if request.action == .open { self.state.items[0].isRead = true }
+            self.advance()
+            return self.state
+        }, claim: { request in
+            self.claims += 1
+            #expect(request.action == .claim)
+            #expect(request.workspaceID == self.state.workspaceID)
+            #expect(request.itemID == self.state.items.first?.id)
+            #expect(request.version == self.state.items.first?.version)
+            self.state.items[0].eligible = false
+            self.onClaim?()
+            return HomeAgentClaim(granted: self.grant)
+        })
+        let notices = HomeAgentNotices(permission: { self.permission }, authorize: {
+            self.prompts += 1
+            self.permission = "authorized"
+        }, delivered: { self.delivered }, withdraw: { self.delivered.subtract($0) }, post: { identifier in
+            self.posts.append(identifier)
+            if self.failPost { throw ServerError.invalidResponse }
+            self.onPost?()
+            self.delivered.insert(identifier)
+        })
+        home.connect(workspaceID: state.workspaceID, deviceID: device, revision: state.revision,
+                     api: api, notices: notices)
+    }
+
+    func advance() {
+        var next = HomeAgentSnapshot(workspaceID: state.workspaceID, revision: state.revision + 1)
+        next.items = state.items
+        next.settings = state.settings
+        next.conversations = state.conversations
+        state = next
+    }
+}
+
+@MainActor
+struct HomeAgentClientTests {
+    private func waitFor(_ condition: () -> Bool) async throws {
+        for _ in 0..<300 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(condition(), "Timed out waiting for a Home projection or notification")
+    }
+
+    @Test func deliveredOnceAndWithdrawnOnRemoteCompletionWithoutOpeningHome() async throws {
+        let home = HomeAgentClient(), peer = HomePeer()
+        peer.delivered = ["record.unrelated", "home-agent.obsolete"]
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { peer.actions == [.delivered] }
+        let identifier = try #require(peer.posts.first)
+        #expect(identifier.hasPrefix("home-agent.") && !identifier.contains("private"))
+        #expect(!identifier.contains(peer.state.workspaceID.uuidString))
+        #expect(peer.delivered == ["record.unrelated", identifier])
+        for _ in 0..<100 { home.observe(peer.state.revision) }
+        #expect(peer.reads == 1 && peer.claims == 1)
+        peer.state.items = []
+        peer.advance()
+        home.observe(peer.state.revision)
+        try await waitFor { home.snapshot?.items.isEmpty == true && peer.delivered == ["record.unrelated"] }
+        #expect(await home.resolveNotification(identifier) == nil)
+        #expect(peer.actions == [.delivered])
+    }
+
+    @Test func staleTapMustFetchTheSourceAgainAndMatchTheExactVersion() async throws {
+        let home = HomeAgentClient(), peer = HomePeer()
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { peer.actions == [.delivered] }
+        let identifier = try #require(peer.posts.first)
+        let old = peer.state.items[0]
+        peer.state.items = [HomeAgentItem(id: old.id, version: "revised", kind: old.kind)]
+        peer.advance()
+        #expect(await home.resolveNotification(identifier) == nil)
+        #expect(peer.actions == [.delivered] && peer.reads == 2)
+    }
+
+    @Test func currentTapOpensOnlyTheClaimedItemAndAcknowledgesIt() async throws {
+        let home = HomeAgentClient(), peer = HomePeer()
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { peer.actions == [.delivered] }
+        let identifier = try #require(peer.posts.first)
+        let opened = try #require(await home.resolveNotification(identifier))
+        #expect(opened.id == peer.state.items.first?.id && opened.isRead)
+        #expect(peer.actions == [.delivered, .open])
+        #expect(await home.resolveNotification(identifier) == nil)
+    }
+
+    @Test(arguments: ["denied", "notDetermined", "unavailable"])
+    func deniedDevicesNeverClaimOrPromptInTheBackground(_ permission: String) async throws {
+        let home = HomeAgentClient(), peer = HomePeer()
+        peer.permission = permission
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { home.notificationPermission == permission }
+        #expect(home.snapshot?.items.count == 1)
+        #expect(peer.prompts == 0 && peer.claims == 0 && peer.posts.isEmpty)
+    }
+
+    @Test func explicitEnablementCanPromptButViewingHomePreventsAnInterruption() async throws {
+        let home = HomeAgentClient(), peer = HomePeer()
+        let first = UUID(), second = UUID()
+        peer.state.settings.notifications = false
+        peer.permission = "notDetermined"
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { home.snapshot != nil }
+        home.setVisible(true, window: first)
+        home.setVisible(true, window: second)
+        home.setVisible(false, window: first)
+        var action = HomeAgentAction(workspaceID: peer.state.workspaceID, action: .settings)
+        action.settings = peer.state.settings
+        action.settings?.notifications = true
+        try await home.perform(action)
+        try await waitFor { home.notificationPermission == "authorized" }
+        #expect(peer.prompts == 1 && peer.claims == 0 && peer.posts.isEmpty)
+    }
+
+    @Test func changingWorkspacesRetiresALateResponseAndRejectsOldActions() async throws {
+        let home = HomeAgentClient(), old = HomePeer(), new = HomePeer()
+        old.hold = true
+        old.attach(home)
+        try await waitFor { old.delayed != nil }
+        home.disconnect()
+        #expect(home.snapshot == nil && !home.supported)
+        new.state.items = []
+        new.attach(home)
+        defer { home.disconnect() }
+        old.delayed?.resume(returning: old.state)
+        old.delayed = nil
+        try await waitFor { home.snapshot == new.state }
+        let action = HomeAgentAction(workspaceID: old.state.workspaceID, action: .open, item: old.state.items[0])
+        await #expect(throws: CancellationError.self) { try await home.perform(action) }
+        #expect(old.claims == 0 && new.claims == 0 && new.actions.isEmpty)
+    }
+
+    @Test func anOldGetCannotUndoANewerMutation() async throws {
+        let home = HomeAgentClient(), peer = HomePeer()
+        peer.state.settings.notifications = false
+        let stale = peer.state
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { home.snapshot == stale }
+        peer.hold = true
+        let pending = Task { await home.refresh() }
+        try await waitFor { peer.delayed != nil }
+        try await home.perform(.init(workspaceID: stale.workspaceID, action: .open, item: stale.items[0]))
+        peer.delayed?.resume(returning: stale)
+        peer.delayed = nil
+        _ = await pending.value
+        #expect(home.snapshot?.items.first?.isRead == true)
+    }
+
+    @Test func deliveryFailureDoesNotRemoveTheUnderlyingItemOrRetryThePost() async throws {
+        let home = HomeAgentClient(), peer = HomePeer()
+        peer.failPost = true
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { peer.actions == [.failed] }
+        #expect(home.snapshot?.items.count == 1)
+        await home.refresh()
+        #expect(peer.posts.count == 1 && peer.claims == 1 && peer.delivered.isEmpty)
+    }
+
+    @Test func losingPermissionWhileClaimingReportsFailureWithoutPosting() async throws {
+        let home = HomeAgentClient(), peer = HomePeer()
+        peer.onClaim = { [weak peer] in peer?.permission = "denied" }
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { peer.actions == [.failed] }
+        #expect(peer.claims == 1 && peer.posts.isEmpty)
+    }
+
+    @Test func disconnectDuringPostWithdrawsTheLateBanner() async throws {
+        let home = HomeAgentClient(), peer = HomePeer()
+        peer.onPost = { [weak home] in home?.disconnect() }
+        peer.attach(home)
+        try await waitFor { peer.posts.count == 1 && peer.delivered.isEmpty }
+        #expect(home.snapshot == nil && peer.actions.isEmpty)
+    }
+}
