@@ -196,8 +196,14 @@ public actor MLXRuntime {
             throw ModelExecutionError.invalidConfiguration
         }
         let idleOnly = request.homePurpose == .observation
+        #if DEBUG
+        MLXCompetitionEvent.report?(.queued)
+        #endif
         try await acquire(local.modelID, idleOnly: idleOnly)
         defer { finish(local.modelID) }
+        #if DEBUG
+        MLXCompetitionEvent.report?(.acquired)
+        #endif
         guard idleOnly else {
             return try await generateAcquired(request, local: local, beforeInference: beforeInference, onText: onText)
         }
@@ -278,6 +284,27 @@ public actor MLXRuntime {
                 promptTokenCount: promptTokens, modelConfiguration: configuration,
                 tokenizer: context.tokenizer, iterator: iterator, reasoningPrimedInside: promptPrimesReasoning
             )
+            #if DEBUG
+            if let report = MLXCompetitionEvent.report {
+                report(.generated(promptTokens))
+                if request.homePurpose == .observation {
+                    // On cancellation the caller's AsyncStream iteration stops
+                    // immediately. Drain the real worker receipt separately in
+                    // this probe only, without allowing a cancelled answer out.
+                    let reader = Task {
+                        try await Self.consume(events, worker: worker, request: request,
+                                               promptTokens: promptTokens, onText: onText)
+                    }
+                    return try await withTaskCancellationHandler {
+                        let result = await reader.result
+                        try Task.checkCancellation()
+                        return try result.get()
+                    } onCancel: {
+                        worker.cancel()
+                    }
+                }
+            }
+            #endif
             return try await Self.consume(events, worker: worker, request: request,
                                           promptTokens: promptTokens, onText: onText)
         }
@@ -306,11 +333,23 @@ public actor MLXRuntime {
                         responseError = .outputLimit
                         continue
                     }
-                    if !hasContent && chunk.contains(where: { !$0.isWhitespace }) { hasContent = true }
+                    if !hasContent && chunk.contains(where: { !$0.isWhitespace }) {
+                        hasContent = true
+                        #if DEBUG
+                        MLXCompetitionEvent.report?(.visible)
+                        #endif
+                    }
                     text += chunk
                     if !superseded { await onText(chunk) }
                 case .info(let info):
                     completion = info
+                    #if DEBUG
+                    if let report = MLXCompetitionEvent.report {
+                        let stopped: Bool
+                        if case .cancelled = info.stopReason { stopped = true } else { stopped = false }
+                        report(.completion(promptTokens, info.generationTokenCount, cancelled: stopped))
+                    }
+                    #endif
                 case .reasoning, .steering, .toolCall, .rejectedToolCall:
                     // Aides owns tool dispatch and only consumes model text here.
                     break
@@ -431,6 +470,9 @@ public actor MLXRuntime {
             return
         }
         guard !idleOnly else { throw MLXRuntimeError.modelInUse }
+        #if DEBUG
+        if let observation, !observation.isCancelled { MLXCompetitionEvent.report?(.preempt) }
+        #endif
         observation?.cancel()
         guard queue.count < 64 else { throw MLXRuntimeError.queueFull }
         let id = UUID()
@@ -558,17 +600,26 @@ public actor MLXRuntime {
 
         let model: ModelContainer
         let tokenizer = LocalTokenizerLoader()
+        var progress = LoadProgressHandlers()
+        #if DEBUG
+        if !mayEvict, let report = MLXCompetitionEvent.report {
+            progress = .weights { update in report(.weights(update.completedUnitCount, update.totalUnitCount)) }
+        }
+        #endif
         do {
             model = if location.supportsImages {
-                try await VLMModelFactory.shared.loadContainer(from: location.directory, using: tokenizer)
+                try await VLMModelFactory.shared.loadContainer(from: location.directory, using: tokenizer, progress: progress)
             } else {
-                try await LLMModelFactory.shared.loadContainer(from: location.directory, using: tokenizer)
+                try await LLMModelFactory.shared.loadContainer(from: location.directory, using: tokenizer, progress: progress)
             }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             throw MLXRuntimeError.missingModel
         }
+        #if DEBUG
+        MLXCompetitionEvent.report?(.loaded)
+        #endif
         loaded[location.modelID] = Loaded(
             directory: location.directory, container: model, weightBytes: location.weightBytes,
             lastUse: .now, keepLoaded: shouldKeep(location)
