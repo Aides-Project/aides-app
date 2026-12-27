@@ -27,6 +27,7 @@ def uid():
     return str(uuid.uuid4()).upper()
 
 
+PRESENTATION = "X-Aides-Message-Presentation"
 EDIT = "X-Aides-Project-Edit"
 TURN = "X-Aides-Chat-Turn"
 
@@ -39,7 +40,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
     def forward(self):
         assert self.path.startswith("/api/v1/")
         headers = {k: self.headers[k] for k in ["Content-Type", "Authorization", "Accept",
-                   "X-Aides-Message-Presentation", EDIT, TURN] if k in self.headers}
+                   PRESENTATION, EDIT, TURN] if k in self.headers}
         conn = http.client.HTTPConnection("127.0.0.1", self.server.upstream, timeout=25)
         try:
             conn.request(self.command, self.path, self.rfile.read(int(self.headers.get("Content-Length", 0))), headers)
@@ -80,13 +81,17 @@ def https_proxy(root, upstream):
 def process(channel, port, certificate):
     context = ssl.create_default_context(cafile=certificate)
     headers = {"Content-Type": "application/json", "Accept": "application/json",
-               "X-Aides-Message-Presentation": "1"}
+               PRESENTATION: "1"}
     while True:
         message = channel.recv()
         if message is None:
             break
-        path, body, method, legacy = message
-        negotiated = headers if legacy else dict(headers, **{EDIT: "1", TURN: "1"})
+        path, body, method, legacy, omit = message
+        negotiated = headers.copy()
+        if not legacy:
+            negotiated.update({EDIT: "1", TURN: "1"})
+        for field in omit:
+            del negotiated[field]
         connection = http.client.HTTPSConnection("127.0.0.1", port, context=context, timeout=30)
         try:
             connection.request(method or ("GET" if body is None else "POST"), "/api/v1" + path,
@@ -113,8 +118,8 @@ def peer(root, proxy, server, *, legacy=True):
     actor.start()
     child.close()
 
-    def call(path, body=None, status=200, *, legacy=legacy, method=None):
-        parent.send((path, body, method, legacy))
+    def call(path, body=None, status=200, *, legacy=legacy, method=None, omit=()):
+        parent.send((path, body, method, legacy, omit))
         if not parent.poll(35):
             raise RuntimeError("TLS client timed out")
         code, result, call.version = parent.recv()

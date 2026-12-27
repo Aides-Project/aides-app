@@ -10,6 +10,7 @@ from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from functools import partial
 import hashlib
+from itertools import combinations
 import json
 from pathlib import Path
 import runpy
@@ -94,6 +95,7 @@ def bind(server, clients, area, project_id, folder):
     binding = saved["binding"]
     assert saved["available"] and binding["access"] == access("direct") and binding["target"] == a.device
     assert all(client(endpoint) == saved for client in clients)
+    assert c(endpoint, omit=(base["PRESENTATION"], base["TURN"])) == saved
     assert not any(value in str(saved) for value in (str(folder), selection, ticket, handoff["parent"]))
     return endpoint, binding["revision"]
 
@@ -189,6 +191,7 @@ def rotation(clients, server, proxy, folder, chat, model, binding):
         report = send(sender, reviewer, chat, model, prompt)
         receipt = restorer(report)
         verify(clients, report, receipt)
+        assert reviewer(report, omit=(base["PRESENTATION"], base["TURN"])) == receipt
         assert binding == receipt["binding"] and file.read_bytes() == changed
         row, = receipt["files"]
         assert row["name"] == path and row["added"] == row["removed"] == 1
@@ -272,6 +275,22 @@ def batch(clients, folder, chat, model):
           [r["revision"] for r in (receipt, undo, redo, partial)])
 
 
+def incomplete_negotiation(clients, file, chat, model, text):
+    a, b, c = clients
+    original = stamp(file)
+    headers = [base[name] for name in ("PRESENTATION", "TURN", "EDIT")]
+    for count in range(1, 4):
+        for missing in combinations(headers, count):
+            body = dict(text=text, modelID=model, requestID=uid())
+            state = b(f"/chats/{chat}/messages", body, omit=missing)
+            run = state["tasks"][-1]["id"]
+            assert b.version is None
+            wait(c, run)
+            assert stamp(file) == original, f"Unexpected write with missing headers {missing}"
+            a(f"/tasks/{run}/edit-results", status=404)
+    print("PASS all seven incomplete chat capability combinations: no execution and no edit receipt.")
+
+
 def dropped_submission(clients, proxy, folder, chat, model):
     a, b, c = clients
     file = folder / "docs/drop.md"
@@ -292,7 +311,15 @@ def dropped_submission(clients, proxy, folder, chat, model):
     retry = b(messages, body)
     assert [t["id"] for t in retry["tasks"] if t["id"] not in prior] == [run]
     b(messages, dict(body, text="Edit docs/A.md."), 409)
-    send(c, a, chat, model, "刚才改了哪些文件？")
+    requests = a("/state")["metrics"]["requests"]
+    inquiry = send(c, a, chat, model, "刚才改了哪些文件？")
+    lookup = inquiry + "/history"
+    recalled = a(lookup)
+    assert recalled == b(lookup) == c(lookup) and recalled["run"] == run
+    assert not recalled["reviews"] and recalled["revision"] == receipt["revision"]
+    assert recalled["files"] == [dict(receipt["files"][0], canUndo=False, canRedo=False)]
+    assert a("/state")["metrics"]["requests"] == requests
+    c(inquiry + "/reverse", reverse(receipt), 404)
     verify(clients, path, receipt)
     assert stamp(file) == saved
     print("PASS dropped chat acknowledgement, durable run, duplicate ID, changed intent refused and read-only recap.")
@@ -345,7 +372,16 @@ def revoke(root, server, proxy, clients, endpoint, area, binding, history, redon
     verify(clients, history, redone)
     untouched = folder / "docs/week/2.md"
     same = stamp(untouched)
+    cancelled = folder / "docs/cancelled.md"
+    cancelled.write_bytes(b"Original\nbefore\nTail\n")
+    original = stamp(cancelled)
+    path = send(c, a, chat, model, "Ask first. Replace before in docs/cancelled.md with after.", expected="waiting")
+    choice = decide(b(path))
     b("/devices/" + c.device, method="DELETE")
+    wait(a, path.split("/")[2], expected="cancelled")
+    a(path + "/decision", choice, 409)
+    c(path + "/decision", choice, 401)
+    assert stamp(cancelled) == original
     c(history, status=401)
     c(history + "/reverse", reverse(redone), 401)
     with peer(root, proxy, server) as d:
@@ -408,6 +444,7 @@ def exercise(binary):
         assert protected.read_bytes() == b"not in scope: before"
         print("PASS picker grant, replay and ticket isolation, same-name projects, preview, legacy, excluded and wrong-target requests.")
 
+        incomplete_negotiation(clients, file, chat, model, prompt)
         history, redone = rotation(clients, server, proxy, folder, chat, model, revision)
         batch(clients, folder, chat, model)
         dropped_submission(clients, proxy, folder, chat, model)
