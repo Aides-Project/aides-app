@@ -98,7 +98,12 @@ final class ReadingReplayPeer {
             try project("source-" + key)
         case ("POST", "tasks/\(id)/commands"):
             let input: CommandDisplayRequest = try call.decode()
-            guard input.chatID == chat.id, input.purpose != .copy else { throw ServerError.invalidResponse }
+            let progress = try AppJSON.decoder().decode(TaskProgressPage.self, from: data("progress"))
+            guard input.chatID == chat.id, input.purpose != .copy, let event = progress.summary,
+                  input.context?.matches(event) == true,
+                  input.purpose == .summary || (input.captureID != nil && input.operationID != nil) else {
+                throw ServerError.invalidResponse
+            }
             let name = "commands-" + input.purpose.rawValue
             let rows = try AppJSON.decoder().decode([CommandDisplay].self, from: data(name)).filter {
                 (input.operationID == nil || input.operationID == $0.id)
