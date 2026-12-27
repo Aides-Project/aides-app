@@ -23,8 +23,25 @@ private struct MLXExperiment {
         let process = Process()
         let arguments = Array(CommandLine.arguments.dropFirst())
         if denyNetwork {
+            // macOS clears DYLD_* when launching sandbox-exec. Set only
+            // XCTest's two search paths inside the restricted child, using
+            // the Xcode installation that already loaded this test bundle.
+            let path = executable.path
+            guard let tools = path.range(of: "/Contents/Developer/Toolchains/", options: .backwards),
+                  !path.contains(":") else {
+                throw StorageError("Run offline QA with the Xcode SwiftPM testing helper.")
+            }
+            let platform = String(path[..<tools.lowerBound]) + "/Contents/Developer/Platforms/MacOSX.platform/Developer"
+            let frameworks = platform + "/Library/Frameworks"
+            let libraries = platform + "/usr/lib"
+            guard FileManager.default.isReadableFile(atPath: frameworks + "/XCTest.framework/XCTest"),
+                  FileManager.default.isReadableFile(atPath: frameworks + "/Testing.framework/Testing"),
+                  FileManager.default.isReadableFile(atPath: libraries + "/libXCTestSwiftSupport.dylib") else {
+                throw StorageError("Missing Xcode testing frameworks for isolated QA.")
+            }
             process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
-            process.arguments = ["-p", "(version 1)(allow default)(deny network*)", helper.path] + arguments
+            process.arguments = ["-p", "(version 1)(allow default)(deny network*)", "/usr/bin/env",
+                "DYLD_FRAMEWORK_PATH=" + frameworks, "DYLD_LIBRARY_PATH=" + libraries, helper.path] + arguments
         } else {
             process.executableURL = helper
             process.arguments = arguments
