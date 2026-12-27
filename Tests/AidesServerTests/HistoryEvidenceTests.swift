@@ -427,3 +427,94 @@ extension HistoryEvidenceTests {
         #expect(throws: ApprovalExpired.self) { try policy.validate(gone) }
     }
 }
+
+extension HistoryEvidenceTests {
+    @Test(arguments: [false, true])
+    func shortAnswersTravelWithTheirOwnQuestions(_ reverse: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let left = reverse ? "K4A or Y8N." : "Y8N or K4A."
+        let one = try await chat.reply("Suggest a pair of codes for the north ferry?", answer: left)
+        let two = try await chat.reply("Suggest a pair of codes for the south ferry?", answer: "F2G or J7W.")
+        try await shift(chat, 0)
+        let claim = try await chat.submit("Of the codes suggested for the north and south ferry, which came last for the north ferry?", peer: true)
+        let base = try await chat.plan(claim)
+        var small = f.model
+        small.contextLength = 4096
+        var plan = base
+        while !ContextBudget(model: small, purpose: .reply).accommodates(plan.input) { try #require(try plan.trimOptional()) }
+        let ids = [one.claim.origin, one.claim.run.id, two.claim.origin, two.claim.run.id]
+        for projection in [base, plan] {
+            let history = projection.trace.sources.filter { $0.kind == .history }
+            #expect(history.map(\.location.id) == ids)
+            #expect(history.filter { $0.label.contains("assistant") }.map(\.location.id) == [one.claim.run.id, two.claim.run.id])
+            let text = try projection.input.reviewableText()
+            #expect(text.contains(left) && text.contains("F2G or J7W."))
+            #expect(projection.trace.calls == 1)
+        }
+        let state = await chat.service.store.snapshot()
+        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+        try policy.validate(state)
+        var changed = state
+        changed.context.requests[one.claim.run.id] = nil
+        #expect(throws: ApprovalExpired.self) { try policy.validate(changed) }
+        try await chat.complete(claim, plan)
+        let saved = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
+        for cite in plan.trace.sources where ids.contains(cite.location.id) {
+            guard case .text(let body) = try saved.citation(claim.run.id, key: cite.id) else {
+                Issue.record("Missing original after restart")
+                continue
+            }
+            #expect(body == state.app.chats[0].messages.first { $0.id == cite.location.id }?.text)
+            var missing = saved
+            missing.context.traces[one.claim.run.id] = nil
+            #expect(throws: (any Error).self) { try missing.citation(claim.run.id, key: cite.id) }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func weakQuestionStillHasAProvenSharedSubject(_ noChange: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let seed = try await chat.reply("海风修理铺的焊接箱先取 B5M，衣架取 X8W。", answer: "知道了。")
+        try await shift(chat, 0)
+        let correction = noChange ? "修理铺来电，焊接箱不要换成 G6L。" : "修理铺来电，焊接箱换成 G6L。"
+        let edit = try await chat.reply(correction, answer: "不应召回这条回复 S84。")
+        #expect(edit.plan.trace.localHistory?[seed.claim.run.id] != nil)
+        try await shift(chat, 10)
+        let claim = try await chat.submit("焊接用的是哪只箱子？给我编号。", peer: true)
+        let base = try await chat.plan(claim)
+        var plan = base
+        var small = f.model
+        small.contextLength = 4096
+        while !ContextBudget(model: small, purpose: .reply).accommodates(plan.input) { try #require(try plan.trimOptional()) }
+        for projection in [base, plan] {
+            let text = try projection.input.reviewableText()
+            #expect(text.contains(correction) && text.contains("B5M") && !text.contains("S84"))
+            #expect(projection.trace.sources.map(\.location.id).filter { [seed.claim.origin, edit.claim.origin].contains($0) } ==
+                    [seed.claim.origin, edit.claim.origin])
+            #expect(projection.trace.localHistory?[edit.claim.run.id] != nil)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func adjacentReservationCannotJumpASourceGap(_ broken: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let seed = try await chat.reply("排一下打样顺序。", answer: "我建议晚班做雕刻样 W52，白班做切割样 G16。")
+        if broken { try await chat.reply("请看资料", file: .init(name: "once", text: "Q9B"), answer: "K6V") }
+        let reply = try await chat.reply("不采纳，等消息。", answer: "好。")
+        try await shift(chat, 0)
+        let claim = try await chat.submit("晚班做哪个雕刻样，确定了吗？")
+        let plan = try await chat.plan(claim)
+        let ids = plan.trace.sources.map(\.location.id)
+        #expect(ids.contains(seed.claim.run.id))
+        #expect(ids.contains(reply.claim.origin) == !broken)
+        let text = try plan.input.reviewableText()
+        #expect(!text.contains("Q9B") && !text.contains("K6V"))
+    }
+}
+
