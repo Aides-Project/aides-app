@@ -75,12 +75,12 @@ struct TurnPreparation: Sendable {
     }
 
     /// A new observation may invalidate the search revision without changing
-    /// the instruction. Repeat discovery only for a new receipt or the one
-    /// pending question, and never substitute another candidate.
+    /// the instruction. While this claim owns the worker the receipt list
+    /// can only grow, a queue item can be withdrawn, or one question answered.
     private func deliver(_ proposal: AreaHandoffProposal, through operations: OperationGateway,
                          state: ServerState, model: ModelProfile) async throws {
         let id = claim.run.id
-        var seen = state.context.requests[id]?.followUps?.count ?? 0
+        var seen = state.context.requests[id]?.followUps?.map(\.display.status)
         var candidate = proposal
         while true {
             do {
@@ -89,13 +89,13 @@ struct TurnPreparation: Sendable {
             } catch is OperationGateway.HandoffNeedsReview {
                 var latest = await gateway.store.snapshot()
                 guard let request = latest.context.requests[id], request.permitsOriginalHandoff,
-                      let updates = request.followUps, updates.count > seen || request.pendingQuestion != nil
+                      request.followUps?.map(\.display.status) != seen || request.pendingQuestion != nil
                 else { throw AreaHandoffIntent.Issue.unavailable }
                 if let question = request.pendingQuestion {
                     try await gateway.answerQuestion(question, claim: claim, model: model, registry: registry)
                     latest = await gateway.store.snapshot()
                 }
-                seen = latest.context.requests[id]?.followUps?.count ?? updates.count
+                seen = latest.context.requests[id]?.followUps?.map(\.display.status)
                 guard let fresh = try await operations.proposeHandoff(claim: claim, in: latest, host: gateway.host,
                                                                     store: gateway.store) else {
                     throw AreaHandoffIntent.Issue.unavailable
