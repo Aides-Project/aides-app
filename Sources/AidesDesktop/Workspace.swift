@@ -92,9 +92,26 @@ final class Workspace {
     private(set) var draftApprovals: [UUID: ApprovalMode] = [:]
     let files = DeviceSession()
     var projectSelections: [UUID: ProjectSelection] = [:]
-    var turnSelections: [UUID: TurnSelection] = [:]
+    var turnSelections: [UUID: TurnSelection] = [:] {
+        didSet {
+            // Clearing and then reselecting the very same scope is a new
+            // choice. A delayed receipt cannot consume that later decision.
+            for (id, pending) in pendingSends {
+                if let draft = pending.source,
+                   !ChatReviewBaseline(oldValue[draft]).matches(turnSelections[draft]) {
+                    pendingSends[id]?.source = nil
+                }
+            }
+        }
+    }
     var chatRoutesSeen: [UUID: ChatModelRoute] = [:]
-    private var pendingSends: [UUID: ChatSubmissionAttempt] = [:]
+    private struct PendingSend {
+        let attempt: ChatSubmissionAttempt
+        // The draft that still owns the one-turn selection. No grant or
+        // message content is retained in the receipt tracker.
+        var source: UUID?
+    }
+    private var pendingSends: [UUID: PendingSend] = [:]
     private(set) var pendingFollowUps: [UUID: ChatFollowUpDelivery] = [:]
     var cloudError: String?
     var error: String?
@@ -1204,7 +1221,7 @@ final class Workspace {
         return (intent, version)
     }
 
-    private func submitMessage(in id: UUID, _ input: MessageRequest) async throws {
+    private func submitMessage(in id: UUID, from source: UUID, _ input: MessageRequest) async throws {
         let session = try authenticated()
         guard let device = session.credential?.deviceID, let chat = state.chats.first(where: { $0.id == id }) else {
             throw ServerError.invalidResponse
@@ -1234,13 +1251,13 @@ final class Workspace {
             }
         }
         var attempt = next
-        if let previous = pendingSends[id], previous.matches(next) {
+        if let previous = pendingSends[id]?.attempt, previous.matches(next) {
             if try await reconcile(previous) { return }
             attempt = previous
         }
         var body = input
         body.requestID = attempt.requestID
-        pendingSends[id] = attempt
+        pendingSends[id] = PendingSend(attempt: attempt, source: input.selection == nil ? nil : source)
         do {
             let action: ChatRoutes.Action
             if input.selection?.messageOnly == true { action = .messageOnly }
@@ -1265,7 +1282,7 @@ final class Workspace {
     // acknowledgement and the immediate readback failed. Only the exact
     // same-device receipt establishes delivery, even for identical text.
     func pendingSubmission(in chat: UUID) -> (request: UUID, receipt: Message?)? {
-        guard let attempt = pendingSends[chat], attempt.workspace == currentWorkspaceID,
+        guard let attempt = pendingSends[chat]?.attempt, attempt.workspace == currentWorkspaceID,
               attempt.device == deviceID else { return nil }
         let id = ChatSubmission.messageID(device: attempt.device, chat: chat, request: attempt.requestID)
         let receipt = state.chats.first { $0.id == chat }?.messages.last { $0.role == .user && $0.id == id }
@@ -1273,8 +1290,9 @@ final class Workspace {
     }
 
     func dismissSubmission(in chat: UUID, request: UUID) -> Bool {
-        guard !isWorking, pendingSubmission(in: chat)?.request == request else { return false }
-        pendingSends[chat] = nil
+        guard !isWorking, let status = pendingSubmission(in: chat), status.request == request else { return false }
+        let pending = pendingSends.removeValue(forKey: chat)
+        if status.receipt != nil, let source = pending?.source { turnSelections[source] = nil }
         return true
     }
 
@@ -1448,7 +1466,7 @@ final class Workspace {
             if selection?.messageOnly == true, operation != nil || files.targets[source] != nil {
                 throw ChatModelProblem.changed
             }
-            try await submitMessage(in: chatID,
+            try await submitMessage(in: chatID, from: source,
                 MessageRequest(
                     // A legacy server ignores sensitiveReply. It must see no
                     // general cloud permission, even after a native confirmation.
