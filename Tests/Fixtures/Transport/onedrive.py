@@ -1,4 +1,5 @@
 """Synthetic Graph protocol peer. No real addresses, credentials or external traffic."""
+import hashlib
 import http.server
 import urllib.parse
 import json
@@ -99,8 +100,20 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 return self.reply(dict(keys=[key]))
             assert self.path == "/common/oauth2/v2.0/token" and self.command == "POST"
             params = urllib.parse.parse_qs(raw.decode())
-            mail = params["client_id"] == [mail_client]
-            assert params["client_id"] in ([client], [mail_client]) and "client_secret" not in params
+            pilot = pathlib.Path("pilot.json")
+            if pilot.exists():
+                expected = json.loads(pilot.read_text())
+                assert params["client_id"] == [expected["client"]] and "client_secret" not in params
+                if "code" in params:
+                    assert params["redirect_uri"] == [expected["redirect"]]
+                    digest = hashlib.sha256(params["code_verifier"][0].encode()).digest()
+                    assert base64.urlsafe_b64encode(digest).rstrip(b"=").decode() == expected["challenge"]
+                mail = expected["service"] == "outlook"
+                if "refresh_token" in params:
+                    assert params["scope"] == [expected["scopes"]]
+            else:
+                mail = params["client_id"] == [mail_client]
+                assert params["client_id"] in ([client], [mail_client]) and "client_secret" not in params
             if not mail and "refresh_token" in params:
                 assert params["grant_type"] == ["refresh_token"]
                 modes = {"Files.Read User.Read offline_access openid": "read",
@@ -118,9 +131,12 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 scopes += " Mail.Send"
             if scenario in ["workspace","workspacePersonal","secondUser"]:
                 scopes = "openid User.Read Files.ReadWrite"
+            refresh = "updated" if "refresh_token" in params else "initial"
+            if mail:
+                refresh = "mail-rotated" if pilot.exists() and "refresh_token" in params else "mail-refresh"
             return self.reply(dict(token_type="Bearer", expires_in=3600, access_token="mail" if mail else "second" if scenario == "secondUser" else "fixture",
                                    id_token=jwt + ("AA" if scenario == "bad" else ""),
-                                   scope=scopes, refresh_token="mail-refresh" if mail else "updated" if "refresh_token" in params else "initial"))
+                                   scope=scopes, refresh_token=refresh))
         if self.headers["Host"].endswith((".1drv.com",".sharepoint.com")):
             assert self.headers.get("Authorization") is None
             return self.transfer(raw, scenario)

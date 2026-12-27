@@ -44,7 +44,8 @@ extension GoogleDrivePurpose {
             profile.text("issuer") == "https://accounts.google.com" &&
             profile.text("authorizationURL") == "https://accounts.google.com/o/oauth2/v2/auth" &&
             profile.flag("verifiesIdentity") && !profile.flag("standard") &&
-            profile["scopes"] == .array(scopes.sorted().map(ComponentJSON.string)) &&
+            (profile["scopes"] == .array(scopes.sorted().map(ComponentJSON.string)) ||
+             profile["scopes"] == .array(required.sorted().map(ComponentJSON.string))) &&
             profile["externalScopes"] == .array(Self.providerScopes.map(ComponentJSON.string))
     }
 
@@ -64,7 +65,8 @@ extension GoogleDrivePurpose {
             if operations.contains("export") { result.append("drive.export") }
             if operations.contains("upload") { result.append("drive.write") }
         }
-        return result
+        let available = Set(profile.strings("scopes"))
+        return result.filter(available.contains)
     }
 
     private func serviceActions(_ connector: ComponentJSON) -> Set<String> {

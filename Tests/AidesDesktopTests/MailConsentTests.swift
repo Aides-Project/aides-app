@@ -148,6 +148,14 @@ struct MailConsentTests {
         if route == .outlook { endpoint.queryItems?.append(.init(name:"prompt",value:"select_account")) }
         let url = try #require(endpoint.url)
         #expect(route.verifies(url,profile:host,response:host,fields:fields))
+        if route.google {
+            let limited = profile(route,scopes:selected,graph:route.requested(Set(selected)).sorted())
+            #expect(route.verifies(url,profile:limited,response:limited,fields:fields))
+            #expect(!route.verifies(url,profile:limited,response:host,fields:fields))
+            let wrong = limited.updating("externalScopes",list(["openid","https://www.googleapis.com/auth/gmail.modify"]))
+            #expect(!route.verifies(url,profile:limited,response:wrong,fields:fields))
+            #expect(!route.valid(selected + ["mail.body"],profile:limited))
+        }
         // Fastmail uses the same JMAP grant for reading and draft storage.
         // Adding submission changes the provider request on all four routes.
         let broader = fields.updating("scopes",list(selected + ["mail.draft","mail.send"]))

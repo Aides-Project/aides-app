@@ -143,6 +143,29 @@ struct OAuthProvider: Sendable {
         self.verify = verify
     }
 
+    #if DEBUG && !AIDES_RELEASE_BUILD
+    private var testClient: TrustedOAuth.TestClient? {
+        TrustedOAuth.TestClient.reserved.first { $0.clientID == registeredClientID && $0.service.rawValue == id }
+    }
+    #endif
+
+    /// A platform grant can cover several unrelated local actions. Keep the
+    /// exact same local ceiling in discovery and every subsequent vault check.
+    var offeredScopes: Set<String> {
+        #if DEBUG && !AIDES_RELEASE_BUILD
+        if let testClient { return scopes.intersection(testClient.local) }
+        #endif
+        return scopes
+    }
+
+    private var googleTestGrant: Bool {
+        #if DEBUG && !AIDES_RELEASE_BUILD
+        testClient?.googleProject != nil
+        #else
+        false
+        #endif
+    }
+
     func driveReviewValid(_ purpose: GoogleDrivePurpose) -> Bool {
         guard id == purpose.rawValue, declaration == id, origin == purpose.origin,
               standard == nil, scopes == purpose.scopes, verifiesIdentity else { return false }
@@ -180,7 +203,7 @@ struct OAuthProvider: Sendable {
     private func permissions(_ account: HostAccount, cleanup: Bool = false) throws -> Set<String> {
         guard cleanup || ecosystem?.current != false,
               account.origin == origin, account.declaration == declaration, account.method == "oauth",
-              account.scopes.isSubset(of:scopes),
+              account.scopes.isSubset(of:cleanup ? scopes : offeredScopes),
               mcp?.matches(account) ?? (account.endpoint == ecosystem?.endpoint && !account.privateNetwork)
         else { throw ComponentAdapterError.denied }
         if let purpose = GoogleDrivePurpose(rawValue:id) {
@@ -260,7 +283,7 @@ struct OAuthProvider: Sendable {
         }
         return try OAuthRegistration(client:value,profile:TaskBasis.fingerprint(fields),standard:trusted,
                                      verifiedSubject:verifiesIdentity ? prior?.verifiedSubject : nil,
-                                     refreshExpiresAt:github == nil && nativeRefreshLifetime == nil ? nil : prior?.refreshExpiresAt)
+                                     refreshExpiresAt:github == nil && nativeRefreshLifetime == nil && !googleTestGrant ? nil : prior?.refreshExpiresAt)
     }
 
     func accepts(_ secret: HostAccountSecret, for account: HostAccount) -> Bool {
@@ -268,6 +291,7 @@ struct OAuthProvider: Sendable {
         guard let stored = secret.oauth,
               let actual = try? registration(stored.client,account:account,preserving:stored), actual == stored
         else { return false }
+        if googleTestGrant && (stored.refreshExpiresAt == nil || secret.refresh == nil) { return false }
         if onlineShop {
             guard secret.refresh == nil, let expiry = secret.expiresAt,
                   expiry <= Int(Date.now.timeIntervalSince1970) + 86_400 else { return false }
@@ -329,7 +353,10 @@ struct OAuthProvider: Sendable {
             try await check()
             try callback.requireProvider(self)
         }
-        let registration = try registration(value,account:account)
+        var registration = try registration(value,account:account)
+        // Start conservatively at browser handoff. A refresh must never
+        // restart the Google External / Testing seven-day consent window.
+        if googleTestGrant { registration.refreshExpiresAt = Int(Date.now.timeIntervalSince1970) + 7 * 86_400 }
         fields["client_id"] = value
         fields["response_type"] = "code"
         // Trakt has a single implicit grant. It returns the scope on token
@@ -425,7 +452,7 @@ struct OAuthProvider: Sendable {
             fields["redirect_uri"] = callback.redirect
         case .refresh(let old):
             guard !onlineShop, matchesSubject(registration,account:account) else { throw ComponentAdapterError.denied }
-            if nativeRefreshLifetime != nil {
+            if nativeRefreshLifetime != nil || googleTestGrant {
                 guard let expiry = registration.refreshExpiresAt, expiry > Int(Date.now.timeIntervalSince1970)
                 else { throw ComponentAdapterError.denied }
             }
@@ -509,6 +536,14 @@ struct OAuthProvider: Sendable {
         try HostAccount.validate(access,limit:32768)
         if let refresh { try HostAccount.validate(refresh,limit:32768) }
         var verified = registration
+        if googleTestGrant {
+            guard let refresh, refresh != access, let deadline = registration.refreshExpiresAt,
+                  deadline > start, deadline <= start + 7 * 86_400 else { throw ComponentAdapterError.denied }
+            if let ttl = body["refresh_token_expires_in"] {
+                guard let seconds = ttl.intValue, seconds > 0 else { throw ComponentAdapterError.denied }
+                verified.refreshExpiresAt = start + min(seconds,deadline - start)
+            }
+        }
         if let lifetime = nativeRefreshLifetime {
             let ttl = body["refresh_expires_in"] ?? .int(lifetime)
             guard let seconds = ttl.intValue, min(lifetime,seconds) > duration else { throw ComponentAdapterError.denied }

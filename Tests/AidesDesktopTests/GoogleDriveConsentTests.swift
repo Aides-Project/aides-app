@@ -88,6 +88,9 @@ struct GoogleDriveConsentTests {
         func offered(_ operations: [JSON]) -> [String] {
             purpose.offered(profile,connector:.object(["connections":.array([choice]),"operations":.array(operations)]))
         }
+        let limited = profile.updating("scopes",.array(purpose.required.sorted().map(JSON.string)))
+        let full = JSON.object(["connections":.array([choice]),"operations":.array([action,read,upload,export])])
+        #expect(purpose.offered(limited,connector:full) == purpose.required.sorted())
         #expect(offered([read,upload]).isEmpty)
         #expect(offered([action]) == purpose.required.sorted())
         #expect(Set(offered([action,read])) == purpose.required.union(["drive.read"]))

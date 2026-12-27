@@ -172,6 +172,10 @@ enum MailConsent: String, CaseIterable {
         guard let request = query["scope"]?.components(separatedBy:" "),
               Set(request).count == request.count, query["code_challenge_method"] == "S256" else { return false }
         if google && (query["include_granted_scopes"] != "false" || query["access_type"] != "offline") { return false }
+        if google, profile["externalScopes"] != nil {
+            guard response["id"] == profile["id"], response["externalScopes"] == profile["externalScopes"]
+            else { return false }
+        }
         if self == .outlook {
             guard response["id"] == profile["id"], response["externalScopes"] == profile["externalScopes"],
                   query["prompt"] == "select_account" else { return false }

@@ -179,9 +179,9 @@ actor OAuthCoordinator {
         row["issuer"] = provider.issuer.map(CJ.string)
         row["authorizationURL"] = .string(provider.authorizationURL)
         row["verifiesIdentity"] = .bool(provider.verifiesIdentity)
-        if provider.id == "outlook" || provider.id == "onedrive",
+        if ["outlook","onedrive","gmail","gmailagent"].contains(provider.id),
            let service = TrustedOAuth.Service(rawValue:provider.id),
-           let registration = TrustedOAuth.registration(service) {
+           let registration = TrustedOAuth.registration(service), provider.registeredClientID == registration.clientID {
             // The client can explain an unreviewed permission tier before
             // opening a browser. The host still checks each grant separately.
             row["externalScopes"] = .array(registration.scopes.sorted().map(CJ.string))
@@ -337,7 +337,7 @@ actor OAuthCoordinator {
             }
             row["origin"] = .string(provider.origin)
             row["declaration"] = .string(provider.declaration)
-            row["scopes"] = .array(provider.scopes.sorted().map(CJ.string))
+            row["scopes"] = .array(provider.offeredScopes.sorted().map(CJ.string))
             return .object(row)
         }
         var response: [String:CJ] = [

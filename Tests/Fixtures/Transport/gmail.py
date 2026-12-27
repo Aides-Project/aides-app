@@ -1,4 +1,6 @@
 """Synthetic Gmail protocol peer. No real addresses, credentials or external traffic."""
+import base64
+import hashlib
 import http.server
 import urllib.parse
 import json
@@ -83,6 +85,14 @@ class Peer(http.server.BaseHTTPRequestHandler):
         if self.headers["Host"] == "oauth2.googleapis.com":
             assert self.headers.get("Authorization") is None and self.command == "POST"
             params = urllib.parse.parse_qs(raw.decode())
+            pilot = pathlib.Path("pilot.json")
+            if pilot.exists():
+                expected = json.loads(pilot.read_text())
+                assert params["client_id"] == [expected["client"]] and "client_secret" not in params
+                if "code" in params:
+                    assert params["redirect_uri"] == [expected["redirect"]]
+                    digest = hashlib.sha256(params["code_verifier"][0].encode()).digest()
+                    assert base64.urlsafe_b64encode(digest).rstrip(b"=").decode() == expected["challenge"]
             if scenario.startswith("agent-picker"):
                 assert self.path == "/token" and set(params) == {
                     "client_id", "code", "code_verifier", "grant_type", "redirect_uri"
@@ -128,7 +138,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
                     assert params["refresh_token"] == [entry + "-refresh"]
                     pathlib.Path(entry + ".refreshed").touch()
                 return self.reply(reply)
-            assert params["client_id"] == ["123-fixture.apps.googleusercontent.com"]
+            if not pilot.exists():
+                assert params["client_id"] == ["123-fixture.apps.googleusercontent.com"]
             if self.path == "/revoke":
                 assert params["token"] == ["initial"]
                 return self.reply({})
@@ -140,6 +151,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 assert "code_verifier" in params and "/oauth/gmail" in params["redirect_uri"][0]
                 reply["refresh_token"] = "initial"
             reply["scope"] = "openid https://www.googleapis.com/auth/gmail.readonly"
+            if scenario == "short-consent":
+                reply["refresh_token_expires_in"] = 120
             if scenario == "workspace":
                 reply["scope"] = "openid https://www.googleapis.com/auth/gmail.modify"
                 if params.get("code") == ["compose"]:
