@@ -182,6 +182,37 @@ extension TaskContextTests {
 }
 
 extension TaskContextTests {
+    @Test func focusedUpdatesAndPartialWithdrawalsKeepOnlyTheActiveFields() {
+        func recover(_ opening: String, _ update: String) -> String {
+            let input = [opening, update] + (0..<5).map { "Unrelated entry \($0)" }
+            let pairs = input.map { [Message($0,role:.user), Message("OK",role:.assistant)] }
+            let view = TaskContext.select("Continue.",turns:pairs[...],
+                recent:Set(pairs.suffix(4).flatMap { $0.map(\.id) }),hits:[],gap:false)
+            return view.quotes.map(\.text).joined(separator:"\n")
+        }
+        let opening = "任务：做卡片\n张数：18张\n装饰：烫金"
+        for update in ["张数调整为27张","请把张数调整为27张","张数现在是27张，其它照旧。"] {
+            let text = recover(opening, update)
+            #expect(text.contains(update) && text.contains("烫金") && !text.contains("18张"))
+        }
+        let english = "Task: Make cards\nCount: eighteen\nFinish: gold foil"
+        let changed = recover(english, "Update the count to twenty.")
+        #expect(changed.contains("twenty") && changed.contains("gold foil") && !changed.contains("eighteen"))
+        for update in ["取消烫金，其他不变。", "取消烫金，仍照原张数印。"] {
+            let text = recover(opening,update)
+            #expect(text.contains(update) && text.contains("18张") && !text.contains("装饰：烫金"))
+        }
+        let cancel = recover(english,"Cancel gold foil. Keep the rest.")
+        #expect(cancel.contains("Cancel gold foil") && cancel.contains("eighteen") && !cancel.contains("Finish: gold foil"))
+        for stop in ["取消所有任务，原要求作废。","取消做卡片。","Cancel the entire job.", "取消"] {
+            #expect(recover(opening,stop).isEmpty)
+        }
+        for quote in ["引用：张数调整为27张", "请问张数现在是27张吗？", "“请把张数调整为27张。”", "如果张数调整为27张，成本会提高。"] {
+            let text = recover(opening,quote)
+            #expect(text.contains("18张") && !text.contains("27张"))
+        }
+    }
+
     @Test func explicitRevisitAndOrdinaryWords() {
         let past = [Message("Task: Cedar brewing\nScope: river", role: .user), Message("OK", role: .assistant)]
         let stop = [Message("Switch to a new topic.", role: .user), Message("Sure", role: .assistant)]
