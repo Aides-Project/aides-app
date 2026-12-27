@@ -381,14 +381,15 @@ struct TurnSession: Sendable {
         }
         if needsLookup && !recovering && readBarrier == .ready && conditions?.scope == nil {
             // Leave room for a full batch of directed lookups after bounded automatic recall.
+            let pair = comparesLibraryPair
             for resource in catalog.resources.prefix(8)
-                where reads < LookupLimits.prefetchReads && rank(resource.document.name) > 0 {
+                where reads < LookupLimits.prefetchReads && (pair || rank(resource.document.name) > 0) {
                 guard now() < deadline else { break }
                 let current: TurnAccess
                 do { current = try beforeLookup(await latest(), verifyFiles: true) }
                 catch is SteeringChanged { break }
                 let active = try current.catalog.resource(resource.document.id, version: resource.document.version)
-                try prefetch(active, access: current)
+                try prefetch(active, access: current, byName: pair)
             }
         }
         if needsLookup {
@@ -455,7 +456,7 @@ struct TurnSession: Sendable {
     }
 
     var needsLookup: Bool {
-        guard request.basis?.blocksDiscovery != true else { return false }
+        guard request.basis?.blocksDiscovery != true, !request.steering.noLookup else { return false }
         // The user scoped a dashboard to one selected summary. Even a
         // local model must not auto-discover additional data for it.
         if selection?.canvasSummary != nil || selection?.analysisDocuments != nil ||
@@ -491,7 +492,7 @@ struct TurnSession: Sendable {
             if !workspaceHandles.isEmpty || namedAreas.contains(where: { $0.id != request.scope.areaID }) ||
                 recalls || explicit || inquiry { return true }
         }
-        if hasSources && (recalls || asks || !base.attachments.isEmpty) { return true }
+        if hasSources && (recalls || asks || !base.attachments.isEmpty || comparesLibraryPair) { return true }
         let relevant = (available && catalog.operations.contains { rank($0.searchable) > 0 })
             || (available && (conditions?.rowCeiling != nil || conditions?.scope != nil ||
                 question.range(of:#"所选|选中|\bselected\b"#,options:[.caseInsensitive,.regularExpression]) != nil) &&
@@ -505,6 +506,18 @@ struct TurnSession: Sendable {
     }
 
     private func rank(_ text: String) -> Int { ContextBuilder.score(question, in: text) }
+
+    // “Both documents” can name an unambiguous pair without mentioning
+    // either filename. Keep the normal excerpt, read and approval limits.
+    private var comparesLibraryPair: Bool {
+        guard local, selection == nil, base.attachments.isEmpty, request.steering.sequence == 0,
+              catalog.resources.count == 2, Set(catalog.resources.map { $0.document.binding }).count == 1,
+              question.utf8.count <= 512, RecallPolicy.direct(question) == question else { return false }
+        let pair = #"(?:对照|比较|对比)这?两[份个篇张]?(?:文档|文件)|\bcompare (?:both|the two) (?:documents|files)\b"#
+        return question.range(of:pair,options:[.regularExpression,.caseInsensitive]) != nil &&
+            question.range(of:#"不|别|勿|禁止|除|假如|示例|翻译|\b(?:no|not|never|don['’]t|except|without|exclude|if|example|translate)\b"#,
+                           options:[.regularExpression,.caseInsensitive]) == nil
+    }
 
     private mutating func expose(_ op: ComponentContextRead) {
         if issued.insert(op.handle).inserted {
@@ -1088,8 +1101,8 @@ struct TurnSession: Sendable {
         return Point(target, text)
     }
 
-    private mutating func prefetch(_ active: TurnCatalog.Resource, access: TurnAccess) throws {
-        let op = Lookup(op: .search_resources, handle: nil, query: question, filter: nil)
+    private mutating func prefetch(_ active: TurnCatalog.Resource, access: TurnAccess, byName: Bool = false) throws {
+        let op = Lookup(op: .search_resources, handle: nil, query: byName ? active.document.name : question, filter: nil)
         let target = SourceLocation(active.document.id, version: active.document.version)
         let key = try Read.key(op, target: target)
         guard now() < deadline, LookupLimits.permitsRead(after: reads),
