@@ -352,12 +352,12 @@ extension ServerState {
             return .document(try catalog.resource(location.id, version: location.version), location)
         case .history:
             let history = ChatHistory(self, chat: chat, before: index, work: work, local: local)
+            if let links = context.traces[task]?.localHistory {
+                guard ChatHistory.LocalPair.links(Set(links.keys), to: task, in: history.localPairs,
+                                                  cutoff: pin.cutoff) == links else { throw invalid }
+            }
             if location.position == "task" {
                 guard let checked = history.taskSource(location) else { throw invalid }
-                if let links = context.traces[task]?.localHistory {
-                    guard ChatHistory.LocalPair.links(Set(links.keys), to: task, in: history.localPairs,
-                                                      cutoff: pin.cutoff) == links else { throw invalid }
-                }
                 return .text(checked.message.text)
             }
             guard context.forgotten[location.id] == nil,

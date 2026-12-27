@@ -443,9 +443,7 @@ struct TurnSession: Sendable {
         let partial = hit.text != message.text
         var label = "Earlier " + message.role.rawValue
         if partial { label += " excerpt" }
-        if explicit || TaskContext.historical(question) ||
-            question.range(of: #"今天|昨天|截至|当前|\b(?:today|yesterday|as of|current)\b"#,
-                           options: [.regularExpression, .caseInsensitive]) != nil {
+        if explicit || TaskContext.historical(question) || TaskContext.dated(question) {
             label += " · message " + message.createdAt.ISO8601Format().prefix(10) + " UTC"
         }
         add(.history, hit.location, label, hit.text, use: .message(message), score: explicit || partial ? 8 : 3)

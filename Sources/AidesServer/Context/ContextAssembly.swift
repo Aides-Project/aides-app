@@ -63,6 +63,7 @@ extension TurnSession {
         var priority = Set<String>()
         var retained = Set<UUID>()
         var plainLocal = false
+        let dated = local && !lookup && TaskContext.dated(base.currentMessage.text)
         if local, !lookup, !privateTurn, request.selection == nil, request.sensitiveReply == nil,
            request.projectWork == nil, request.handoffDigest == nil, request.editIntent == nil,
            request.basisVersion == 1, request.basis?.target.provider.isLocal == true,
@@ -89,9 +90,10 @@ extension TurnSession {
                 let source = SourceLocation(message.id, version: pair.revision, position: "task")
                 guard let checked = history.taskSource(source) else { continue }
                 quotes[source] = .taskQuote(source, message.role, message.text, checked.choice)
+                var label = message.role == .user ? "Earlier user excerpts" : "Earlier assistant proposal (unverified)"
+                if dated { label += " · message " + message.createdAt.ISO8601Format().prefix(10) + " UTC" }
                 candidates.append(.init(kind: .history, source: source, scope: .chat(request.scope.chatID),
-                    label: message.role == .user ? "Earlier user excerpts" : "Earlier assistant proposal (unverified)",
-                    text: quote.text, score: quote.score))
+                                        label: label, text: quote.text, score: quote.score))
             }
         }
         trace.candidateCount = candidates.count
@@ -140,6 +142,9 @@ extension TurnSession {
             }
         }
         var instructions = lookup ? Lookup.rules : base.applicationInstructions
+        if plainLocal && dated && selected.contains(where: { $0.kind == .history }) {
+            instructions += "\nMessage dates show when something was said. They do not establish event dates or live status. If current evidence is missing, say so."
+        }
         if gap {
             instructions += "\nThe preceding exchange is unavailable. If the question depends on it, ask for the missing details. Never substitute older options."
         }

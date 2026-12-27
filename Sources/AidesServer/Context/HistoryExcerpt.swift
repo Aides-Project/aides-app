@@ -138,4 +138,3 @@ struct HistoryExcerpt: Sendable {
         return (ranges, focus)
     }
 }
-

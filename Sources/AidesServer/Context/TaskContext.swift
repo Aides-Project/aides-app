@@ -29,7 +29,7 @@ struct TaskContext {
     }
 
     private static func choice(_ text: String) -> Bool {
-        matches(text, #"第[一二三四五六七八九十\d]+[个项款种条套]|\b(?:first|second|third|option (?:one|two|\d+))\b"#)
+        matches(text, #"第\s*[一二三四五六七八九十\d]+\s*[个项款种条套]|\b(?:first|second|third|option (?:one|two|\d+))\b"#)
     }
 
     private static func lines(_ text: String) -> [(Line, String)] {
@@ -51,12 +51,12 @@ struct TaskContext {
             } else if labeled && ["限制","约束","禁止","范围","要求","待办","待定","constraint","constraints","scope","pending","requirements"].contains(key) {
                 result.append((.rule, line))
             } else if labeled && ["选择","决定","选定","choice","decision"].contains(key) ||
-                        matches(line, #"^(?:就)?(?:按|采用|选用?|使用|choose |use |take )"#) && choice(line) {
+                        matches(line, #"^(?:就)?(?:按|采用|选用?|使用|是|不含|排除|choose |use |take |exclude )"#) && choice(line) {
                 result.append((.choice, line))
             } else {
                 let edit = labeled && ["更正","更新","修改","correction","update"].contains(key)
                 let value = edit ? parts[1].trimmingCharacters(in: .whitespaces) : line
-                let normalized = value.lowercased().replacingOccurrences(of: #"^(?:change |set |把|将)"#, with: "", options: .regularExpression)
+                let normalized = value.lowercased().replacingOccurrences(of: #"^(?:(?:change|set) (?:the )?|把|将)"#, with: "", options: .regularExpression)
                 if let separator = normalized.range(of: #"改为|改成|换成|调整为| (?:to|is now) "#, options: .regularExpression),
                    edit || matches(value, #"改为|改成|换成|调整为|^(?:change|set)\b"#) {
                     let field = normalized[..<separator.lowerBound].trimmingCharacters(in: .whitespaces)
@@ -84,8 +84,12 @@ struct TaskContext {
         continues(text) && !matches(text, #"查|找|搜|核对|回顾|检索|工作区|领域|\b(?:search|recall|find|look up|check|verify|workspace)\b"#)
     }
 
+    static func dated(_ question: String) -> Bool {
+        matches(question, #"今天|昨天|截至|实时|\b(?:today|yesterday|as of|live status)\b"#)
+    }
+
     static func historical(_ question: String) -> Bool {
-        matches(question, #"回看|最初|原来|当时|历史|\b(?:original|originally|previously|look back|history)\b"#)
+        matches(question, #"回看|一开始|最初|原来|当时|历史|截至|\b(?:original|originally|previously|initially|as of|look back|history)\b"#)
     }
 
     /// A missing exchange breaks adjacency. Only the contiguous checked
