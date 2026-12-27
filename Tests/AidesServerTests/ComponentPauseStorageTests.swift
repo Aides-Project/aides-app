@@ -14,7 +14,7 @@ struct ComponentPauseStorageTests {
         let member = UUID().uuidString
         let epoch = UUID()
         let operation = UUID()
-        let host: Host
+        let host: AidesServer.Host
         let original: ServerState
 
         init(version: Int) throws {
