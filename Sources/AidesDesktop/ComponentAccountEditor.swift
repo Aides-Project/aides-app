@@ -434,6 +434,11 @@ struct ComponentAccountEditor: View {
               channel == .local || access?.pairedCallbacks == true else { return nil }
         return id
     }
+    private func requestClose() {
+        guard !busy, !closed, !confirmDiscard else { return }
+        if dirty { confirmDiscard = true } else { close() }
+    }
+
     private func close() {
         guard !closed else { return }
         closed = true
@@ -540,7 +545,7 @@ struct ComponentAccountEditor: View {
             SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Cancel")) {
                     if let signIn { signIn.cancel(); return }
-                    if dirty { confirmDiscard = true } else { close() }
+                    requestClose()
                 }.keyboardShortcut(.cancelAction).disabled(busy && signIn == nil)
                 if (access == nil && error != nil) || unavailable {
                     Button(L10n.text("Reload")) {
@@ -566,7 +571,7 @@ struct ComponentAccountEditor: View {
         .preference(key: SettingsDraftKey.self, value: dirty)
         .preference(key: SettingsBusyKey.self, value: busy || confirmDiscard)
         .managementFocusRestore(coveredBy: confirmDiscard)
-        .interactiveDismissDisabled(busy || dirty)
+        .accountEditorExit(inline: finish != nil, blocked: busy || confirmDiscard, dirty: dirty, requestClose: requestClose)
         .alert(L10n.text("Discard unsaved changes?"), isPresented:$confirmDiscard) {
             Button(L10n.text("Keep editing"), role:.cancel) {}.keyboardShortcut(.defaultAction)
             Button(L10n.text("Discard changes"), role:.destructive) { close() }

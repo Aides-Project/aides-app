@@ -449,8 +449,12 @@ struct ComponentBindingEditor: View {
         if let close { close() } else { dismiss() }
     }
 
+    private var exitBlocked: Bool {
+        savingOrChecking || sourceReview != nil || impactReview != nil || choosingDrive || confirmDiscard
+    }
+
     private func cancel() {
-        guard !savingOrChecking, sourceReview == nil, impactReview == nil, !choosingDrive,
+        guard !exitBlocked,
               (NSApp?.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
         if hasEdits { confirmDiscard = true } else { leave() }
     }
@@ -879,7 +883,7 @@ struct ComponentBindingEditor: View {
         }
         .onExitCommand(perform: cancel)
         .preference(key: SettingsDraftKey.self, value: hasEdits)
-        .preference(key: SettingsBusyKey.self, value: savingOrChecking || sourceReview != nil || impactReview != nil || choosingDrive)
+        .preference(key: SettingsBusyKey.self, value: exitBlocked)
         .onAppear { if original == nil { original = draft.value } }
         .onChange(of: additionalScope) { _, scope in
             guard let scope, let defaults = draft.sourceDefaults else { return }
@@ -968,7 +972,7 @@ struct ComponentBindingEditor: View {
             for value in scopedResources { workspace.discardResource(value) }
             if let old = draft.appleTicket { client.cancelAppleSelection(old.id, workspace: old.workspace) }
         }
-        .interactiveDismissDisabled(close == nil && (savingOrChecking || hasEdits || sourceReview != nil || impactReview != nil))
+        .accountEditorExit(inline: close != nil, blocked: exitBlocked, dirty: hasEdits, requestClose: cancel)
         .alert(L10n.text("Discard unsaved changes?"), isPresented: $confirmDiscard) {
             Button(L10n.text("Keep editing"), role: .cancel) {}.keyboardShortcut(.defaultAction)
             Button(L10n.text("Discard changes"), role: .destructive) { if !savingOrChecking { leave() } }

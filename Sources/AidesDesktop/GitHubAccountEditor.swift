@@ -112,7 +112,7 @@ struct GitHubAccountEditor: View {
             if current == false { close() }
         }
         .onDisappear { stop() }
-        .interactiveDismissDisabled(busy || dirty)
+        .accountEditorExit(inline: finish != nil, blocked: busy || discard, dirty: dirty, requestClose: requestClose)
         .alert(L10n.text("Discard unsaved changes?"),isPresented:$discard) {
             Button(L10n.text("Keep editing"),role:.cancel) {}.keyboardShortcut(.defaultAction)
             Button(L10n.text("Discard changes"),role:.destructive) { close() }
@@ -193,9 +193,8 @@ struct GitHubAccountEditor: View {
         SettingsActions(alignment: .trailing) {
             Button(unconfirmed ? L10n.text("Done") : L10n.text("Cancel")) {
                 if signIn != nil { stop() }
-                else if dirty { discard = true }
-                else { close() }
-            }.keyboardShortcut(.cancelAction).disabled(saving)
+                else { requestClose() }
+            }.keyboardShortcut(.cancelAction).disabled(busy && signIn == nil)
             if signIn != nil || saving {
                 ProgressView().controlSize(.small)
             } else if !stale && !unconfirmed {
@@ -261,6 +260,11 @@ struct GitHubAccountEditor: View {
         unconfirmed = true
         error = ccText("The host did not confirm this connection. Check Settings → Accounts before trying again.",
                        "主机未确认此连接。请先在「设置 → 账户」中核对结果，再决定是否重试。")
+    }
+
+    private func requestClose() {
+        guard !busy, !closed, !discard else { return }
+        if dirty { discard = true } else { close() }
     }
 
     private func close() {
