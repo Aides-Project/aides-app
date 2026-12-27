@@ -14,6 +14,11 @@ struct LookupIntent {
     var suspended = false
     var namedMethod: String?
 
+    fileprivate static func methodID(in clause: String) -> String? {
+        guard let id = clause.firstMatch(of: /(?:使用|运行|用|按|\b(?:use|using|apply|follow)\s+)(?:the )?\s*([a-z0-9]+(?:-[a-z0-9]+)+)\b(?!\.[a-z0-9])/) else { return nil }
+        return String(id.output.1)
+    }
+
     init(_ original: String) {
         guard original.utf8.count <= 8192 else { return }
         let direct = RecallPolicy.direct(original, preservingNames:true)
@@ -59,8 +64,8 @@ struct LookupIntent {
             let target = has(head,origin) || !mentions.requested.isEmpty
             requestsSource = requestsSource || (target && (reading || scoped || comparing))
             let review = has(head,start + #"(?:审查|\breview\b)"#)
-            if application, let id = head.firstMatch(of: /(?:使用|运行|用|按|\b(?:use|using|apply|follow)\s+)(?:the )?\s*([a-z0-9]+(?:-[a-z0-9]+)+)\b/) {
-                namedMethod = String(id.output.1)
+            if application, let id = Self.methodID(in:head) {
+                namedMethod = id
             }
             methods = methods || review || (comparing && target) || application || has(head,start + #"(?:按|依照)"# + origin)
             documents = documents || review || ((comparing || reading) && target) || scoped ||
@@ -309,7 +314,11 @@ enum LookupScope: String, Codable, Sendable {
                    has(object,#"^record\b"#), !has(object,veto) { continue }
                 if has(object,#"^(?:只|仅|(?:use )?only\b)"#) { continue }
                 if has(object,tools) { toolsOff = true }
-                if has(object,method) { methods = true }
+                // A prohibited method may be addressed by its ID alone.
+                // Its name is not a request to load it for the comparison.
+                if has(object,method) || LookupIntent.methodID(in:String(clause[stop.lowerBound...])) != nil {
+                    methods = true
+                }
                 if !has(object,#"记忆|\b(?:memory|memories|notes?)\b"#),
                    has(object,lookup) || (has(object,assets) && has(object,#"其他|其它|别的|\bother\b"#)) ||
                     has(object,#"资料|记录|聊天|\b(?:find|chats?|conversations?|records?)\b"#) { vetoedSource = true }
