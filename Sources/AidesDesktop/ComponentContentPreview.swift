@@ -114,8 +114,15 @@ struct ComponentContentSheet: View {
                           identifier:"component-content-preview") { dismiss() }
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:10) {
-                    Text(verbatim:label).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     Text(verbatim:item.source).desktopUIFont(.headline).textSelection(.enabled)
+                    DisclosureGroup(L10n.text("Source details")) {
+                        Text(verbatim:label).desktopUIFont(.callout).textSelection(.enabled)
+                            .frame(maxWidth:.infinity,alignment:.leading)
+                    }
+                    if item.blocked {
+                        Text(L10n.text("Some content was blocked for your privacy."))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    }
                     if item.blocks.isEmpty { Text(L10n.text("No readable content.")).foregroundStyle(DesktopSecondary()) }
                     ForEach(item.blocks.indices,id:\.self) { index in
                         switch item.blocks[index] {
@@ -136,17 +143,14 @@ struct ComponentContentSheet: View {
                                     Image(systemName:"arrow.up.right.square")
                                     Text(verbatim:target.domain).multilineTextAlignment(.leading)
                                 }
-                            }.buttonStyle(.link).help(target.url.absoluteString)
+                            }.desktopLink().help(target.url.absoluteString)
+                                .accessibilityHint(ccText("Review the link before opening it.", "先核对链接，再决定是否打开。"))
                                 .accessibilityIdentifier("component-content-review-\(index)")
                         case .image(let image):
                             Image(decorative:image,scale:1).resizable().scaledToFit()
                                 .frame(maxWidth:CGFloat(image.width),maxHeight:CGFloat(image.height))
                                 .accessibilityLabel(L10n.text("Inline image"))
                         }
-                    }
-                    if item.blocked {
-                        Text(L10n.text("Some content was blocked for your privacy."))
-                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }
@@ -158,8 +162,9 @@ struct ComponentContentSheet: View {
         ScrollView {
             VStack(alignment:.leading,spacing:12) {
                 Text(L10n.text("Open this link in your browser?")).desktopUIFont(.body,weight:.semibold)
-                Text(L10n.text("The site may track your visit.")).foregroundStyle(DesktopSecondary())
                 Text(verbatim:target.domain).desktopUIFont(.headline)
+                Text(ccText("Your browser will receive this full URL. The site may track your visit.",
+                            "浏览器将收到以下完整网址。网站可能跟踪此次访问。")).foregroundStyle(DesktopSecondary())
                 Text(verbatim:target.url.absoluteString).desktopContentFont().textSelection(.enabled)
             }.frame(maxWidth:.infinity,alignment:.leading)
         }
@@ -167,7 +172,8 @@ struct ComponentContentSheet: View {
             Button(L10n.text("Cancel")) { review.cancel() }.keyboardShortcut(.cancelAction)
             Button(L10n.text("Open in Browser")) {
                 failed = !review.confirm(target,active:isActive()) { NSWorkspace.shared.open($0) }
-            }.accessibilityIdentifier("component-content-confirm")
+            }.buttonStyle(.desktopFlatProminent)
+                .accessibilityIdentifier("component-content-confirm")
         }
     }
 }
