@@ -94,6 +94,7 @@ struct ComponentFilePicker: View {
                 }
                 if metricOnly { metricPicker } else { filePicker }
             }
+            .buttonStyle(.desktopFlat)
             .disabled(picking != nil)
             .preference(key: SettingsBusyKey.self, value: picking != nil)
             .onDisappear { picking?.cancel(); picking = nil }
@@ -132,13 +133,17 @@ struct ComponentFilePicker: View {
             Text(L10n.text("One cell is authorized.")).desktopUIFont(.callout)
         }
         if !choices.removed.contains("source"), choices.roles.contains("source") || current["source"] != nil {
-            Button(L10n.text("Revoke access"), role: .destructive) {
+            Button(current["source"] == nil ? ccText("Clear selection", "清除选择") : L10n.text("Revoke access"), role: .destructive) {
                 choices.pins["source"] = nil
                 choices.remote["source"] = nil
-                choices.removed.insert("source")
+                if current["source"] != nil { choices.removed.insert("source") }
                 choices.metricSheet = ""
                 choices.metricCell = ""
             }
+        } else if choices.removed.contains("source"), current["source"] != nil {
+            Text(ccText("Cell access will be revoked on save.", "保存后将撤销单元格访问权限。"))
+                .desktopUIFont(.callout)
+            Button(ccText("Undo revocation", "撤销此更改")) { choices.removed.remove("source") }
         }
     }
 
@@ -162,7 +167,7 @@ struct ComponentFilePicker: View {
             Text(L10n.text("Log access is read-only. A folder also allows listing its files. Select a single file for the widget."))
                 .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             if choices.roles.contains("source") {
-                Text(choices.actions.sorted().map(ResourceNotice.action).joined(separator: " · "))
+                Text(choices.actions.sorted().map(ResourceNotice.action).joined(separator: "\n"))
                     .desktopUIFont(.caption)
             }
         } else if sourceAllowed && (choices.pins["source"] != nil || !local) {
@@ -201,16 +206,23 @@ struct ComponentFilePicker: View {
         if !choices.removed.contains(role),
            let label = choices.pins[role].map({ $0.name.map($0.root.appendingPathComponent)?.path ?? $0.root.path })
             ?? choices.remote[role]?.name ?? current[role]?["name"]?.stringValue {
-            Text(verbatim: label)
-                .desktopUIFont(.caption).textSelection(.enabled)
+            SettingsDetail(L10n.text(role == "output" ? "Destination" : "Source"), value: label)
             if !choices.roles.contains(role), let granted = current[role]?.strings("actions") {
-                Text(granted.map(ResourceNotice.action).joined(separator: " · ")).desktopUIFont(.caption)
+                Text(granted.map(ResourceNotice.action).joined(separator: "\n")).desktopUIFont(.caption)
             }
-            Button(L10n.text("Revoke access"), role: .destructive) {
+            if choices.roles.contains(role) {
+                Text(ccText("Save to apply this selection.", "保存后此选择才会生效。")).desktopUIFont(.caption)
+            }
+            Button(current[role] == nil ? ccText("Clear selection", "清除选择") : L10n.text("Revoke access"), role: .destructive) {
                 choices.pins[role] = nil
                 choices.remote[role] = nil
-                choices.removed.insert(role)
+                if current[role] != nil { choices.removed.insert(role) }
             }
+        } else if choices.removed.contains(role), current[role] != nil {
+            Text(role == "source" ? ccText("Source access will be revoked on save.", "保存后将撤销来源访问权限。")
+                 : ccText("Output folder access will be revoked on save.", "保存后将撤销输出文件夹访问权限。"))
+                .desktopUIFont(.callout)
+            Button(ccText("Undo revocation", "撤销此更改")) { choices.removed.remove(role) }
         }
     }
 

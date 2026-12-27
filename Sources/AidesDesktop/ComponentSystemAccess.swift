@@ -103,7 +103,7 @@ struct ComponentSystemPicker: View {
     static func options(choices: [SystemSelection], target: SystemSelection?, label: (UUID) -> String) -> [DesktopOption<String>] {
         var options = [DesktopOption("", L10n.text("None"))]
         if let target, !choices.contains(target) {
-            options.append(.init(target.selector, label(target.device) + " · " + L10n.text("Unavailable"), disabled: true))
+            options.append(.init(target.selector, label(target.device) + " (" + L10n.text("Unavailable") + ")", disabled: true))
         }
         options += choices.map { .init($0.selector, label($0.device)) }
         return options

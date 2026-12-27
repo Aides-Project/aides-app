@@ -18,6 +18,33 @@ enum ResourceNotice {
         }
     }
 
+    static func prompts(_ reply: ComponentJSON, host: UUID) throws -> [ResourcePrompt] {
+        guard let items = reply["items"]?.arrayValue else { throw ServerError.invalidResponse }
+        let prompts = items.compactMap { ResourcePrompt($0, host: host) }
+        guard items.count == prompts.count, Set(prompts.map(\.id)).count == items.count
+        else { throw ServerError.invalidResponse }
+        return prompts
+    }
+
+    static func options(_ reply: ComponentJSON, scope: ResourceScope) throws -> [ResourceOption] {
+        guard let items = reply["items"]?.arrayValue else { throw ServerError.invalidResponse }
+        let options = items.compactMap { ResourceOption($0, folder: scope.folder, metric: scope.fields["sheet"] != nil) }
+        guard items.count == options.count, Set(options.map(\.id)).count == items.count
+        else { throw ServerError.invalidResponse }
+        return options
+    }
+
+    static func title(_ option: ResourceOption, among options: [ResourceOption]) -> String {
+        let matches = options.filter { $0.name.caseInsensitiveCompare(option.name) == .orderedSame }
+        guard matches.count > 1 else { return option.name }
+        return option.name + " [" + shortID(option.id, among: matches.map(\.id)) + "]"
+    }
+
+    static func shortID(_ id: UUID, among peers: [UUID]) -> String {
+        let common = peers.filter { $0 != id }.map { id.uuidString.commonPrefix(with: $0.uuidString).count }.max() ?? 0
+        return String(id.uuidString.prefix(max(8, common + 1)))
+    }
+
     static func action(_ action: String) -> String {
         switch action {
         case "list": L10n.text("List files")
@@ -38,9 +65,9 @@ struct ResourceDevices: View {
     let requester: UUID?
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Label(L10n.text("Requested by") + " · " + workspace.deviceLabel(requester), systemImage: "person")
+            SettingsDetail(L10n.text("Requested by"), value: workspace.deviceLabel(requester))
             if let target = workspace.files.board.host {
-                Label(L10n.text("Resource device") + " · " + workspace.deviceLabel(target), systemImage: "desktopcomputer")
+                SettingsDetail(L10n.text("Resource device"), value: workspace.deviceLabel(target))
             } else {
                 Text(L10n.text("The workspace host has not registered yet. Open Aides there and retry."))
                     .foregroundStyle(DesktopWarning())
@@ -56,10 +83,10 @@ private struct ResourceSummary: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             let area = workspace.state.areas.first { $0.id.uuidString == row.text("area") }
-            Text(verbatim: L10n.text("Area") + " · " + (area?.name ?? row.text("area")))
+            SettingsDetail(L10n.text("Area"), value: area?.name ?? row.text("area"))
             if row.text("purpose") == "projectEdit" {
                 let project = workspace.state.projects.first { $0.id.uuidString == row.text("project") }
-                Text(verbatim: L10n.text("Project file changes") + " · " + (project?.name ?? row.text("project")))
+                SettingsDetail(L10n.text("Project file changes"), value: project?.name ?? row.text("project"))
                 if row.flag("folder") {
                     Text(L10n.text("Select the bound project folder for new files only. Existing files cannot be read or replaced with this selection."))
                 } else {
@@ -68,24 +95,37 @@ private struct ResourceSummary: View {
                 Text(L10n.text("Preview allows the host to read these files and share the review with paired devices for up to 24 hours. Nothing is sent to the model. Writing requires a separate decision."))
             } else if let platform = ProjectPlatform(rawValue: row.text("platform")) {
                 let project = workspace.state.projects.first { $0.id.uuidString == row.text("project") }
-                Text(verbatim: L10n.text("Project") + " · " + (project?.name ?? row.text("project")) + " · check.sh")
+                SettingsDetail(L10n.text("Project"), value: project?.name ?? row.text("project"))
+                Text(verbatim: "check.sh").desktopCodeFont()
                 Text(L10n.text(platform.label))
                 if row.flag("canReport") { Text(L10n.text("New reports allowed")) }
             } else {
-                Text(verbatim: L10n.text("Connector") + " · " + row.text("entry") + " · " + String(row.text("installation").prefix(8)))
+                SettingsDetail(L10n.text("Connector"), value: row.text("entry"))
                 if let id = row["connection"]?.stringValue {
-                    Text(verbatim: L10n.text("Account") + " · " + String(id.prefix(8)))
+                    SettingsDetail(ccText("Account connection ID", "账户连接编号"), value: String(id.prefix(8)))
                 }
                 if !row.items("projects").isEmpty {
                     let projects = row.strings("projects").map { id in
                         workspace.state.projects.first { $0.id.uuidString == id }?.name ?? id
                     }
-                    Text(verbatim: L10n.text("Limit to projects") + " · " + projects.joined(separator: ", "))
+                    SettingsDetail(L10n.text("Limit to projects"), value: projects.joined(separator: ccText(", ", "、")))
                 }
-                if let resource = row["resource"]?.stringValue { Text(verbatim: resource) }
-                if let sheet = row["sheet"]?.stringValue { Text(verbatim: sheet + " · " + row.text("cell")) }
+                if let resource = row["resource"]?.stringValue { SettingsDetail(L10n.text("Source"), value: resource) }
+                if let sheet = row["sheet"]?.stringValue {
+                    SettingsDetail(L10n.text("Worksheet name"), value: sheet)
+                    SettingsDetail(ccText("Cell", "单元格"), value: row.text("cell"))
+                }
                 if !row.items("actions").isEmpty {
-                    Text(row.strings("actions").map(ResourceNotice.action).joined(separator: " · "))
+                    DesktopSectionHeader(ccText("Requested access", "请求的访问范围"))
+                    ForEach(row.strings("actions"), id: \.self) { action in
+                        Text(ResourceNotice.action(action))
+                    }
+                }
+                DisclosureGroup(ccText("Connection details", "连接详情")) {
+                    SettingsDetail(ccText("Installation ID", "安装编号"), value: row.text("installation"))
+                    if let id = row["connection"]?.stringValue {
+                        SettingsDetail(ccText("Account connection ID", "账户连接编号"), value: id)
+                    }
                 }
             }
         }.desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
@@ -108,6 +148,7 @@ struct ResourceChoiceButton: View {
             guard let session = ChatSession(workspace), let host = workspace.files.board.host else { return }
             request = Request(id: session, scope: scope(host))
         }
+        .buttonStyle(.desktopFlat)
         .disabled(workspace.files.board.host == nil || ChatSession(workspace) == nil)
         .preference(key: SettingsBusyKey.self, value: request != nil)
         .sheet(item: $request) { item in
@@ -128,7 +169,7 @@ private struct ResourceChoiceSheet: View {
     @ViewState private var available = [ResourceOption]()
     @ViewState private var failure: String?
     @ViewState private var pending: UUID?
-    @ViewState private var busy = false
+    @ViewState private var busy = true
     @ViewState private var retry = UUID()
     @ViewState private var closed = false
 
@@ -151,7 +192,7 @@ private struct ResourceChoiceSheet: View {
                         if !available.isEmpty {
                             DesktopSectionHeader(L10n.text("Within the authorized scope"))
                             ForEach(available) { option in
-                                Button(option.name + " · " + String(option.id.uuidString.prefix(8))) {
+                                Button(ResourceNotice.title(option, among: available)) {
                                     begin(reuse: option.id)
                                 }
                             }
@@ -179,8 +220,8 @@ private struct ResourceChoiceSheet: View {
                 defer { busy = false }
                 do {
                     let reply = try await send(scope.request("available"))
-                    guard current, !Task.isCancelled, reply["items"]?.arrayValue != nil else { throw ServerError.invalidResponse }
-                    available = reply.items("items").compactMap { ResourceOption($0,folder:scope.folder,metric:scope.fields["sheet"] != nil) }
+                    guard current, !Task.isCancelled else { return }
+                    available = try ResourceNotice.options(reply, scope: scope)
                 } catch ServerError.response(400, _) where scope.purpose == "projectEdit" {
                     failure = L10n.text("Update Aides on the workspace host to choose resources from this device.")
                 } catch { failure = ResourceNotice.message(error) }
@@ -256,7 +297,9 @@ private struct ResourceChoiceSheet: View {
             dismiss()
         case "cancelled", "rejected":
             pending = nil
-            failure = L10n.text("The selection was declined or cancelled. No access was granted.")
+            failure = reply.text("status") == "rejected"
+                ? ccText("The resource Mac declined the request. Access is unchanged.", "资源所在的 Mac 已拒绝请求。访问权限未改变。")
+                : ccText("Selection cancelled. Access is unchanged.", "选择已取消。访问权限未改变。")
         default: throw ServerError.invalidResponse
         }
         return true
@@ -277,6 +320,7 @@ extension Workspace {
 struct HostResourceRequests: View {
     let workspace: Workspace
     @ViewState private var prompts = [ResourcePrompt]()
+    @ViewState private var checked = false
     @ViewState private var operation: Task<Void, Never>?
     @ViewState private var busy: UUID?
     @ViewState private var failure: String?
@@ -290,12 +334,15 @@ struct HostResourceRequests: View {
     var body: some View {
         if let session, let host = session.device {
             Section {
-                if prompts.isEmpty && failure == nil {
+                if !checked && failure == nil {
+                    ProgressView().controlSize(.small)
+                } else if prompts.isEmpty && failure == nil {
                     Text(L10n.text("No pending resource requests.")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 if let failure {
                     Text(failure).foregroundStyle(DesktopWarning())
-                    Button(L10n.text("Retry")) { self.failure = nil; refresh = UUID() }
+                    Button(L10n.text("Retry")) { self.failure = nil; checked = false; refresh = UUID() }
+                        .buttonStyle(.desktopFlat)
                 }
                 ForEach(prompts.filter { $0.target == host }) { prompt in
                     VStack(alignment:.leading,spacing:10) {
@@ -322,11 +369,14 @@ struct HostResourceRequests: View {
                     do {
                         let reply = try await workspace.resourceChoice(.object(["op":.string("list")]),session:session,target:host)
                         try Task.checkCancellation()
-                        prompts = reply.items("items").compactMap { ResourcePrompt($0,host:host) }
+                        guard self.session == session else { return }
+                        prompts = try ResourceNotice.prompts(reply, host: host)
+                        checked = true
                         if let busy, !prompts.contains(where: { $0.id == busy }) { operation?.cancel() }
                     } catch {
                         guard !Task.isCancelled else { return }
                         prompts = []
+                        checked = false
                         failure = ResourceNotice.message(error)
                         return
                     }
@@ -343,6 +393,7 @@ struct HostResourceRequests: View {
         operation = nil
         busy = nil
         prompts = []
+        checked = false
         failure = nil
     }
 
@@ -379,7 +430,7 @@ struct HostResourceRequests: View {
                     let preview = prompt.row.text("purpose") == "projectEdit"
                     let purpose = preview ? L10n.text("Select for preview only. Writing requires a separate decision.")
                         : L10n.text("Select the requested item on this Mac. The requesting device will review and save the selection.")
-                    panel.message = L10n.text("Requested by") + " · " + requester + "\n" + purpose
+                    panel.message = ccText("Requested by \(requester)", "来自 \(requester) 的请求") + "\n" + purpose
                     panel.canChooseFiles = !prompt.folder
                     panel.canChooseDirectories = prompt.folder
                     if prompt.metric, let type = UTType(filenameExtension:"xlsx") { panel.allowedContentTypes = [type] }
