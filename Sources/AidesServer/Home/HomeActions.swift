@@ -110,6 +110,17 @@ extension AidesService {
     }
 
     func homeAction(_ action: HomeAgentAction, device: UUID, now: Date = .now) async throws -> HomeAgentSnapshot {
+        if action.action == .open || action.action == .read {
+            let state = await store.snapshot()
+            let ledger = try state.homeLedger(action, device: device)
+            if let version = action.version, ledger.entries[version]?.read == true {
+                let result = try state.homeSnapshot(for: device, now: now)
+                guard result.items.contains(where: { $0.id == action.itemID && $0.version == version }) else {
+                    throw Abort(.conflict)
+                }
+                return result
+            }
+        }
         if action.action == .openTask {
             let state = await store.snapshot()
             let ledger = try state.homeLedger(action, device: device)
@@ -129,6 +140,10 @@ extension AidesService {
 
     func homeClaim(_ action: HomeAgentAction, device: UUID, now: Date = .now) async throws -> HomeAgentClaim {
         guard action.action == .claim else { throw Abort(.badRequest) }
+        let before = await store.snapshot()
+        let settings = try before.homeLedger(action, device: device)
+        let target = try before.homeSource(action, device: device, now: now)
+        guard settings.eligible(target, for: device, now: now) else { return .init(granted: false) }
         return try await store.update { state in
             var ledger = try state.homeLedger(action, device: device)
             let source = try state.homeSource(action, device: device, now: now)

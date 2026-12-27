@@ -66,11 +66,7 @@ actor HomeCoordinator {
                     try Task.checkCancellation()
                     try await service.store.update { state in
                         try Task.checkCancellation()
-                        guard work.valid(in: state, now: .now) else { throw CancellationError() }
-                        state.homeAgent?.entries[work.item.version]?.assessedBy = model.id
-                        state.homeAgent?.entries[work.item.version]?.suggested =
-                            work.item.kind == .dependency ? result.reason == .ready : result.suggest
-                        state.revise()
+                        try work.commit(result, in: &state, now: .now)
                     }
                 } catch is CancellationError {
                     // Back off even if a different MLX user preempted the GPU
@@ -113,7 +109,7 @@ actor HomeCoordinator {
     }
 }
 
-private struct HomeObservation: Sendable {
+struct HomeObservation: Sendable {
     let device: UUID
     let item: HomeCandidate
     let model: ModelProfile
@@ -130,6 +126,16 @@ private struct HomeObservation: Sendable {
             }
         }
         return nil
+    }
+
+    func commit(_ result: HomeAssessment, in state: inout ServerState, now: Date) throws {
+        guard valid(in: state, now: now) else { throw CancellationError() }
+        state.homeAgent?.entries[item.version]?.assessedBy = model.id
+        let expected: HomeAssessment.Reason = item.kind == .dependency ? .ready : .blocked
+        state.homeAgent?.entries[item.version]?.suggested = result.reason == expected
+        // Only a positive change affects the device projection. Remember a
+        // quiet verdict without forcing all paired clients to refresh.
+        if result.reason == expected { state.revise() }
     }
 
     func valid(in state: ServerState, now: Date) -> Bool {
