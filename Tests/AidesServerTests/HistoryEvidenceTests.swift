@@ -582,15 +582,16 @@ extension HistoryEvidenceTests {
         #expect(try plan.input.reviewableText().contains(instruction))
     }
 
-    @Test(arguments: [true, false])
-    func skipRepeatedProgressOnlyUntilTheNextSubject(_ relevant: Bool) async throws {
+    @Test(arguments: [true, false], [true, false])
+    func skipRepeatedProgressOnlyUntilTheNextSubject(_ relevant: Bool, _ positive: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
-        let first = try await chat.reply("西山工坊周六的课讲装帧，周日的课讲刻印。", answer: "好的。")
+        let first = try await chat.reply("西山工坊周六讲《装帧》，周日讲《刻印》。", answer: "好的。")
         for n in 1...5 { try await chat.reply("进展日志 \(n)", answer: String(repeating: "tick ", count: 1024)) }
         if !relevant { try await chat.reply("新任务。北门书店也有培训。", answer: "OK.") }
-        let revision = try await chat.reply("这两节课的顺序别调，只调整场地。", answer: "好的。")
+        let edit = positive ? "这两节课的内容对调，时间不变。" : "这两节课的顺序别调，只调整场地。"
+        let revision = try await chat.reply(edit, answer: "好的。")
         for n in 6...11 { try await chat.reply("进展日志 \(n)", answer: String(repeating: "tick ", count: 1024)) }
         let claim = try await chat.submit("西山工坊周日要准备哪个主题？只答名称，不清楚就说没有记录。", peer: true)
         var plan = try await chat.plan(claim)
