@@ -182,6 +182,13 @@ public actor MLXRuntime {
         request.requiresCompleteOutput || request.prefersDirectLocalResponse ? ["enable_thinking": false] : nil
     }
 
+    /// Keep the group's total preprocessing cost within the smallest
+    /// bundled Qwen vision budget (1,280 merged patches of 28 × 28 pixels).
+    /// A single image retains the processor's native defaults.
+    nonisolated static func imagePixelLimit(for count: Int) -> Int? {
+        count > 1 ? 1_280 * 28 * 28 / count : nil
+    }
+
     public func generate(
         _ request: ModelRequest, local: MLXModelLocation,
         beforeInference: @escaping @Sendable () async throws -> Void = {},
@@ -198,9 +205,16 @@ public actor MLXRuntime {
         return try await model.perform { context in
             try Task.checkCancellation()
             let messages = try Self.chatMessages(for: request.context)
+            let imageCount = request.context.images.count
             let template = try await context.processor.prepare(
-                input: UserInput(chat: messages, additionalContext: Self.templateOptions(for: request))
+                input: UserInput(chat: messages, processing: .init(maxPixels: Self.imagePixelLimit(for: imageCount)),
+                                 additionalContext: Self.templateOptions(for: request))
             )
+            // Every supported multi-image processor returns one grid per
+            // image. A legacy processor must never silently take just one.
+            if imageCount > 1, template.image?.frames?.count != imageCount {
+                throw MLXRuntimeError.unsupportedModel
+            }
             try Task.checkCancellation()
             let header = request.localCanvasHeader
             let input = try Self.prefill(template, header: header, tokenizer: context.tokenizer)
@@ -308,7 +322,12 @@ public actor MLXRuntime {
             guard let image = CIImage(data: data), !image.extent.isEmpty else {
                 throw ModelExecutionError.invalidConfiguration
             }
-            return .ciImage(image)
+            // The bundled processors reject any side below the patch
+            // stride. Scale the inference view only, never the saved JPEG.
+            let side = min(image.extent.width, image.extent.height)
+            guard side < 32 else { return .ciImage(image) }
+            let scale = (32 / side).rounded(.up)
+            return .ciImage(image.transformed(by: CGAffineTransform(scaleX: scale, y: scale)))
         }
         // One user turn works with templates that require alternating roles.
         chat.append(.user(try context.currentTextWithReferences(), images: images))

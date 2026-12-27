@@ -36,6 +36,13 @@ import Testing
     #expect(throws: ModelExecutionError.invalidConfiguration) { try invalid.validate() }
 }
 
+@Test func visionBudgetIsSharedAcrossCurrentImages() {
+    #expect(MLXRuntime.imagePixelLimit(for: 0) == nil)
+    #expect(MLXRuntime.imagePixelLimit(for: 1) == nil)
+    #expect(MLXRuntime.imagePixelLimit(for: 2) == 501_760)
+    #expect(MLXRuntime.imagePixelLimit(for: 3) == 334_506)
+}
+
 @Test func onlyCurrentUserAttachmentsCanReachAVisionModel() throws {
     let directory = URL(fileURLWithPath: "/private/tmp/aides-model-fixture")
     func input(vision: Bool, images: [Data], role: ModelMessage.Role = .user) -> ModelRequest {

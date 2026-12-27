@@ -53,7 +53,6 @@ public struct ModelRequest: Sendable {
     public let context: ModelContext
     static let maximumInputBytes = 1_048_576
     static let maximumMessages = 1_024
-    private static let maximumImageBytes = 512 * 1_024
     public let maxOutputTokens: Int
     public let cloudMethod: CloudConnectionMethod?
     public let localModel: MLXModelLocation?
@@ -107,19 +106,19 @@ public struct ModelRequest: Sendable {
                 throw ModelExecutionError.invalidConfiguration
             }
         }
-        // Images can only arrive as local attachments on the current user turn.
-        let images = context.images
-        if !images.isEmpty {
-            guard provider == .mlx, localModel?.supportsImages == true else {
-                throw ModelExecutionError.invalidConfiguration
-            }
-            guard images.count == 1, let image = images.first, !image.isEmpty,
-                  image.count <= Self.maximumImageBytes else { throw ModelExecutionError.inputLimit }
-        }
         if localCanvasHeader != nil {
             guard provider == .mlx, prefersDirectLocalResponse, context.attachments.isEmpty else {
                 throw ModelExecutionError.invalidConfiguration
             }
+        }
+        // Never truncate a group to fit. The same snapshot limits apply at
+        // submission and dispatch, including for a locally constructed request.
+        if !context.images.isEmpty {
+            guard provider == .mlx, localModel?.supportsImages == true else {
+                throw ModelExecutionError.invalidConfiguration
+            }
+            do { try ChatFileAttachment.validate(context.attachments) }
+            catch { throw ModelExecutionError.inputLimit }
         }
         let prefillBytes = localCanvasHeader?.canvasPrefix.utf8.count ?? 0
         guard try context.inputBytes() <= Self.maximumInputBytes - prefillBytes else { throw ModelExecutionError.inputLimit }
