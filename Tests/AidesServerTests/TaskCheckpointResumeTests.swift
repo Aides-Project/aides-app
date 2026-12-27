@@ -6,7 +6,7 @@ import Testing
 
 struct TaskCheckpointResumeTests {
     enum Change: CaseIterable, Sendable {
-        case appendCorrection, replaceReceipt, forgetVerifiedStep, loseRestriction
+        case appendCorrection, replaceReceipt, forgetVerifiedStep, loseRestriction, expireConsent, changeHost
     }
 
     // Commit through the app. Simulate a crash after claiming an approved
@@ -69,6 +69,27 @@ struct TaskCheckpointResumeTests {
                     book.entries.removeAll()
                 }
                 try ledger.saveOperations(book)
+            }
+        case .expireConsent:
+            // A saved continuation cannot renew an expired approval.
+            try await server.store.auxiliary { state, tx in
+                let ledger = TaskLedger(tx)
+                var book = try ledger.operations(owner.run, in: state)
+                try #require(book.current?.status == .approved)
+                let index = book.completed
+                book.entries[index].expires = Date(timeIntervalSince1970: 1)
+                try ledger.saveOperations(book)
+            }
+        case .changeHost:
+            // Both peers remain paired. Only the execution host changed,
+            // leaving the same project, binding and files in the workspace.
+            let project = f.project.id, peer = f.peer
+            try await server.store.update { state in
+                let grant = try #require(state.checkFolders?[project])
+                state.checkFolders?[project] = ProjectGrant(workspace: grant.workspace, area: grant.area,
+                    project: project, grantor: peer, binding: grant.binding, path: grant.path,
+                    root: grant.root, script: grant.script, digest: grant.digest, requester: grant.requester)
+                state.revise()
             }
         case .loseRestriction:
             try await server.store.update { state in
