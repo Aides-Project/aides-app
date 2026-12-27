@@ -229,3 +229,72 @@ extension ProjectEditReverseTests {
         #expect(try Data(contentsOf: deleted) == Data("old\r\n".utf8))
     }
 }
+
+extension ProjectEditReverseTests {
+    @Test func restoringLargeOrdinaryInsertionsPreservesOriginalObjectsAndRequiresNoReview() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let initial = ["", "Initial\r\n", "\u{feff}原文\r\n"]
+        let paths = ["empty.md", "small.md", "bom.md"]
+        let additions = String(repeating: "added\r\n", count: 30)
+        var inodes = [ino_t]()
+        for (path, text) in zip(paths, initial) {
+            let url = f.folder.appending(path: path)
+            try Data(text.utf8).write(to: url)
+            var info = stat()
+            try #require(lstat(url.path, &info) == 0)
+            inodes.append(info.st_ino)
+        }
+        let tool = try await Tool(f, prompt: "Edit empty.md and small.md and bom.md")
+        let edits = try zip(paths, initial).map { try tool.edit($0.0, $0.1 + additions) }
+        let plan = try #require(try await tool.execute(edits))
+        let store = f.service.store
+        var result = try await store.routedEditResult(plan.run, device: f.peer).summary
+        try #require(result.files.count == 3 && result.files.allSatisfy(\.canUndo))
+        for action in [ProjectEditDirection.undo, .redo, .undo] {
+            let command = ProjectEditReverseRequest(id: UUID(), revision: result.revision,
+                                                     action: action, selected: result.files.map(\.id))
+            result = try await store.routedEditResult(plan.run, device: action == .undo ? f.owner : f.peer,
+                                                       command: .reverse(command)).summary
+            try #require(result.reviews.isEmpty && result.files.allSatisfy { $0.undone == (action == .undo) })
+            for i in paths.indices {
+                let url = f.folder.appending(path: paths[i])
+                let expected = action == .undo ? initial[i] : initial[i] + additions
+                #expect(try Data(contentsOf: url) == Data(expected.utf8))
+                if action == .undo {
+                    var info = stat()
+                    #expect(lstat(url.path, &info) == 0 && info.st_ino == inodes[i])
+                }
+            }
+        }
+    }
+
+    @Test(arguments: ["clear", "replace", "sensitive", "ask"])
+    func newDestructiveWritesAndReviewedRestorationsStillRequireApproval(_ scenario: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let name = scenario == "sensitive" ? "AGENTS.md" : "note.md"
+        let path = f.folder.appending(path: name)
+        let initial = scenario == "clear" || scenario == "replace" ? "Original" : ""
+        let updated = scenario == "clear" ? "" : "New text"
+        try Data(initial.utf8).write(to: path)
+        let tool = try await Tool(f, prompt: "Edit " + name, mode: scenario == "ask" ? .ask : .direct)
+        await #expect(throws: ApprovalWait.self) { try await tool.execute([tool.edit(name, updated)]) }
+        #expect(try Data(contentsOf: path) == Data(initial.utf8))
+        if scenario == "clear" { return }
+        let store = f.service.store
+        let run = tool.claim.run.id
+        let pending = try await store.routedEditResult(run, device: f.owner).summary
+        let review = try #require(pending.reviews.first)
+        let approval = ProjectEditReviewRequest(revision: pending.revision, id: review.id,
+                                                fingerprint: review.fingerprint, sequence: review.sequence,
+                                                selected: review.selected)
+        let applied = try await store.routedEditResult(run, device: f.owner, command: .decide(approval)).summary
+        try #require(applied.files.first?.canUndo == true)
+        let command = ProjectEditReverseRequest(id: UUID(), revision: applied.revision,
+                                                 action: .undo, selected: applied.files.map(\.id))
+        let undo = try await store.routedEditResult(run, device: f.peer, command: .reverse(command)).summary
+        #expect(undo.reviews.first?.action == .undo && undo.reviews.first?.id != review.id)
+        #expect(try Data(contentsOf: path) == Data(updated.utf8))
+    }
+}
