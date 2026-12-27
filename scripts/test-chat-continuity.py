@@ -46,7 +46,7 @@ def exercise(server, task_state=False):
                 deltas.append(delta)
                 labels = [s["label"] for s in traces[0]["sources"]]
                 print(name, n, "delta", delta, "sources", labels, "restricted", traces[0]["restricted"])
-                if "Earlier user goal" in labels or (name == "match" and n == 6 and "Earlier user" not in labels):
+                if "Earlier user goal" in labels or (name == "match" and n == 6 and not any(label.startswith("Earlier user") for label in labels)):
                     failed.append((name, n, labels))
         if deltas != [300, 600, 600, 600]:
             failed.append((name, deltas))

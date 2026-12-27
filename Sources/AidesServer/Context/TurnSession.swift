@@ -41,7 +41,7 @@ struct TurnSession: Sendable {
     private var provenance = [SourceLocation: SourceUse]()
     private var supplements = [String: (TurnCatalog.Skill, String)]()
     private var handles = [String: Passage]()
-    private var historyHandles = [String: Message]()
+    private var historyHandles = [String: HistoryExcerpt]()
     private var workspaceHandles = [String: WorkspaceSource]()
     private var workspaceDirectory = [String]()
     private(set) var workspaceCoverage = Set<String>()
@@ -131,7 +131,8 @@ struct TurnSession: Sendable {
         // Goals are quotations from these same originals. A summary's
         // recency alone is not evidence that it belongs in this reply.
         for message in history.search(question) where !used.contains(message.id) && message.id != selection?.reference {
-            addHistory(message, full: false)
+            let hit = HistoryExcerpt(message, version: history.version(of: message), query: HistoryQuery(question))
+            addHistory(hit, explicit: false)
         }
         if let message = access.reference, !recent.contains(message.id) {
             add(.reference, .init(message.id), "Selected message · " + message.role.rawValue, message.text,
@@ -434,9 +435,20 @@ struct TurnSession: Sendable {
             required: required, score: 5 + rank(part.searchable))
     }
 
-    private mutating func addHistory(_ message: Message, full: Bool) {
-        add(.history, .init(message.id), "Earlier " + message.role.rawValue,
-            String(message.text.prefix(full ? 4000 : 350)), use: .message(message), score: 3)
+    private mutating func addHistory(_ hit: HistoryExcerpt, explicit: Bool) {
+        let message = hit.message
+        if explicit {
+            items.removeAll { $0.kind == .history && $0.source.id == message.id }
+        }
+        let partial = hit.text != message.text
+        var label = "Earlier " + message.role.rawValue
+        if partial { label += " excerpt" }
+        if explicit || TaskContext.historical(question) ||
+            question.range(of: #"今天|昨天|截至|当前|\b(?:today|yesterday|as of|current)\b"#,
+                           options: [.regularExpression, .caseInsensitive]) != nil {
+            label += " · message " + message.createdAt.ISO8601Format().prefix(10) + " UTC"
+        }
+        add(.history, hit.location, label, hit.text, use: .message(message), score: explicit || partial ? 8 : 3)
     }
 
     private func currentAccess(_ state: ServerState, verifyFiles: Bool = false) throws -> TurnAccess {
@@ -452,7 +464,7 @@ struct TurnSession: Sendable {
         if let op = try? catalog.operation(target) { return op.handle + actionSuffix }
         if let doc = catalog.resources.first(where: { $0.document.id == target.id }) { return doc.handle + suffix }
         if let skill = catalog.skills.first(where: { $0.binding.id == target.id }) { return skill.handle + suffix }
-        return historyHandles.first(where: { $0.value.id == target.id })?.key ?? ""
+        return historyHandles.first(where: { $0.value.location == target })?.key ?? ""
     }
 
     /// The checklist tracks the most recent observation for each requested source.
@@ -524,8 +536,8 @@ struct TurnSession: Sendable {
                   op.filter == nil || doc.supportsRecords else { throw invalid }
             return .init(doc.document.id, version: doc.document.version)
         case .read_history:
-            guard let message = historyHandles[handle] else { throw invalid }
-            return .init(message.id)
+            guard let hit = historyHandles[handle] else { throw invalid }
+            return hit.location
         case .read_resource:
             if let (skill, name) = supplements[handle] {
                 return .init(skill.binding.id, version: skill.binding.version, position: try TaskBasis.fingerprint(name))
@@ -545,15 +557,18 @@ struct TurnSession: Sendable {
         addPassage(hit)
     }
 
-    private mutating func accept(_ message: Message, full: Bool) -> Point {
-        if !historyHandles.values.contains(where: { $0.id == message.id }) {
+    private mutating func accept(_ hit: HistoryExcerpt, expanded: Bool) -> Point {
+        if !expanded, !historyHandles.values.contains(where: { $0.location == hit.location }) {
             let key = "h\(historyHandles.count + 1)" + suffix
-            historyHandles[key] = message
-            results.append(key + " " + String(message.text.prefix(100)))
+            historyHandles[key] = hit
+            results.append(key + " " + hit.message.role.rawValue + " " + hit.preview)
         }
-        consulted.insert(.message(message))
-        addHistory(message, full: full)
-        return Point(.init(message.id), String(message.text.prefix(full ? 4000 : 350)))
+        consulted.insert(.message(hit.message))
+        addHistory(hit, explicit: true)
+        if expanded && hit.text != hit.message.text {
+            omissions.append("Only the matching portion of the message was read. Select the original for full coverage.")
+        }
+        return Point(hit.location, hit.text)
     }
 
     private mutating func accept(_ item: ContextItem) -> Point {
@@ -699,14 +714,15 @@ struct TurnSession: Sendable {
             }
         case .search_history:
             for message in access.history?.search(query) ?? [] where message.id != selection?.reference {
-                points.append(accept(message, full: false))
+                let hit = HistoryExcerpt(message, version: history.version(of: message), query: HistoryQuery(query))
+                points.append(accept(hit, expanded: false))
             }
             if points.isEmpty { outcome = .noMatch }
         case .read_history:
-            guard let message = historyHandles[handle] else { throw LookupFailure.invalidResponse }
-            try access.validate([.message(message)], verifyFiles: false)
-            let previous = items.first { $0.kind == .history && $0.source.id == message.id }
-            let point = accept(message, full: true)
+            guard let hit = historyHandles[handle] else { throw LookupFailure.invalidResponse }
+            try access.validate([.message(hit.message)], verifyFiles: false)
+            let previous = items.first { $0.kind == .history && $0.source.id == hit.message.id }
+            let point = accept(hit.expanded(), expanded: true)
             if let previous, point.length > previous.text.count { outcome = .expanded }
             points = [point]
         case .search_memory:
@@ -1116,7 +1132,9 @@ extension TurnSession {
             for point in read.points {
                 guard let message = access.history?.earlier.first(where: { $0.id == point.location.id }),
                       message.id != selection?.reference else { throw changed }
-                points.append(accept(message, full: read.operation == .read_history))
+                guard let hit = HistoryExcerpt(restoring: message, version: history.version(of: message),
+                                               at: point.location) else { throw changed }
+                points.append(accept(hit, expanded: read.operation == .read_history))
             }
         case .search_memory:
             for point in read.points {

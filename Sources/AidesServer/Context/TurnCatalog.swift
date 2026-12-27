@@ -362,6 +362,11 @@ extension ServerState {
             }
             guard context.forgotten[location.id] == nil,
                   let message = (history.earlier + history.recent).first(where: { $0.id == location.id }) else { throw invalid }
+            if !location.position.isEmpty {
+                guard HistoryExcerpt(restoring: message, version: history.version(of: message), at: location) != nil else {
+                    throw invalid
+                }
+            }
             return .text(message.text)
         default: throw invalid
         }

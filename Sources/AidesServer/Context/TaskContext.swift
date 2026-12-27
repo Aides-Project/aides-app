@@ -93,7 +93,7 @@ struct TaskContext {
     static func select(_ question: String, turns: ArraySlice<[Message]>, recent: Set<UUID>,
                        hits: Set<UUID>, gap: Bool) -> Self {
         var result = Self()
-        guard gap || !turns.isEmpty && (turns.count > 1 || !hits.isEmpty) else { return result }
+        guard gap || !turns.isEmpty else { return result }
         guard question.utf8.count <= 2048 else { return gap ? Self(suppressed: hits, clarify: true) : result }
         let query = question.trimmingCharacters(in: .whitespacesAndNewlines)
         if historical(query) && !continuesWithoutRead(query) { return result }

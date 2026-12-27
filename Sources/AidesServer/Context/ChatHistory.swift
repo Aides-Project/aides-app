@@ -174,21 +174,34 @@ struct ChatHistory {
         localPairs = pairs
         taskTurns = localRequest == nil ? [] : turns[start...].suffix(TaskContext.limit)
         recent = turns.suffix(count).flatMap { $0 }
-        // The exception is for the recent window alone. Do not offer
-        // derived replies to search_history, read_history or new excerpts.
-        earlier = local ? legacy + turns.dropLast(count).filter { pair in
-            guard let answer = pair.last else { return false }
+        // Explicit reads never use the final reply's task-only exception.
+        earlier = local ? legacy.filter { state.context.forgotten[$0.id] == nil } + turns.dropLast(count).filter { pair in
+            guard let answer = pair.last, !pair.contains(where: { state.context.forgotten[$0.id] != nil }) else { return false }
             return pairs[answer.id]?.derived != true
         }.flatMap { $0 } : []
     }
 
+    func version(of message: Message) -> Int { localPairs[message.id]?.revision ?? 1 }
+
     func search(_ query: String) -> [Message] {
-        earlier.reversed().compactMap { message -> (Message, Int)? in
-            let date = message.createdAt.ISO8601Format().prefix(10)
-            let score = ContextBuilder.score(query, in: message.text)
-            if query == message.id.uuidString || query == date { return (message, 1000) }
-            return score > 0 ? (message, score) : nil
-        }.sorted { $0.1 > $1.1 }.prefix(8).map(\.0)
+        guard !earlier.isEmpty else { return [] }
+        let match = HistoryQuery(query)
+        let original = TaskContext.historical(query)
+        let id = UUID(uuidString: query)
+        let dated = query.utf8.count == 10 && query.contains("-")
+        var hits = [(index: Int, score: Int)]()
+        for i in earlier.indices {
+            let message = earlier[i]
+            let exact = id == message.id || (dated && query == message.createdAt.ISO8601Format().prefix(10))
+            if !exact, message.role == .assistant, i > 0, earlier[i - 1].role == .user,
+               earlier[i - 1].text == message.text { continue }
+            let score = exact ? Int.max : match.score(message.text)
+            if score > 0 { hits.append((i, score)) }
+        }
+        return hits.sorted { a, b in
+            if a.score != b.score { return a.score > b.score }
+            return original ? a.index < b.index : a.index > b.index
+        }.prefix(8).map { earlier[$0.index] }
     }
 }
 
