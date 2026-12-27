@@ -11,7 +11,8 @@ struct HomeOverviewQuery {
     let focus: Focus
     var statuses = Set<WorkStatus>()
     var terms: [String] = []
-    var position: Int?
+    var positions: [Int] = []
+    var compare = false
     var recent = false
     private var exact = false
     private var fromDevice = false
@@ -30,7 +31,8 @@ struct HomeOverviewQuery {
         }
         let text = body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         func has(_ phrases: String...) -> Bool { phrases.contains { text.contains($0) } }
-        if ["write ", "translate ", "draft ", "rewrite ", "compose ", "写一", "翻译", "帮我写", "起草", "改写"]
+        let draftFollowUp = has("about it", "about them", "for this one", "针对这", "关于这")
+        if !draftFollowUp && ["write ", "translate ", "draft ", "rewrite ", "compose ", "写一", "翻译", "帮我写", "起草", "改写"]
             .contains(where: { text.hasPrefix($0) }) {
             focus = .general
             return
@@ -51,14 +53,26 @@ struct HomeOverviewQuery {
         }
         let ordinals = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
         let numbers = ["一", "二", "三", "四", "五", "六", "七", "八"]
+        compare = has("compare", "these two", "both of", "between them", "difference", "which of them",
+                      "比较", "两项", "这两个", "它们", "区别", "这几项", "这些", "哪项更")
+        let words = Set(text.split { !$0.isLetter }.map(String.init))
+        let numeric = text.components(separatedBy: "第").dropFirst().compactMap { Int($0.prefix(while: \.isNumber)) }
+        if numeric.contains(where: { $0 < 1 || $0 > ordinals.count }) {
+            focus = .choose
+            return
+        }
         for index in ordinals.indices {
             let word = ordinals[index]
-            if has("第\(numbers[index])", "第\(index + 1)", "the \(word) one", "the \(word) task", "the \(word) item")
-                || text == word || text == "the \(word)" || text == "\(word) one" {
-                position = index
-                focus = .detail
-                return
+            if has("第\(numbers[index])", "the \(word) one", "the \(word) task", "the \(word) item")
+                || numeric.contains(index + 1)
+                || text == word || text == "the \(word)" || text == "\(word) one"
+                || (compare && words.contains(word)) {
+                positions.append(index)
             }
+        }
+        if !positions.isEmpty || draftFollowUp {
+            focus = .detail
+            return
         }
         if !has("等待运行") && has("running", "in progress", "underway", "active tasks", "运行", "进行中", "在跑", "正在执行") {
             statuses.insert(.running)
@@ -77,6 +91,7 @@ struct HomeOverviewQuery {
         let progress = !statuses.isEmpty || has("task", "status", "progress", "device", "work from", "what changed",
             "working on", "how is", "how's", "how’s", "what about", "任务", "进度", "进展", "状态", "设备", "怎么样", "变化")
         if !statuses.isEmpty { focus = .progress }
+        else if compare && !exact { focus = .detail; return }
         else if attention { focus = .review }
         else if progress { focus = .progress }
         else if has("why", "next step", "that one", "what now", "tell me more", "为什么", "原因", "怎么办", "这项", "那个", "接下来", "下一步") {
@@ -139,6 +154,7 @@ struct HomeOverviewPage: Sendable {
     var recent = false
     var continuation = false
     var status: WorkStatus?
+    var priorPositions: [Int] = []
 
     init(_ focus: Focus, rows: [HomeOverviewRow] = []) {
         self.focus = focus
@@ -162,29 +178,17 @@ extension ServerState {
         if let bound = conversation.itemVersion, let source = items.first(where: { $0.version == bound }) {
             return .init(query.focus == .change ? .change : .detail, rows: [row(source)])
         }
-        if query.focus == .general { return .init(.general) }
+        if query.focus == .general || query.focus == .choose { return .init(query.focus) }
         if query.focus == .change {
             return items.count == 1 ? .init(.change, rows: [row(items[0])]) : .init(.choose)
         }
 
         if query.focus == .detail {
-            guard let turn = conversation.turns.last else {
-                if query.position == nil, items.count == 1 { return .init(.detail, rows: [row(items[0])]) }
+            guard !conversation.turns.isEmpty else {
+                if query.positions.isEmpty, items.count == 1 { return .init(.detail, rows: [row(items[0])]) }
                 return .init(.choose)
             }
-            let versions = turn.itemVersions ?? []
-            let tasks = turn.tasks ?? []
-            let count = max(versions.count, tasks.count)
-            guard let index = query.position ?? (count == 1 ? 0 : nil), index < count else { return .init(.choose) }
-            if versions.indices.contains(index), !versions[index].isEmpty {
-                guard let item = items.first(where: { $0.version == versions[index] }) else { return .init(.choose) }
-                return .init(.detail, rows: [row(item)])
-            }
-            guard tasks.indices.contains(index),
-                  let offset = homeRunOffset(tasks[index].taskID),
-                  let task = homeOverviewTask(at: offset, device: device, now: now),
-                  task.reference == tasks[index] else { return .init(.choose) }
-            return .init(.detail, rows: [.init(item: nil, task: task)])
+            return homeOverviewDetail(query, conversation: conversation, items: items, device: device, now: now)
         }
 
         let continuation = query.focus == .more

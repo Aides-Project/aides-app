@@ -90,8 +90,8 @@ private struct HomeReplyPlan: Sendable {
 extension AidesService {
     func homeReply(_ action: HomeAgentAction, device: UUID, now: Date) async throws -> HomeAgentSnapshot {
         let plan = try await HomeReplyPlan(action, in: store.snapshot(), device: device, now: now)
-        var answer = plan.page.lines(chinese: plan.chinese, forModel: false).joined(separator: "\n")
-        if let model = plan.model, plan.page.canAskModel {
+        var interpretation: String?
+        if let model = plan.model, plan.page.canAskModel(for: plan.question) {
             await homeCoordinator.interrupt()
             // Workspace facts never come from an older answer. Only free-form
             // conversation can reuse prior free-form dialogue.
@@ -109,7 +109,7 @@ extension AidesService {
                     history: history, language: action.language ?? "en") {
                     try await plan.check(store.snapshot(), now: .now)
                 }
-                answer = response.text
+                interpretation = response.text
             } catch is HomeInferenceError {
                 // The authoritative status is still available without weights.
             } catch is ModelExecutionError {
@@ -117,7 +117,7 @@ extension AidesService {
             } catch is MLXRuntimeError {}
         }
         try Task.checkCancellation()
-        let result = answer
+        let result = plan.page.answer(chinese: plan.chinese, interpretation: interpretation)
         try await store.update { state in
             try plan.save(result, in: &state, now: max(now, .now))
         }

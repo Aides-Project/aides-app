@@ -1,0 +1,46 @@
+import AidesCore
+import Foundation
+
+extension ServerState {
+    /// An ordinal identifies a row in a previously displayed list. A question
+    /// about just one row does not renumber the earlier list. A different search
+    /// or a free-form turn ends that reference scope.
+    func homeOverviewDetail(_ query: HomeOverviewQuery, conversation: HomeAgentConversation,
+                            items: [HomeAgentItem], device: UUID, now: Date) -> HomeOverviewPage {
+        for turn in conversation.turns.reversed() {
+            let versions = turn.itemVersions ?? []
+            let tasks = turn.tasks ?? []
+            let count = max(versions.count, tasks.count)
+            let needsList = query.compare || !query.positions.isEmpty
+            if count == 1, needsList, HomeOverviewQuery(turn.question).focus == .detail {
+                continue
+            }
+            guard count > 0, count <= HomeOverviewPage.limit else { break }
+            var positions = query.positions
+            if positions.isEmpty {
+                guard count == 1 || query.compare else { break }
+                positions = Array(0..<count)
+            }
+            var rows: [HomeOverviewRow] = []
+            for index in positions {
+                guard index < count else { return .init(.choose) }
+                if versions.indices.contains(index), !versions[index].isEmpty {
+                    guard let item = items.first(where: { $0.version == versions[index] }) else { return .init(.choose) }
+                    let task = item.taskID.flatMap { homeRunOffset($0) }.flatMap {
+                        homeOverviewTask(at: $0, device: device, now: now)
+                    }
+                    rows.append(.init(item: item, task: task))
+                } else {
+                    guard tasks.indices.contains(index), let offset = homeRunOffset(tasks[index].taskID),
+                          let task = homeOverviewTask(at: offset, device: device, now: now),
+                          task.reference == tasks[index] else { return .init(.choose) }
+                    rows.append(.init(item: nil, task: task))
+                }
+            }
+            var page = HomeOverviewPage(.detail, rows: rows)
+            page.priorPositions = query.positions
+            return page
+        }
+        return .init(.choose)
+    }
+}

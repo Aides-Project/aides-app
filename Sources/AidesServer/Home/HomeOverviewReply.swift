@@ -2,12 +2,36 @@ import AidesCore
 import Foundation
 
 extension HomeOverviewPage {
-    var canAskModel: Bool {
+    /// Status lookups are complete without generation. Use inference only
+    /// for a user-requested interpretation, draft, or free-form conversation.
+    func canAskModel(for question: String) -> Bool {
         switch focus {
-        case .choose, .change, .more: false
-        case .general: true
-        case .review, .detail, .progress: !rows.isEmpty
+        case .choose, .change, .more: return false
+        case .general: return true
+        case .review, .detail, .progress:
+            guard !rows.isEmpty else { return false }
+            let text = question.lowercased()
+            let interpret = [
+                "why", "how should", "explain", "compare", "difference", "should i", "impact", "recommend",
+                "priority", "which first", "comes first", "draft", "write ", "next step", "what now",
+                "为什么", "原因", "解释", "比较", "区别", "关联", "影响", "建议", "优先", "先做", "先处理",
+                "怎么办", "怎么处理", "下一步", "起草", "写一", "帮我写"
+            ]
+            return interpret.contains { text.contains($0) }
         }
+    }
+
+    /// Keep source order and wording under host control even when the model
+    /// omits or reorders an item. The model has no authority to change a pin.
+    func answer(chinese zh: Bool, interpretation: String? = nil) -> String {
+        let facts = lines(chinese: zh, forModel: false).joined(separator: "\n")
+        guard let extra = interpretation?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !extra.isEmpty else { return facts }
+        if focus == .general { return extra }
+        guard !rows.isEmpty, focus != .change, extra != facts, facts.utf8.count + extra.utf8.count < 16_320
+        else { return facts }
+        let heading = zh ? "本地分析" : "Local interpretation"
+        return facts + "\n\n" + heading + "\n" + extra
     }
 
     func lines(chinese zh: Bool, forModel: Bool) -> [String] {
@@ -52,15 +76,22 @@ extension HomeOverviewPage {
         } else if recent {
             lines.append(zh ? "过去 24 小时内的任务更新" : "Task updates in the last 24 hours")
         }
+        // A model evidence block maps to exactly one displayed row. Exclude
+        // pagination controls and keep the ranking reason with the top item.
+        let context = forModel ? lines.popLast() : nil
         for (index, row) in rows.enumerated() {
-            let prefix = rows.count == 1 ? "" : "\(index + 1). "
+            var prefix = rows.count == 1 ? "" : "\(index + 1). "
+            if forModel, priorPositions.indices.contains(index) {
+                prefix += zh ? "上一份列表第 \(priorPositions[index] + 1) 项 · " : "Earlier item \(priorPositions[index] + 1) · "
+            }
             var text = row.task?.label(chinese: zh) ?? ""
             let details = row.item.map { explanation($0, chinese: zh, forModel: forModel) }
                 ?? row.task?.statusText(chinese: zh) ?? ""
             if !text.isEmpty { text += " · " }
-            lines.append(prefix + text + details)
+            let heading = index == 0 ? context.map { $0 + "\n" } ?? "" : ""
+            lines.append(heading + prefix + text + details)
         }
-        if hasMore {
+        if hasMore && !forModel {
             lines.append(zh ? "还有其他匹配项，可以问“还有哪些？”" : "For more matches, ask “What else?”")
         }
         return lines
