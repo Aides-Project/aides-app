@@ -136,3 +136,45 @@ struct ProjectEditFolderRouteTests {
         #expect(try await reopened.setProjectEditFolder(project, change: remove, device: other) == initial)
     }
 }
+
+extension ProjectEditFolderRouteTests {
+    @Test func aCheckFolderCannotBePromotedAndTheSelectedInodeCannotBeSubstituted() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await f.registerResourceHost()
+        let project = f.project.id
+        let area = try #require(f.project.areaID)
+        let check = try await f.projectChoice()
+        let old = try #require(check["previous"])
+        let ready = try await f.chooseResource(check.merging(["reuse": old]) { _, value in value })
+        let wrongTicket = ProjectEditFolderChange(area: area, target: f.owner, previous: nil,
+                                                   ticket: try ready.identifier("id"), access: access)
+        await #expect(throws: (any Error).self) {
+            try await f.service.setProjectEditFolder(project, change: wrongTicket, device: f.peer)
+        }
+        let ticket = try await ChatProjection.$projectEditEnabled.withValue(true) {
+            let draft: [String: CJ] = [
+                "op": .string("start"), "purpose": .string("projectEditFolder"), "target": .id(f.owner),
+                "area": .id(area), "project": .id(project), "access": try .encoding(access)
+            ]
+            for extra: [String: CJ] in [["reuse": old], ["path": .string(f.folder.path)], ["target": .id(f.peer)]] {
+                let supplied = draft.merging(extra) { _, value in value }
+                await #expect(throws: (any Error).self) { try await f.chooseResource(supplied) }
+            }
+            let id = try await begin(f, device: f.peer)
+            // A legacy stage file does not include the identity captured by the native picker.
+            await #expect(throws: (any Error).self) { try await f.selectResource(id, f.folder) }
+            try await select(f, id: id, root: f.folder)
+            return id
+        }
+        try FileManager.default.moveItem(at: f.folder, to: f.root.appending(path: "Original"))
+        try FileManager.default.createDirectory(at: f.folder, withIntermediateDirectories: false)
+        let stale = ProjectEditFolderChange(area: area, target: f.owner, previous: nil, ticket: ticket, access: access)
+        await #expect(throws: (any Error).self) {
+            try await f.service.setProjectEditFolder(project, change: stale, device: f.peer)
+        }
+        let state = await f.service.store.snapshot()
+        #expect(state.editFolders?[project] == nil)
+        #expect(state.checkFolders?[project]?.binding.id == old.uuid)
+    }
+}
