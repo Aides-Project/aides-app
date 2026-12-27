@@ -234,3 +234,19 @@ extension HistoryEvidenceTests {
         }
     }
 }
+
+extension HistoryEvidenceTests {
+    @Test func observationDayIsDistinctFromEventAndLiveStatus() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var f = try LookupFixture(root, question: "What is the status of Zephyr today?")
+        let observation = Message("Zephyr was open for the 2023-12-25 festival.", role: .user,
+                                  now: Date(timeIntervalSince1970: 1704067200))
+        f.state.app.chats[0].messages.insert(observation, at: 0)
+        var turn = try await f.session()
+        let plan = try turn.plan(.reply, model: f.model)
+        #expect(plan.input.blocks.contains { $0.label.contains("2024-01-01 UTC") && $0.text == observation.text })
+        #expect(plan.input.applicationInstructions.contains("live status"))
+        #expect(!plan.input.applicationInstructions.contains("Zephyr"))
+    }
+}
