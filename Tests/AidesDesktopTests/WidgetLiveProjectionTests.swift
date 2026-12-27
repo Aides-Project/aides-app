@@ -117,13 +117,22 @@ struct WidgetLiveProjectionTests {
         #expect(!face.accessibilityLabel.contains("secret"))
     }
 
+    @Test func visibleFileSizeKeepsItsLocalizedUnit() throws {
+        let file = try projection(layout: #"""
+        [{"type":"list","source":"rows","fields":["name","size","mediaType"],
+         "columns":{"size":{"label":"字节"}}}]
+        """#, response: #"{"items":[{"name":"Readme","size":512,"mediaType":"text/plain"}]}"#)
+        let face = file.model(title: "Files", size: .small)
+        #expect(face.rows.first?.value == "512 字节")
+    }
+
     @Test func agendaShowsTimeAndZoneWithoutOpeningTheRow() throws {
         let projection = try projection(layout: #"""
         [{"type":"table","source":"rows","fields":["title","date","time","timeZone","allDay"],
          "columns":{"allDay":{"label":"All day"}}}]
         """#, response: #"""
         {"items":[{"title":"Piano","date":"2026-12-07","time":"14:15","timeZone":"UTC","allDay":false},
-          {"title":"Holiday","date":"2026-12-08","time":"00:00","timeZone":"UTC","allDay":true}]}
+          {"title":"Holiday","date":"2026-12-08","time":"","timeZone":"","allDay":true}]}
         """#)
         let model = projection.model(title: "Week", size: .medium)
         #expect(model.rows.first == .init(title: "Piano", value: "2026-12-07 14:15", detail: "UTC"))

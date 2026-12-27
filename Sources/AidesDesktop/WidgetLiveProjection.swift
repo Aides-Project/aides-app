@@ -171,9 +171,11 @@ struct WidgetLiveProjection {
         }
         guard let first = cells.first else { return nil }
         func cell(_ key: String) -> String? { cells.first { $0.key == key }?.value }
-        if let date = cell("date"), let name = cell("title"), let time = cell("time") {
+        // All-day agenda rows carry empty time and zone strings. Only use
+        // the flag when it is among the visible, non-detail columns.
+        if let date = cell("date"), let name = cell("title"), columns.contains(where: { $0.key == "time" }) {
             let when = row["allDay"] == .bool(true) && cell("allDay") != nil
-                ? columns.first { $0.key == "allDay" }?.label : time
+                ? columns.first { $0.key == "allDay" }?.label : cell("time")
             return .init(title: name, value: [date, when].compactMap { $0 }.joined(separator: " "),
                          detail: cell("timeZone"))
         }
@@ -187,7 +189,11 @@ struct WidgetLiveProjection {
             ?? rest.first
         guard let reading else { return .init(title: first.label, value: first.value) }
         var value = reading.value
-        if reading.key == "minutes" { value += " " + reading.label }
+        if ["minutes", "size"].contains(reading.key), case .number = row[reading.key],
+           let column = columns.first(where: { $0.key == reading.key }), column.unit == nil,
+           !column.numeric, column.spec["label"] != nil {
+            value += " " + reading.label
+        }
         let details = rest.filter { $0.key != reading.key }.prefix(2).map(\.value)
         return .init(title: name.value, value: value, detail: details.isEmpty ? nil : details.joined(separator: " "))
     }
