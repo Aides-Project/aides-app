@@ -93,13 +93,26 @@ private struct WeeklyWorkspace {
         // Keep the original zip intact. Only the Vercel loopback adapter accepts
         // this isolated token identity, never the production OAuth service.
         let package = try name == "vercel" ? VercelTestAdapter.archiveFixture(archive) : archive
-        return try await service.store.update { state in
-            if ["email","onedrive"].contains(name) {
+        let installation: UUID
+        if ["email","onedrive"].contains(name) {
+            installation = try await service.store.update { state in
                 try registry.installReviewedFixture(package,id:name,state:&state)
-            } else {
-                try registry.install(package,state:&state)
             }
-            let item = try #require(state.installed?.values.first { $0.manifest.id == name })
+        } else {
+            // Documents also ships Google Docs connectors. Negotiate the
+            // whole archive even when this scenario uses only local DOCX.
+            let token = UUID()
+            try package.stage(in:registry.workspace,id:token)
+            let revision = await latest().contextRevision ?? 0
+            let result = try await OperationGateway(registry:registry).manage(.object([
+                "action":.string("install"),"token":.id(token),"revision":.int(revision),
+                "hostCapabilities":HostCapability.advertisement
+            ]),device:f.owner,service:service)
+            installation = try result.identifier("installation")
+        }
+        return try await service.store.update { state in
+            let item = try #require(state.installed?[installation.uuidString])
+            try #require(item.manifest.id == name)
             try registry.verifyContents(item)
             var members = state.components.areaMembers ?? [:]
             members[area,default:[]].append(item.storageKey)
