@@ -11,6 +11,10 @@ import Testing
 struct ReadingReplayWindowTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_READING_WINDOWS"] != nil))
     func readMixedHistoryAndInvalidateOneCover() async throws {
+        try await withChatSheetRunLoop { try await replayBothLanguages() }
+    }
+
+    private func replayBothLanguages() async throws {
         let env = ProcessInfo.processInfo.environment
         let input = URL(fileURLWithPath: try #require(env["AIDES_READING_REPLAY"]), isDirectory: true)
         let output = URL(fileURLWithPath: try #require(env["AIDES_READING_WINDOWS"]), isDirectory: true)
