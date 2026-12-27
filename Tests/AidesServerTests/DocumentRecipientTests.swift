@@ -123,8 +123,13 @@ struct DocumentRecipientTests {
                                          componentStore:store,componentHost:host)
         let menu = try turn.plan(.lookup,model:model)
         let text = try menu.input.reviewableText()
-        let pattern = storage ? #"o[0-9]+-[0-9a-fA-F]{8}"# : #"r[0-9]+(?= Scan.pdf)"#
-        let handle = try #require(text.range(of:pattern,options:.regularExpression).map { String(text[$0]) })
+        let offers = menu.input.blocks.filter { $0.kind == .progress }.flatMap { $0.offers ?? [] }
+        let offer = try #require(offers.first { entry in
+            storage ? entry.op == "read_operation" : entry.op == "search_resources" && entry.name == "Scan.pdf"
+        })
+        let handle = offer.handle
+        #expect(!handle.isEmpty && text.contains(#""handle":"\#(handle)""#))
+        #expect(!text.contains("PELICAN REPORT"))
         let read = storage
             ? #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"query":"PELICAN"}}]}"#
             : #"{"requests":[{"op":"search_resources","handle":"\#(handle)","query":"PELICAN"}]}"#
