@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Exercise one Calendar installation in two Areas using isolated paired desktops.
 
-AIDES_PILOT_PACKS=/path/to/fixtures /usr/bin/python3 -I scripts/test-component-lifecycle.py DEBUG_PRODUCTS
+AIDES_PILOT_PACKS=/path/to/fixtures /usr/bin/python3 -I scripts/test-component-lifecycle.py DEBUG_PRODUCTS [PNG_DIR]
+Supply PNG_DIR for an additional paired process to cancel and confirm the actual native alerts.
 """
 import base64
 from contextlib import ExitStack
@@ -53,7 +54,25 @@ def seed(writer, reviewer, catalog, title):
     return dataset["id"], saved
 
 
-def exercise(products, root):
+def confirm(root, server, peer, area, output, action):
+    output.mkdir(parents=True, exist_ok=True)
+    env = dict(AIDES_PEER_CA=str(root / peer.name / "ca.der"), AIDES_PEER_PORT=str(peer.link.server_port),
+               AIDES_LIFECYCLE_WINDOW=str(output), AIDES_TEST_AREA=area, AIDES_LIFECYCLE_ACTION=action)
+    before = call(peer, "catalog", area=area)
+    with fixture["worker"](root, root, "AidesDesktopTests.ComponentLifecycleWindowTests/testConfirmation",
+                           "AIDES_LIFECYCLE_PIPE", env) as (pipe, _):
+        assert pipe.write(server.invite().encode()) == 64
+        assert pipe.readline() == b"cancelled\n"
+        after = call(peer, "catalog", area=area)
+        for key in ("revision", "bindings", "installations", "datasets"):
+            assert after[key] == before[key], (action, "cancel", key)
+        assert pipe.write(bytes([1])) == 1
+        assert pipe.readline() == b"confirmed\n"
+    assert peer.revision() == before["revision"] + 1
+    print(action, "cancel preserved revision and grants; confirmed once", flush=True)
+
+
+def exercise(products, root, output):
     archive = (Path(os.environ["AIDES_PILOT_PACKS"]) / "comp-calendar/dist/calendar-1.3.0.zip").read_bytes()
     assert hashlib.sha256(archive).hexdigest() == pairs["archive_hash"]
     bundle = products / "AidesDesktopTests.xctest"
@@ -117,7 +136,10 @@ def exercise(products, root):
             assert not binding(current, "view")["enabled"]
             check_design()
         start = time.monotonic()
-        edit(b, "leave", **scope)
+        if output:
+            confirm(root, server, b, coding, output, "leave")
+        else:
+            edit(b, "leave", **scope)
         left = observe(peers, start, "removed from Coding", coding, members=0, joined=1, pages=0)
         assert not left["bindings"] and len(left["installations"]) == 1
         check_design()
@@ -130,7 +152,10 @@ def exercise(products, root):
             assert denied(peer, "page", **page(old_page)) == 403
         check_design()
         start = time.monotonic()
-        edit(a, "uninstall", installation=scope["installation"])
+        if output:
+            confirm(root, server, a, coding, output, "uninstall")
+        else:
+            edit(a, "uninstall", installation=scope["installation"])
         cleared = observe(peers, start, "workspace uninstall", coding, members=0, joined=0, pages=0)
         assert not cleared["installations"] and not cleared["bindings"]
         for peer in peers:
@@ -141,8 +166,8 @@ def exercise(products, root):
 
 
 if __name__ == "__main__":
-    if not __debug__ or len(sys.argv) != 2:
-        raise SystemExit("usage: /usr/bin/python3 -I scripts/test-component-lifecycle.py DEBUG_PRODUCTS")
+    if not __debug__ or len(sys.argv) not in (2, 3):
+        raise SystemExit("usage: /usr/bin/python3 -I scripts/test-component-lifecycle.py DEBUG_PRODUCTS [PNG_DIR]")
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="aides-lifecycle-", dir="/private/tmp") as temp:
-        exercise(Path(sys.argv[1]).resolve(), Path(temp))
+        exercise(Path(sys.argv[1]).resolve(), Path(temp), Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else None)
