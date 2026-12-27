@@ -48,7 +48,8 @@ extension ServerState {
             }) else { throw Abort(.notFound) }
             guard exclude == includesOriginal(origin, through: app.revision) else { return }
             if contextVisibility == nil { contextVisibility = [:] }
-            contextVisibility?[origin] = exclude ? 0 : app.revision
+            let floor = exclude ? 0 : app.revision
+            contextVisibility?[origin] = floor
             if exclude {
                 context.notes = context.notes.filter { !$0.value.automatic || $0.value.source != origin }
                 context.summaries = context.summaries.filter { $0.value.user != origin }
