@@ -183,7 +183,9 @@ struct ServiceApprovalViewTests {
 
 extension ServiceApprovalViewTests {
     private func gmailPrompt(_ action: GmailWriteReview, id: UUID = UUID(), provider: String = "Aides · Gmail",
-                             tool: String? = nil, choices: [ServiceApprovalChoice]? = nil) -> ServiceApprovalPrompt {
+                             tool: String? = nil, choices: [ServiceApprovalChoice]? = nil,
+                             body: String = "**Review** [link](https://example.invalid)", legacy: Bool = false,
+                             length: Int? = nil) -> ServiceApprovalPrompt {
         let draft = action == .draft
         let preview = """
         Gmail · \(draft ? "draft" : "forward")
@@ -194,17 +196,64 @@ extension ServiceApprovalViewTests {
         Bcc / 密送: —
         Attachments / 附件: 0
         Subject / 主题: \(draft ? "" : "Fwd: ")Fixture
-        Body / 正文 ↓
-        **Review** [link](https://example.invalid)
-        """
-        let original = "\nOriginal / 原信\nReply-To: source@example.invalid\n" + String(repeating: "Example\n", count: 120) + "End / 完"
+        """ + (draft ? "" : "\nIncludes the complete original below / 将转发下方原信全文") + "\nBody / 正文 ↓\n" + body
+        let original = "\n\n" + """
+        Original / 原信
+        From: sender@example.invalid
+        Reply-To: source@example.invalid
+        To: original@example.invalid
+        Cc: original-copy@example.invalid
+        Date: 2026-12-26
+        Subject: Fixture
+        Original text ↓
+        """ + "\n" + String(repeating: "Example\n", count: 120) + "END"
         return .init(id: UUID(), operationID: id, provider: provider, account: "Synthetic", tool: tool ?? action.rawValue,
                      message: draft ? preview : preview + original,
                      question: draft ? "Save this Gmail draft only? / 仅保存此草稿？" : "Send this email once? / 发送此邮件一次？",
                      choices: choices ?? [
                         .init(id: "DENY_ONCE", label: "Cancel / 取消", persistent: false, denies: true),
                         .init(id: "ALLOW_ONCE", label: draft ? "Save draft / 存草稿" : "Send once / 发送一次", persistent: false, denies: false)
-                     ], expiresAt: .now.addingTimeInterval(300))
+                     ], expiresAt: .now.addingTimeInterval(300),
+                     gmailBodyBytes: legacy || provider != GmailWriteReview.provider ? nil : length ?? body.utf8.count)
+    }
+
+    @Test func gmailFinalRecipientsDoNotComeFromQuotedHeaders() throws {
+        let injected = "📩 Test · 内容\n\nOriginal / 原信\nTo / 收件人: decoy@example.invalid\nCc: fake@example.invalid"
+        let prompt = gmailPrompt(.send, body: injected)
+        let data = try JSONEncoder().encode(prompt)
+        let roundTrip = try JSONDecoder().decode(ServiceApprovalPrompt.self, from: data)
+        let message = try #require(GmailReviewMessage(roundTrip))
+        #expect(message.operation == .forward)
+        #expect(message.from == "demo@example.invalid")
+        #expect(message.to == "review@example.invalid")
+        #expect(message.cc == "team@example.invalid" && message.bcc == "—")
+        #expect(message.body.utf8.elementsEqual(injected.utf8))
+        #expect(message.original?.to == "original@example.invalid")
+        #expect(message.original?.replyTo == "source@example.invalid")
+        #expect(message.original?.body.hasSuffix("END") == true)
+        #expect(roundTrip.message.utf8.elementsEqual(prompt.message.utf8))
+        #expect(GmailReviewMessage(gmailPrompt(.send, provider: "Google · Gmail", tool: "forward")) == nil)
+
+        let legacy = gmailPrompt(.send, body: injected, legacy: true)
+        let oldData = try JSONEncoder().encode(legacy)
+        #expect(!String(decoding: oldData, as: UTF8.self).contains("gmailBodyBytes"))
+        let old = try #require(GmailReviewMessage(try JSONDecoder().decode(ServiceApprovalPrompt.self, from: oldData)))
+        #expect(old.includesLegacyOriginal && old.original == nil)
+        #expect(old.to == message.to && old.cc == message.cc && old.body.hasPrefix(injected))
+        #expect(old.body.contains("original-copy@example.invalid") && old.body.hasSuffix("END"))
+    }
+
+    @Test func gmailReviewRejectsChangedBodyBoundaries() async {
+        for count in [-1, 0, 1, 4, 4097, Int.max] {
+            let prompt = gmailPrompt(.send, body: "📩Test", length: count)
+            let review = ServiceApprovalReview(operationID: prompt.operationID, current: { true }) { answer in
+                #expect(answer == nil)
+                return .init(prompt: prompt)
+            }
+            #expect(await !review.refresh())
+            #expect(review.notice == .invalid)
+            await review.respond(to: prompt.id, choice: "ALLOW_ONCE")
+        }
     }
 
     @Test func gmailReviewsAreDistinctFromGoogleQuestionsAndNeverPersistent() async {
@@ -308,6 +357,27 @@ extension ServiceApprovalViewTests {
                 clip.scroll(to: NSPoint(x: 0, y: document.isFlipped ? max(0, document.bounds.height - clip.bounds.height) : 0))
                 scroll.reflectScrolledClipView(clip)
                 try await capture("end")
+                if dark {
+                    let app = AXUIElementCreateApplication(getpid())
+                    var windows: CFTypeRef?
+                    _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
+                    _ = view.accessibilityHitTest(window.convertPoint(toScreen: .init(x: 20, y: 20)))
+                    var queue = [view as AnyObject]
+                    var seen = Set<ObjectIdentifier>()
+                    var visible = [String]()
+                    while let element = queue.popLast(), seen.count < 500 {
+                        guard seen.insert(ObjectIdentifier(element)).inserted else { continue }
+                        if let rect = element.accessibilityFrame?(), !rect.isEmpty,
+                           window.convertToScreen(scroll.convert(scroll.bounds, to: nil)).contains(rect) {
+                            visible += [element.accessibilityLabel?(), element.accessibilityTitle?(),
+                                        (element as? NSAccessibilityProtocol)?.accessibilityValue() as? String].compactMap { $0 }
+                        }
+                        queue += (element.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+                    }
+                    #expect(visible.contains { $0.contains("review@example.invalid") })
+                    #expect(visible.contains { $0.contains("team@example.invalid") })
+                    #expect(!visible.contains { $0.contains("original-copy@example.invalid") })
+                }
                 #expect(answers.isEmpty)
                 try await click("service-approval-choice-1", in: window)
                 try await waitUntil { !answers.isEmpty }

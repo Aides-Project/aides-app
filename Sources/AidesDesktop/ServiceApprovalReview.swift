@@ -128,8 +128,8 @@ extension ServiceApprovalPrompt {
     }
 
     fileprivate var validReview: Bool {
-        if provider != GmailWriteReview.provider { return !tool.hasPrefix("Aides · ") }
-        return gmailReview != nil && choices.count == 2 &&
+        if provider != GmailWriteReview.provider { return gmailBodyBytes == nil && !tool.hasPrefix("Aides · ") }
+        return gmailReview != nil && GmailReviewMessage(self) != nil && choices.count == 2 &&
             choices.contains { $0.id == "DENY_ONCE" && $0.denies && !$0.persistent } &&
             choices.contains { $0.id == "ALLOW_ONCE" && !$0.denies && !$0.persistent }
     }

@@ -110,6 +110,7 @@ struct ServiceApprovalSheet: View {
     @ViewState private var submission = ReviewSubmission()
 
     var body: some View {
+        let mail = GmailReviewMessage(prompt)
         VStack(alignment: .leading, spacing: 0) {
             Label(L10n.text(prompt.gmailReview?.title ?? "Service approval"), systemImage: "checkmark.shield")
                 .desktopUIFont(.body, weight: .semibold)
@@ -120,7 +121,9 @@ struct ServiceApprovalSheet: View {
                 VStack(alignment: .leading, spacing: 10) {
                     DecisionLabels(lines: devices)
                     VStack(alignment: .leading, spacing: 8) {
-                        ReviewField(title: L10n.text("Service provider"), value: prompt.gmailReview == nil ? prompt.provider : "Gmail")
+                        if mail == nil {
+                            ReviewField(title: L10n.text("Service provider"), value: providerName)
+                        }
                         ReviewField(title: L10n.text("Account"), value: prompt.account)
                         if prompt.gmailReview == nil {
                             ReviewField(title: L10n.text("Requested tool"), value: prompt.tool)
@@ -137,36 +140,26 @@ struct ServiceApprovalSheet: View {
                         .desktopUIFont(.callout)
                         .foregroundStyle(DesktopWarning())
                     Divider()
-                    if prompt.gmailReview != nil {
-                        field(L10n.text("Email details"), prompt.message)
-                        Text(verbatim: prompt.question).desktopUIFont(.headline).fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        field(L10n.text("Service message"), prompt.message)
-                        field(ccText("Service question", "服务方提问"), prompt.question)
-                    }
-                    Divider()
-                    ForEach(Array(prompt.choices.enumerated()), id: \.element.id) { index, choice in
-                        Button { submit(choice.id) } label: {
-                            ViewThatFits(in: .horizontal) {
-                                HStack {
-                                    caption(choice)
-                                    Spacer(minLength: 12)
-                                    Text(verbatim: choice.label)
-                                }
-                                VStack(alignment: .leading, spacing: 4) {
-                                    caption(choice)
-                                    Text(verbatim: choice.label)
+                    if let mail {
+                        GmailReviewFields(mail: mail)
+                        DisclosureGroup(ccText("Original approval request", "审批请求原文")) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                field(L10n.text("Email details"), prompt.message)
+                                field(ccText("Question", "问题"), prompt.question)
+                                ForEach(prompt.choices) { choice in
+                                    field(L10n.text(effect(choice)), choice.label)
                                 }
                             }
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 9)
                         }
-                        .buttonStyle(.desktopFlat)
-                        .accessibilityIdentifier("service-approval-choice-\(index)")
-                        .accessibilityLabel(Text(L10n.text(effect(choice))))
-                        .accessibilityValue(Text(verbatim: choice.label))
+                        Divider()
+                        mailDecision(mail)
+                    } else if prompt.gmailReview == nil {
+                        field(L10n.text("Service message"), prompt.message)
+                        field(ccText("Service question", "服务方提问"), prompt.question)
+                        Divider()
+                        providerChoices
+                    } else {
+                        Text(L10n.text(ServiceApprovalReview.Notice.invalid.label)).foregroundStyle(DesktopWarning())
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -178,10 +171,18 @@ struct ServiceApprovalSheet: View {
                     .desktopUIFont(.callout)
                     .foregroundStyle(ReviewSecondary())
                 Spacer()
-                Button(L10n.text("Cancel"), role: .cancel) { submit(nil) }
-                    .accessibilityIdentifier("service-approval-cancel")
-                    .keyboardShortcut(.cancelAction)
-                    .buttonStyle(.desktopFlat)
+                if mail != nil, let index = prompt.choices.firstIndex(where: { $0.denies }) {
+                    let choice = prompt.choices[index]
+                    Button(L10n.text(effect(choice)), role: .cancel) { submit(choice.id) }
+                        .accessibilityIdentifier("service-approval-choice-\(index)")
+                        .keyboardShortcut(.cancelAction)
+                        .buttonStyle(.desktopFlat)
+                } else {
+                    Button(L10n.text("Cancel"), role: .cancel) { submit(nil) }
+                        .accessibilityIdentifier("service-approval-cancel")
+                        .keyboardShortcut(.cancelAction)
+                        .buttonStyle(.desktopFlat)
+                }
             }
             .padding(16)
         }
@@ -190,6 +191,57 @@ struct ServiceApprovalSheet: View {
         .reviewSheetSize(width: 640, height: 610, presenter: presenter)
         .privacySensitive()
         .environment(\.openURL, OpenURLAction { _ in .discarded })
+    }
+
+    private var providerName: String {
+        switch prompt.provider {
+        case "Google · Gmail": "Google Gmail"
+        case "Google · Drive": "Google Drive"
+        default: prompt.provider
+        }
+    }
+
+    @ViewBuilder private func mailDecision(_ mail: GmailReviewMessage) -> some View {
+        if let index = prompt.choices.firstIndex(where: { $0.id == "ALLOW_ONCE" && !$0.denies && !$0.persistent }) {
+            let choice = prompt.choices[index]
+            if mail.operation != .draft {
+                Text(ccText("Confirm delivery addresses", "确认本次发送地址")).desktopUIFont(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                ReviewField(title: L10n.text("From"), value: mail.from)
+                GmailRecipients(mail: mail)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("gmail-final-recipients")
+            }
+            Button(L10n.text(effect(choice))) { submit(choice.id) }
+                .accessibilityIdentifier("service-approval-choice-\(index)")
+                .buttonStyle(.desktopFlatProminent)
+        }
+    }
+
+    private var providerChoices: some View {
+        ForEach(Array(prompt.choices.enumerated()), id: \.element.id) { index, choice in
+            Button { submit(choice.id) } label: {
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        caption(choice)
+                        Spacer(minLength: 12)
+                        Text(verbatim: choice.label)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        caption(choice)
+                        Text(verbatim: choice.label)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 9)
+            }
+            .buttonStyle(.desktopFlat)
+            .accessibilityIdentifier("service-approval-choice-\(index)")
+            .accessibilityLabel(Text(L10n.text(effect(choice))))
+            .accessibilityValue(Text(verbatim: choice.label))
+        }
     }
 
     private func effect(_ choice: ServiceApprovalChoice) -> LocalizedText {
@@ -213,5 +265,59 @@ struct ServiceApprovalSheet: View {
             Text(verbatim: value).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct GmailRecipients: View {
+    let mail: GmailReviewMessage
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ReviewField(title: L10n.text("To"), value: mail.to)
+            ReviewField(title: ccText("Cc", "抄送"), value: mail.cc.isEmpty ? "—" : mail.cc)
+            ReviewField(title: ccText("Bcc", "密送"), value: mail.bcc.isEmpty ? "—" : mail.bcc)
+        }
+    }
+}
+
+private struct GmailReviewFields: View {
+    let mail: GmailReviewMessage
+
+    private var title: String {
+        switch mail.operation {
+        case .draft: ccText("Draft", "草稿")
+        case .send: ccText("Outgoing message", "待发送邮件")
+        case .reply: ccText("Reply", "回复邮件")
+        case .forward: ccText("Forward", "转发邮件")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).desktopUIFont(.headline).accessibilityAddTraits(.isHeader)
+            ReviewField(title: L10n.text("From"), value: mail.from)
+            GmailRecipients(mail: mail)
+            ReviewField(title: ccText("Reply-To", "回复地址"), value: mail.replyTo)
+            ReviewField(title: L10n.text("Attachments"), value: mail.attachments)
+            ReviewField(title: L10n.text("Subject"), value: mail.subject)
+            if mail.operation == .forward {
+                Text(ccText("The complete original message below will be forwarded.", "将转发下方原信全文。"))
+                    .foregroundStyle(DesktopWarning())
+            }
+            Text(mail.includesLegacyOriginal ? ccText("Message and original", "正文及原信") : ccText("Message", "正文"))
+                .desktopUIFont(.headline).accessibilityAddTraits(.isHeader)
+            Text(verbatim: mail.body).desktopContentFont().fixedSize(horizontal: false, vertical: true)
+            if let source = mail.original {
+                Divider()
+                Text(ccText("Original message", "原信")).desktopUIFont(.headline).accessibilityAddTraits(.isHeader)
+                ReviewField(title: L10n.text("From"), value: source.from)
+                ReviewField(title: ccText("Reply-To", "回复地址"), value: source.replyTo)
+                ReviewField(title: L10n.text("To"), value: source.to)
+                ReviewField(title: ccText("Cc", "抄送"), value: source.cc.isEmpty ? "—" : source.cc)
+                ReviewField(title: ccText("Date", "日期"), value: source.date)
+                ReviewField(title: L10n.text("Subject"), value: source.subject)
+                Text(verbatim: source.body).desktopContentFont().fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
