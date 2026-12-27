@@ -9,7 +9,7 @@ import Testing
 /// user's question nor the main delivery. Inspect what the next request was
 /// actually sent, not just the follow-up row in the synchronized transcript.
 struct FollowUpReplayTests {
-    @Test(arguments:["apples","tail","implicit","plain"],[false,true])
+    @Test(arguments:["apples","tail","implicit","plain","combined"],[false,true])
     func independentAnswerReachesOnlyTheLocalSuccessor(_ sample: String, _ restart: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -20,7 +20,7 @@ struct FollowUpReplayTests {
         case "apples":
             question = "10 个苹果吃掉 3 个还剩几个？"
             supplement = "插问：" + question
-        case "tail":
+        case "tail", "combined":
             question = "12 加 17 等于多少？"
             supplement = "插问一个小问题：" + question + "请先答这一点，再继续原来的清单，不要省略最后的编号。"
         case "implicit":
@@ -30,10 +30,12 @@ struct FollowUpReplayTests {
             question = "How many wheels does a bicycle have?"
             supplement = "Side question: " + question
         }
-        let afterDispatch = sample == "apples" || sample == "plain"
+        let combined = sample == "combined"
+        let afterDispatch = sample == "apples" || sample == "plain" || combined
         let next = "复述刚才插问的答复，然后给出清单里的编号。"
         let marker = "Side answer " + String(UUID().uuidString.prefix(8))
         let answer = "1. 取票。2. 排队。3. 出示编号 MU58。"
+        let delivery = combined ? marker + "\n\n" + answer : answer
         let refused = "插问：海水为什么是咸的？"
         let lateRevision = "插问一个小问题：18 加 5 是多少？请先答这一点，再继续原来的清单，不要省略最后的编号。"
         let store = f.service.store
@@ -50,6 +52,7 @@ struct FollowUpReplayTests {
             let received = try await f.sendFollowUp(to:parent,mode:.steer,supplement)
             #expect(received.answer == nil && received.status == .received)
             try await f.expectFinalSlotConflict(parent,refused)
+            try await f.expectFinalSlotConflict(parent,lateRevision)
             if !restart { try await f.sendFollowUp(to:parent,mode:.queue,next,by:f.owner) }
             #expect(try await store.claimQueuedReply() == nil)
         }
@@ -84,18 +87,23 @@ struct FollowUpReplayTests {
                     let count = steps.withLock { $0.append("main"); return $0.count }
                     if afterDispatch && count == 1 {
                         await emit("1. 取票。")
-                        if sample == "plain" {
-                            // A new main constraint plus an independent answer
-                            // cannot both fit into the last remaining reply.
-                            try await f.expectFinalSlotConflict(parent,lateRevision)
-                        }
                         try await addQuestion()
                     }
                     if sample == "tail" {
                         #expect(input.userUpdates.contains { $0.contains("不要省略最后的编号") })
                     }
                     #expect(!body.contains(next) && !body.contains(marker))
-                    output = answer
+                    if combined {
+                        if count == 1 {
+                            #expect(!body.contains(question))
+                            output = "Superseded main reply"
+                        } else {
+                            #expect(count == 2 && input.userUpdates == [supplement])
+                            #expect(body.contains(question) && body.contains("不要省略最后的编号"))
+                            #expect(!body.contains("Superseded main reply"))
+                            output = delivery
+                        }
+                    } else { output = answer }
                 } else {
                     steps.withLock { $0.append("side") }
                     #expect(input.currentMessage.text == question)
@@ -113,16 +121,27 @@ struct FollowUpReplayTests {
                 registry:.init(workspace:service.host.directory),useLoop:true).run()
         }
         try #require(await run(f.service,library.library,parent) == .completed)
-        let order = afterDispatch ? ["main","side"] : ["side","main"]
+        let order = combined ? ["main","main"] : (afterDispatch ? ["main","side"] : ["side","main"])
         #expect(steps.withLock { $0 } == order)
         let live = restart ? try await AidesService(host:f.service.host) : f.service
         let models = restart ? try await ReviewTestLibrary(root:f.root,store:live.store).library : library.library
         let state = await live.store.snapshot()
         let accepted = state.chatState(for:f.owner).chatFollowUps
         let receipt = try #require(accepted.first)
-        #expect(receipt.answer == marker && receipt.continued == true && receipt.status == .applied)
+        #expect(receipt.answer == (combined ? nil : marker) && receipt.continued == true && receipt.status == .applied)
+        if combined {
+            let pin = try #require(state.context.requests[parent.run.id])
+            let item = try #require(pin.followUps?.first)
+            #expect(item.questionDelivery == .combined && item.steeringText == supplement)
+            #expect(item.sideReplyID == nil && item.sideDispatchID == nil && item.sideReplyDigest == nil)
+            #expect(pin.steering.noLookup && pin.steering.blocks(.createReport))
+            let calls = state.context.calls.filter { $0.value.taskID == parent.run.id && $0.value.purpose == .reply }
+            #expect(calls.count == OperationLimits.replies && calls.values.allSatisfy { $0.receivedAt != nil })
+            let final = try #require(pin.steeredReplyID)
+            #expect(calls[final]?.receivedAt != nil)
+        }
         #expect(accepted.map(\.text) == (restart ? [supplement] : [supplement,next]))
-        #expect(state.app.chats.first?.messages.first { $0.id == parent.run.id }?.text == answer)
+        #expect(state.app.chats.first?.messages.first { $0.id == parent.run.id }?.text == delivery)
         if restart { try await submit(live,text:next) }
         let successor = try #require(try await live.store.claimQueuedReply())
         if !restart { #expect(successor.run.id == accepted.last?.queuedTaskID) }

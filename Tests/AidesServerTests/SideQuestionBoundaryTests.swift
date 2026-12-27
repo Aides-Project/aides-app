@@ -74,6 +74,10 @@ struct SideQuestionBoundaryTests {
             try state.reserveCall(first, for: parent, purpose: .reply, modelID: f.model.id)
             state.context.calls[first]?.dispatchedAt = .now
         }
+        // An interrupted or legacy reservation has no attestation that it
+        // is a plain main reply. A side amendment cannot rely on it.
+        let amendment = "Side question: What is a stanza? Resume the welcome, keep the final heading."
+        try await f.expectFinalSlotConflict(parent, amendment)
         let simple = "插问：一打有多少个？"
         if sideAlreadyReceived {
             try await f.sendFollowUp(to: parent, mode: .steer, simple)
