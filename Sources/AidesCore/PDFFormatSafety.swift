@@ -1,19 +1,24 @@
 import Foundation
 import PDFKit
 
+package enum FormatFailure: String, Error {
+    case invalid, denied, limit, unavailable, failed
+}
+
 /// The catalog check follows resolved objects, including compressed ones.
 /// Do not infer signature or action status solely from unparsed file bytes.
-final class PDFFormatSafety {
+package final class PDFFormatSafety {
+    package init() {}
     private var dictionaries = Set<CGPDFDictionaryRef>()
     private var arrays = Set<CGPDFArrayRef>()
     private var catalogOnly = true
     private var remainingObjects = 100_000
     private var remainingPixels = 96_000_000
     private var remainingDecoded = 64 << 20
-    private(set) var signed = false
-    private(set) var complex = false
+    package private(set) var signed = false
+    package private(set) var complex = false
 
-    func open(_ data: Data) throws -> PDFDocument {
+    package func open(_ data: Data) throws -> PDFDocument {
         try checkEnvelope(data)
         guard let document = PDFDocument(data: data) else { throw FormatFailure.invalid }
         guard !document.isLocked, document.allowsCopying else { throw FormatFailure.denied }
@@ -52,7 +57,7 @@ final class PDFFormatSafety {
         }
     }
 
-    func check(_ page: PDFPage) throws {
+    package func check(_ page: PDFPage) throws {
         guard let ref = page.pageRef, page.rotation.isMultiple(of: 90) else { throw FormatFailure.invalid }
         for type in [CGPDFBox.mediaBox, .cropBox] {
             let box = ref.getBoxRect(type)

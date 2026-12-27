@@ -4,13 +4,14 @@ import PDFKit
 /// One immutable local PDF per read. Page numbers are one-based throughout.
 package final class DocumentPages {
     private let document: PDFDocument
+    private let safety = PDFFormatSafety()
     private let deadline = ContinuousClock.now + .seconds(18)
     private var timing = [String:Int]()
     private var characters = 0
     private var renders = 0
 
     private init(_ bytes: Data) throws {
-        guard !bytes.isEmpty, bytes.count <= 32 << 20, let pdf = PDFDocument(data: bytes),
+        guard !bytes.isEmpty, bytes.count <= 32 << 20, let pdf = try? safety.open(bytes),
               !pdf.isEncrypted, !pdf.isLocked, pdf.allowsCopying, (1...300).contains(pdf.pageCount)
         else { throw StorageError("Unreadable or oversized PDF.") }
         document = pdf
@@ -21,6 +22,8 @@ package final class DocumentPages {
         guard ContinuousClock.now < deadline, let page = document.page(at: number - 1) else {
             throw SelectedMaterial.narrow
         }
+        do { try safety.check(page) }
+        catch { throw StorageError("Unreadable or oversized PDF.") }
         return page
     }
 
@@ -29,10 +32,39 @@ package final class DocumentPages {
         defer { timing["native",default:0] += SelectedMaterial.ms(start) }
         let page = try checked(number)
         guard page.numberOfCharacters <= 150_000 else { throw SelectedMaterial.narrow }
-        let value = page.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let value = page.string ?? ""
         characters += value.utf8.count
         guard characters <= 4 << 20 else { throw SelectedMaterial.narrow }
-        return value
+        return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : value
+    }
+
+    // A whole-page scan can lose thin digits when Core Graphics interpolates
+    // it and Vision shrinks it again. Use the embedded dimensions when its
+    // aspect matches. Do not decode embedded streams or follow references.
+    private static func scanSize(_ ref: CGPDFPage, original: CGSize) throws -> CGSize? {
+        var resources: CGPDFDictionaryRef?, objects: CGPDFDictionaryRef?
+        guard let dictionary = ref.dictionary, CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources), let resources,
+              CGPDFDictionaryGetDictionary(resources, "XObject", &objects), let objects else { return nil }
+        guard CGPDFDictionaryGetCount(objects) <= 128 else { throw SelectedMaterial.narrow }
+        var found: CGSize?, pixels = 0
+        CGPDFDictionaryApplyBlock(objects, { key, _, _ in
+            var stream: CGPDFStreamRef?
+            guard CGPDFDictionaryGetStream(objects, key, &stream), let stream,
+                  let entry = CGPDFStreamGetDictionary(stream) else { return true }
+            var w: CGPDFInteger = 0, h: CGPDFInteger = 0
+            guard CGPDFDictionaryGetInteger(entry, "Width", &w),
+                  CGPDFDictionaryGetInteger(entry, "Height", &h) else { return true }
+            guard w > 0, h > 0, w <= (50_000_000 - pixels) / h else { pixels = 50_000_001; return false }
+            pixels += w*h
+            guard (700...2400).contains(max(w,h)) else { return true }
+            if (w > h) != (original.width > original.height) { swap(&w,&h) }
+            let candidate = CGSize(width: w, height: h)
+            if abs(candidate.width / candidate.height - original.width / original.height) < 0.003,
+               candidate.height > (found?.height ?? 0) { found = candidate }
+            return true
+        }, nil)
+        guard pixels <= 50_000_000 else { throw SelectedMaterial.narrow }
+        return found
     }
 
     private func render(_ number: Int) throws -> CGImage {
@@ -46,7 +78,8 @@ package final class DocumentPages {
         guard box.origin.x.isFinite, box.origin.y.isFinite, min(size.width,size.height) >= 1,
               max(size.width,size.height) <= 14_400 else { throw StorageError("Unreadable or oversized PDF.") }
         let factor = min(3, 2100 / max(size.width,size.height))
-        let width = Int(size.width * factor), height = Int(size.height * factor)
+        let scan = try Self.scanSize(ref, original: size)
+        let width = Int(scan?.width ?? size.width * factor), height = Int(scan?.height ?? size.height * factor)
         return try MaterialVision.bitmap(width, height) { context in
             context.concatenate(ref.getDrawingTransform(.cropBox,
                 rect: CGRect(x: 0, y: 0, width: width, height: height), rotate: 0, preserveAspectRatio: true))
@@ -107,6 +140,7 @@ package final class DocumentPages {
             let hits = try MaterialRanking.hits(options.query, in: (1...count).map { recognized[$0] ?? native[$0] ?? "" })
             reader.timing["search"] = SelectedMaterial.ms(start)
             if count <= 3 { pages = Array(1...count) }
+            else if options.query.isEmpty { pages = [1,(count+1)/2,count] }
             else if !hits.isEmpty {
                 let top = hits[0]+1
                 var selected = Set(hits.prefix(3).map { $0+1 })
@@ -120,10 +154,14 @@ package final class DocumentPages {
             throw StorageError("Choose up to three pages to include images.")
         }
         let list = pages.map(String.init).joined(separator: ",")
-        let selection = explicit.isEmpty ? "Search preview" : "Selected pages"
+        let selection = explicit.isEmpty ? (options.query.isEmpty ? "Sample" : "Search preview") : "Selected pages"
         draft.coverage = ["\(selection) · p. \(list) / \(count). Only listed pages included. OCR can miss or misread values.",
             options.pixels ? "Images included for listed pages." :
             "Text only. No pixels. Chart heights, colours and spatial relationships are unverified."]
+        let compact = explicit.isEmpty && pages.count > 1
+        if compact {
+            draft.coverage.append("Line excerpts only. Nonconsecutive lines are separate. Select a single page for full text.")
+        }
         for i in pages {
             try autoreleasepool {
                 let original = try native[i] ?? reader.native(i)
@@ -132,8 +170,17 @@ package final class DocumentPages {
                 if let existing = recognized[i] { addition = existing }
                 else if let image { addition = try reader.recognize(image, beside: original) }
                 else { addition = "" }
-                if !original.isEmpty { draft.text.append("Page \(i) · PDF text layer\n" + original) }
-                if !addition.isEmpty { draft.text.append("Page \(i) · OCR, unverified\n" + addition) }
+                if compact {
+                    let bytes = 3150 / pages.count
+                    let added = try preview(addition, options.query, bytes: original.isEmpty ? bytes : bytes/3)
+                    let text = try preview(original, options.query, bytes: bytes - added.utf8.count)
+                    if !text.isEmpty { draft.text.append("Page \(i) · PDF text layer\n" + text) }
+                    if !added.isEmpty { draft.text.append("Page \(i) · OCR, unverified\n" + added) }
+                    if text.isEmpty && added.isEmpty { draft.coverage.append("Page \(i) · No lines fit the preview.") }
+                } else {
+                    if !original.isEmpty { draft.text.append("Page \(i) · PDF text layer\n" + original) }
+                    if !addition.isEmpty { draft.text.append("Page \(i) · OCR, unverified\n" + addition) }
+                }
                 if original.isEmpty && addition.isEmpty { draft.coverage.append("Page \(i) · No text recognized.") }
                 if options.pixels, let image {
                     let budget = ChatImageSnapshot.maximumGroupBytes / pages.count
@@ -143,5 +190,22 @@ package final class DocumentPages {
         }
         draft.timing = reader.timing
         return draft
+    }
+
+    private static func preview(_ text: String, _ query: String, bytes: Int) throws -> String {
+        guard text.utf8.count > bytes else { return text }
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
+        let matches = try MaterialRanking.hits(query, in: lines).prefix(6)
+        var priority = Array(matches) + [0,1,2,3]
+        priority += matches.flatMap { [$0-1, $0+1] }
+        priority += [lines.count-1, lines.count-2] + Array(lines.indices.prefix(14))
+        var chosen = Set<Int>(), remaining = bytes
+        for i in priority where lines.indices.contains(i) && !lines[i].isEmpty && !chosen.contains(i) {
+            let size = lines[i].utf8.count + 10
+            guard size <= remaining else { continue }
+            chosen.insert(i)
+            remaining -= size
+        }
+        return chosen.sorted().map { "L\($0+1) " + lines[$0] }.joined(separator: "\n")
     }
 }

@@ -47,13 +47,16 @@ public enum ChatFileSnapshot {
             if isImage {
                 attachment = ChatFileAttachment(name: name, image: try ChatImageSnapshot.make(from: bytes))
             } else if url.pathExtension.lowercased() == "pdf" {
-                guard let pdf = PDFDocument(data: bytes), !pdf.isEncrypted, !pdf.isLocked, pdf.allowsCopying,
+                let safety = PDFFormatSafety()
+                guard let pdf = try? safety.open(bytes), !pdf.isEncrypted, !pdf.isLocked, pdf.allowsCopying,
                       (1...100).contains(pdf.pageCount) else {
                     throw StorageError("Unreadable or oversized PDF.")
                 }
                 var extracted = "PDF text layer only. Figures and scanned content have not been read.\n"
                 for page in 0..<pdf.pageCount {
-                    guard let text = pdf.page(at: page)?.string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    guard let source = pdf.page(at: page), (try? safety.check(source)) != nil,
+                          source.numberOfCharacters <= 32_768, let text = source.string,
+                          !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                         throw StorageError("No readable text. Scanned pages need text recognition.")
                     }
                     extracted += "Page \(page + 1) · PDF text layer\n" + text + "\n"

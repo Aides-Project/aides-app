@@ -47,6 +47,22 @@ private func pdfJob(_ files: [Data], _ params: CJ, export: Bool = false) async t
 }
 
 struct PDFFormatTests {
+    @Test func chatAndLibraryUseTheSamePageAndCatalogChecks() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "synthetic.pdf")
+        let plain = fixture()
+        for data in [Data(plain.dropLast(8)), fixture(catalog:"/OpenAction << /S /JavaScript >>"), fixture(imageWidth:12001)] {
+            try data.write(to: file)
+            let doc = LibraryDocument(binding: UUID(),name:"synthetic.pdf",digest: LocalImport.digest(data),version:1)
+            #expect(throws: (any Error).self) { try Passage.parse(doc,bytes:data) }
+            await #expect(throws: (any Error).self) {
+                try await SelectedMaterial.read(file,options:.init(query:"",range:"2"))
+            }
+        }
+    }
+
     @Test func searchesSelectedPagesInSandboxAndDistinguishesImagePages() async throws {
         let data = fixture()
         let inspected = try await pdfJob([data], .object([:]))

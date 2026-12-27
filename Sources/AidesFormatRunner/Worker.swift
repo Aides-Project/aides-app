@@ -1,9 +1,7 @@
 import AidesCore
 import Foundation
 
-enum FormatFailure: String, Error {
-    case invalid, denied, limit, unavailable, failed
-}
+typealias FormatFailure = AidesCore.FormatFailure
 
 struct FormatResult {
     let result: ComponentJSON
