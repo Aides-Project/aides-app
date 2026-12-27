@@ -167,7 +167,7 @@ struct GitHubRepositoryPicker: View {
 
     var body: some View {
         if let directory = visible {
-            Text(verbatim:"GitHub · @" + directory.login).desktopUIFont(.headline)
+            SettingsDetail("GitHub", value: "@" + directory.login)
             if directory.rows.isEmpty {
                 Text(L10n.text("No accessible repositories. Check the installation and organization approval on GitHub."))
                     .desktopUIFont(.callout)
@@ -178,19 +178,25 @@ struct GitHubRepositoryPicker: View {
             Text(error.message).foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
         }
         HStack {
-            Button(L10n.text("Reload repositories")) { reload = UUID() }.disabled(loading)
+            Button(L10n.text("Reload repositories")) { reload = UUID() }
+                .buttonStyle(.desktopFlat).disabled(loading)
             if loading { ProgressView().controlSize(.small) }
         }
         .task(id:reload) { await load() }
         Link(L10n.text("Manage GitHub App installations"),destination:URL(string:"https://github.com/settings/installations")!)
+            .desktopLink()
     }
 
     @ViewBuilder private func choices(_ directory: GitHubRepositoryDirectory) -> some View {
         let selection = directory.selection(draft.value,epoch:client.epoch)
         let groups = Dictionary(grouping:directory.rows,by:\.installation)
         let rows = Self.filtered(groups[installation] ?? [], search: search, keeping: selection?.id)
+        let owners = groups.mapValues { $0.first?.raw.text("owner") ?? "" }
+        let counts = Dictionary(grouping: owners.values, by: { $0.lowercased() }).mapValues(\.count)
         let installations = groups.keys.sorted().map { id in
-            DesktopOption(id, (groups[id]?.first?.raw.text("owner") ?? "") + " · #" + String(id))
+            let owner = owners[id] ?? ""
+            let duplicate = (counts[owner.lowercased()] ?? 0) > 1
+            return DesktopOption(id, duplicate ? owner + " (#" + String(id) + ")" : owner)
         }
         DesktopPicker(L10n.text("App installation"), selection: Binding(get: { installation }, set: { next in
             if next != installation { installation = next; search = ""; draft.clearGitHubSelection() }
@@ -204,6 +210,11 @@ struct GitHubRepositoryPicker: View {
                             .focused($searching).accessibilityIdentifier("github-repository-search")
                         DesktopClearSearch(text: $search) { searching = true }
                     }.desktopInput(.search)
+                    if !search.trimmed.isEmpty && !rows.contains(where: { $0.fullName.localizedCaseInsensitiveContains(search.trimmed) }) {
+                        Text(selection == nil ? L10n.text("No results") :
+                            ccText("No matches. Your selected repository is unchanged.", "没有匹配的仓库。已保留当前选择。"))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    }
                     DesktopPicker(L10n.text("Repository"), selection: Binding(get: { selection?.id ?? 0 }, set: { id in
                         draft.selectGitHubRepository(rows.first { $0.id == id })
                     }), options: [DesktopOption(0, L10n.text("None"))] + rows.map { DesktopOption($0.id, $0.fullName) })
@@ -214,7 +225,7 @@ struct GitHubRepositoryPicker: View {
                 } else if let selection {
                     let granted = Set(account.strings("scopes")).intersection(selection.raw.strings("scopes"))
                     Text(granted.isEmpty ? L10n.text("The account and installation have no permissions in common.") :
-                            granted.sorted().map(GitHubPermissions.title).joined(separator:" · "))
+                            granted.sorted().map(GitHubPermissions.title).joined(separator:"\n"))
                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 }
             }

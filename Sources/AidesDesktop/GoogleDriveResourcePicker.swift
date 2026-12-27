@@ -101,6 +101,7 @@ struct GoogleDriveResourcePicker: View {
                         // Reconfirm the same provider ID and metadata after review.
                         request = .select(candidate.item)
                     }
+                    .buttonStyle(.desktopFlatProminent)
                     .accessibilityIdentifier("drive-confirm-item")
                 }
             } else if request != nil {
@@ -112,6 +113,9 @@ struct GoogleDriveResourcePicker: View {
                     }
                     Button(L10n.text("Cancel")) { request = nil; candidate = nil }
                 }
+            } else if !scope.current(client) {
+                Text(ccText("The connection changed. Reopen this setting to verify access.",
+                            "连接已变更。请重新打开此设置以核实访问权限。")).foregroundStyle(DesktopWarning())
             } else if availability == nil || availability == .unavailable {
                 if let failure {
                     Text(failure).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
@@ -119,11 +123,11 @@ struct GoogleDriveResourcePicker: View {
                 Button(L10n.text("Retry")) { request = .discover }
             } else {
                 Button(L10n.text("Choose from authorized items…")) { request = .list([0]) }
-                Button(L10n.text("Authorize another Google Drive item…")) { request = .authorize }
-                    .disabled(availability == .authorizedOnly)
                 if availability == .authorizedOnly {
                     Text(L10n.text("Google Picker is unavailable on this host. You can still select previously authorized items."))
                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                } else {
+                    Button(L10n.text("Authorize another Google Drive item…")) { request = .authorize }
                 }
                 if let page { list(page) }
             }
@@ -140,6 +144,7 @@ struct GoogleDriveResourcePicker: View {
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
         }
+        .buttonStyle(.desktopFlat)
         .privacySensitive()
         .accessibilityIdentifier("drive-resource-picker")
         .task(id:request) {
@@ -163,8 +168,10 @@ struct GoogleDriveResourcePicker: View {
                           self.page?.items.contains(item) == true else { return }
                     candidate = GoogleDriveSelection(scope: scope, item: item)
                 }
-            ), options: page.items.map {
-                DesktopOption<String?>($0.id, $0.title, systemImage: $0.folder ? "folder" : "doc", detail: identity($0))
+            ), options: page.items.map { item in
+                DesktopOption<String?>(item.id, item.title, systemImage: item.folder ? "folder" : "doc",
+                    detail: page.items.contains { $0.id != item.id && $0.title.caseInsensitiveCompare(item.title) == .orderedSame }
+                        ? identity(item) : nil)
             }, showsLabel: false)
         }
         SettingsActions {
@@ -179,15 +186,15 @@ struct GoogleDriveResourcePicker: View {
     }
 
     private func identity(_ item: GoogleDriveChoice) -> String {
-        [item.driveID, item.id].compactMap { $0 }.joined(separator:" · ")
+        [item.driveID, item.id].compactMap { $0 }.joined(separator:" / ")
     }
 
     private func itemLabel(_ item: GoogleDriveChoice) -> some View {
         VStack(alignment:.leading,spacing:3) {
             Label(item.title,systemImage:item.folder ? "folder" : "doc").desktopUIFont(.headline)
             DisclosureGroup(L10n.text("Technical details")) {
-                Text(verbatim:identity(item)).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                if let drive = item.driveID { SettingsDetail(ccText("Drive ID", "云盘编号"), value: drive) }
+                SettingsDetail(ccText("Item ID", "项目编号"), value: item.id)
             }.desktopUIFont(.caption)
         }.accessibilityElement(children:.contain)
     }

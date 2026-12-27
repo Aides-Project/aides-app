@@ -344,6 +344,7 @@ struct ServiceResourceEditor: View {
                     Text(verbatim:tenant).desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
                     Spacer()
                     Button(ccText("Remove","移除")) { update(selection.filter { $0 != tenant }) }
+                        .buttonStyle(.desktopFlat)
                         .accessibilityHint(Text(verbatim:tenant))
                 }
             }
@@ -394,7 +395,7 @@ struct ServiceResourceEditor: View {
     }
 
     @ViewBuilder private var validation: some View {
-        if (service.uploadSource && selection.count != 1) || !selection.allSatisfy(service.validID) || Set(selection).count != selection.count ||
+        if (service.uploadSource && selection.count > 1) || !selection.allSatisfy(service.validID) || Set(selection).count != selection.count ||
             (service.singleResource && selection.count > 1) {
             Text(L10n.text("Check for empty or repeated IDs, extra spaces and invalid formats."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())

@@ -124,13 +124,14 @@ struct DriveAgentPicker: View {
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
             } else if action == .discover {
                 ProgressView().controlSize(.small)
-            } else {
+            } else if scope.current(client) {
                 Button(L10n.text("Retry")) { action = .discover }
             }
             if let message {
                 Text(message).desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
             }
         }
+        .buttonStyle(.desktopFlat)
         .preference(key: SettingsBusyKey.self, value: action == .submit)
         .onAppear { if registration == nil && action == nil { action = .discover } }
         .onChange(of: scope.current(client), initial: true) { _, live in
