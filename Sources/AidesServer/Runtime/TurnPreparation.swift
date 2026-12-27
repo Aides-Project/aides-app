@@ -55,6 +55,9 @@ struct TurnPreparation: Sendable {
             }
             return direct
         }
+        if let question = pin.pendingQuestion {
+            try await gateway.answerQuestion(question, claim: claim, model: model, registry: registry)
+        }
         if pin.selection?.analysisDocuments != nil {
             // Reject incompatible device actions before any project side
             // effects. Recheck authority and budget at worker dispatch.
@@ -163,6 +166,9 @@ struct TurnPreparation: Sendable {
                 try await gateway.account(result, owner: claim.owner)
                 inputTokens += result.output.inputTokens ?? 0
                 lookups += 1
+                if let question = await latestState().context.requests[claim.run.id]?.pendingQuestion {
+                    try await gateway.answerQuestion(question, claim: claim, model: model, registry: registry)
+                }
                 try policy.validate(await latestState())
                 // Advance the evidence step only for a current proposal.
                 // The durable dispatch above still consumed a call slot.

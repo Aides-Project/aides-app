@@ -52,8 +52,13 @@ struct ModelGateway: Sendable {
                 try policy.validateMaterial(state)
                 try policy.checkServiceDestination(model, purpose: purpose, in: state)
                 try policy.checkDeadline()
-                if purpose == .reply, state.context.requests[policy.claim.run.id]?.hasQuestion == true {
-                    guard state.hasReplySlot(policy.claim.run.id) else { throw SteeringLimit() }
+                if purpose == .reply, let pin = state.context.requests[policy.claim.run.id], pin.hasQuestion {
+                    guard state.hasReplySlot(pin.taskID) else { throw SteeringLimit() }
+                    if let question = pin.pendingQuestion {
+                        guard policy.plan.sideQuestionID == question.display.id else { throw SideQuestionPending() }
+                        guard question.sideDispatchID == nil else { throw ObsoleteAttempt() }
+                        state.context.requests[pin.taskID]?.followUps?[question.display.sequence - 1].sideDispatchID = id
+                    }
                 }
                 if policy.plan.steering.sequence > 0 && purpose != .review {
                     guard state.hasReplySlot(policy.claim.run.id) else { throw SteeringLimit() }

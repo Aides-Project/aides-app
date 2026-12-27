@@ -197,3 +197,43 @@ extension SteerRuntimeTests {
         #expect(!context.history.contains { $0.sourceMessageID == second.id })
     }
 }
+
+extension SteerRuntimeTests {
+    @Test func aSeparateQuestionDoesNotConsumeOrOverrideTheMainInstructions() {
+        let first = item(1, "Keep the original headings.")
+        var side = item(2, "Side question: What is a palindrome? Then continue the outline.")
+        #expect(side.questionText == "What is a palindrome?")
+        side.independentQuestion = true
+        #expect(SteeringSnapshot([first, side]) == SteeringSnapshot([first]))
+        #expect(item(1, "插问 蓝色和绿色混合是什么颜色？先回答再继续清单").questionText == "蓝色和绿色混合是什么颜色？")
+        #expect(item(1, "插问：相邻的两项有哪些？之后不要写文件。").questionText == nil)
+        #expect(item(1, "Side question: What is a haiku? Do not read the file.").questionText == nil)
+        #expect(item(1, "Explain “Side question: can I change the goal?”").questionText == nil)
+        #expect(item(1, "Should the report have a different title?").questionText == nil)
+    }
+}
+
+extension SteerRuntimeTests {
+    @Test func interruptedSideAnswerIsNotRepeatedAfterReopen() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = f.service
+        let request = NewMessage(text: "Write a welcome.", modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, requestID: UUID())
+        _ = try await service.message(in: f.chat.id, input: request, deviceID: f.owner)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let update = try await f.sendFollowUp(to: claim, mode: .steer, "Side question: What is a palindrome?")
+        let call = UUID()
+        try await service.store.update { state in
+            try state.reserveCall(call, for: claim, purpose: .reply, modelID: f.model.id)
+            state.context.calls[call]?.dispatchedAt = .now
+            state.context.requests[claim.run.id]?.followUps?[0].sideDispatchID = call
+        }
+        let reopened = try await AidesService(host: service.host)
+        let state = await reopened.store.snapshot()
+        let item = try #require(state.context.requests[claim.run.id]?.pendingQuestion)
+        #expect(item.display.id == update.id && item.sideDispatchID == call && item.sideReplyID == nil)
+        #expect(state.context.calls[call]?.receivedAt == nil && state.hasReplySlot(claim.run.id))
+    }
+}

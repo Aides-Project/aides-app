@@ -106,7 +106,8 @@ extension ServerState {
         guard let request = context.requests[run.id], request.steering.sequence > 0 else {
             throw ObsoleteAttempt()
         }
-        guard hasReplySlot(run.id, reserving: request.pendingQuestion == nil ? 0 : 1) else {
+        let unsentQuestion = request.pendingQuestion.map { $0.sideDispatchID == nil } ?? false
+        guard hasReplySlot(run.id, reserving: unsentQuestion ? 1 : 0) else {
             throw Abort(.conflict, reason: "The last reply is in progress. Queue this message or send it after the task finishes.")
         }
         let pendingApproval = ["ask", "manual", "reviewSuggested", "reviewUnavailable", "componentApproval",

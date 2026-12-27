@@ -137,6 +137,8 @@ actor AgentRuntime {
                 }
                 try await finish(result, policy: policy, mayCorrect: true)
                 return
+            } catch is SideQuestionPending {
+                continue
             } catch is SteeringChanged {
                 // No restart of the tool loop. The new generation reuses
                 // the same verified receipts and consumes a reply slot.

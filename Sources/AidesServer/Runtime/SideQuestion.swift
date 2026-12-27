@@ -88,7 +88,9 @@ extension ModelGateway {
         plan.sideQuestionID = item.display.id
         let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
         let result: CallResult?
-        do { result = try await invoke(policy) }
+        // After a restart, an uncertain handoff has already spent its slot.
+        // Never replay it at the expense of the original task.
+        do { result = item.sideDispatchID == nil ? try await invoke(policy) : nil }
         catch is ObsoleteAttempt { throw ObsoleteAttempt() }
         catch is ApprovalExpired { throw ApprovalExpired(StorageError("The question's approval changed.")) }
         catch {
@@ -104,7 +106,8 @@ extension ModelGateway {
                     $0.display.id == item.display.id
                 }) else { throw ObsoleteAttempt() }
                 if let result {
-                    guard state.context.calls[result.id]?.purpose == .reply,
+                    guard state.context.requests[id]?.followUps?[index].sideDispatchID == result.id,
+                          state.context.calls[result.id]?.purpose == .reply,
                           state.context.calls[result.id]?.modelID == model.id,
                           state.receive(result, for: claim.owner) else { throw ObsoleteAttempt() }
                     state.context.requests[id]?.followUps?[index].sideReplyID = result.id

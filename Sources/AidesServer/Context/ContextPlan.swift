@@ -21,6 +21,7 @@ struct RunFollowUp: Codable, Sendable {
     let digest: String
     var display: ChatFollowUp
     var independentQuestion: Bool?
+    var sideDispatchID: UUID?
     var sideReplyID: UUID?
     var cloudModel: TaskBasis.Model?
     var cloudPreferenceRevision: Int?
