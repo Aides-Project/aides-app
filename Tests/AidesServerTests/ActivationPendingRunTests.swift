@@ -140,17 +140,43 @@ struct ActivationPendingRunTests {
         defer { f.base.cleanup() }
         try await f.proposeChange()
         let decision = try await f.review(allow: true)
-        let sent = UUID(), uncertain = UUID(), other = UUID()
-        try await f.service.store.update { state in
+        let sent = UUID(), uncertain = UUID(), other = UUID(), serviceTask = UUID()
+        let sibling = try await f.service.store.update { state in
+            // An independent installation of the same descriptor in another Area.
+            let area = Area(name: "Other", icon: .book, sortOrder: 2)
+            state.app.areas.append(area)
+            try f.registry.install(ActionFixture.archive(), state: &state)
+            let key = try #require(state.installed?.keys.first { $0 != f.binding.component })
+            state.components.areaMembers?[area.id] = [key]
+            let sibling = ComponentBinding(area: area.id, component: key, kind: .connector, entry: f.binding.entry)
+            try state.bind(sibling)
             for (id, status) in [(sent,"dispatching"), (uncertain,"unknown"), (other,"waiting")] {
-                state.components.receipts[id] = .object([
-                    "binding": .id(id == other ? UUID() : f.binding.id),
+                var row: [String:CJ] = [
+                    "binding": .id(id == other ? sibling.id : f.binding.id),
                     "status": .string(status), "payload": .string("synthetic")
-                ])
+                ]
+                if id == sent { row["task"] = .id(serviceTask) }
+                state.components.receipts[id] = .object(row)
             }
+            return sibling.id
         }
+        let address = ServiceApprovals.Address(f.service.store, task: serviceTask, device: f.base.owner)
+        let prompt = ServiceApprovalPrompt(id: UUID(), operationID: sent, provider: "Synthetic", account: "Test",
+            tool: "read", message: "Preview", question: "Proceed?", choices: [
+                .init(id: "allow", label: "Once", persistent: false, denies: false)
+            ], expiresAt: .now.addingTimeInterval(30))
+        let pending = Task { try await ServiceApprovals.shared.ask(prompt, at: address, check: {}) }
+        defer { pending.cancel() }
+        for _ in 0..<200 {
+            if await ServiceApprovals.shared.prompt(at: address) != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await ServiceApprovals.shared.prompt(at: address) == prompt)
         try await change(mode, f)
+        try #require(await ServiceApprovals.shared.prompt(at: address) == nil)
+        #expect(try await pending.value == nil)
         let after = await f.latest()
+        #expect(after.bindings?.contains { $0.id == sibling } == true)
         #expect(after.components.receipts[decision.id]?["status"] == .string("denied"))
         #expect(after.components.receipts[other]?["status"] == .string("waiting"))
         #expect(after.components.receipts[other]?["payload"] == .string("synthetic"))
