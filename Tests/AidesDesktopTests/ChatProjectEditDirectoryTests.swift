@@ -116,8 +116,7 @@ extension ChatProjectEditActionTests {
         let workspace = Workspace()
         workspace.testingAppleRegistry = { AppleServiceRegistry([], session: { .interactive }, permits: { _, _ in false }) }
         defer {
-            try? workspace.authenticated().requests?.invalidate()
-            workspace.files.stop()
+            workspace.stopTestPeer()
             transport.invalidateAndCancel()
             EditActionTransport.peer = nil
         }

@@ -58,10 +58,7 @@ struct ProjectEditFolderSessionTests {
             let workspace = Workspace()
             workspace.testingAppleRegistry = { AppleServiceRegistry([], session: { .interactive }, permits: { _, _ in false }) }
             defer {
-                // Long polls and the bridge can schedule a final request during teardown.
-                // Retire the lease before invalidating its URLSession.
-                try? workspace.authenticated().requests?.invalidate()
-                workspace.files.stop()
+                workspace.stopTestPeer()
                 session.invalidateAndCancel()
             }
             try await ServerClient.$testSession.withValue(session) {

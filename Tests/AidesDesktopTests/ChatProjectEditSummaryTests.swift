@@ -95,7 +95,7 @@ struct ChatProjectEditSummaryTests {
         defer { session.invalidateAndCancel() }
         let workspace = Workspace()
         workspace.testingAppleRegistry = { AppleServiceRegistry([], session: { .interactive }, permits: { _, _ in false }) }
-        defer { try? workspace.authenticated().requests?.invalidate(); workspace.files.stop() }
+        defer { workspace.stopTestPeer() }
         var state = AppState()
         state.areas = [Area(id: Peer.area, name: "Reading", icon: .book, sortOrder: 0)]
         state.projects = [Project(name: "Reading log", areaID: Peer.area, id: Peer.project)]
@@ -155,8 +155,7 @@ struct ChatProjectEditSummaryTests {
         let workspace = Workspace()
         workspace.testingAppleRegistry = { AppleServiceRegistry([], session: { .interactive }, permits: { _, _ in false }) }
         defer {
-            try? workspace.authenticated().requests?.invalidate()
-            workspace.files.stop()
+            workspace.stopTestPeer()
             session.invalidateAndCancel()
         }
         let record = Peer.paused

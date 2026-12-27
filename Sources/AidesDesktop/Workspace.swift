@@ -54,6 +54,14 @@ final class Workspace {
         try activateFixture(initial, endpoint: peer.endpoint, credential: credential, local: local)
     }
 
+    /// Subscription polling is independent of the view request lease. Stop
+    /// both before a test invalidates its ephemeral URLSession, including
+    /// the case where one window outlives its fixture.
+    func stopTestPeer() {
+        guard testingAppleRegistry != nil else { return }
+        disconnect()
+    }
+
     private func activateFixture(_ initial: SyncBootstrap, endpoint: ServerEndpoint,
                                  credential: AccountCredential, local: Bool = false) throws {
         guard !isPreview, previewHost == nil, !hasRestored, client == nil,
