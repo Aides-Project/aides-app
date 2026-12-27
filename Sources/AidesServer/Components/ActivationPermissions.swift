@@ -63,7 +63,9 @@ extension ActivationPlanner {
         let source = try state.activationSource(request, device: device, package: package, entry: entry.id,
                                                 definition: definition, existing: existing, operations: selected)
         var effective = selected.intersection(source?["operations"]?.strings ?? Array(selected))
-        for id in selected.subtracting(effective) { pending[id] = source?["reason"]?.text ?? "authorization" }
+        for id in selected.subtracting(effective) {
+            pending[id] = source?["reasons"]?[id]?.text ?? source?["reason"]?.text ?? "authorization"
+        }
         if let awaiting = source?["pendingOperations"] { row["pendingOperations"] = awaiting }
         for op in operations where callers(op).isEmpty {
             if let id = op["id"]?.stringValue {
@@ -113,7 +115,7 @@ extension ActivationPlanner {
             return .object(fields)
         })
         if effective.isEmpty {
-            if explicit && existing != nil && intent["sources"]?[entry.id] == nil &&
+            if explicit && existing?.enabled == true && intent["sources"]?[entry.id] == nil &&
                 prior.intersection(selected).isEmpty && !prior.isEmpty {
                 // The final selected operation may itself depend on a
                 // revoked read. Never leave the old write live in that case.
@@ -125,10 +127,27 @@ extension ActivationPlanner {
             }
             return status(row, "unavailable", pending.keys.sorted().compactMap { pending[$0] }.first ?? "operation")
         }
-        if existing != nil {
+        if let existing {
+            // A version-bound proof cannot be copied into a new revision.
+            // Ask for the original source review before claiming readiness.
+            let changes = !existing.enabled || prior != effective
+            let needsProof = settings?["githubRepository"] != nil || settings?["apple"] != nil ||
+                entry.id == GoogleDrivePurpose.view.rawValue || GoogleOfficeFile(rawValue: entry.id) != nil ||
+                (entry.id == "dropbox" && !existing.enabled)
+            let cloudExpansion = existing.eligible && !effective.isSubset(of: prior)
+            if changes && intent["sources"]?[entry.id] == nil && (needsProof || cloudExpansion) {
+                for id in effective { pending[id] = "authorization" }
+                row["options"] = options(definition, selected: selected, effective: [], pending: pending)
+                row["pendingOperations"] = .array(selected.sorted().map(CJ.string))
+                row["operations"] = .array([])
+                return status(row, "review", "authorization")
+            }
             let creating = resources.contains { $0["create"] == .bool(true) }
             let selecting = intent["datasets"]?[entry.id] != nil || intent["sources"]?[entry.id] != nil
             if creating && !repair { return status(row, "review", "missingDataset") }
+            if editingFeatures && !explicit && !selecting && (creating || changes) {
+                return status(row, "review", "permissionsChanged")
+            }
             if !explicit && !prior.isSubset(of: effective) {
                 return status(row, "review", "permissionsChanged")
             }

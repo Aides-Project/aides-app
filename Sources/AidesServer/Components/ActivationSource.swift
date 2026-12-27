@@ -20,6 +20,8 @@ struct ActivationSource {
 
     init(in state: ServerState, binding: ComponentBinding, source: CJ?, device: UUID? = nil,
          committing: Bool = false) throws {
+        var binding = binding
+        if source != nil { binding.enabled = true }
         self.binding = binding
         let prior = state.components.settings[binding.id] ?? .object([:])
         var grants = try HostFileSelection.grants(prior)
@@ -38,8 +40,8 @@ struct ActivationSource {
         try source.fields("kind entry installation area id version enabled projects eligible manual expires operations resources connection githubRepository directoryToken fileTokens revokeFiles revokeDirectory appleTicket appleCloud", "source")
         let existing = state.bindings?.first { $0.id == binding.id }
         if let existing {
-            guard try state.activeBinding(existing.id).version == binding.version,
-                  existing.generation == binding.generation else { throw Abort(.conflict) }
+            guard existing.version == binding.version, existing.generation == binding.generation,
+                  state.activationRepair(existing, resume: true).issue == nil else { throw Abort(.conflict) }
         }
         guard source["kind"] == .string("connector"), source["entry"] == .string(binding.entry),
               source["installation"] == .string(binding.component), source["area"]?.uuid == binding.area,
@@ -170,6 +172,7 @@ extension ServerState {
             let order = ["unavailable","account","directory","device","resource","file","authorization"]
             result["reason"] = order.first(where:pending.values.contains).map(CJ.string)
             result["pendingOperations"] = .array(pending.keys.sorted().map(CJ.string))
+            result["reasons"] = .object(pending.mapValues(CJ.string))
         }
         return .object(result)
     }

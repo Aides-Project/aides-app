@@ -65,6 +65,7 @@ struct ActivationPlanner {
     let device: UUID
 
     var repair: Bool { intent["repair"] == .bool(true) }
+    var editingFeatures: Bool { intent["operations"] != nil || intent["enabled"] != nil }
 
     private func validateIntent() throws {
         try intent.fields("repair operations enabled bindings datasets sources configurations timeZone", "activation")
@@ -105,6 +106,7 @@ struct ActivationPlanner {
         let member = state.componentMembership[area]?.contains(package.storageKey) == true
         let fresh = !member && bindings.isEmpty && history.isEmpty
         var rows = [String:CJ]()
+        var restoringSources = Set<UUID>()
         var pending = package.manifest.entries
         while !pending.isEmpty {
             let first = pending.firstIndex { _, entry in
@@ -152,6 +154,9 @@ struct ActivationPlanner {
                         reasons[id] = "definitionChanged"
                     }
                 }
+                // A paused binding may retain settings for recovery. Do not
+                // preselect them when the user turns on one operation.
+                if existing?.enabled == false && request == nil { selected.removeAll() }
                 row["selected"] = .array(selected.sorted().map(CJ.string))
                 row["options"] = options(definition, selected: selected, effective: [], pending: reasons)
             }
@@ -159,17 +164,28 @@ struct ActivationPlanner {
                 guard existing == nil, let schema = definition?["configuration"] else { throw Abort(.badRequest) }
                 try ComponentSchema.check(config, schema)
             }
-            let prior = existing.map { state.componentRepair($0) }
-            if let issue = prior?.issue {
+            let turnOff = explicit == false || operations == .array([])
+            let restoring = existing?.enabled == false && !turnOff &&
+                (kind == .connector ? operations != nil : explicit == true)
+            let prior = existing.map {
+                state.activationRepair($0, resume: restoring, restoringSources: restoringSources)
+            }
+            if let issue = prior?.issue,
+               !turnOff || !["unavailable", "connectorChanged", "configuration"].contains(issue) {
+                if issue == "disabled", let existing,
+                   state.activationRepair(existing, resume: true, restoringSources: restoringSources).issue == nil {
+                    row["canResume"] = .bool(true)
+                }
                 rows[key] = status(row, issue == "disabled" ? "disabled" : "review", issue)
                 continue
             }
+            if restoring { row["restoring"] = .bool(true) }
             if choice?.requiresReview == true, explicit == nil, operations == nil {
                 rows[key] = status(row, "disabled", "definitionChanged")
                 continue
             }
-            if explicit == false || operations == .array([]) || (choice?.enabled == false && explicit != true && operations == nil) {
-                if (explicit == false || operations == .array([])) && existing != nil { row["shouldDisable"] = .bool(true) }
+            if turnOff || (choice?.enabled == false && explicit != true && operations == nil) {
+                if turnOff && existing?.enabled == true { row["shouldDisable"] = .bool(true) }
                 if kind == .connector, let definition {
                     row["options"] = options(definition, selected: [], effective: [], pending: [:])
                     row["selected"] = .array([])
@@ -177,7 +193,11 @@ struct ActivationPlanner {
                 rows[key] = status(row, "disabled", choice?.removed == true ? "removed" : "disabled")
                 continue
             }
-            if !fresh && existing == nil && choice == nil && !repair && explicit != true && operations == nil {
+            // A targeted edit must not also approve unrelated missing
+            // features in legacy installations. An explicit repair still can.
+            if !fresh && existing == nil && choice == nil && (!repair || editingFeatures) &&
+                explicit != true && operations == nil && intent["configurations"]?[key] == nil &&
+                (kind != .connector || intent["datasets"]?[entry.id] == nil) {
                 rows[key] = status(row, "review", "unreviewed")
                 continue
             }
@@ -200,6 +220,9 @@ struct ActivationPlanner {
                 guard let definition else { throw Abort(.conflict) }
                 rows[key] = try connector(row, entry: entry, definition: definition, existing: existing,
                                           choice: choice, previous: prior)
+                if restoring, let existing, rows[key]?["status"] == .string("ready") {
+                    restoringSources.insert(existing.id)
+                }
             } else {
                 rows[key] = dependent(row, kind: kind, entry: entry, existing: existing, rows: rows)
             }
@@ -209,6 +232,7 @@ struct ActivationPlanner {
 
     func status(_ row: [String:CJ], _ status: String, _ reason: String? = nil) -> CJ {
         var values = row
+        if values["restoring"] == .bool(true) { values["unchanged"] = nil }
         values["status"] = .string(status)
         values["reason"] = reason.map(CJ.string)
         return .object(values)

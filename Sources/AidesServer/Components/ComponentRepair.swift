@@ -11,6 +11,33 @@ struct ComponentRepair {
 }
 
 extension ServerState {
+    /// Validate a proposed resumption against a private projection. Only the
+    /// reviewed binding and the exact same, already planned dependency may
+    /// become active here. All other activeBinding checks still apply.
+    func activationRepair(_ binding: ComponentBinding, resume: Bool,
+                          restoringSources: Set<UUID> = []) -> ComponentRepair {
+        var projected = self
+        if resume, !binding.enabled {
+            // A feature switch is not consent to resume cloud disclosure.
+            guard !binding.eligible else { return .init(issue: "authorization") }
+            guard let workspaceID, let installation = UUID(uuidString: binding.component),
+                  let choice = components.activationChoices?.first(where: {
+                      $0.matches(workspaceID, installation, binding.area, binding.kind, binding.entry)
+                          && $0.binding == binding.id
+                  }), !choice.enabled, !choice.removed, choice.requiresReview != true,
+                  choice.disabledGeneration.map({ $0 == binding.generation }) ??
+                    (choice.version == installed?[binding.component]?.manifest.version),
+                  let index = bindings?.firstIndex(where: { $0.id == binding.id })
+            else { return .init(issue: "bindingChanged") }
+            projected.bindings?[index].enabled = true
+        }
+        if let source = components.settings[binding.id]?["connector"]?.uuid,
+           restoringSources.contains(source), let index = bindings?.firstIndex(where: { $0.id == source }) {
+            projected.bindings?[index].enabled = true
+        }
+        return projected.componentRepair(binding)
+    }
+
     func componentRepair(_ binding: ComponentBinding) -> ComponentRepair {
         guard let current = bindings?.first(where: { $0.id == binding.id }),
               current.version == binding.version, current.generation == binding.generation,
@@ -144,7 +171,7 @@ extension ServerState {
         guard row["status"] == .string("ready"), let old = bindings?.first(where: { $0.id == id }),
               old.area == area, old.component == installation.uuidString, row["version"]?.intValue == old.version,
               row["entry"] == .string(old.entry), row["kind"] == .string(old.kind.rawValue) else { throw Abort(.conflict) }
-        let check = componentRepair(old)
+        let check = activationRepair(old, resume: row["restoring"] == .bool(true))
         guard check.issue == nil else { throw Abort(.conflict) }
         let prior = components.settings[id]?.objectValue ?? [:]
         var raw = prior
@@ -182,12 +209,17 @@ extension ServerState {
                 throw Abort(.conflict)
             }
         }
-        guard raw != prior else { return old }
+        guard !old.enabled || raw != prior else { return old }
 
         // Source proofs and version-bound grants need their own re-selection
         // flow. Do not round-trip internal fields through editable settings.
         let preserved: Set<String> = ["name","operations","connection","resources","dataset","configuration",
                                       "connector","connectorVersion","size","order","expires","timeZone","slots"]
+        // saveBinding revalidates retained host grants and narrows data uses
+        // on scope expansion. Never submit these as new user choices.
+        for key in ["fileGrants","directoryID","directoryTarget","mcpPins","dataPurposes","resourcePurposes"] {
+            raw[key] = nil
+        }
         guard Set(raw.keys).isSubset(of: preserved) else { throw Abort(.conflict) }
         raw["id"] = .id(id)
         raw["version"] = .int(old.version)
@@ -195,14 +227,14 @@ extension ServerState {
         raw["installation"] = .id(installation)
         raw["entry"] = .string(old.entry)
         raw["kind"] = .string(old.kind.rawValue)
-        raw["enabled"] = .bool(old.enabled)
+        raw["enabled"] = .bool(true)
         raw["manual"] = .bool(old.manual)
         raw["eligible"] = .bool(old.eligible)
         raw["projects"] = .array(old.projects.map(CJ.id))
         cancelComponentReviews([id])
         try saveBinding(.object(raw), registry: registry, device: device)
         guard let saved = bindings?.first(where: { $0.id == id }), saved.version == old.version + 1,
-              saved.generation != old.generation, saved.enabled == old.enabled, saved.projects == old.projects,
+              saved.generation != old.generation, saved.enabled, saved.projects == old.projects,
               saved.eligible == old.eligible, saved.manual == old.manual else { throw Abort(.conflict) }
         return saved
     }

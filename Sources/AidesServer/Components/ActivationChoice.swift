@@ -17,6 +17,9 @@ struct ActivationChoice: Codable, Sendable {
     let enabled: Bool
     let removed: Bool
     var requiresReview: Bool?
+    // A manual off switch is distinct from a grant retired by an upgrade,
+    // account change or data transfer. Legacy choices have no generation.
+    var disabledGeneration: UUID?
 
     func matches(_ workspace: UUID, _ installation: UUID, _ area: UUID, _ kind: EntryKind, _ entry: String) -> Bool {
         self.workspace == workspace && self.installation == installation && self.area == area &&
@@ -72,7 +75,8 @@ extension ServerState {
         let choice = ActivationChoice(workspace: workspaceID, installation: installation, area: binding.area,
                                       kind: binding.kind, entry: binding.entry, binding: id,
                                       version: package.manifest.version, reviewed: signatures,
-                                      selected: selected, enabled: binding.enabled, removed: false)
+                                      selected: selected, enabled: binding.enabled, removed: false,
+                                      disabledGeneration: binding.enabled ? nil : binding.generation)
         saveActivationChoice(choice)
     }
 
@@ -93,7 +97,8 @@ extension ServerState {
             let waiting = row["status"] == .string("needsChoice") || row["status"] == .string("unavailable")
             let pending = waiting && row["binding"] == nil && row["reason"] != .string("binding") &&
                 (explicit || row["history"] == .string("first"))
-            let disabled = row["status"] == .string("disabled") && explicit
+            let disabled = row["status"] == .string("disabled") && explicit &&
+                (row["binding"] == nil || row["shouldDisable"] == .bool(true))
             guard ready || pending || disabled else { continue }
             let candidates = (bindings ?? []).filter {
                 $0.area == area && $0.component == installation.uuidString && $0.kind == kind && $0.entry == entry
@@ -108,7 +113,8 @@ extension ServerState {
             let choice = ActivationChoice(workspace: workspaceID, installation: installation, area: area,
                                           kind: kind, entry: entry, binding: current?.id, version: package.manifest.version,
                                           reviewed: signatures, selected: Set(row["selected"]?.strings ?? []).intersection(signatures.keys),
-                                          enabled: !disabled, removed: false)
+                                          enabled: !disabled, removed: false,
+                                          disabledGeneration: disabled ? current?.generation : nil)
             saveActivationChoice(choice)
         }
     }

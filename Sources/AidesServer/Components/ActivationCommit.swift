@@ -158,6 +158,10 @@ extension ServerState {
         binding.enabled = false
         if kind == .connector, var settings = components.settings[id]?.objectValue {
             settings["operations"] = .array([])
+            if settings["apple"] != nil {
+                settings["resources"] = .array(AppleSourceGrant.ordinaryResources(.object(settings)).map(CJ.string))
+                settings["apple"] = nil
+            }
             components.settings[id] = .object(settings)
         }
         try bind(binding)
