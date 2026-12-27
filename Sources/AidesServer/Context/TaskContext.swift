@@ -375,19 +375,51 @@ extension TaskContext {
         guard subject.searchTerms.count >= 2, !subject.hasIdentifier else { return }
         let occupied = Set(quotes.map(\.original.id)).union(suppressed).union(retained)
         let turns = history.taskTurns
+        let chinese = question.unicodeScalars.contains { $0.properties.isIdeographic }
+        let verified = Set(history.revisionOriginals.map(\.id))
+        var linked: [(index: Int, score: Int)] = []
         var best: (index: Int, score: Int)?
         for i in turns.indices.reversed() {
             let user = turns[i][0], reply = turns[i][1]
             guard user.text.utf8.count <= 512, reply.text.utf8.count <= 384,
                   !occupied.contains(user.id), !occupied.contains(reply.id),
-                  !ranked.contains(user.id), !history.restrictedIDs.contains(reply.id),
-                  let grant = history.localPairs[user.id], !grant.derived, grant.reply == reply.id,
-                  ranked.contains(reply.id) || (recent.contains(user.id) && recent.contains(reply.id)) else { continue }
+                  !ranked.contains(user.id), let grant = history.localPairs[user.id], grant.reply == reply.id else { continue }
+            if grant.derived {
+                guard verified.contains(user.id) else { continue }
+            } else {
+                guard !history.restrictedIDs.contains(reply.id),
+                      ranked.contains(reply.id) || (recent.contains(user.id) && recent.contains(reply.id)) else { continue }
+            }
             var terms = [String]()
             let score = subject.score(RecallPolicy.direct(reply.text), matches:&terms)
-            guard score > (best?.score ?? 0),
-                  terms.count >= 3 || terms.filter({ $0.count >= 4 }).count >= 2 else { continue }
-            best = (i,score)
+            let strong = terms.count >= 3 || terms.filter({ $0.count >= 4 }).count >= 2
+            if grant.derived {
+                // A bilingual acknowledgement may be the only place the
+                // subject was repeated in the question's language. It can
+                // locate its own checked user statement, never supply a fact.
+                let direct = RecallPolicy.direct(user.text)
+                if !strong {
+                    guard terms.count == 2, terms.allSatisfy({ $0.count >= 3 }) else { continue }
+                    var shared = [String]()
+                    _ = subject.score(direct, matches: &shared)
+                    guard Set(terms).isSubset(of: shared) else { continue }
+                }
+                let mixed = chinese
+                    ? direct.contains(/[a-zA-Z]{3,}\s+[a-zA-Z]{3,}/)
+                    : direct.unicodeScalars.contains { $0.properties.isIdeographic }
+                if mixed { linked.append((i, score)) }
+            } else if strong, score > (best?.score ?? 0) {
+                best = (i,score)
+            }
+        }
+        for match in linked.sorted(by: { $0.score > $1.score }).prefix(2) {
+            let user = turns[match.index][0]
+            if recent.contains(user.id) {
+                retained.insert(user.id)
+            } else if quotes.count < 6,
+                      quotes.reduce(0, { $0 + $1.text.utf8.count }) + user.text.utf8.count <= Self.budget {
+                quotes.append(.init(original:user, text:user.text, score:8, position:"task/revision"))
+            }
         }
         guard let i = best?.index, !turns[i...].contains(where: { Self.startsScope($0[0].text) }) else { return }
         let user = turns[i][0], reply = turns[i][1]
