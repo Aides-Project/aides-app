@@ -742,7 +742,6 @@ struct TurnSession: Sendable {
                 lines.append(#"To continue use {"requests":[{"op":"<listed operation>","query":"<topic>"}]}. Replace query with the operation's listed fields when different."#)
             }
         }
-        if !offers.isEmpty { lines.append("Copy only the handle value.") }
         lines.append(#"If complete, blocked or uncertain return {"action":"answer"}."#)
         return lines.joined(separator:"\n")
     }
