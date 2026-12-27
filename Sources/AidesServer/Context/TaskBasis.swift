@@ -28,6 +28,32 @@ struct TaskBasis: Codable, Sendable {
         let digest: String
     }
 
+    // A picked root is not permission to read every sibling. Recover the
+    // exact spelling from the direct request, not the case-folded index.
+    struct NamedFile: Codable, Sendable {
+        private let digest: String
+        let repositoryStatus: Bool
+
+        init?(_ name: String, in text: String) {
+            let direct = RecallPolicy.direct(text, preservingNames: true)
+            guard !direct.contains("/"), !direct.contains("\\"),
+                  let range = direct.range(of: name, options: .caseInsensitive),
+                  direct[range.upperBound...].range(of: name, options: .caseInsensitive) == nil else { return nil }
+            let leaf = String(direct[range])
+            guard (try? ComponentFilePin.validate(leaf)) != nil else { return nil }
+            digest = Self.stamp(leaf)
+            let instruction = direct.replacingCharacters(in: range, with: " ").lowercased()
+            repositoryStatus = instruction.contains(/\bstatus\b|状态/) &&
+                !instruction.contains(/\b(?:no|only|not|never|without|except|don['’]t)\b|别|不|勿|只|仅/)
+        }
+
+        private static func stamp(_ name: String) -> String {
+            LocalImport.digest(Data(name.precomposedStringWithCanonicalMapping.utf8))
+        }
+
+        func matches(_ name: String) -> Bool { digest == Self.stamp(name) }
+    }
+
     let target: Model
     let method: CloudConnectionMethod?
     let reviewer: Model?
@@ -64,6 +90,7 @@ struct TaskBasis: Codable, Sendable {
     var scopedRecall: Bool?
     var lookupScope: LookupScope?
     var suppressAutomaticDocuments: Bool?
+    var namedFile: NamedFile?
 
     var blocksDiscovery: Bool { recall == .selectedOnly || lookupScope?.canDiscover == false }
     var isolated: Bool { recall == .selectedOnly || lookupScope == .messageOnly || lookupScope?.named == true }
@@ -135,7 +162,7 @@ extension ContextRequest {
         // Resolve a restrictive request against names only. Never use the
         // forbidden clause, an index hit, or a model proposal to expand it.
         var namedIDs = Set<UUID>()
-        var pickedFolders = false
+        var namedFile: TaskBasis.NamedFile?
         let requestedMethod = lookup.permitsMethod ? intent.namedMethod : nil
         if lookup.canDiscover, literal {
             // Resolve each positive name against the same area and project before
@@ -146,8 +173,10 @@ extension ContextRequest {
             // same-named copy when a folder is unavailable or was revoked.
             let picked = !approved.isEmpty && !approved.isSubset(of: Set((state.documents ?? []).map(\.id)))
             if picked {
-                pickedFolders = local && !work.approvedCloud && !intent.conflictingNames &&
-                    intent.filenames.count == 1 && intent.namedMethod == nil
+                if local, !work.approvedCloud, !intent.conflictingNames, intent.namedMethod == nil,
+                   intent.filenames.count == 1, let name = intent.filenames.first {
+                    namedFile = TaskBasis.NamedFile(name, in: message.text)
+                }
             } else if !intent.conflictingNames && intent.filenames.count <= LookupLimits.prefetchReads {
                 let matches = (state.documents ?? []).filter { doc in
                     intent.filenames.contains(doc.name.lowercased()) && state.bindings?.contains(where:{
@@ -173,6 +202,7 @@ extension ContextRequest {
                 if local, matches.count == 1 { namedIDs.insert(matches[0].id) }
             }
         }
+        let pickedFolders = namedFile != nil
         let messageOnly = lookup == .messageOnly || lookup.named
         let recall: RecallPolicy = selection?.selectedOnly == true ? .selectedOnly :
             (messageOnly ? .excluded : RecallPolicy(message.text))
@@ -313,6 +343,7 @@ extension ContextRequest {
             basis?.displayWidgetStamp = stamp
         }
         basis?.lookupScope = lookup
+        basis?.namedFile = namedFile
         if !allowDocuments { basis?.suppressAutomaticDocuments = true }
         basis?.recall = recall
         basis?.scopedRecall = true
@@ -332,11 +363,14 @@ extension ContextRequest {
     }
 
     func validateFormat() throws {
+        if let basis, basis.namedFile != nil, basis.lookupScope != .namedDocument || basis.operationGrants == nil {
+            throw StorageError("Invalid file selection.")
+        }
         if let basis, basis.lookupScope?.named == true {
             if let grants = basis.operationGrants {
                 let ids = Set(selection?.approved ?? [])
                 guard basis.target.provider.isLocal, !basis.approvedCloud, !ids.isEmpty, basis.documents.isEmpty,
-                      basis.lookupScope == .namedDocument, Set(basis.selectedConnectors ?? []) == ids,
+                      basis.namedFile != nil, basis.lookupScope == .namedDocument, Set(basis.selectedConnectors ?? []) == ids,
                       Set(grants.keys) == Set(ids.map(\.uuidString)), Set(basis.bindings.keys) == Set(grants.keys)
                 else { throw StorageError("Invalid selected folder authorization.") }
             } else if basis.selectedConnectors != nil { throw StorageError("Missing folder authorization.") }

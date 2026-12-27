@@ -81,11 +81,12 @@ struct ComponentContextRead: Sendable {
         let named = basis?.lookupScope?.named == true
         let folder = named ? try HostFileSelection.grants(settings)["source"] : nil
         func selectedRead(_ op: CJ) -> Bool {
-            guard local, explicit, basis?.approvedCloud == false, settings["connection"] == nil,
+            guard local, explicit, let file = basis?.namedFile, basis?.approvedCloud == false, settings["connection"] == nil,
                   op["effects"]?.strings == ["read"], let execution = op["execution"],
                   execution["adapter"] == .string("host"), execution["proposes"] == nil else { return false }
             if GitChatPin.covers(execution) {
-                return settings["directoryID"] != nil && state.components.directories[binding.id] != nil &&
+                return (execution["action"] != .string("status") || file.repositoryStatus) &&
+                    settings["directoryID"] != nil && state.components.directories[binding.id] != nil &&
                     settings["directoryTarget"]?.uuid == state.devices?.host
             }
             guard let folder, folder.binding == binding.id, folder.installation == binding.component,

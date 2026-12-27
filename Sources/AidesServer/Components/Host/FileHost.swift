@@ -54,11 +54,12 @@ enum FileHost {
                 // List only the live, originally selected root. Discard the whole
                 // page if it changed while scanning. Never follow a child link.
                 try pin.withParent { _ in }
-                let names = try ChatAttachmentFiles.list(in: pin.root).filter {
+                var names = try ChatAttachmentFiles.list(in: pin.root).filter {
                     !$0.hasSuffix("/") && (try? ComponentFilePin.validate($0)) != nil
                 }
                 let folded = names.map { $0.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX")) }
                 guard Set(folded).count == names.count else { throw ComponentAdapterError.conflict }
+                if let target = request.mailBasis?.namedFile { names = names.filter(target.matches) }
                 items = try pin.withParent { fd in
                     try names.dropFirst(offset).prefix(limit).map { name in
                         let child = try pin.child(name, at: fd)
@@ -80,7 +81,7 @@ enum FileHost {
         } else if grants["output"]?.resource != scope.resource { throw ComponentAdapterError.denied }
 
         try await request.check()
-        if let grant = grants["output"], grant.resource == scope.resource, request.caller != "widget" {
+        if request.mailBasis?.namedFile == nil, let grant = grants["output"], grant.resource == scope.resource, request.caller != "widget" {
             try grant.pin.withParent { _ in }
             let file = HostFile(source: .external(grant.pin), name: grant.pin.root.lastPathComponent, size: 0, actions: grant.actions)
             directory = try await HostFileVault.shared.issue(file, scope: scope)

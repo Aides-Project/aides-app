@@ -36,6 +36,14 @@ enum HostFiles {
 
     static func check(_ request: HostRequest, file: HostFile) async throws {
         try await request.check()
+        // A still-live handle from another task can share the same binding.
+        if let target = request.mailBasis?.namedFile {
+            guard case let .external(pin) = file.source, let name = pin.name, target.matches(name),
+                  let source = try HostFileSelection.grants(request.settings)["source"],
+                  source.resource == request.selector, source.actions.contains("read"),
+                  source.pin.root == pin.root, source.pin.identity == pin.identity
+            else { throw ComponentAdapterError.denied }
+        }
         if let download = file.nextcloudDownload {
             try download.check(request, in: await request.store.snapshot())
         }
