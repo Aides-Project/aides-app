@@ -77,7 +77,7 @@ extension Workspace {
         if cloudSession == nil { return L10n.text("Reconnect to the workspace host to manage model credentials. Remote connections require HTTPS.") }
         if isLocalMode { return L10n.text("This Mac stores the credentials and sends model requests for the workspace.") }
         let source = deviceID.map { deviceLabel($0) } ?? L10n.text("This Mac")
-        let host = files.board.host.map { deviceLabel($0) } ?? (address + " · " + L10n.text("Workspace host"))
+        let host = ModelHost.label(self)
         return L10n.text("Connecting from \(source). \(host) stores credentials and sends model requests.")
     }
 }

@@ -19,7 +19,7 @@ struct ModelHost: Equatable {
     @MainActor static func label(_ workspace: Workspace, language: AppLanguage = DesktopLocalization.shared.language) -> String {
         if workspace.isLocalMode { return L10n.lookup("This Mac", language: language) }
         if let id = workspace.files.board.host { return workspace.deviceLabel(id) }
-        return [L10n.lookup("Workspace host", language: language), workspace.address].joined(separator: " · ")
+        return "\(L10n.lookup("Workspace host", language: language)) (\(workspace.address))"
     }
 
     static func removal(_ item: LocalModelInstallation, from host: String) -> String {
