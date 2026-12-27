@@ -28,40 +28,9 @@ struct ChatSidebarDivider: View {
     let resize: (CGFloat) -> Void
     let collapse: () -> Void
 
-    @State private var initialWidth: CGFloat?
-    @State private var isHovering = false
-
     var body: some View {
-        let highlighted = isEnabled && active && (isHovering || initialWidth != nil)
-        Rectangle()
-            .fill(.clear)
-            .overlay {
-                Rectangle()
-                    .fill(highlighted ? palette.focus : palette.edge.color)
-                    .frame(width: highlighted ? 2 : 1)
-            }
-            .background(CursorRegion().allowsHitTesting(false))
+        Grip(divider: self, enabled: isEnabled && active, palette: palette)
             .frame(width: 12)
-            .contentShape(.rect)
-            .onHover { isHovering = $0 }
-            .gesture(
-                DragGesture(minimumDistance: 2, coordinateSpace: .global)
-                    .onChanged { value in
-                        let start = initialWidth ?? width
-                        initialWidth = start
-                        resize(size.clampedWidth(start + value.translation.width))
-                    }
-                    .onEnded { value in
-                        guard let start = initialWidth else { return }
-                        initialWidth = nil
-                        let proposed = start + value.translation.width
-                        if size.snapsClosed(at: proposed) {
-                            collapse()
-                        } else {
-                            resize(size.clampedWidth(proposed))
-                        }
-                    }
-            )
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(L10n.text("Chat list width"))
             .accessibilityValue("\(Int(width.rounded()))")
@@ -77,15 +46,148 @@ struct ChatSidebarDivider: View {
             .accessibilityIdentifier("chat-list-divider")
     }
 
-    private struct CursorRegion: NSViewRepresentable {
-        func makeNSView(context: Context) -> ResizeCursorView { ResizeCursorView() }
-        func updateNSView(_ view: ResizeCursorView, context: Context) {}
+    private struct Grip: NSViewRepresentable {
+        let divider: ChatSidebarDivider
+        let enabled: Bool
+        let palette: DesktopPalette
+
+        func makeNSView(context: Context) -> ChatSidebarResizeView { ChatSidebarResizeView() }
+        func updateNSView(_ view: ChatSidebarResizeView, context: Context) {
+            view.configure(divider, enabled: enabled, palette: palette)
+        }
+    }
+}
+
+/// The view that owns the mouse sequence also owns the cursor. A background
+/// cursor rect alone stops applying as soon as the drag outruns the divider.
+final class ChatSidebarResizeView: NSView {
+    private struct Press {
+        let origin: NSPoint
+        let width: CGFloat
+        var moved = false
+
+        func proposed(at point: NSPoint) -> CGFloat { width + (point.x - origin.x) }
     }
 
-    private final class ResizeCursorView: NSView {
-        override func resetCursorRects() {
-            super.resetCursorRects()
-            addCursorRect(bounds, cursor: .columnResize)
+    private static let resizeCursor = NSCursor.columnResize
+    private var divider: ChatSidebarDivider?
+    private var palette: DesktopPalette?
+    private var tracking: NSTrackingArea?
+    private var press: Press?
+    private var escape: Any?
+    private var highlighted = false
+
+    fileprivate func configure(_ divider: ChatSidebarDivider, enabled: Bool, palette: DesktopPalette) {
+        self.divider = enabled ? divider : nil
+        if self.palette != palette {
+            self.palette = palette
+            needsDisplay = true
         }
+        if !enabled { finish() }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let palette else { return }
+        let thickness: CGFloat = highlighted ? 2 : 1
+        NSColor(highlighted ? palette.focus : palette.edge.color).setFill()
+        NSRect(x: bounds.midX - thickness / 2, y: bounds.minY, width: thickness, height: bounds.height).fill()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [
+            .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect
+        ], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    private func updateCursor(inside: Bool) {
+        let show = (inside || press != nil) && divider != nil && window?.isKeyWindow == true
+        if show {
+            Self.resizeCursor.set()
+        } else if highlighted, NSCursor.current === Self.resizeCursor {
+            NSCursor.arrow.set()
+        }
+        if highlighted != show {
+            highlighted = show
+            needsDisplay = true
+        }
+    }
+
+    override func cursorUpdate(with event: NSEvent) { updateCursor(inside: true) }
+    override func mouseEntered(with event: NSEvent) { updateCursor(inside: true) }
+    override func mouseExited(with event: NSEvent) { updateCursor(inside: false) }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let divider, let window, window.isKeyWindow else { return }
+        if press != nil { finish() }
+        press = Press(origin: event.locationInWindow, width: divider.width)
+        updateCursor(inside: true)
+        escape = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] event in
+            guard let self, let window, event.window === window, event.keyCode == 53 else { return event }
+            self.cancelOperation(nil)
+            return (window.firstResponder as? NSTextView)?.hasMarkedText() == true ? event : nil
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let divider, var press else { return }
+        updateCursor(inside: true)
+        let point = event.locationInWindow
+        guard press.moved || hypot(point.x - press.origin.x, point.y - press.origin.y) >= 2 else { return }
+        press.moved = true
+        self.press = press
+        divider.resize(divider.size.clampedWidth(press.proposed(at: point)))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let divider, let press else { return }
+        finish(inside: visibleRect.contains(convert(event.locationInWindow, from: nil)))
+        guard press.moved else { return }
+        let proposed = press.proposed(at: event.locationInWindow)
+        if divider.size.snapsClosed(at: proposed) {
+            divider.collapse()
+        } else {
+            divider.resize(divider.size.clampedWidth(proposed))
+        }
+    }
+
+    private func finish(inside: Bool = false) {
+        if let escape { NSEvent.removeMonitor(escape) }
+        escape = nil
+        press = nil
+        updateCursor(inside: inside)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        let start = press
+        finish()
+        if let start, start.moved { divider?.resize(start.width) }
+    }
+
+    @objc private func deactivate(_ notification: Notification) { cancelOperation(nil) }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if window !== newWindow {
+            finish()
+            let center = NotificationCenter.default
+            for name in [NSWindow.didResignKeyNotification, NSWindow.willBeginSheetNotification,
+                         NSWindow.willCloseNotification] {
+                if let window { center.removeObserver(self, name: name, object: window) }
+                if let newWindow {
+                    center.addObserver(self, selector: #selector(deactivate), name: name, object: newWindow)
+                }
+            }
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func viewDidHide() {
+        finish()
+        super.viewDidHide()
     }
 }
