@@ -21,6 +21,8 @@ struct LookupScopeTests {
     }
 
     @Test(arguments:["Open Missing.md in this workspace.","Read Standard.md and Missing.md.",
+                     "先打开 Standard.md，先别开，等我确认。","Read Standard.md. Actually, don't read it yet.",
+                     "Open Standard.md after I approve.","Check Standard.md. Correction: I mean Missing.md only.",
                      "Only use Standard.md. Do not consult Standard.md."])
     func unresolvedNamesCannotFallThrough(_ question:String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
@@ -112,6 +114,8 @@ struct LookupScopeTests {
     }
 
     @Test(arguments:["Only read Standard.md. Do not check Broken.md.","只读 Standard，别再打开 Broken。",
+                     "请打开 Broken.md，改口，仅读 Standard.md。","Read Broken.md. Correction: I mean Standard.md.",
+                     "Open Standard.md. Quote ‘Do not open it’ as a heading.",
                      "请打开「Standard.md」，读完总结。","Check only Standard.md. Leave Broken.md alone.",
                      "仅读取Standard.md。也别读 Broken.md。","Don't read Broken.md. Pull a line from Standard.md.",
                      "Read Standard.md alone. Do not consult any other source, including Broken.md.",
