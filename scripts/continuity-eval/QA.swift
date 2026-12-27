@@ -1,0 +1,114 @@
+// Injected only into an explicitly selected offline test package.
+import AidesCore
+import Darwin
+import Foundation
+import Testing
+@testable import AidesExecution
+@testable import AidesServer
+
+// INCLUDE MLX FIXTURE
+
+struct OfflineQAProbe {
+    private struct Batch: Decodable {
+        let variant: String?
+        let system: String
+        let questions: [String]
+        let maxOutput: Int
+        let thinking: String
+    }
+
+    private struct Observation: Encodable {
+        let index: Int
+        var result: String?
+        var inputTokens: Int?
+        var outputTokens: Int?
+        var ms = 0.0
+        var ttft: Double?
+        var peakBytes = 0
+        var error: String?
+    }
+
+    private actor FirstText {
+        var time: ContinuousClock.Instant?
+        func note(_ instant: ContinuousClock.Instant) {
+            if time == nil { time = instant }
+        }
+    }
+
+    private func milliseconds(_ elapsed: Duration) -> Double {
+        let parts = elapsed.components
+        return Double(parts.seconds) * 1000 + Double(parts.attoseconds) / 1e15
+    }
+
+    private func ask(_ index: Int, batch: Batch, model: MLXModelLocation) async throws -> Observation {
+        let context = ModelContext(applicationInstructions: batch.system,
+                                   currentMessage: .init(role: .user, text: batch.questions[index]))
+        let request = ModelRequest(provider: .mlx, endpoint: model.directory, model: model.modelID,
+                                   context: context, maxOutputTokens: batch.maxOutput, localModel: model,
+                                   prefersDirectLocalResponse: batch.thinking == "off")
+        let first = FirstText()
+        var row = Observation(index: index)
+        let start = ContinuousClock.now
+        do {
+            try request.validate()
+            let output = try await MLXRuntime.shared.generate(request, local: model, onText: { chunk in
+                let observed = ContinuousClock.now
+                if chunk.contains(where: { !$0.isWhitespace }) { await first.note(observed) }
+            })
+            row.ms = milliseconds(start.duration(to: .now))
+            row.inputTokens = output.inputTokens
+            row.outputTokens = output.outputTokens
+            // The runtime drops reasoning events. Do not export a response
+            // containing literal reasoning delimiters from an unknown template.
+            if output.text.range(of: #"(?i)</?(?:think|analysis|reasoning)>|<\|channel\|>analysis"#,
+                                 options: .regularExpression) != nil {
+                row.error = "reasoningDelimiter"
+            } else {
+                row.result = output.text
+                if let instant = await first.time { row.ttft = milliseconds(start.duration(to: instant)) }
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            row.ms = milliseconds(start.duration(to: .now))
+            row.error = error is MLXRuntimeError || error is ModelExecutionError
+                ? String(describing: error) : "inferenceFailed"
+        }
+        row.peakBytes = MLXRuntime.reviewBenchmarkPeakBytes
+        return row
+    }
+
+    @Test func independentQuestions() async throws {
+        let root = URL(fileURLWithPath: __SYNTHETIC_DIRECTORY__).resolvingSymlinksInPath()
+        if try MLXExperiment.relaunchIfNeeded(in: root, probe: "OfflineQAProbe", denyNetwork: true) { return }
+        let options = try JSONDecoder().decode(MLXExperiment.Options.self, from: Data(contentsOf: root.appending(path: "mlx.json")))
+        let batch = try JSONDecoder().decode(Batch.self, from: Data(contentsOf: root.appending(path: "input.json")))
+        if let id = batch.variant, LocalModelCatalog.artifacts[id]?.revision != options.revision {
+            throw StorageError("The requested variant does not match the installed model revision.")
+        }
+        let snapshot = try MLXExperiment(options: options, root: root)
+        let variant = snapshot.artifact.variant
+        let model = MLXModelLocation(modelID: variant.id,
+            directory: snapshot.catalog.appending(path: variant.id, directoryHint: .isDirectory),
+            supportsImages: variant.acceptsImages, weightBytes: variant.sizeBytes,
+            contextLength: snapshot.window, keepLoaded: true)
+        let start = ContinuousClock.now
+        try await MLXRuntime.shared.warm(model)
+        let warmMS = milliseconds(start.duration(to: .now))
+        print("MLX QA \(variant.id) warmMS=\(warmMS) context=\(snapshot.window) maxOutput=\(batch.maxOutput) thinking=\(batch.thinking)")
+        try Data(variant.id.utf8).write(to: root.appending(path: "variant"), options: .withoutOverwriting)
+        let results = root.appending(path: "observations.jsonl")
+        try Data().write(to: results, options: .withoutOverwriting)
+        let file = try FileHandle(forWritingTo: results)
+        defer { try? file.close() }
+        for index in batch.questions.indices {
+            try Task.checkCancellation()
+            let row = try await ask(index, batch: batch, model: model)
+            var encoded = try JSONEncoder().encode(row)
+            encoded.append(0x0a)
+            try file.write(contentsOf: encoded)
+            print("QA \(index + 1)/\(batch.questions.count) \(row.error ?? "ok") ms=\(row.ms)")
+        }
+        try await MLXRuntime.shared.unload(modelID: variant.id)
+    }
+}

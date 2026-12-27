@@ -11,7 +11,7 @@ private struct MLXExperiment {
     let artifact: LocalModelArtifact
     let window: Int
 
-    static func relaunchIfNeeded(in root: URL, probe: String) throws -> Bool {
+    static func relaunchIfNeeded(in root: URL, probe: String, denyNetwork: Bool = false) throws -> Bool {
         let executable = try #require(Bundle.main.executableURL).resolvingSymlinksInPath()
         let helper = root.appending(path: "swiftpm-testing-helper")
         if executable.path == helper.path { return false }
@@ -21,11 +21,20 @@ private struct MLXExperiment {
         else { throw StorageError("MLX evaluation requires the filtered macOS SwiftPM testing helper.") }
         try FileManager.default.copyItem(at: executable, to: helper)
         let process = Process()
-        process.executableURL = helper
-        process.arguments = Array(CommandLine.arguments.dropFirst())
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        if denyNetwork {
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+            process.arguments = ["-p", "(version 1)(allow default)(deny network*)", helper.path] + arguments
+        } else {
+            process.executableURL = helper
+            process.arguments = arguments
+        }
         try process.run()
         process.waitUntilExit()
         guard process.terminationReason == .exit, process.terminationStatus == 0 else {
+            if denyNetwork {
+                throw StorageError("Isolated QA failed. Check sandbox-exec and the test logs. No unsandboxed retry.")
+            }
             throw StorageError("The private MLX test runner failed.")
         }
         return true
