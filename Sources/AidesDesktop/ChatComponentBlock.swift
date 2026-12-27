@@ -107,6 +107,8 @@ private struct ChatComponentResult: View {
     @ViewState private var busy = false
     @ViewState private var review: ChatCardReview?
     @ViewState private var locked = false
+    @ViewState private var completed = false
+    @ViewState private var retry = 0
     @ViewState private var problem: String?
     @Environment(\.chatCardReceipt) private var report
 
@@ -120,9 +122,15 @@ private struct ChatComponentResult: View {
                     issue(ChatCardGesture(index:index), phase:.review, card:card)
                 }
                 if busy { ProgressView().controlSize(.small) }
+            } else if completed {
+                Label(L10n.text("Completed"), systemImage: "checkmark.circle")
             } else if failed || !lifetime.visible {
-                Text(L10n.text("Component access changed or expired. Reopen the original view to check."))
+                Text(ccText("Couldn’t verify this result. Check access and the connection.",
+                            "无法核验这份结果，请检查权限与连接。"))
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
+                if !locked && lifetime.visible && current() {
+                    Button(L10n.text("Retry")) { retry += 1 }.desktopLink().disabled(busy)
+                }
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -135,16 +143,17 @@ private struct ChatComponentResult: View {
         .privacySensitive()
         .accessibilityElement(children:.contain)
         .accessibilityIdentifier("chat-component-result")
-        .task { await load() }
+        .task(id: retry) { await load() }
         .onDisappear { clear() }
         .onChange(of: current() && lifetime.visible) { _, authorized in
             if !authorized { clear() }
         }
         .sheet(item:$review) { item in
             if let card, current(), lifetime.visible {
-                ComponentApprovalSheet(source:card.component + " · " + card.source,
+                ComponentApprovalSheet(source:card.component + "\n" + card.source,
                     summary:item.reply.text("summary"),detail:item.reply["review"],
-                    devices:DecisionDevices(item.reply).labels(in:workspace,reviewing:true)) { choice in
+                    devices:DecisionDevices(item.reply).labels(in:workspace,reviewing:true),
+                    expires:item.gesture.deadline) { choice in
                         guard review?.id == item.id, active, self.card == card, !busy, item.gesture.deadline > .now else { return }
                         review = nil
                         // A dismissed review must not leave a second pending edit.
@@ -181,6 +190,7 @@ private struct ChatComponentResult: View {
     }
 
     private func load() async {
+        failed = false
         do {
             let result = try await fetch()
             let metadata: ComponentJSON = try await workspace.authenticated().get(result.endpoint + ["labels"])
@@ -215,7 +225,8 @@ private struct ChatComponentResult: View {
                 let receipt = ChatCardReceipt(gesture,response)
                 report?(receipt)
                 locked = receipt.status == "unknown" || receipt.status == "ok"
-                if receipt.status == "ok" { clear(); failed = true }
+                if receipt.status == "ok" { clear(); completed = true }
+                if receipt.status == "unknown" { problem = receipt.label }
             } catch let ServerError.response(status, _) where [401,403,404,409].contains(status) {
                 // A conflict never changes the snapshot. Remove it if the
                 // original read is no longer authorized.
@@ -225,7 +236,9 @@ private struct ChatComponentResult: View {
             } catch {
                 guard active, self.card == card else { return }
                 locked = true
-                report?(ChatCardReceipt(gesture,.null))
+                let receipt = ChatCardReceipt(gesture,.null)
+                problem = receipt.label
+                report?(receipt)
             }
         }
     }
@@ -250,9 +263,13 @@ private struct ChatCardSummary: View {
         VStack(alignment:.leading,spacing:9) {
             let title = labels["title"]?.stringValue.map { labels.componentCopy.resolve($0) } ?? card.component
             Text(verbatim:title).desktopUIFont(.headline,weight:.medium).accessibilityAddTraits(.isHeader)
-            Text(verbatim:card.sourceLabel(metadata:labels) + " · " +
-                 card.createdAt.formatted(.dateTime.year().month().day().hour().minute().locale(L10n.locale)))
-                .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            let sources = card.sourceLabels(metadata: labels).filter { $0 != title }
+            SettingsActions {
+                ForEach(sources.indices, id: \.self) { index in Text(verbatim: sources[index]) }
+                Text(verbatim: card.createdAt.formatted(.dateTime.year().month().day().hour().minute().locale(L10n.locale)))
+            }
+            .desktopUIFont(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
             if let notice = card.resultNotice { Text(notice.message).foregroundStyle(DesktopWarning()) }
             if let expires = card.expires {
                 Text(L10n.text("Visible on this device until \(expires.formatted(.dateTime.hour().minute().second().locale(L10n.locale)))"))
@@ -288,7 +305,7 @@ private struct ChatCardSummary: View {
                     .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
             if card.page == nil {
-                Text(L10n.text("Read-only result · no linked view available")).desktopUIFont(.caption).foregroundStyle(.secondary)
+                Text(ccText("Read-only result with no linked view", "只读结果，没有关联页面")).desktopUIFont(.caption).foregroundStyle(.secondary)
             } else if let open {
                 let focus = card.rows.count == 1 && card.hasRecordLink(0, metadata:labels)
                 Button(focus ? L10n.text("Open in component") : L10n.text("Open default view")) {
@@ -324,7 +341,7 @@ private struct ChatCardSummary: View {
         }
         if indices.count > 4 && !expanded {
             Button(showAll ? L10n.text("Show fewer results") : L10n.text("Show all results")) { showAll.toggle() }
-                .buttonStyle(.borderless)
+                .desktopLink()
         }
     }
 
@@ -357,18 +374,20 @@ private struct ChatCardSummary: View {
                        ChatCardPlot.declared(by:card,metadata:labels),
                        let value = row[field.key], let formula = try? DisplayFormula(value) {
                         FormulaLabel(title:field.label,formula:formula)
-                    } else if field.key == fields.first?.key {
-                        Text(verbatim:field.label + " · " + text).fontWeight(.medium)
                     } else {
-                        Text(verbatim:field.label + " · " + text)
-                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: field.label).desktopUIFont(.caption).foregroundStyle(.secondary)
+                            Text(verbatim: text).fontWeight(field.key == fields.first?.key ? .medium : .regular)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityElement(children: .combine)
                     }
                 }
             }
             if card.canComplete(index) {
                 Button { complete(index) } label: {
                     Label(L10n.text("Mark complete…"),systemImage:"circle")
-                }.buttonStyle(.borderless).disabled(!canAct)
+                }.buttonStyle(.desktopFlat).disabled(!canAct)
                     .accessibilityHint(L10n.text("Review this change before confirming."))
                     .accessibilityIdentifier("chat-component-complete-\(index)")
             } else if card.action != nil, row["items.status"] == .string("done") {
@@ -376,7 +395,7 @@ private struct ChatCardSummary: View {
             }
             if showLink, let open, card.rows.count > 1, card.hasRecordLink(index, metadata:labels) {
                 Button(L10n.text("Open view")) { open(ChatCardOpen(card,index:index)) }
-                    .buttonStyle(.borderless).desktopUIFont(.caption)
+                    .desktopLink().desktopUIFont(.caption)
             }
         }.accessibilityElement(children:.contain)
     }

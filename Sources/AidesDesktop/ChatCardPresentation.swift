@@ -55,7 +55,7 @@ struct ChatCardSeries: Identifiable {
 extension ComponentChatCard {
     /// Labels describe the operation. The binding name is provenance, always
     /// left verbatim, including when it happens to look like a message key.
-    func sourceLabel(metadata: ComponentJSON) -> String {
+    func sourceLabels(metadata: ComponentJSON) -> [String] {
         let copy = metadata.componentCopy
         func localized(_ field: String, key: String) -> String? {
             guard metadata[field] == .string(ComponentMessages.marker + key),
@@ -68,6 +68,6 @@ extension ComponentChatCard {
         if let name = localized("operation", key:"op." + operation), !parts.contains(name) {
             parts.append(name)
         }
-        return parts.joined(separator:" · ")
+        return parts
     }
 }

@@ -63,7 +63,7 @@ struct ChatComponentEntryButton: View {
                 open(ChatCardOpen())
             } label: {
                 Label(L10n.text("Open a component…"), systemImage:ComponentSymbol.fallback)
-            }.buttonStyle(.borderless)
+            }.desktopLink()
         }
     }
 }
@@ -135,12 +135,18 @@ struct ChatComponentHost: ViewModifier {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(receipt.label).desktopUIFont(.body, weight:.medium)
                             let time = receipt.time?.formatted(.dateTime.year().month().day().hour().minute().second().locale(L10n.locale))
-                            Text(verbatim: [time, receipt.id.uuidString].compactMap { $0 }.joined(separator:" · "))
-                                .desktopUIFont(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                                .fixedSize(horizontal:false,vertical:true)
+                            if let time {
+                                Text(verbatim: time).desktopUIFont(.caption).foregroundStyle(.secondary)
+                            }
+                            DisclosureGroup(ccText("Receipt ID", "回执编号")) {
+                                Text(verbatim: receipt.id.uuidString)
+                                    .desktopUIFont(.caption, design: .monospaced)
+                                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            }
+                            .desktopUIFont(.caption)
                         }
                         Button(L10n.text("Close"),systemImage:"xmark") { self.receipt = nil }
-                            .buttonStyle(.borderless).labelStyle(.iconOnly)
+                            .buttonStyle(DesktopIconButtonStyle()).labelStyle(.iconOnly)
                             .help(L10n.text("Close receipt"))
                             .accessibilityIdentifier("chat-component-receipt-close")
                     }
@@ -169,8 +175,11 @@ struct ChatComponentHost: ViewModifier {
 extension ComponentClient {
     func chatViews() -> [ComponentJSON] {
         guard areaEnabled else { return [] }
-        return pages("view") + bindings.filter {
+        let candidates = pages("view") + bindings.filter {
             chatProjectContains($0) && $0.flag("enabled") && !pagePresentation($0).needsReview
+        }
+        return candidates.filter { page in
+            !installations.contains { $0["id"] == page["installation"] && isPaused($0) }
         }
     }
 
@@ -202,6 +211,7 @@ private struct ChatComponentDestination: View {
     @ViewState private var openedEpoch: UUID?
     private var ready: Bool { openedEpoch != nil }
     @ViewState private var failed = false
+    @ViewState private var attempt = 0
     @Environment(\.dismiss) private var dismiss
 
     init(workspace: Workspace, owner: ChatCardOwner, request: ChatCardOpen) {
@@ -217,7 +227,11 @@ private struct ChatComponentDestination: View {
         VStack(alignment:.leading, spacing:14) {
             heading
             if failed || !active {
-                Text(L10n.text("The original component view is no longer available."))
+                Text(ccText("Couldn’t verify the component view. Check access and the connection.",
+                            "无法核验组件页面，请检查权限与连接。"))
+                if active {
+                    Button(L10n.text("Retry")) { failed = false; attempt += 1 }.desktopLink()
+                }
             } else if !ready {
                 ProgressView().controlSize(.small)
             } else if let page = history.last {
@@ -249,7 +263,7 @@ private struct ChatComponentDestination: View {
             // Do not carry data or page-specific actions onto a new lease.
             if let openedEpoch, openedEpoch != client.epoch && !history.isEmpty { dismiss() }
         }
-        .task(id:workspace.state.revision) { await load() }
+        .task(id:[workspace.state.revision, attempt]) { await load() }
         .task {
             if let expires = request.expires {
                 do { try await Task.sleep(for:.seconds(max(0,expires.timeIntervalSinceNow))) } catch { return }
@@ -294,7 +308,10 @@ private struct ChatComponentDestination: View {
 
     @ViewBuilder private var entries: some View {
         let items = client.chatEntries()
-        if items.isEmpty {
+        if !client.areaEnabled {
+            Text(ccText("Components are off in this Area. Turn them on in Area settings.",
+                        "此领域的组件已关闭，可前往领域设置开启。")).foregroundStyle(.secondary)
+        } else if items.isEmpty {
             Text(L10n.text("No component shortcuts are available in this Area.")).foregroundStyle(.secondary)
         } else {
             ScrollView {

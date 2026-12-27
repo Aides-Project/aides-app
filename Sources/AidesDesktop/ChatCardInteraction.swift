@@ -115,7 +115,7 @@ struct ChatCardReceipt: Identifiable {
 
     var label: String {
         switch status {
-        case "ok": L10n.text("Marked complete · verified")
+        case "ok": ccText("Completion verified", "已核实完成状态")
         case "denied": L10n.text("Denied")
         case "failed": L10n.text("Failed")
         default: L10n.text("Result unknown. Check Activity before trying again.")

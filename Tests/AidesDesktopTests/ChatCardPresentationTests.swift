@@ -50,12 +50,12 @@ struct ChatCardPresentationTests {
         let labels: ComponentJSON = .object(["component":.string("@l10n:component.name"),
                                              "operation":.string("@l10n:op.weekly"),
                                              "locales":.object(["en":copy])])
-        #expect(result.sourceLabel(metadata:labels) == "Ledger · Test · Week")
-        #expect(result.sourceLabel(metadata:.null) == "Demo · Test")
+        #expect(result.sourceLabels(metadata:labels) == ["Ledger", "Test", "Week"])
+        #expect(result.sourceLabels(metadata:.null) == ["Demo", "Test"])
         let other = labels.updating("operation",.string("@l10n:op.save"))
-        #expect(result.sourceLabel(metadata:other) == "Ledger · Test")
+        #expect(result.sourceLabels(metadata:other) == ["Ledger", "Test"])
         let duplicate = labels.updating("locales",.object(["en":copy.updating("op.weekly",.string("Test"))]))
-        #expect(result.sourceLabel(metadata:duplicate) == "Ledger · Test")
+        #expect(result.sourceLabels(metadata:duplicate) == ["Ledger", "Test"])
         #expect(result.source == "Test")
     }
 
@@ -65,7 +65,7 @@ struct ChatCardPresentationTests {
         #expect(card([],partial:true).resultNotice == .partial)
         for (status, notice) in [
             ("restricted",ExternalServiceState.insufficientPermissions),("rateLimited",.rateLimited),
-            ("offline",.offline),("paused",.paused),("signInRequired",.signInRequired),
+            ("offline",.offline),("timedOut",.timedOut),("paused",.paused),("signInRequired",.signInRequired),
             ("noResources",.noResources),("unsupported",.unavailable),("arbitrary response",.unavailable)
         ] {
             let empty = card([],status:status)
@@ -100,21 +100,21 @@ extension ChatCardPresentationTests {
 
 extension ChatCardPresentationTests {
     @Test func repeatedComponentPrefixLeavesVerbatimMailboxNameAndFractionalDateIsTyped() {
-        func source(_ name: String, _ labels: ComponentJSON = .null) -> String {
+        func source(_ name: String, _ labels: ComponentJSON = .null) -> [String] {
             let message = ComponentChatCard(id:UUID(),task:UUID(),installation:UUID(),binding:UUID(),page:nil,
                 component:"Email",operation:"find",source:name,layout:"list",fields:["items.date"],
                 rows:[],partial:true,createdAt:.now,expires:.distantFuture,action:nil)
-            return message.sourceLabel(metadata:labels)
+            return message.sourceLabels(metadata:labels)
         }
-        #expect(source("Email · Hidden mailbox alias") == "Email · Hidden mailbox alias")
+        #expect(source("Email · Hidden mailbox alias") == ["Email · Hidden mailbox alias"])
         let localized = ComponentJSON.object(["component":.string("@l10n:component.name"),
             "locales":.object(["en":.object(["component.name":.string("Mail")])])])
-        #expect(source("Email · Alias",localized) == "Email · Alias")
-        #expect(source("Mail · Alias",localized) == "Mail · Alias")
-        #expect(source("Email Plus",localized) == "Mail · Email Plus")
-        #expect(source("Email") == "Email")
-        #expect(source("Email Plus") == "Email · Email Plus")
-        #expect(source("@l10n:field.name") == "Email · @l10n:field.name")
+        #expect(source("Email · Alias",localized) == ["Email · Alias"])
+        #expect(source("Mail · Alias",localized) == ["Mail · Alias"])
+        #expect(source("Email Plus",localized) == ["Mail", "Email Plus"])
+        #expect(source("Email") == ["Email"])
+        #expect(source("Email Plus") == ["Email", "Email Plus"])
+        #expect(source("@l10n:field.name") == ["Email", "@l10n:field.name"])
         let spec: ComponentJSON = .object(["format":.string("dateTime"),"timeZone":.string("local")])
         let metadata: ComponentJSON = .object(["columns":.object(["items.date":spec])])
         let received = PageColumn(path:"items.date",labels:metadata)
