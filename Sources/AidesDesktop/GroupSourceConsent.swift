@@ -60,7 +60,7 @@ enum GroupSourceConsent {
         if let origin, ComponentServiceSource.source(entry)?.origin != origin,
            !ComponentOAuthService.matches(entry:entry,declaration:declaration,origin:origin) { return nil }
         let labels = scopes.map { label($0, entry:entry) ?? $0 }
-        return labels != scopes ? labels.joined(separator:" · ") : nil
+        return labels != scopes ? labels.joined(separator: "\n") : nil
     }
 
     static func label(_ scope: String, entry: String) -> String? {

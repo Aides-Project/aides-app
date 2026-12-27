@@ -16,7 +16,7 @@ extension ComponentStorageProfile {
         } else {
             return scopes.joined(separator:", ")
         }
-        return names.joined(separator:" · ")
+        return names.joined(separator: "\n")
     }
 
     func label(_ scope: String) -> String {
@@ -50,12 +50,13 @@ struct ComponentStorageForm: View {
     var oneDrive: OneDriveConsent?
     var verifiesIdentity = false
     var reservedEndpoint = false
+    var replacementLabel: String?
 
     var body: some View {
         Section {
             if let replacing {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(verbatim:replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
+                    Text(verbatim: replacementLabel ?? replacing.fieldName)
                     Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
                         .desktopUIFont(.callout)
                 }

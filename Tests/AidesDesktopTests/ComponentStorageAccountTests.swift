@@ -161,7 +161,7 @@ import Testing
                 for language in [AppLanguage.english, .simplifiedChinese, .english] {
                     local.language = language
                     let labels = scopes.map { profile?.label($0) ?? agent.permissionLabel($0) }
-                    let expected = labels.joined(separator:" · ")
+                    let expected = labels.joined(separator: "\n")
                     #expect(row.accountDetail.hasSuffix(expected))
                     #expect(connection.scopeSummary(connection.scopes) == expected)
                     #expect(connection.scopeSummary([scopes[0]]) == labels[0])

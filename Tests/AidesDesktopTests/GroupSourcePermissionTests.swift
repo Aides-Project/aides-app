@@ -76,13 +76,13 @@ extension GroupSourcePermissionTests {
             let scopes = [scope, "unknown.grant"]
             let summary = GroupSourceConsent.summary(scopes,entry:entry,declaration:entry,method:method,origin:origin)
             let expected = try #require(summary)
-            #expect(expected.hasSuffix(" · unknown.grant"))
+            #expect(expected.hasSuffix("\nunknown.grant"))
             let row = ComponentJSON.object(["entry":.string(entry),"method":.string(method),"origin":.string(origin),
                 "declaration":.string(entry),"scopes":.array(scopes.map(ComponentJSON.string))])
             let connection = AccountConnectionSummary(id:UUID(),installation:UUID(),component:entry,
                 entry:entry,declaration:entry,method:method,name:"Example",scopes:scopes,owner:nil,
                 paused:false,status:.active,bindings:[])
-            #expect(row.accountDetail == entry + " · " + expected)
+            #expect(row.accountDetail == entry + "\n" + expected)
             #expect(connection.scopeSummary(scopes) == expected)
             #expect(summary == GroupSourceConsent.summary(scopes,entry:entry,declaration:entry,method:method))
             #expect(GroupSourceConsent.summary(scopes,entry:entry,declaration:"other",method:method,origin:origin) == nil)

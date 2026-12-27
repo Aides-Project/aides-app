@@ -23,8 +23,8 @@ struct AccountAppearanceTests {
                 #expect(options.map(\.value) == [.undecided, .existing(first), .existing(second), .another])
                 #expect(options.first?.title == (chinese ? "选择账户" : "Choose an account"))
                 #expect(options.last?.title == (chinese ? "添加其他账户" : "Add another account"))
-                #expect(options[1].title == "School · " + first.accountTag)
-                #expect(options[2].title == "School · " + second.accountTag)
+                #expect(options[1].title == "School (" + first.accountTag + ")")
+                #expect(options[2].title == "School (" + second.accountTag + ")")
                 #expect(picker.selected == .existing(second))
                 let filter = AccountsSnapshot.Filter.options
                 let editor = AccountMetadataEditor.purposes
@@ -37,6 +37,17 @@ struct AccountAppearanceTests {
                 #expect(filter.dropFirst().dropLast().map(\.title) == editor.dropFirst().map(\.title))
             }
         }
+    }
+
+    @Test func accountNamesKeepUserPunctuationAndOnlyResolveActualCollisions() throws {
+        let one = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000001"))
+        let two = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000002"))
+        let picker = ComponentSignInIdentityPicker(
+            choices: [.init(id: one, name: "Work"), .init(id: two, name: "Work"),
+                      .init(id: UUID(), name: "Home · Family")], selected: .constant(.existing(one)))
+        #expect(picker.options[1].title.contains(one.uuidString))
+        #expect(picker.options[2].title.contains(two.uuidString))
+        #expect(picker.options[3].title == "Home · Family")
     }
 
     @MainActor private final class CredentialFixture {

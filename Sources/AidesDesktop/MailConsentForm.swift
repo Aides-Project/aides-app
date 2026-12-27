@@ -4,8 +4,8 @@ import SwiftUI
 extension MailConsent {
     var title: String {
         switch self {
-        case .gmail: L10n.text("Gmail · Manual access")
-        case .gmailagent: L10n.text("Gmail · Local Agent")
+        case .gmail: ccText("Manual Gmail access", "手动访问 Gmail")
+        case .gmailagent: ccText("Gmail for local agents", "供本地智能体使用的 Gmail")
         case .fastmail: "Fastmail"
         case .outlook: "Outlook"
         }
@@ -25,7 +25,7 @@ extension MailConsent {
     }
 
     func label(_ scope: String) -> String {
-        if google, scope == "mail.cloud" { return L10n.text("Previous cloud permission · unavailable") }
+        if google, scope == "mail.cloud" { return ccText("Previous cloud permission unavailable", "原云端权限已不可用") }
         if self == .gmailagent { return GmailAgentPermissions.label(scope) }
         if self == .gmail {
             if scope == "mail.folderRename" { return L10n.text("Rename Gmail labels") }
@@ -37,7 +37,7 @@ extension MailConsent {
 
     func summary(_ scopes: [String]) -> String {
         let labels = scopes.map(label)
-        return ([title] + labels).joined(separator:" · ")
+        return ([title] + labels).joined(separator: "\n")
     }
 
     func providerSummary(_ selected: Set<String>) -> String {

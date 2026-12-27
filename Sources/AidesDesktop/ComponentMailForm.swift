@@ -3,8 +3,9 @@ import SwiftUI
 
 extension ComponentMailProfile {
     var title: String {
-        let direction = sending ? L10n.text("Outgoing mail · SMTP") : L10n.text("Incoming mail · IMAP")
-        return preset ? "iCloud · " + direction : direction
+        let direction = sending ? ccText("Outgoing mail (SMTP)", "发送邮件（SMTP）") :
+            ccText("Incoming mail (IMAP)", "接收邮件（IMAP）")
+        return preset ? "iCloud " + direction : direction
     }
 
     static func permissionLabel(_ scope: String, sending: Bool) -> String {
@@ -35,6 +36,7 @@ struct ComponentMailForm: View {
     @Binding var secret: String
     let offered: [String]
     var reservedEndpoint = false
+    var replacementLabel: String?
     @Environment(\.desktopTypography) private var type
 
     private var endpoint: String? {
@@ -49,7 +51,7 @@ struct ComponentMailForm: View {
         Section {
             if let replacing {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(verbatim: replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
+                    Text(verbatim: replacementLabel ?? replacing.fieldName)
                     Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
                         .desktopUIFont(.callout)
                 }

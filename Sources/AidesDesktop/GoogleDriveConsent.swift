@@ -4,7 +4,8 @@ import SwiftUI
 
 extension GoogleDrivePurpose {
     var title: String {
-        self == .view ? L10n.text("Google Drive · Files") : L10n.text("Google Drive · Local Agent")
+        self == .view ? ccText("Google Drive files", "Google 云端硬盘文件") :
+            ccText("Google Drive for local agents", "供本地智能体使用的 Google 云端硬盘")
     }
 
     func unavailable(_ status: String?) -> String {

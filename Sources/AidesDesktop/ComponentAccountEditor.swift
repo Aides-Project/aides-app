@@ -18,15 +18,15 @@ extension ComponentJSON {
         }
         if text("origin") == CloudflareConnection.origin, text("declaration") == CloudflareConnection.entry {
             let method = text("method") == "oauth" ? "OAuth" : "API Token"
-            return "Cloudflare · " + method + " · " + strings("scopes").joined(separator:", ")
+            return (["Cloudflare " + method] + strings("scopes")).joined(separator: "\n")
         }
         if let summary = GroupSourceConsent.summary(strings("scopes"), entry:text("entry"),
             declaration:text("declaration"), method:text("method"), origin:text("origin")) {
-            return text("entry") + " · " + summary
+            return text("entry") + "\n" + summary
         }
         if let source = ComponentServiceSource.source(text("entry")), source.bound,
            source.id == text("declaration"), source.origin == text("origin") {
-            return ([source.id] + strings("scopes")).joined(separator:" · ")
+            return ([source.id] + strings("scopes")).joined(separator: "\n")
         }
         let title = NotionConnection.matches(self) ? "Notion" : ComponentMailProfile.account(self)?.title ?? ComponentStorageProfile.account(self)?.title
         let purpose = GoogleDrivePurpose(rawValue:text("entry"))
@@ -34,7 +34,7 @@ extension ComponentJSON {
         let permissions = ComponentStorageProfile.scopeSummary(strings("scopes"), entry:text("entry"),
             declaration:text("declaration"), method:text("method"), origin:text("origin"))
         return (service + [permissions])
-            .filter { !$0.isEmpty }.joined(separator:" · ")
+            .filter { !$0.isEmpty }.joined(separator: "\n")
     }
 }
 
@@ -300,6 +300,14 @@ struct ComponentAccountEditor: View {
         if storage == .webdav { return ManualConnectionPolicy.validSecret(secret, declaration:"webdav", subject:draft.subject.trimmed) }
         return !secret.isEmpty
     }
+    private var replacementLabel: String? {
+        guard let replacing else { return nil }
+        let choices = client.connections.filter {
+            $0["installation"] == replacing["installation"] && $0["entry"] == replacing["entry"]
+        }
+        return ComponentConfiguration.choiceLabel(replacing, in: choices)
+    }
+
     private var dirty: Bool {
         !secret.isEmpty || selectedIdentity != .undecided || original.map { draft != $0 } == true
     }
@@ -455,7 +463,7 @@ struct ComponentAccountEditor: View {
                         replacing == nil ? L10n.text("Connect account") : L10n.text("Replace credential"))
                 }
                 if let reauthorizeConnection {
-                    let name = (reauthorizationLabel.map { $0 + " · " } ?? "") + String(reauthorizeConnection.uuidString.prefix(8))
+                    let name = reauthorizationLabel.flatMap { $0.trimmed.isEmpty ? nil : $0 } ?? reauthorizeConnection.accountTag
                     Text(L10n.text("Sign in with the account for connection \(name). Review its permissions before continuing."))
                         .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
                 } else if !identities.isEmpty {
@@ -491,7 +499,7 @@ struct ComponentAccountEditor: View {
                     VercelConsent(scopes:oauthScopes,draft:$draft)
                 } else if let mail {
                     ComponentMailForm(profile:mail,replacing:replacing,draft:$draft,secret:$secret,offered:offered,
-                                      reservedEndpoint:blockedEndpoint)
+                                      reservedEndpoint:blockedEndpoint, replacementLabel:replacementLabel)
                     expiration
                 } else if notion {
                     ComponentNotionAccount(replacing: replacing, draft: $draft, secret: $secret)
@@ -503,7 +511,7 @@ struct ComponentAccountEditor: View {
                 } else if let storage {
                     ComponentStorageForm(profile:storage,replacing:replacing,oauthScopes:oauthScopes,draft:$draft,secret:$secret,
                                          oneDrive:OneDriveConsent(profile),
-                                         verifiesIdentity:verifiesIdentity, reservedEndpoint:blockedEndpoint)
+                                         verifiesIdentity:verifiesIdentity, reservedEndpoint:blockedEndpoint, replacementLabel:replacementLabel)
                     if storage == .webdav { expiration }
                 } else {
                     genericAccount
@@ -527,6 +535,7 @@ struct ComponentAccountEditor: View {
                     }.disabled(busy)
                 } else if browserRequired || draft.method == "oauth" {
                     Button(L10n.text("Sign in with browser")) { startSignIn() }
+                        .buttonStyle(.desktopFlatProminent)
                         .keyboardShortcut(.defaultAction)
                         .disabled(busy || workspaceID == nil || profile == nil || fields == nil)
                 } else {
@@ -544,8 +553,11 @@ struct ComponentAccountEditor: View {
         .managementFocusRestore(coveredBy: confirmDiscard)
         .interactiveDismissDisabled(busy || dirty)
         .alert(L10n.text("Discard unsaved changes?"), isPresented:$confirmDiscard) {
-            Button(L10n.text("Keep editing"), role:.cancel) {}
+            Button(L10n.text("Keep editing"), role:.cancel) {}.keyboardShortcut(.defaultAction)
             Button(L10n.text("Discard changes"), role:.destructive) { close() }
+        } message: {
+            Text(ccText("Your unsaved account details and permissions will be discarded.",
+                        "将放弃尚未保存的账户资料和权限选择。"))
         }
         .onAppear {
             guard original == nil else { return }
@@ -697,7 +709,7 @@ struct ComponentAccountEditor: View {
     @ViewBuilder private var genericAccount: some View {
         if let replacing {
             VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
+                Text(verbatim: replacementLabel ?? replacing.fieldName)
                 Text(verbatim: replacing.accountDetail).desktopUIFont(.callout)
                 Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
                     .desktopUIFont(.callout)
@@ -769,8 +781,9 @@ struct ComponentAccountEditor: View {
     }
 
     @ViewBuilder private var service: some View {
-        let services = [DesktopOption("", L10n.text("None"))] + choices.map {
-            DesktopOption($0.fieldID, $0.fieldID + " · " + $0.text("origin"))
+        let destinations = choices.map { $0.updating("name", .string($0.text("origin"))) }
+        let services = [DesktopOption("", L10n.text("None"))] + destinations.map {
+            DesktopOption($0.fieldID, ComponentConfiguration.choiceLabel($0, in: destinations))
         }
         DesktopPicker(L10n.text("Service origin"), selection: $draft.declaration, options: services)
             .onChange(of:draft.declaration) { _,_ in

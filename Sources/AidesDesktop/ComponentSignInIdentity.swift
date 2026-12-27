@@ -66,8 +66,13 @@ struct ComponentSignInIdentityPicker: View {
         var rows: [DesktopOption<ComponentSignInIdentity.Target>] = [
             .init(.undecided, L10n.text("Choose an account"))
         ]
+        let groups = Dictionary(grouping: choices, by: \.name)
         for account in choices {
-            rows.append(.init(.existing(account.id), account.name + " · " + account.id.accountTag))
+            let matches = groups[account.name] ?? []
+            let tag = matches.filter { $0.id.accountTag == account.id.accountTag }.count == 1 ?
+                account.id.accountTag : account.id.uuidString
+            let title = matches.count > 1 ? account.name + " (" + tag + ")" : account.name
+            rows.append(.init(.existing(account.id), title))
         }
         rows.append(.init(.another, L10n.text("Add another account")))
         return rows
