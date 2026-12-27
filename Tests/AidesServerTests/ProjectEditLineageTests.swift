@@ -157,6 +157,62 @@ struct ProjectEditLineageTests {
             #expect(zero.file.reason == "unchanged")
             #expect(!zero.file.canUndo && !zero.file.canRedo)
             #expect(zero.steps.count == 2)
+            #expect(try project.chains(first)[0].file.canUndo)
+        }
+    }
+
+    @Test func expiringEvidenceDoesNotDisableUnrelatedFiles() async throws {
+        try await check { project, first, second in
+            let path = "draft.txt"
+            try Data("A".utf8).write(to: project.grant.root.root.appending(path: path))
+            let initial = try project.write(first, path, "B")
+            try project.write(second, path, "C")
+            let latest = try project.chains(second)[0]
+            try project.write(second, path, "B", reversing: latest)
+            let early = try project.chains(first)[0]
+            let undo = try project.write(first, path, "A", reversing: early)
+            let other = try project.write(first, "sibling.txt", "created")
+            let evidence = [initial, undo, other]
+            let result = try project.gateway.editFiles(run: first.id, batches: evidence,
+                                                       device: project.grant.requester, state: project.state)
+            try #require(result.count == 2)
+            #expect(result[0].file.undone)
+            #expect(result[0].file.reason == "unavailable")
+            #expect(!result[0].file.canRedo)
+            #expect(result[1].file.canUndo)
+            let deadline = try #require(early.head.receipt.expires)
+            let history = try ProjectEditLineage(batches: [initial], grant: project.grant, now: deadline)
+            let vault = ProjectEditRecovery(directory: project.gateway.registry.workspace, workspace: project.grant.workspace)
+            let segment = try #require(history.history(run: first.id).first)
+            let expired = history.project(segment, vault: vault, now: deadline)
+            #expect(expired.file.reason == "expired")
+            #expect(!expired.file.canUndo)
+        }
+    }
+
+    @Test func laterWritesKeepTheirOwnRecoveryWindowWhenTheCombinedHeadExpires() async throws {
+        try await check { project, run, _ in
+            let path = "timeline.txt"
+            let first = try project.write(run, path, "A")
+            let deadline = try #require(first.receipts[first.plan.items[0].id]?.expires)
+            let last = try project.write(run, path, "B")
+            let later = try #require(last.receipts[last.plan.items[0].id]?.expires)
+            try #require(later > deadline)
+            let history = try ProjectEditLineage(batches: [first, last], grant: project.grant, now: deadline)
+            let vault = ProjectEditRecovery(directory: project.gateway.registry.workspace, workspace: project.grant.workspace)
+            let segments = history.history(run: run.id)
+            try #require(segments.count == 2)
+            let early = history.project(segments[0], vault: vault, now: deadline)
+            let tail = history.project(segments[1], vault: vault, now: deadline)
+            #expect(early.file.reason == "expired")
+            #expect(tail.file.canUndo && tail.file.kind == .modify)
+            #expect(tail.file.expires == later)
+            let undo = try project.write(run, path, "A", reversing: tail)
+            let replay = try ProjectEditLineage(batches: [first, last, undo], grant: project.grant, now: later)
+            let rows = replay.history(run: run.id)
+            try #require(rows.count == 2)
+            #expect(rows[1].undone)
+            #expect(try Data(contentsOf: project.grant.root.root.appending(path: path)) == Data("A".utf8))
         }
     }
 }

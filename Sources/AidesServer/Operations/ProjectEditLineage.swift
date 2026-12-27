@@ -96,6 +96,7 @@ struct ProjectEditLineage {
     private var segments = [UUID: ProjectEditSegment]()
     private var heads = [UUID: UUID]()
     private var unresolved = Set<String>()
+    private var incomplete = Set<String>()
     private var reviewing = Set<UUID>()
 
     init(batches: [ProjectEditBatch], grant: ProjectEditGrant, now: Date) throws {
@@ -124,11 +125,15 @@ struct ProjectEditLineage {
                 }
             }
         }
+        // Persisted reversals fix the original grouping boundary. Otherwise
+        // a later write still inside its own window must remain recoverable
+        // even after the start of a previously folded chain has expired.
+        let consumed = Set(events.compactMap { $0.batch.predecessors[$0.item.id] })
         var order = 0
         for event in events.sorted(by: { $0.receipt.order < $1.receipt.order }) {
             guard event.receipt.order > order else { throw ProjectIO.changed }
             order = event.receipt.order
-            try append(event)
+            try append(event, consumed: consumed, now: now)
         }
     }
 
@@ -136,7 +141,7 @@ struct ProjectEditLineage {
         segments.values.filter { $0.first.batch.plan.run == run }.sorted { $0.first.receipt.order < $1.first.receipt.order }
     }
 
-    private mutating func append(_ event: ProjectEditVersion) throws {
+    private mutating func append(_ event: ProjectEditVersion, consumed: Set<UUID>, now: Date) throws {
         let item = event.item
         guard let source = event.batch.targets[item.id] else { throw ProjectIO.changed }
         let destination = event.batch.destinations[item.id]
@@ -153,9 +158,16 @@ struct ProjectEditLineage {
         if event.batch.action == .apply {
             let prior = slots[source.path.key]?.applied.last
             if let prior, let segment = segments[prior], segment.accepts(event),
-               segment.last.receipt.pin == source.pin {
+               segment.last.receipt.pin == source.pin, !consumed.contains(item.id),
+               consumed.contains(prior) || (segment.head.receipt.expires ?? .distantPast) > now ||
+                   (event.receipt.expires ?? .distantPast) <= now {
                 segments[prior]?.steps.append(event)
                 slots[source.path.key]?.undone.removeAll()
+                if segment.first.item.kind == .create && item.kind == .delete {
+                    // This round has restored the exact vacancy. An earlier
+                    // move can once again claim it if both live ends agree.
+                    slots[source.path.key]?.applied.removeLast()
+                }
             } else {
                 segments[item.id] = .init(first: event, steps: [event], head: event)
                 heads[item.id] = item.id
@@ -166,9 +178,19 @@ struct ProjectEditLineage {
             }
         } else {
             guard let previous = event.batch.predecessors[item.id], let id = heads.removeValue(forKey: previous),
-                  let segment = segments[id], segment.inverseMatches(event),
-                  locations.allSatisfy({ slots[$0.path.key]?.top(redo: segment.undone) == id })
-            else { throw ProjectIO.changed }
+                  let segment = segments[id], segment.inverseMatches(event) else { throw ProjectIO.changed }
+            segments[id]?.head = event
+            heads[item.id] = id
+            // A retained inverse may outlive an intervening round that
+            // restored the same inode with a new ctime. Keep the verified
+            // fact, but never invent continuity or disable unrelated files.
+            guard locations.allSatisfy({ slots[$0.path.key]?.top(redo: segment.undone) == id }) else {
+                for location in locations {
+                    incomplete.insert(location.path.key)
+                    slots[location.path.key] = nil
+                }
+                return
+            }
             for target in locations {
                 let key = target.path.key
                 if segment.undone {
@@ -179,8 +201,6 @@ struct ProjectEditLineage {
                     slots[key]?.undone.append(id)
                 }
             }
-            segments[id]?.head = event
-            heads[item.id] = id
         }
         if destination != nil {
             slots[source.path.key]?.position = EditPosition(source, pin: nil, digest: nil)
@@ -196,6 +216,7 @@ struct ProjectEditLineage {
         let keys = [initial, moved].compactMap { $0?.path.key }
         guard moved != nil || first.item.beforeDigest != segment.last.item.afterDigest else { return "unchanged" }
         guard unresolved.isDisjoint(with: keys) else { return "unknown" }
+        guard incomplete.isDisjoint(with: keys) else { return "unavailable" }
         guard !reviewing.contains(head.item.id) else { return "review" }
         guard (head.receipt.expires ?? .distantPast) > now else { return "expired" }
         guard keys.allSatisfy({ slots[$0]?.top(redo: segment.undone) == segment.id }) else { return "conflict" }
