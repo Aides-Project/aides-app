@@ -6,6 +6,8 @@ import Foundation
 struct VerifiedReplyTable: Sendable {
     let columns: [String]
     let rows: [[String]]
+    /// Component storage has native scalar types. CSV has no such schema.
+    let storageTypes: String?
 
     init?(csv: String) {
         guard let text = try? FilePreviewHost.plainText(Data(csv.utf8)),
@@ -16,6 +18,7 @@ struct VerifiedReplyTable: Sendable {
     }
 
     init?(storage: CJ) {
+        guard storage["partial"] == nil || storage["partial"] == .bool(false) else { return nil }
         let fields: [String]
         let values: [CJ]
         if let groups = storage["groups"]?.arrayValue {
@@ -31,7 +34,7 @@ struct VerifiedReplyTable: Sendable {
             values = groups
         } else {
             guard let items = storage["items"]?.arrayValue, storage["total"]?.intValue == items.count,
-                  storage["partial"] != .bool(true), let first = items.first?.objectValue else { return nil }
+                  let first = items.first?.objectValue else { return nil }
             // Internal record identifiers and version pins have no display purpose.
             let keys = Set(first.keys).subtracting(["id", "version"])
             guard items.allSatisfy({ Set($0.objectValue?.keys.map { $0 } ?? []).subtracting(["id","version"]) == keys })
@@ -39,23 +42,24 @@ struct VerifiedReplyTable: Sendable {
             fields = keys.sorted()
             values = items
         }
+        var types = ""
         var rows = [[String]]()
         for row in values {
             var result = [String]()
             for key in fields {
                 switch row[key] {
-                case .number(let n) where n.isFinite: result.append(String(n))
-                case .string(let value): result.append(value)
-                case .null: result.append("")
+                case .number(let n) where n.isFinite: result.append(String(n)); types.append("n")
+                case .string(let value): result.append(value); types.append("s")
+                case .null: result.append(""); types.append("-")
                 default: return nil
                 }
             }
             rows.append(result)
         }
-        self.init(columns: fields, rows: rows)
+        self.init(columns: fields, rows: rows, storageTypes: types)
     }
 
-    private init?(columns: [String], rows: [[String]], allowSamples: Bool = false) {
+    private init?(columns: [String], rows: [[String]], allowSamples: Bool = false, storageTypes: String? = nil) {
         guard (1...24).contains(columns.count), Set(columns).count == columns.count,
               columns.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 64 }),
               !rows.isEmpty, rows.count <= MessagePresentationLimits.maxTableCells / columns.count,
@@ -64,6 +68,7 @@ struct VerifiedReplyTable: Sendable {
               ([columns] + rows).allSatisfy({ $0.allSatisfy(Self.safeCell) }) else { return nil }
         self.columns = columns
         self.rows = rows
+        self.storageTypes = storageTypes
     }
 
     private static func safeCell(_ value: String) -> Bool {
