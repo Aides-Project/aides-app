@@ -143,9 +143,6 @@ struct MastoNativePanel: View {
                     Text(words("Retry after \(seconds) seconds.","请在 \(seconds) 秒后重试。"))
                 }
             }
-            if session.access.allowed.contains("preview") {
-                MastoNativeComposer(session:session,words:words)
-            }
             if session.operation == "post", let receipt = session.rows.first {
                 VStack(alignment:.leading,spacing:6) {
                     Label(words("Published","已发布"),systemImage:"checkmark.circle").desktopUIFont(.headline)
@@ -161,6 +158,9 @@ struct MastoNativePanel: View {
                     }
                 }
                 .fixedSize(horizontal:false,vertical:true)
+            }
+            if session.access.allowed.contains("preview") {
+                MastoNativeComposer(session:session,words:words)
             }
             MastoNativeTimeline(session:session,words:words)
         }

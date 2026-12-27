@@ -83,6 +83,21 @@ struct BloggerPanel: View {
         }
     }
 
+    /// Keep the exact route out of the label unless two visible rows would
+    /// otherwise be indistinguishable. Selection always uses the service ID.
+    private func options(_ rows: [ComponentJSON], blogs: Bool) -> [DesktopOption<String>] {
+        let field = blogs ? "domain" : "state"
+        let duplicateTitles = Dictionary(grouping: rows) { $0.text("title").lowercased() }
+        return rows.map { row in
+            let id = blogs ? row.text("resource") : row.fieldID
+            let title = row.text("title")
+            let peers = duplicateTitles[title.lowercased()] ?? []
+            let duplicate = peers.filter { $0.text(field) == row.text(field) }.count > 1
+            let name = title.isEmpty ? "#" + id : duplicate ? title + " (#" + id + ")" : title
+            return DesktopOption(id, name, detail: row.text(field))
+        }
+    }
+
     @ViewBuilder private var choices: some View {
         if let output = form.result, output.text("source") == "blogger", form.fields == form.submittedFields,
            let action = form.actionID, access.allowed.contains(action) {
@@ -92,11 +107,7 @@ struct BloggerPanel: View {
                     DesktopPicker(text("Choose an authorized blog","选择已授权的博客"), selection: Binding(
                         get: { form.fields.text("resource") },
                         set: { select(.object(["resource": .string($0), "id": .string("")])) }),
-                        options: rows.map { row in
-                            let id = row.text("resource")
-                            let name = row.text("title").isEmpty ? row.text("domain") : row.text("title")
-                            return DesktopOption(id, name + " (" + row.text("domain") + " #" + id + ")")
-                        }, showsLabel: false)
+                        options: options(rows, blogs: true), showsLabel: false)
                 }
             } else if action == "posts", output["resource"] == form.fields["resource"] {
                 if output.text("status") == "partial" {
@@ -112,10 +123,7 @@ struct BloggerPanel: View {
                     DesktopPicker(text("Choose a post for details","选择文章以查看详情"), selection: Binding(
                         get: { form.fields.fieldID },
                         set: { select(form.fields.updating("id", .string($0))) }),
-                        options: rows.map { row in
-                            let title = row.text("title") + " (" + row.text("state") + " #" + row.fieldID + ")"
-                            return DesktopOption(row.fieldID, title)
-                        }, showsLabel: false)
+                        options: options(rows, blogs: false), showsLabel: false)
                 }
             }
         }
@@ -128,7 +136,12 @@ struct BloggerPanel: View {
                   "本地副本仅在内存中保留，离开页面或失去授权时清除。")).foregroundStyle(DesktopSecondary())
         if let receipt = editor.receipt {
             Label(text("Verified in Blogger","已在 Blogger 回读核实"), systemImage:"checkmark.circle")
-            ServiceFacts([receipt.text("state"),receipt.text("updated"),receipt.text("published")])
+            Text(verbatim: receipt.text("state"))
+            ServiceFacts([text("Updated","更新于"), receipt.text("updated")])
+            if !receipt.text("published").isEmpty {
+                ServiceFacts([receipt.text("state") == "SCHEDULED" ? text("Scheduled for","计划发布于") : text("Published","发布于"),
+                              receipt.text("published")])
+            }
             DisclosureGroup(text("Post details","文章详情")) {
                 ServiceFacts(["#" + receipt.fieldID,receipt.text("link")]).textSelection(.enabled)
             }
