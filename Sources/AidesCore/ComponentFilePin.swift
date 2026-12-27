@@ -175,3 +175,13 @@ extension ComponentFilePin {
         }
     }
 }
+
+extension ComponentFilePin {
+    /// Opaque dispatch identity on a workspace whose folder is on another
+    /// Mac. A non-file URL cannot pass withDirectory or own a recovery slot.
+    /// The actual pinned root never leaves the resource device.
+    package static func remoteSelection(_ id: UUID) -> Self {
+        let key = "aides-project-selection:" + id.uuidString
+        return Self(root: URL(string: key)!, identity: key, name: nil, version: nil, size: 0)
+    }
+}
