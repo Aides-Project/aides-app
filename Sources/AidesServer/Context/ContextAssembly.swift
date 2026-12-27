@@ -60,6 +60,9 @@ extension TurnSession {
         var quotes = [SourceLocation: SourceUse]()
         var recent = base.history
         var gap = false
+        var priority = Set<String>()
+        var retained = Set<UUID>()
+        var plainLocal = false
         if local, !lookup, !privateTurn, request.selection == nil, request.sensitiveReply == nil,
            request.projectWork == nil, request.handoffDigest == nil, request.editIntent == nil,
            request.basisVersion == 1, request.basis?.target.provider.isLocal == true,
@@ -76,6 +79,8 @@ extension TurnSession {
             let hits = Set(candidates.filter { $0.kind == .history }.map { $0.source.id })
             let task = TaskContext.select(question, turns: direct ? history.taskTurns : [],
                 recent: Set(recent.compactMap(\.sourceMessageID)), hits: hits, gap: gap)
+            plainLocal = direct
+            retained = task.retained
             candidates.removeAll { $0.kind == .history && task.suppressed.contains($0.source.id) }
             if task.clarify { candidates.removeAll { $0.kind == .memory && !$0.required } }
             for quote in task.quotes {
@@ -129,7 +134,10 @@ extension TurnSession {
             if item.kind != .progress || item.source.id != request.taskID {
                 trace.sources.append(.init(id: key, kind: item.kind, location: item.source, label: item.label))
             }
-            if !item.required { optional.append((key, item.score)) }
+            if !item.required {
+                optional.append((key, item.score))
+                if plainLocal && item.kind == .history && item.score >= 6 { priority.insert(key) }
+            }
         }
         var instructions = lookup ? Lookup.rules : base.applicationInstructions
         if gap {
@@ -154,7 +162,8 @@ extension TurnSession {
             preference: lookup ? nil : base.preference, history: lookup ? [] : recent,
             currentMessage: base.currentMessage, attachments: lookup ? [] : base.attachments)
         let fitted = try ContextBudget(model: model, purpose: purpose)
-            .fit(input, blocks: blocks, scores: Dictionary(uniqueKeysWithValues: optional))
+            .fit(input, blocks: blocks, scores: Dictionary(uniqueKeysWithValues: optional),
+                 evidence: priority, messages: retained)
         for message in fitted.history {
             guard let id = message.sourceMessageID else { throw StorageError("History lost its original message.") }
             dependencies.history[id] = .history(id, message.role == .user ? .user : .assistant, message.text)

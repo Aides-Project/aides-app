@@ -35,6 +35,17 @@ public struct ModelContext: Sendable {
     public private(set) var blocks: [ContextBlock] = []
     public private(set) var localOnly = false
     private var optionalCitations: [String] = []
+    // These IDs carry ordering only. They never add a source, confer access,
+    // or change the wire format. Drop related optional evidence together.
+    private var evidenceCitations = Set<String>()
+    private var evidenceMessages = Set<UUID>()
+
+    package func prioritizing(citations: Set<String>, messages: Set<UUID>) -> Self {
+        var copy = self
+        copy.evidenceCitations = citations
+        copy.evidenceMessages = messages
+        return copy
+    }
 
     public func including(_ blocks: [ContextBlock], localOnly: Bool, removalOrder: [String]) -> Self {
         var copy = self
@@ -112,9 +123,26 @@ public struct ModelContext: Sendable {
         var reduced = self
         if !excerpts.isEmpty {
             reduced.excerpts.removeFirst()
-        } else if let first = optionalCitations.first {
-            reduced.optionalCitations.removeFirst()
+        } else if let first = optionalCitations.first(where: { !evidenceCitations.contains($0) }) {
+            reduced.optionalCitations.removeAll { $0 == first }
             reduced.blocks.removeAll { $0.citation == first }
+        } else if !evidenceCitations.isEmpty || !evidenceMessages.isEmpty {
+            var start = history.startIndex
+            while start < history.endIndex {
+                let end = history[(start + 1)...].firstIndex { $0.role == .user } ?? history.endIndex
+                if !history[start..<end].contains(where: { $0.sourceMessageID.map(evidenceMessages.contains) == true }) {
+                    reduced.history.removeSubrange(start..<end)
+                    return reduced
+                }
+                start = end
+            }
+            // At the hard limit never leave a detached decision, menu or
+            // correction. Mandatory blocks are not in the removal order.
+            guard !history.isEmpty || !optionalCitations.isEmpty else { return nil }
+            let removed = Set(optionalCitations)
+            reduced.blocks.removeAll { removed.contains($0.citation) }
+            reduced.optionalCitations.removeAll()
+            reduced.history.removeAll()
         } else if !history.isEmpty {
             let nextTurn = history.dropFirst().firstIndex { $0.role == .user } ?? history.endIndex
             reduced.history.removeFirst(nextTurn)

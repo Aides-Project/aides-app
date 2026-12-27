@@ -12,6 +12,7 @@ struct TaskContext {
         let score: Int
     }
     var quotes = [Quote]()
+    var retained = Set<UUID>()
     var suppressed = Set<UUID>()
     var clarify = false
 
@@ -92,7 +93,7 @@ struct TaskContext {
     static func select(_ question: String, turns: ArraySlice<[Message]>, recent: Set<UUID>,
                        hits: Set<UUID>, gap: Bool) -> Self {
         var result = Self()
-        guard gap || (!turns.isEmpty && (turns.count * 2 > recent.count || !hits.isEmpty)) else { return result }
+        guard gap || !turns.isEmpty && (turns.count > 1 || !hits.isEmpty) else { return result }
         guard question.utf8.count <= 2048 else { return gap ? Self(suppressed: hits, clarify: true) : result }
         let query = question.trimmingCharacters(in: .whitespacesAndNewlines)
         if historical(query) && !continuesWithoutRead(query) { return result }
@@ -119,7 +120,9 @@ struct TaskContext {
         var picked = false
         var fields = Set<String>()
         func include(_ message: Message, _ text: String, _ score: Int) {
-            guard !recent.contains(message.id), !text.isEmpty, text.utf8.count <= remaining,
+            guard !text.isEmpty else { return }
+            if recent.contains(message.id) { result.retained.insert(message.id); return }
+            guard text.utf8.count <= remaining,
                   result.quotes.count < 6, !result.quotes.contains(where: { $0.original.id == message.id }) else { return }
             remaining -= text.utf8.count
             result.quotes.append(Quote(original: message, text: text, score: score))
@@ -195,7 +198,7 @@ struct TaskContext {
             }
         }
         if !relevant { return Self() }
-        if focused && !anchored { result.quotes.removeAll() }
+        if focused && !anchored { result.quotes.removeAll(); result.retained.removeAll() }
         result.quotes.reverse()
         return result
     }

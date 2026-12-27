@@ -38,7 +38,8 @@ struct ContextBudget {
         return Self.cost(text) + input.history.count * 16 + input.images.count * 1024 <= limit
     }
 
-    func fit(_ input: ModelContext, blocks: [ContextBlock], scores: [String: Int]) throws -> ModelContext {
+    func fit(_ input: ModelContext, blocks: [ContextBlock], scores: [String: Int],
+             evidence: Set<String> = [], messages: Set<UUID> = []) throws -> ModelContext {
         let required = blocks.filter { scores[$0.citation] == nil }
         let fixed = ModelContext(applicationInstructions: input.applicationInstructions, preference: input.preference,
             currentMessage: input.currentMessage, attachments: input.attachments)
@@ -58,7 +59,7 @@ struct ContextBudget {
             default: .evidence
             }
             let cost = Self.cost(block.text) + Self.cost(block.label) + 60
-            if usage[bucket, default: 0] + cost <= available * bucket.share / 100 {
+            if evidence.contains(block.citation) || usage[bucket, default: 0] + cost <= available * bucket.share / 100 {
                 usage[bucket, default: 0] += cost
                 keep.insert(block.citation)
             } else { overflow.append((block, cost)) }
@@ -66,7 +67,7 @@ struct ContextBudget {
         var history = input.history
         var remaining = available - usage.values.reduce(0, +)
         let demand = overflow.reduce(0) { $0 + $1.1 }
-        while history.count > 8 && remaining < demand && (usage[.recent] ?? 0) > available * Bucket.recent.share / 100 {
+        while evidence.isEmpty && messages.isEmpty && history.count > 8 && remaining < demand && (usage[.recent] ?? 0) > available * Bucket.recent.share / 100 {
             let freed = history.prefix(2).reduce(0) { $0 + Self.cost($1.text) }
             history.removeFirst(2)
             remaining += freed
@@ -80,9 +81,10 @@ struct ContextBudget {
         let chosen = blocks.filter { scores[$0.citation] == nil || keep.contains($0.citation) }
         var final = try ModelContext(applicationInstructions: input.applicationInstructions, preference: input.preference,
             history: history, currentMessage: input.currentMessage, attachments: input.attachments)
-            .including(chosen, localOnly: local, removalOrder: removal).fittingRequestLimit()
-        if !local {
-            while try Self.cost(final.reviewableText()) + final.history.count * 16 > limit {
+            .including(chosen, localOnly: local, removalOrder: removal)
+            .prioritizing(citations: evidence, messages: messages).fittingRequestLimit()
+        if !local || !evidence.isEmpty || !messages.isEmpty {
+            while !accommodates(final) {
                 guard let smaller = final.discardingOldestOptionalContent() else { throw ModelExecutionError.inputLimit }
                 final = smaller
             }
