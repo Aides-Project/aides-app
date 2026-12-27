@@ -220,6 +220,72 @@ struct HomeLinksTests {
         #expect(f.projected(in: state, for: f.owner)?.kind == .approval)
     }
 
+    @Test(arguments: ["moved", "revoked", "replaced", "resolved", "clear"])
+    func disabledHomeFreezesTheUserLinkUntilFreshReview(_ change: String) async throws {
+        let f = try await Fixture()
+        defer { f.approval.base.cleanup() }
+        let request = HomeEventChange(target: f.target, change: .link(f.selected.source))
+        let linked = try await f.service.linkHomeEvent(request, device: f.owner)
+        func setEnabled(_ enabled: Bool) async throws -> HomeAgentSnapshot {
+            var action = HomeAgentAction(workspaceID: f.target.workspace, action: .settings)
+            action.settings = try await f.service.homeSnapshot(f.owner).settings
+            action.settings?.enabled = enabled
+            return try await f.service.homeAction(action, device: f.owner)
+        }
+        let disabled = try await setEnabled(false)
+        #expect(disabled.items.isEmpty)
+        try await f.move("pinned", time: "15:00")
+        let frozen = await f.service.store.snapshot()
+        let pin = try #require(frozen.homeEventLinks?[f.target.task])
+        #expect(pin.date == f.selected.startsAt && pin.version == 1 && pin.id == linked.linked)
+        #expect(frozen.homeCalendarSearchScope().components.datasets.isEmpty)
+        let review = try await f.service.operationDetails(f.target.task, device: f.peer)
+        #expect(review.homeEvent == nil)
+        await #expect(throws: (any Error).self) {
+            _ = try await f.service.homeEvents(.init(target: linked, query: "Presentation"), device: f.owner)
+        }
+        await #expect(throws: (any Error).self) {
+            _ = try await f.service.linkHomeEvent(.init(target: linked, change: .unlink), device: f.owner)
+        }
+        switch change {
+        case "revoked":
+            try await f.service.store.update { state in
+                let i = try #require(state.bindings?.firstIndex { $0.id == f.binding })
+                state.bindings?[i].generation = UUID()
+                state.revise()
+            }
+        case "replaced":
+            try await f.service.store.update { state in
+                state.components.datasets[f.dataset]?.records["events"]?.removeLast()
+                state.components.datasets[f.dataset]?.revision += 1
+                state.revise()
+            }
+            try await f.service.store.update { state in
+                state.components.datasets[f.dataset]?.records["events"]?.append(Fixture.event("pinned", time: "17:00"))
+                state.components.datasets[f.dataset]?.revision += 1
+                state.revise()
+            }
+            try await f.move("pinned", time: "12:00")
+        case "resolved":
+            let vote = try await f.approval.review(allow: false)
+            _ = try await f.service.decide(f.target.task, input: vote, device: f.peer)
+        case "clear":
+            let clear = HomeAgentAction(workspaceID: f.target.workspace, action: .clear)
+            _ = try await f.service.homeAction(clear, device: f.owner)
+        default: break
+        }
+        let restored = try await setEnabled(true)
+        let live = await f.service.store.snapshot()
+        if change == "moved" {
+            #expect(live.homeEventLinks?[f.target.task]?.id == pin.id)
+            #expect(restored.items.first?.kind == .meeting)
+            #expect(restored.items.first?.eventDate == f.selected.startsAt.addingTimeInterval(-7200))
+        } else {
+            #expect(live.homeEventLinks == nil)
+            #expect(restored.items.allSatisfy { $0.kind != .meeting && $0.eventDate == nil })
+        }
+    }
+
     @Test(arguments: ["sensitive", "hidden", "ambiguous", "local"])
     func aLiveLinkLosesItsOriginalVisibility(_ cause: String) async throws {
         let f = try await Fixture()
