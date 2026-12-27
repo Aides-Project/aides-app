@@ -35,6 +35,17 @@ private final class EditReadingTransport: URLProtocol, @unchecked Sendable {
                      revision: 9, files: files, reviews: [])
     }()
 
+    static let paused: ProjectEditResults = {
+        let file = ProjectEditFile(id: UUID(), operation: UUID(), order: 0, kind: .modify,
+            name: contents[0].0, destination: nil, status: .pending, reason: "review",
+            added: nil, removed: nil, undone: false, canUndo: false, canRedo: false,
+            expires: .now.addingTimeInterval(1200), action: .apply)
+        let review = ProjectEditReview(id: file.operation, fingerprint: String(repeating: "a", count: 64),
+            sequence: 1, expires: .now.addingTimeInterval(1200), selected: [file.id], action: .apply)
+        return .init(run: UUID(), chat: chat, area: area, project: project, target: host, binding: binding,
+                     revision: 1, files: [file], reviews: [review])
+    }()
+
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -44,7 +55,8 @@ private final class EditReadingTransport: URLProtocol, @unchecked Sendable {
               request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic",
               request.value(forHTTPHeaderField: ProjectEditProtocol.header) == ProjectEditProtocol.version
         else { client?.urlProtocol(self, didFailWithError: ServerError.invalidAddress); return }
-        let prefix = "/api/v1/tasks/\(Self.run)/edit-results"
+        let result = url.path.contains(Self.paused.run.uuidString) ? Self.paused : Self.result
+        let prefix = "/api/v1/tasks/\(result.run)/edit-results"
         guard url.path.hasPrefix(prefix) else { return } // Never let poll requests leave the fixture.
         guard request.httpMethod == "GET" else {
             Issue.record("Opening changes submitted a mutation")
@@ -56,11 +68,11 @@ private final class EditReadingTransport: URLProtocol, @unchecked Sendable {
             encoder.dateEncodingStrategy = .iso8601
             let body: Data
             if url.path == prefix {
-                body = try encoder.encode(Self.result)
-            } else if let i = Self.result.files.firstIndex(where: { url.path == prefix + "/9/\($0.id)/0" }) {
+                body = try encoder.encode(result)
+            } else if let i = result.files.firstIndex(where: { url.path == prefix + "/\(result.revision)/\($0.id)/0" }) {
                 let pair = Self.contents[i]
                 body = try encoder.encode(ProjectLineDiff.page(before: pair.1, after: pair.2,
-                    file: Self.result.files[i].id, revision: Self.result.revision, offset: 0))
+                    file: result.files[i].id, revision: result.revision, offset: 0))
             } else { throw ServerError.invalidResponse }
             let header = [ProjectEditProtocol.header: ProjectEditProtocol.version]
             guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: header)
@@ -83,7 +95,7 @@ struct ChatProjectEditSummaryTests {
         defer { session.invalidateAndCancel() }
         let workspace = Workspace()
         workspace.testingAppleRegistry = { AppleServiceRegistry([], session: { .interactive }, permits: { _, _ in false }) }
-        defer { workspace.files.stop() }
+        defer { try? workspace.authenticated().requests?.invalidate(); workspace.files.stop() }
         var state = AppState()
         state.areas = [Area(id: Peer.area, name: "Reading", icon: .book, sortOrder: 0)]
         state.projects = [Project(name: "Reading log", areaID: Peer.area, id: Peer.project)]
@@ -131,6 +143,52 @@ struct ChatProjectEditSummaryTests {
         #expect(EditReadScope(workspace, run: Peer.run, turn: turn) == nil)
         workspace.isConnected = false
         #expect(!editResultsCurrent(workspace, projection))
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_EDIT_SUMMARY_WINDOWS"] != nil))
+    func reviewAppearsAtOriginalQuestionBeforeThereIsAnAnswer() async throws {
+        let directory = try #require(ProcessInfo.processInfo.environment["AIDES_EDIT_SUMMARY_WINDOWS"])
+        let folder = URL(fileURLWithPath: directory, isDirectory: true)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Peer.self]
+        let session = URLSession(configuration: config)
+        let workspace = Workspace()
+        workspace.testingAppleRegistry = { AppleServiceRegistry([], session: { .interactive }, permits: { _, _ in false }) }
+        defer {
+            try? workspace.authenticated().requests?.invalidate()
+            workspace.files.stop()
+            session.invalidateAndCancel()
+        }
+        let record = Peer.paused
+        let input = Message("Update the weekly report.", role: .user)
+        var chat = Chat(title: "Reading", role: .task, projectID: Peer.project, areaID: Peer.area, id: Peer.chat)
+        chat.messages = [input]
+        var state = AppState()
+        state.areas = [Area(id: Peer.area, name: "Reading", icon: .book, sortOrder: 0)]
+        state.projects = [Project(name: "Reading log", areaID: Peer.area, id: Peer.project)]
+        state.chats = [chat]
+        var task = RunSummary(title: "Weekly report", chatID: Peer.chat, id: record.run, inputMessageID: input.id)
+        task.status = .waiting
+        task.hasOperations = true
+        task.projectEditReview = true
+        state.tasks = [task]
+        let cursor = SyncCursor(workspaceID: Peer.workspace, generation: UUID(), position: 0)
+        try ServerClient.$testSession.withValue(session) {
+            let client = try ServerClient(endpoint: ServerEndpoint("https://127.0.0.1:41972"),
+                                          credential: .init(token: "synthetic", deviceID: UUID()))
+            try workspace.activateLoopbackPeer(.init(state: state, cursor: cursor, progress: []), using: client, local: false)
+        }
+        workspace.files.board.host = Peer.host
+        workspace.files.board.profiles = [.init(Peer.host, alias: "Studio", enabled: false)]
+        let feed = AreaRunFeed(workspace: workspace, area: Peer.area, project: Peer.project)
+        #expect(feed.rows.map(\.id) == [task.id] && feed.pending == 1)
+        let timeline = ChatTimelineFixture(workspace: workspace, chat: chat, width: 780, height: 840)
+        defer { timeline.window.close() }
+        try await timeline.waitForElement { $0.accessibilityIdentifier?() == "edit-review-\(record.reviews[0].id)" }
+        try await timeline.press("edit-file-\(record.files[0].id)")
+        try await timeline.waitForElement { $0.accessibilityIdentifier?() == "edit-wide" }
+        try timeline.capture(to: folder.appending(path: "paused-peer.png"))
+        #expect(workspace.state.chats[0].messages == [input])
     }
 
     private func capture(_ workspace: Workspace, chat: Chat, path: String, narrow: Bool) async throws {
