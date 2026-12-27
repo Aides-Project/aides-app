@@ -24,8 +24,8 @@ struct ProjectEditTarget: Codable, Equatable, Sendable {
     /// directory is never interpreted as a missing ancestor.
     static func directoryVacancy(grant: ProjectEditGrant, path: String) throws -> Self {
         let name = try authorized(path, grant)
-        guard grant.binding.access.recursive, grant.binding.access.allows(.create, path: path),
-              ProjectEditRiskPolicy.target(path) != .blocked else { throw ComponentAdapterError.denied }
+        guard grant.binding.access.recursive, grant.binding.access.allows(.create, path: path)
+        else { throw ComponentAdapterError.denied }
         for index in name.components.indices {
             let part = name.components[index]
             let vacancy = try descend(grant, name.components.prefix(index)) { directory -> Self? in
@@ -148,7 +148,7 @@ struct ProjectEditTarget: Codable, Equatable, Sendable {
             let names = entries.compactMap { leaf -> String? in
                 let path = directory.isEmpty ? leaf : directory + "/" + leaf
                 guard grouped[FileSaveDisk.folded(leaf)]?.count == 1, access.includes(path),
-                      (try? ProjectRelativePath(path)) != nil else { return nil }
+                      ProjectEditRiskPolicy.target(path) != .blocked else { return nil }
                 var entry = stat()
                 guard fstatat(parent.fd, leaf, &entry, AT_SYMLINK_NOFOLLOW) == 0,
                       entry.st_dev == parent.device else { return nil }
@@ -163,7 +163,8 @@ struct ProjectEditTarget: Codable, Equatable, Sendable {
     }
 
     private static func authorized(_ value: String, _ grant: ProjectEditGrant) throws -> ProjectRelativePath {
-        guard grant.binding.access.includes(value) else { throw ComponentAdapterError.denied }
+        guard grant.binding.access.includes(value), ProjectEditRiskPolicy.target(value) != .blocked
+        else { throw ComponentAdapterError.denied }
         return try ProjectRelativePath(value)
     }
 

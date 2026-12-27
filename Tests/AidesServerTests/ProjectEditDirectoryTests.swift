@@ -21,6 +21,10 @@ struct ProjectEditDirectoryTests {
         for bad in ["skip/a", "existing", "EXISTING/a", "../a", "link/b", "existing/check.sh"] {
             #expect(throws: (any Error).self) { try ProjectEditTarget.directoryVacancy(grant: grant, path: bad) }
         }
+        try Data("synthetic".utf8).write(to: root.appending(path: "password.txt"))
+        #expect(try !ProjectEditTarget.list(grant: grant).contains("password.txt"))
+        #expect(throws: (any Error).self) { try ProjectEditTarget.read(grant: grant, path: "password.txt") }
+        #expect(throws: (any Error).self) { try ProjectEditTarget.vacant(grant: grant, path: "existing/password.txt") }
         let vacancy = try ProjectEditTarget.directoryVacancy(grant: grant, path: "existing/a/b")
         #expect(vacancy.directoryPaths == ["existing/a", "existing/a/b"])
         try vacancy.validate(grant: grant)
