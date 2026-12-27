@@ -25,6 +25,9 @@ struct ProjectToolResult: Sendable {
             return
         }
         for item in plan.items { versions[item.name] = item.afterDigest }
+        if nextStep > 1 {
+            observation = "Host project edit results: verified=\(versions.count) distinct files across \(nextStep) edit steps. Refer to the host's net diff. Do not add the per-step file counts."
+        }
     }
 
     static func receipt(_ plan: ProjectEditPlan, local: Bool) -> String {
@@ -64,9 +67,22 @@ extension TurnPreparation {
         while existing.nextStep < ProjectToolEdit.maxSteps {
             let step = existing.nextStep
             let operation = try ProjectToolEdit.operation(run: claim.run.id, step: step)
-            guard let prior = try await operations.runProjectEdits(claim: claim, model: model, store: gateway.store,
-                operation: operation, commands: nil, step: step) else { break }
-            existing.record(prior, local: local)
+            do {
+                guard let prior = try await operations.runProjectEdits(claim: claim, model: model, store: gateway.store,
+                    operation: operation, commands: nil, step: step) else { break }
+                existing.record(prior, local: local)
+            } catch ProjectIO.changed where step > 0 {
+                // An older resource device may reject a statusStep query.
+                // Preserve the verified prefix but never infer completion or
+                // permit further edits on the strength of that prefix.
+                let state = await gateway.store.snapshot()
+                try WorkspaceSession.current?.validate(in: state)
+                let scope = try operations.toolScope(claim, model, state)
+                guard scope.grant.remoteSelection != nil else { throw ProjectIO.changed }
+                existing.versions.removeAll()
+                existing.observation += " Later results are unknown. Do not claim completion or repeat any action."
+                return existing
+            }
             if existing.versions.isEmpty { break }
         }
         if existing.nextStep > 0 {

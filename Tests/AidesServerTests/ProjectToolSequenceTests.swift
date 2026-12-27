@@ -37,3 +37,30 @@ struct ProjectToolSequenceTests {
         }
     }
 }
+
+extension ProjectToolSequenceTests {
+    @Test func modelObservationCountsDistinctFilesAndStopsOnUncertainReceipts() throws {
+        let run = UUID(), project = UUID(), device = UUID()
+        func plan(_ step: Int, _ names: [String], _ status: ProjectEditStatus) throws -> ProjectEditPlan {
+            let items = names.map {
+                ProjectEditItem(id: UUID(), kind: .modify, name: $0, destination: nil, before: nil, after: nil,
+                                beforeDigest: nil, afterDigest: String(step), beforeBytes: 1, afterBytes: 1,
+                                status: status)
+            }
+            return try .init(id: ProjectToolEdit.operation(run: run, step: step), run: run, project: project,
+                             device: device, undoOf: nil, expires: .now, recoveryExpires: .now,
+                             sequence: 1, fingerprint: "", items: items)
+        }
+        var result = ProjectToolResult(observation: "")
+        result.record(try plan(0, ["a.md", "b.md"], .verified), local: true)
+        result.record(try plan(1, ["a.md"], .verified), local: true)
+        result.record(try plan(2, ["a.md"], .verified), local: true)
+        #expect(result.versions == ["a.md": "2", "b.md": "0"])
+        #expect(result.observation.contains("verified=2 distinct files across 3 edit steps"))
+        result.record(try plan(3, ["b.md"], .unknown), local: true)
+        #expect(result.versions.isEmpty && result.observation.contains("unknown=1"))
+        var cloud = ProjectToolResult(observation: "")
+        cloud.record(try plan(0, ["a.md"], .verified), local: false)
+        #expect(cloud.versions.isEmpty && !cloud.observation.contains("verified="))
+    }
+}
