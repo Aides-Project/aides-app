@@ -66,6 +66,9 @@ struct FileLocationAccountTests {
         #expect(try locations(other).isEmpty)
         #expect(Set(initial.map(\.location.id)).count == 2)
         #expect(initial.allSatisfy { $0.location.actions == [.browse] })
+        #expect(Set(initial.map(\.location.account)).count == 2)
+        #expect(Set(initial.map(\.location.root)).count == 2)
+        #expect(initial.allSatisfy { !$0.location.root.contains(" · ") && $0.location.account?.contains(" · ") == false })
         let raw = String(decoding:try JSONEncoder().encode(initial.map(\.location)),as:UTF8.self)
         for fragment in ["sensitive","source.test","appPassword","private-","webdav.invalid"] {
             #expect(!raw.contains(fragment))
@@ -96,7 +99,10 @@ struct FileLocationAccountTests {
         state.accounts.links[clients[0]]?.status = .reauthorizationRequired
         #expect(try locations(area).filter { $0.location.status == .expired }.count == 1)
         state.accounts.links[clients[0]]?.status = .disconnected
-        #expect(try locations(area).count == 1)
+        let remaining = try locations(area)
+        #expect(remaining.count == 1)
+        #expect(remaining.first?.location.root == "Reports")
+        #expect(remaining.first?.location.account?.contains(String(clients[1].uuidString.prefix(8))) == false)
     }
 }
 #endif

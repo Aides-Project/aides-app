@@ -70,7 +70,7 @@ extension FileLocationServing {
             if result["status"] == .string("waiting"), let approval = result["approval"]?.uuid {
                 let key: FileLocationAction = scope.provider == .webdav && action == .rename ? .move : action
                 let summary = [scope.location.name, scope.location.root, scope.location.account, scope.item?.name,
-                               target?.name, call.name].compactMap { $0 }.joined(separator:" · ")
+                               target?.name, call.name].compactMap { $0 }.joined(separator:"\n")
                 reply = .init(status:.waiting,approval:approval,approvalPage:scope.operations[key]?.page.id,summary:summary)
             } else if result["status"] == .string("ok"), let output = result["data"] {
                 if action == .browse {

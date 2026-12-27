@@ -13,7 +13,7 @@ struct LocationOperation: Sendable {
 /// Kept inside the trusted host. This also supplies the two independent
 /// endpoints of an explicit copy; a ticket alone is never a transfer permit.
 struct ResolvedFileLocation: Sendable {
-    let location: FileLocation
+    fileprivate(set) var location: FileLocation
     let binding: ComponentBinding
     let page: ComponentBinding
     let settings: CJ
@@ -134,15 +134,49 @@ extension ServerState {
             let root: String
             if provider == .webdav, let endpoint = account.endpoint, let url = URL(string:endpoint),
                !url.lastPathComponent.isEmpty && url.lastPathComponent != "/" {
-                root = LocationScope.label(url.lastPathComponent, fallback:"•••") + " · " + shortID
+                root = LocationScope.label(url.lastPathComponent, fallback:"•••")
             } else if [.onedrive,.googledrive,.dropbox].contains(provider), let folder = resource.split(separator:"/").last {
-                root = "…" + String(folder.suffix(6)) + " · " + shortID
+                root = "…" + String(folder.suffix(6))
             } else { root = shortID }
             if let location = try? scope.resolve(provider, root: root, resource: resource, account: account, status:status) {
                 results.append(location)
             }
         }
-        return results
+        return Self.distinguishLocations(results)
+    }
+
+    // Only compare labels on the requesting device's authorized list. A
+    // similarly named connection in another Area must have no effect here.
+    private static func distinguishLocations(_ rows: [ResolvedFileLocation]) -> [ResolvedFileLocation] {
+        struct Label: Hashable {
+            let provider: FileLocationProvider
+            let text: String
+        }
+        var accounts: [Label: Set<UUID>] = [:]
+        var folders: [Label: Set<UUID>] = [:]
+        for row in rows {
+            guard let account = row.location.account, let connection = row.settings["connection"]?.uuid else { continue }
+            accounts[Label(provider: row.provider, text: account.lowercased()), default: []].insert(connection)
+            folders[Label(provider: row.provider, text: row.location.root.lowercased()), default: []].insert(row.binding.id)
+        }
+        func title(_ name: String, provider: FileLocationProvider, id: UUID, labels: [Label: Set<UUID>]) -> String {
+            guard let matches = labels[Label(provider: provider, text: name.lowercased())], matches.count > 1 else { return name }
+            let prefix = String(id.uuidString.prefix(8))
+            let collisions = matches.filter { $0.uuidString.hasPrefix(prefix) }
+            let rank = collisions.filter { $0.uuidString < id.uuidString }.count + 1
+            let code = collisions.count > 1 ? prefix + "-" + String(rank) : prefix
+            return name + " [" + code + "]"
+        }
+        return rows.map { row in
+            let item = row.location
+            guard let account = item.account, let connection = row.settings["connection"]?.uuid else { return row }
+            var updated = row
+            updated.location = FileLocation(reference: item.reference, provider: item.provider, name: item.name,
+                account: title(account, provider: row.provider, id: connection, labels: accounts), device: item.device,
+                root: title(item.root, provider: row.provider, id: row.binding.id, labels: folders), status: item.status,
+                actions: item.actions, outputRoot: item.outputRoot)
+            return updated
+        }
     }
 }
 
@@ -219,10 +253,10 @@ private struct LocationScope {
         if provider == .webdav && actions.contains(.move) { actions.insert(.rename) }
         let label = account.map { account -> String in
             let alias = state.accounts.links[account.id].flatMap { state.accounts.identities[$0.account]?.name }
-            var parts = [Self.label(account.name, fallback:"•••")]
-            if let alias, alias != account.name { parts.insert(Self.label(alias, fallback:"•••"), at:0) }
-            parts.append(String(account.id.uuidString.prefix(8)))
-            return parts.joined(separator:" · ")
+            let name = Self.label(account.name, fallback:"•••")
+            guard let alias else { return name }
+            let display = Self.label(alias, fallback:"•••")
+            return display == name ? name : display + " (" + name + ")"
         }
         let location = FileLocation(reference:reference, provider:provider, name:Self.label(package.manifest.name, fallback:provider.rawValue),
                                     account:label, device:device, root:Self.label(root, fallback:String(binding.id.uuidString.prefix(8))),
