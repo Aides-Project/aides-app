@@ -20,10 +20,10 @@ struct PresentationSelection {
         guard plan.purpose == .reply, model.kind.supportsChat, model.kind != .mock,
               input.currentMessage.role == .user, input.excerpts.isEmpty,
               input.attachments.isEmpty || (model.kind.isLocal && plan.includesOnlyReplyPhotos),
-              !plan.dependencies.mail, !plan.dependencies.deviceOperation,
+              !plan.dependencies.mail,
               model.kind.isLocal || (!input.localOnly && input.currentMessage.localOnly != true
                 && !input.history.contains { $0.localOnly == true }) else { return nil }
-        if input.attachments.isEmpty, plan.canvasInput == nil, let edits = ProjectEditCandidates.selection(for: plan) { return edits }
+        if !plan.dependencies.deviceOperation, input.attachments.isEmpty, plan.canvasInput == nil, let edits = ProjectEditCandidates.selection(for: plan) { return edits }
         let visible = intent(in: input.currentMessage.text)
         guard visible != nil || !plan.trace.sources.isEmpty else { return nil }
         let references = Set(plan.trace.sources.lazy.filter { $0.kind == .reference }.map(\.id))
@@ -38,6 +38,18 @@ struct PresentationSelection {
                   case .document(_, _, .full) = uses.first else { return false }
             return true
         }
+        // A host report never accepts a program or a set of numbers from
+        // the provider. Project and device actions remain separately gated.
+        if plan.canvasInput == nil, plan.dependencies.canvasRevision == nil,
+           !plan.dependencies.deviceOperation || model.kind.isLocal,
+           sources.contains(where: { key in
+               guard let uses = plan.dependencies.blocks[key], uses.count == 1,
+                     case .document(_, _, .full) = uses.first else { return false }
+               return true
+           }), let report = WeeklyReplyRequest(input.currentMessage.text) {
+            return report.selection(sources: sources)
+        }
+        guard !plan.dependencies.deviceOperation else { return nil }
         // The general exclusion for "what is" should not hide a direct
         // arithmetic question about one selected table. Match the complete
         // request using the same narrow grammar as the host calculator.

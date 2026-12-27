@@ -137,24 +137,25 @@ extension ServerState {
         let files = ArtifactFiles(directory: workspace)
         var objects: [PreparedArtifact] = []
         var remaining = MessagePresentationLimits.maxFileBytes
+        func stage(_ attachment: ReplyAttachment?, blockID: String, kind: String, fallback: String?) -> MessageBlock? {
+            guard !Task.isCancelled, objects.count < 8, let attachment, attachment.data.count <= remaining,
+                  let fallback, let staged = try? files.prepare(data: attachment.data, format: attachment.format,
+                      workspaceID: scope.workspaceID, chatID: scope.chatID, messageID: id,
+                      areaID: scope.areaID, projectID: scope.projectID, source: attachment.source,
+                      expiresAt: attachment.expiresAt, replacing: attachment.replacing) else { return nil }
+            remaining -= attachment.data.count
+            objects.append(staged)
+            return MessageBlock(id: blockID, kind: kind, fallback: fallback, artifact: staged.record.ref)
+        }
         func resolveBlock(_ block: PresentationProposal.Block) -> MessageBlock? {
             guard !Task.isCancelled else { return nil }
             switch block.kind {
             case "table": return plan.trace.restricted ? nil : MessageBlock.proposedTable(block)
             case "chart", "file", "canvas":
-                guard objects.count < 8,
-                      let attachment = ReplyAttachment.resolve(block, plan: plan, projection: projection),
-                      attachment.data.count <= remaining,
-                      let fallback = block.source == nil ? block.fallback : projection.fallback(block),
-                      let staged = try? files.prepare(data: attachment.data, format: attachment.format,
-                          workspaceID: scope.workspaceID, chatID: scope.chatID, messageID: id,
-                          areaID: scope.areaID, projectID: scope.projectID, source: attachment.source,
-                          expiresAt: attachment.expiresAt, replacing: attachment.replacing) else {
-                    return projection.unavailableChart(block)
-                }
-                remaining -= attachment.data.count
-                objects.append(staged)
-                return MessageBlock(id: block.id, kind: block.kind, fallback: fallback, artifact: staged.record.ref)
+                let attachment = ReplyAttachment.resolve(block, plan: plan, projection: projection)
+                let fallback = block.source == nil ? block.fallback : projection.fallback(block)
+                return stage(attachment, blockID: block.id, kind: block.kind, fallback: fallback)
+                    ?? projection.unavailableChart(block)
             default: return projection.resolve(block)
             }
         }
@@ -187,7 +188,19 @@ extension ServerState {
                 default: return false
                 }
             }
-            if projection.verifiedTotal != nil, proposal.isPlainAnswer || recognized {
+            if let week = projection.week, proposal.isPlainAnswer {
+                let zh = week.request.chinese
+                if let chart = stage(week.plot, blockID: "weekly-chart", kind: "chart",
+                                     fallback: zh ? "每日阅读时长" : "Daily reading time") {
+                    blocks.append(chart)
+                }
+                blocks += week.quotes
+                blocks += week.explanation
+                if let file = stage(week.download, blockID: "weekly-report", kind: "file",
+                                    fallback: zh ? "阅读周报.md" : "Weekly reading report.md") {
+                    blocks.append(file)
+                }
+            } else if projection.week == nil, projection.verifiedTotal != nil, proposal.isPlainAnswer || recognized {
                 blocks += projection.requestedAttachments(plan).compactMap(resolveBlock)
             }
         } else if proposal.isPlainAnswer, context.requests[id]?.selection?.canvasSummary == nil,

@@ -15,10 +15,10 @@ struct MixedReplySourceTests {
         let root: URL
 
         init(_ root: URL, question: String, csv: String = "day,minutes\nMonday,20\nTuesday,30",
-             secondCSV: Bool = false) async throws {
+             secondCSV: Bool = false, note: String = "Second document.") async throws {
             let f = try LookupFixture(root, question: question, file: "Practice.csv", contents: csv, chooseBoth: true)
             var state = f.state
-            let bytes = Data((secondCSV ? "day,minutes\nMonday,5\nTuesday,5" : "Second document.").utf8)
+            let bytes = Data((secondCSV ? "day,minutes\nMonday,5\nTuesday,5" : note).utf8)
             let other = LibraryDocument(binding: f.first.binding, name: secondCSV ? "Other.csv" : "Notes.md",
                                         digest: LocalImport.digest(bytes), version: 1)
             try bytes.write(to: f.registry.file(other.id))
@@ -130,5 +130,46 @@ extension MixedReplySourceTests {
         #expect(f.state.canDisplayReplySource(block, chat: f.claim.chatID, task: message.id, device: f.request.deviceID))
         f.state.context.requests[message.id]?.attemptID = UUID()
         #expect(!f.state.canDisplayReplySource(block, chat: f.claim.chatID, task: message.id, device: f.request.deviceID))
+    }
+}
+
+extension MixedReplySourceTests {
+    @Test(arguments: ["zh", "en"])
+    func weeklyOutputsUseTheSameMeasuredInput(_ language: String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Fixtures/ReadingBaseline")
+        let prompts = try JSONDecoder().decode([String: String].self,
+            from: Data(contentsOf: files.appending(path: "requests.json")))
+        let csv = try String(contentsOf: files.appending(path: "week.csv"), encoding: .utf8)
+        let note = try String(contentsOf: files.appending(path: "notes.md"), encoding: .utf8)
+        var f = try await Fixture(root, question: try #require(prompts[language]), csv: csv, note: note)
+        let message = try f.complete("Invented result 999")
+        let chat = f.claim.chatID
+        let device = f.request.deviceID
+        let reply = ChatProjection.$enabled.withValue(true) {
+            f.state.projectedMessage(message, chatID: chat, deviceID: device)
+        }
+        #expect(reply.text.contains("280") && reply.text.contains("40") && reply.text.contains("110"))
+        let blocks = try #require(reply.presentation?.blocks)
+        #expect(blocks.filter { $0.kind == "math" }.count == 2)
+        #expect(blocks.contains { $0.kind == "code" && $0.text?.contains("25, 40, 55, 20, 30, 65, 45") == true })
+        #expect(blocks.contains { $0.kind == "mermaid" })
+        #expect(blocks.contains { $0.text?.contains("海雾散了") == true })
+        #expect(blocks.allSatisfy { !$0.fallback.contains("999") })
+        let store = ArtifactFiles(directory: root)
+        let chart = try #require(f.state.artifacts.values.first { $0.format == .chart })
+        let report = try #require(f.state.artifacts.values.first { $0.format == .markdown })
+        #expect(try ChatChart.decode(store.read(chart)).points.map(\.y) == [25, 40, 55, 20, 30, 65, 45])
+        #expect(try String(decoding: store.read(report), as: UTF8.self).contains(reply.text))
+        let other = f.other.id
+        f.state.documents?.removeAll { $0.id == other }
+        let redacted = ChatProjection.$enabled.withValue(true) {
+            f.state.projectedMessage(message, chatID: chat, deviceID: device)
+        }
+        #expect(redacted.text == reply.text)
+        #expect(redacted.presentation?.blocks.contains { $0.text?.contains("海雾散了") == true } == false)
+        #expect(redacted.presentation?.blocks.contains { $0.kind == "math" } == true)
     }
 }

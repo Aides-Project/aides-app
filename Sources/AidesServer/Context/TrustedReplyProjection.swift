@@ -23,6 +23,7 @@ struct TrustedReplyProjection: Sendable {
     private var canvasInput: CanvasInputGrant?
     private var incompleteTable = false
     private var totalSource: ChatSourceIdentity?
+    private(set) var week: WeeklyReply?
     private(set) var verifiedTotal: String?
     private(set) var totalUnavailable: String?
 
@@ -61,6 +62,9 @@ struct TrustedReplyProjection: Sendable {
             plan.dependencies.canvasRevision == nil && plan.canvasInput == nil &&
             (plan.presentationOffer != nil || plan.checksPlainTotal)
             ? VerifiedCSVSum.request(question.text) : nil
+        let weekly = offer?.expectsJSON == false && plan.canvasInput == nil && plan.dependencies.canvasRevision == nil
+            ? WeeklyReplyRequest(question.text) : nil
+        var quotes = [MessageBlock]()
         let input = Dictionary(grouping: plan.input.blocks, by: \.citation)
         let unique = Dictionary(grouping: plan.trace.sources, by: \.id)
         var documents = [UUID: VerifiedReplyTable]()
@@ -76,26 +80,34 @@ struct TrustedReplyProjection: Sendable {
             var table: VerifiedReplyTable?
             var origin: ArtifactSource?
             let offered = offer?.sources.contains(key) == true &&
-                (exportRequested || offer?.kinds.contains("chart") == true || offer?.kinds.contains("table") == true ||
+                (weekly != nil || exportRequested || offer?.kinds.contains("chart") == true || offer?.kinds.contains("table") == true ||
                  (canvasInput?.key == key && offer?.kinds.contains("canvas") == true))
             switch use {
             case let .document(id, version, mode):
                 guard location.id == id, location.version == version, mode != .directory else { continue }
                 if offered || sum != nil, mode == .full, request.selection?.documents.contains(id) == true {
-                    if checked.insert(id).inserted, let doc = state.displayDocument(request, location: location) {
-                        totalUnavailable = sum?.unavailable
-                        if let grant = canvasInput, grant.key == key {
-                            documents[id] = grant.table(for: doc)
-                        } else if plan.canvasInput == nil {
-                            documents[id] = Self.selectedTable(doc, plan: plan, input: input)
-                        }
-                    }
-                    table = documents[id]
-                    if table != nil {
-                        origin = .document(documentID: id, version: version)
-                    } else if state.displayDocument(request, location: location, csvOnly: false)?
-                        .name.lowercased().hasSuffix(".csv") != false {
+                    guard let doc = state.displayDocument(request, location: location, csvOnly: false) else {
                         incompleteTable = true
+                        continue
+                    }
+                    if doc.name.lowercased().hasSuffix(".csv") {
+                        if checked.insert(id).inserted {
+                            totalUnavailable = sum?.unavailable
+                            if let grant = canvasInput, grant.key == key {
+                                documents[id] = grant.table(for: doc)
+                            } else if plan.canvasInput == nil {
+                                documents[id] = Self.selectedText(doc, plan: plan, input: input)
+                                    .flatMap(VerifiedReplyTable.init(csv:))
+                            }
+                        }
+                        table = documents[id]
+                        if table != nil { origin = .document(documentID: id, version: version) }
+                        else { incompleteTable = true }
+                    } else if weekly?.excerpt == true, quotes.isEmpty, doc.name.lowercased().hasSuffix(".md"),
+                              Self.selectedText(doc, plan: plan, input: input) != nil,
+                              let quoted = WeeklyReply.quote(in: block.text,
+                                  identity: .init(turn: turn, key: key, location: location)) {
+                        quotes = [quoted, citation(key, id: "excerpt-citation")]
                     }
                 }
             case let .operation(target, revision):
@@ -116,6 +128,22 @@ struct TrustedReplyProjection: Sendable {
             }
             let identity = ChatSourceIdentity(turn: turn, key: key, location: location)
             sources.append(Source(identity: identity, table: table, origin: origin))
+        }
+        if let weekly {
+            totalUnavailable = weekly.unavailable
+            let entries = sources.filter { item in
+                if case .document = item.origin { return item.table != nil }
+                return false
+            }
+            guard !incompleteTable, let first = entries.first, let origin = first.origin,
+                  entries.allSatisfy({ $0.origin == origin }), let table = first.table,
+                  let reading = table.weeklyReading, let summary = table.weeklySummary(chinese: weekly.chinese)
+            else { return }
+            totalSource = first.identity
+            verifiedTotal = summary
+            week = WeeklyReply(request: weekly, identity: first.identity, source: origin,
+                               table: table, reading: reading, summary: summary, quotes: quotes)
+            return
         }
         // Calculation and display use exactly the same digest-checked rows.
         // Never combine documents, partial evidence, or a second tool result.
@@ -147,8 +175,8 @@ struct TrustedReplyProjection: Sendable {
     /// Passage.parse retains 10% overlap. Join only full passages seen by
     /// this call. Any gap, altered boundary or trimmed suffix fails the
     /// immutable document digest; there is no second read to fill it in.
-    private static func selectedTable(_ doc: LibraryDocument, plan: ContextPlan,
-                                      input: [String: [ContextBlock]]) -> VerifiedReplyTable? {
+    private static func selectedText(_ doc: LibraryDocument, plan: ContextPlan,
+                                      input: [String: [ContextBlock]]) -> String? {
         let use = SourceUse.document(doc.id, doc.version, .full)
         var pieces = [String]()
         for item in plan.trace.sources where item.kind == .reference && item.location.id == doc.id {
@@ -166,7 +194,7 @@ struct TrustedReplyProjection: Sendable {
         }
         text += tail
         guard LocalImport.digest(Data(text.utf8)) == doc.digest else { return nil }
-        return VerifiedReplyTable(csv: text)
+        return text
     }
 
     /// The outer caller also runs DispatchPolicy.validate against the current

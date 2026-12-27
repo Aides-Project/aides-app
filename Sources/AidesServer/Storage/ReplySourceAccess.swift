@@ -47,7 +47,10 @@ extension ServerState {
         }
         if block.kind == "citation" { return block.payload?["key"]?.stringValue == key }
         guard pinned, block.kind != "table" || block.payload?["key"]?.stringValue == key else { return false }
-        if case .document = target { return displayDocument(request, location: item.location) != nil }
+        if case .document = target {
+            let quote = block.kind == "markdown" && parts.last == "excerpt"
+            return displayDocument(request, location: item.location, csvOnly: !quote) != nil
+        }
         return displayOperation(request, location: item.location) != nil
     }
 }
