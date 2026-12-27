@@ -271,6 +271,19 @@ extension HistoryEvidenceTests {
         _ = try await turn.consume(#"{"requests":[{"op":"load_skill","handle":"s1"}]}"#, latest: fixedState(f.state))
         let next = try turn.plan(.lookup, model: f.model)
         let reply = try turn.plan(.reply, model: f.model)
+        let guide = try next.input.reviewableText()
+        #expect(guide.contains(last) && guide.contains("Compare the supplied draft"))
+        #expect(!guide.contains(choice) && !guide.contains(change)) // imported, not a committed pair
+        let checkpoint = try turn.evidence()
+        #expect(!String(decoding: try AppJSON.encoder().encode(checkpoint), as: UTF8.self).contains(last))
+        var recovered = try await f.session()
+        try await recovered.restore(checkpoint, latest: fixedState(f.state))
+        #expect(try recovered.plan(.lookup, model: f.model).input.reviewableText().contains(last))
+        var revoked = f.state
+        revoked.bindings?.removeAll { $0.kind == .skill }
+        #expect(throws: StorageError.self) {
+            try next.dependencies.validate(f.pin, state: revoked, registry: f.registry)
+        }
         for (i, plan) in [before, next, reply].enumerated() {
             let input = try plan.input.reviewableText()
             print("planning baseline phase=\(i) menu=\(input.contains(choice)) selection=\(input.contains("Pick B.")) correction=\(input.contains(change)) entry=\(input.contains("Compare the supplied draft")) finalStep=\(input.contains(last)) bytes=\(plan.trace.estimatedBytes)")
