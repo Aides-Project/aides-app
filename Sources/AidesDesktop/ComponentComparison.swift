@@ -189,7 +189,8 @@ struct ComparisonPanel: View {
                                     .frame(maxWidth: ["description", "tags"].contains(key) ? 260 : nil, alignment: .leading)
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel(Text(verbatim: label(key) + " · " + value))
+                            .accessibilityLabel(Text(verbatim: label(key)))
+                            .accessibilityValue(Text(verbatim: value))
                             .accessibilityHint(localized("Show the source row and citation"))
                         }
                     }

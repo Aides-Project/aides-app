@@ -72,13 +72,13 @@ struct PresentationCalendar: View {
     }
 
     private var actions: some View {
-        HStack(spacing:10) {
+        SettingsActions {
             DatePicker((messages?.message("ui.start_date") ?? L10n.text("Start date")),selection:$start,displayedComponents:.date).labelsHidden().desktopSelectionControl()
             if canCreate {
                 Button { edit(start) } label: { Label((messages?.message("ui.new_event") ?? L10n.text("New event")),systemImage:"plus") }
                     .buttonStyle(.desktopFlat)
             }
-        }.fixedSize()
+        }
     }
 
     private func offset(_ count: Int) {
@@ -92,7 +92,7 @@ struct PresentationCalendar: View {
 
     static func newEventLabel(_ action: String, day: Date, locale: Locale) -> String {
         let date = day.formatted(.dateTime.year().month().day().weekday().locale(locale))
-        return action + " · " + date
+        return action + "\n" + date
     }
 
     private func dayRow(_ day: Date) -> some View {
@@ -112,9 +112,13 @@ struct PresentationCalendar: View {
                 ForEach(rows.indices,id:\.self) { index in
                     let item = rows[index]
                     if item.text("date") == key {
-                        let heading = [item.text("time"),item.text("title")].filter { !$0.isEmpty }.joined(separator:" · ")
-                        let label = Text(verbatim:heading).help(item.text("timeZone")).padding(.vertical,4).padding(.horizontal,8)
-                            .background(palette.selection.background,in:RoundedRectangle(cornerRadius:6))
+                        let label = VStack(alignment:.leading, spacing:3) {
+                            Text(verbatim:item.text("title")).fixedSize(horizontal:false,vertical:true)
+                            if !item.text("time").isEmpty { eventTime(item) }
+                        }
+                        .accessibilityElement(children:.combine)
+                        .padding(.vertical,4).padding(.horizontal,8)
+                        .background(palette.selection.background,in:RoundedRectangle(cornerRadius:6))
                         if writable {
                             Button { edit(day,item:item) } label: { label }.buttonStyle(.plain)
                                 .help((messages?.message("ui.move_event") ?? L10n.text("Move event")))
@@ -127,7 +131,7 @@ struct PresentationCalendar: View {
             Spacer(minLength:0)
             if canCreate {
                 Button { edit(day) } label: { Label(add, systemImage: "plus") }
-                    .buttonStyle(.plain).labelStyle(.iconOnly).foregroundStyle(DesktopSecondary())
+                    .buttonStyle(DesktopIconButtonStyle()).labelStyle(.iconOnly).help(add)
                     .accessibilityLabel(Text(verbatim: Self.newEventLabel(add, day: day, locale: locale)))
             }
         }
@@ -146,6 +150,16 @@ struct PresentationCalendar: View {
             dayFrames[day] = $0
         }
         .onDisappear { dayFrames[day] = nil }
+    }
+
+    private func eventTime(_ item: ComponentJSON) -> some View {
+        SettingsActions {
+            Text(verbatim: item.text("time")).monospacedDigit()
+            if !item.text("timeZone").isEmpty {
+                Text(verbatim: item.text("timeZone")).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }.desktopUIFont(.callout)
     }
 
     private func target(at location: CGPoint) -> Date? {
@@ -178,9 +192,9 @@ struct PresentationCalendar: View {
                 : (messages?.message("ui.all_day_date") ?? L10n.text("All-day date"))
             DatePicker(label,selection:binding.day,displayedComponents:.date).desktopSelectionControl()
             if timed, let item = current.original {
-                Text(verbatim:item.text("time") + " · " + item.text("timeZone")).desktopUIFont(.callout)
+                eventTime(item)
             }
-            HStack {
+            SettingsActions {
                 Button((messages?.message("ui.cancel") ?? L10n.text("Cancel"))) { draft = nil; pending = false }.buttonStyle(.desktopFlat)
                     .keyboardShortcut(.cancelAction)
                 Button(adding ? (messages?.message("ui.create_event") ?? L10n.text("Create event")) : (messages?.message("ui.move_event") ?? L10n.text("Move event"))) {

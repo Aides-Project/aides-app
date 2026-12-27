@@ -1,3 +1,4 @@
+import AidesCore
 import Foundation
 import Testing
 @testable import AidesDesktop
@@ -18,9 +19,27 @@ struct ComponentAccessibilityTests {
                 return PresentationCalendar.newEventLabel(add, day: day, locale: Locale(identifier: language))
             }
             #expect(Set(labels).count == 7)
-            #expect(labels.allSatisfy { $0.hasPrefix(add + " · ") })
+            #expect(labels.allSatisfy { $0.hasPrefix(add + "\n") })
             #expect(labels.first?.contains("2026") == true)
             #expect(labels.last?.contains("2027") == true)
+        }
+    }
+
+    @Test func replacementNoticeNamesTheNextStepWithoutShowingDraftOrRecordFields() throws {
+        let page = try ComponentPage(.object([
+            "title": .string("Notes"),
+            "layout": .array([.object(["type": .string("text"), "text": .string("Example")])])
+        ]))
+        let draft = ComponentJSON.object(["body": .string("private draft")])
+        let create = ComponentRenderer.Replacement(action: nil, row: .null, fields: draft,
+                                                  binding: nil, page: page.content)
+        let open = ComponentRenderer.Replacement(action: "edit", row: .string("private row"), fields: draft,
+                                                binding: nil, page: page.content)
+        #expect(create.notice(on: page) != open.notice(on: page))
+        for target in [create, open] {
+            #expect(target.notice(on: page).contains(page.title))
+            #expect(!target.notice(on: page).contains("private"))
+            #expect(!target.current(fields: .null, binding: nil, page: page.content))
         }
     }
 }

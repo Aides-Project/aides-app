@@ -78,6 +78,14 @@ struct ComponentRenderer: View {
         let binding: ComponentJSON?
         let page: ComponentJSON
 
+        func notice(on page: ComponentPage) -> String {
+            let next = action == nil
+                ? ccText("Start a new entry", "新建记录")
+                : ccText("Open the selected entry", "打开选中的记录")
+            return [page.title, next, L10n.text("Only the unsaved changes in this form will be discarded.")]
+                .joined(separator: "\n")
+        }
+
         func current(fields: ComponentJSON, binding: ComponentJSON?, page: ComponentJSON) -> Bool {
             self.fields == fields && self.binding == binding && self.page == page
         }
@@ -133,6 +141,7 @@ struct ComponentRenderer: View {
             }
         }
         .frame(maxWidth:.infinity,alignment:.leading)
+        .buttonStyle(.desktopFlat)
         .alert(L10n.text("Discard unsaved changes?"), isPresented: Binding(
             get: { replacement != nil }, set: { if !$0 { replacement = nil } }
         ), presenting:replacement) { pending in
@@ -142,8 +151,8 @@ struct ComponentRenderer: View {
                 }
             }
             Button(L10n.text("Keep editing"), role: .cancel) {}.keyboardShortcut(.defaultAction)
-        } message: { _ in
-            Text(verbatim: page.title + "\n" + L10n.text("Only the unsaved changes in this form will be discarded."))
+        } message: { pending in
+            Text(verbatim: pending.notice(on: page))
         }
         .background {
             if let metSelection, !metSelection.ended {
@@ -344,6 +353,14 @@ struct ComponentRenderer: View {
             // nickname may refer to the service instead of the account.
             return AnyView(EmptyView())
         }
+        if !preview, let context = locationContext, let field = PageLocationContext.field(node,page:page),
+           let source = page.sources.first(where:{ $0.fieldID == node.text("source") }),
+           let grant = context.grant(source) {
+            return AnyView(PageLocationField(context:context,grant:grant,source:source,field:field,
+                title:title,required:node.flag("required"),state:inputState) { item in
+                    AnyView(VStack(alignment:.leading,spacing:10) { controls(children,row:item) })
+                })
+        }
         // Scope generic continuations to live read-only lists. Inbox and drive
         // views have their own grant-aware paging and selection semantics.
         if !preview, row == .null, inbox == nil, drive == nil, driveActions == nil,
@@ -357,14 +374,6 @@ struct ComponentRenderer: View {
             return AnyView(PageSearch(title:title,label:L10n.text("Search"),text:value(node),search:refresh,
                                       inbox:inbox != nil && key == "keyword",
                                       directory:drive?.listing.allowsBlank(key) == true))
-        }
-        if !preview, let context = locationContext, let field = PageLocationContext.field(node,page:page),
-           let source = page.sources.first(where:{ $0.fieldID == node.text("source") }),
-           let grant = context.grant(source) {
-            return AnyView(PageLocationField(context:context,grant:grant,source:source,field:field,
-                title:title,required:node.flag("required"),state:inputState) { item in
-                    AnyView(VStack(alignment:.leading,spacing:10) { controls(children,row:item) })
-                })
         }
         if page.content["presentationVersion"]?.intValue == 4 && NativePresentation.inputs.contains(kind) &&
             kind != "toggle" && !(["input","search"].contains(kind) && !action.isEmpty) {
@@ -380,8 +389,13 @@ struct ComponentRenderer: View {
             return AnyView(VStack(alignment:.leading,spacing:8) {
                 Label(title,systemImage:"map").desktopUIFont(.headline)
                 Text(L10n.text("Apple Maps requires a connected workspace."))
-                Text(verbatim:page.content.items("actions").map(\.fieldID).joined(separator:" · "))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                let actions = page.content.items("actions")
+                if !actions.isEmpty {
+                    DisclosureGroup(ccText("Declared actions", "已声明的操作")) {
+                        Text(verbatim: actions.map(\.fieldID).joined(separator: "\n"))
+                            .desktopCodeFont().textSelection(.enabled)
+                    }
+                }
             })
         case "badge","tag":
             return AnyView(Text(text).desktopUIFont(.callout,weight:.medium)
@@ -432,13 +446,15 @@ struct ComponentRenderer: View {
             }
             let context = key.isEmpty ? page.assets["$directoryName"]?.stringValue ?? connector?["name"]?.stringValue :
                 binding?["configuration"]?[key]?.stringValue
-            return AnyView(HStack(alignment:.firstTextBaseline) {
-                Text(title).foregroundStyle(DesktopSecondary())
+            return AnyView(VStack(alignment:.leading,spacing:4) {
+                if !title.isEmpty { Text(title).desktopUIFont(.callout).foregroundStyle(DesktopSecondary()) }
+                Text(verbatim: context ?? (preview ? L10n.text("Configured on the host") : L10n.text("Check the binding")))
+                    .desktopUIFont(.body, weight: .medium).textSelection(.enabled)
                 if key.isEmpty, let host = page.assets["$workspaceHost"]?.stringValue, !host.isEmpty {
-                    Text(verbatim: host + " ·").foregroundStyle(DesktopSecondary())
+                    Label(host, systemImage:"desktopcomputer").desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                        .textSelection(.enabled)
                 }
-                Text(context ?? (preview ? L10n.text("Configured on the host") : L10n.text("Check the binding"))).fontWeight(.medium).textSelection(.enabled)
-            })
+            }.fixedSize(horizontal:false,vertical:true))
         case "text":
             if !preview, row == .null, inbox == nil, drive == nil, driveActions == nil, refresh != nil,
                binding?.text("kind") == "view", PresentationContinuation.showsCursor(node, page: page) {
@@ -513,8 +529,9 @@ struct ComponentRenderer: View {
                                          placeholder: page.copy.emptySelectionLabel))
         case "button":
             if buttonLocked(action, row: row) {
+                let reason = ccText("Check this feature and its source in Area settings.", "请在领域设置中检查此功能和来源。")
                 return AnyView(Label(title,systemImage:"lock").foregroundStyle(DesktopSecondary())
-                    .accessibilityHint(L10n.text("Permission denied.")).help(L10n.text("Permission denied.")))
+                    .accessibilityHint(reason).help(reason))
             }
             return AnyView(Button(title) { submit(action,row:row) }
                 .buttonStyle(.desktopFlat)
@@ -523,7 +540,7 @@ struct ComponentRenderer: View {
         case "navigation":
             return AnyView(Button { navigate(node.text("target")) } label: {
                 Label(title,systemImage:"arrow.right")
-            })
+            }.desktopLink())
         case "list","table":
             let entry = page.action(action)
             return AnyView(PresentationRows(table:kind == "table",title:title,columns:columns,rows:rows,

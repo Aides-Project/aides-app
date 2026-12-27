@@ -82,15 +82,18 @@ struct ComponentPreview: View {
     var previewContent: some View {
         Group {
             VStack(alignment: .leading, spacing: 16) {
-                Label(L10n.text("Component preview · Offline"), systemImage: "rectangle.on.rectangle").foregroundStyle(DesktopSecondary())
+                Label(ccText("Offline component preview", "离线组件预览"), systemImage: "rectangle.on.rectangle")
+                    .foregroundStyle(DesktopSecondary())
                 if let fixture {
                     Text(fixture.page.title).desktopUIFont(.title2, weight: .semibold)
                     switch fixture.mode {
                     case "denied": Text(L10n.text("Access denied."))
                     case "error": Text(fixture.page.errorMessage ?? L10n.text("Could not load data."))
                     default:
-                        if fixture.mode == "empty" || (fixture.data.isEmpty && !fixture.page.sources.isEmpty) {
+                        if fixture.mode == "empty" || fixture.page.primaryListEmpty(data:fixture.displayData, fields:state) {
                             Text(fixture.page.emptyMessage ?? L10n.text("No results"))
+                        } else if fixture.data.isEmpty && !fixture.page.sources.isEmpty {
+                            Text(ccText("No sample data supplied.", "未提供示例数据。")).foregroundStyle(DesktopSecondary())
                         }
                         let inspection = lastAction == "inspect" && fixture.github?.canInspect == true
                             ? fixture.data["githubPreview"]?["inspect"] : nil
@@ -103,7 +106,11 @@ struct ComponentPreview: View {
                             perform: { id, _ in lastAction = id }, navigate: { lastAction = $0 }, preview:true,
                             github:fixture.github, driveLabels:fixture.driveLabels,
                             webDAVOperations:fixture.webDAVOperations,cloudflareOperations:fixture.cloudflareOperations)
-                        if !lastAction.isEmpty { Text(lastAction).foregroundStyle(DesktopSecondary()) }
+                        if !lastAction.isEmpty {
+                            DisclosureGroup(ccText("Last preview action", "上次预览操作")) {
+                                Text(verbatim: lastAction).desktopCodeFont().textSelection(.enabled)
+                            }
+                        }
                     }
                 } else { Text(L10n.text("Unsupported component page.")) }
             }.padding(28).frame(maxWidth: .infinity, alignment: .leading)
