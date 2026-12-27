@@ -24,7 +24,7 @@ struct DesktopActionMenu<Content: View, Label: View>: View {
             if owner.expanded {
                 owner.anchor?.dismiss()
             } else {
-                owner.anchor?.open(fromKeyboard: NSApp.currentEvent?.type != .leftMouseUp)
+                owner.anchor?.open(fromKeyboard: false)
             }
         } label: {
             HStack(spacing: 8) {
@@ -42,6 +42,10 @@ struct DesktopActionMenu<Content: View, Label: View>: View {
         .focusable(false)
         .focusEffectDisabled()
         .accessibilityValue(L10n.text(owner.expanded ? "Expanded" : "Collapsed"))
+        .accessibilityAction {
+            if owner.expanded { owner.anchor?.dismiss() }
+            else { owner.anchor?.open(fromKeyboard: true) }
+        }
         .background {
             DesktopActionMenuBridge(owner: owner, content: content)
                 .allowsHitTesting(false).accessibilityHidden(true)
@@ -96,7 +100,22 @@ private struct DesktopActionMenuBridge<Content: View>: NSViewRepresentable {
         let style = DesktopPickerStyle(palette: env.desktopPalette, typography: env.desktopTypography,
                                        rtl: env.layoutDirection == .rightToLeft)
         view.configure(enabled: env.isEnabled, style: style) { selection in
-            AnyView(VStack(alignment: .leading, spacing: 0) { content }
+            AnyView(VStack(alignment: .leading, spacing: 0) {
+                Group(sections: content) { sections in
+                    ForEach(sections) { section in
+                        if !section.header.isEmpty {
+                            section.header.desktopUIFont(.callout, weight: .regular)
+                                .foregroundStyle(style.palette.secondary.color)
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                        ForEach(section.content) { row in
+                            ActionMenuRow(selection: selection, row: row)
+                        }
+                        section.footer
+                    }
+                }
+            }
                 .labelStyle(.titleAndIcon)
                 .buttonStyle(ActionMenuCommands(selection: selection))
                 .toggleStyle(ActionMenuToggle())
@@ -128,6 +147,30 @@ private struct ActionMenuToggle: ToggleStyle {
     }
 }
 
+/// VoiceOver activates the original Button, bypassing its primitive style.
+/// Route its outer accessibility action through the same live command.
+private struct ActionMenuID: PreferenceKey {
+    static var defaultValue: UUID? { nil }
+
+    static func reduce(value: inout UUID?, nextValue: () -> UUID?) {
+        value = nextValue() ?? value
+    }
+}
+
+private struct ActionMenuRow: View {
+    let selection: DesktopActionMenuSelection
+    let row: Subview
+    @ViewState private var id: UUID?
+    @AccessibilityFocusState private var reading: Bool
+
+    var body: some View {
+        row.onPreferenceChange(ActionMenuID.self) { id = $0 }
+            .accessibilityAction { if let id { selection.choose(id) } }
+            .accessibilityFocused($reading)
+            .onChange(of: selection.keyboard && selection.target == id) { if $1 { reading = true } }
+    }
+}
+
 private struct ActionMenuCommands: PrimitiveButtonStyle {
     let selection: DesktopActionMenuSelection
 
@@ -141,7 +184,6 @@ private struct ActionMenuItem: View {
     let configuration: PrimitiveButtonStyleConfiguration
     @ViewState private var id = UUID()
     @Environment(\.isEnabled) private var enabled
-    @AccessibilityFocusState private var reading: Bool
 
     var body: some View {
         let highlighted = selection.target == id
@@ -156,9 +198,8 @@ private struct ActionMenuItem: View {
             ActionMenuMarker(id: id, enabled: enabled, selection: selection) { configuration.trigger() }
                 .allowsHitTesting(false).accessibilityHidden(true)
         }
+        .preference(key: ActionMenuID.self, value: id)
         .onHover { over in selection.hover(id, over: over && enabled) }
-        .accessibilityFocused($reading)
-        .onChange(of: focused) { if focused { reading = true } }
     }
 }
 
