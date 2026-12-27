@@ -52,6 +52,34 @@ struct ContinuityConversation {
 }
 
 struct ChatContinuityTests {
+    @Test(arguments:[false,true]) func refittingShortHistoryKeepsTheQuestionAndCorrection(_ initial: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture:f)
+        try await chat.reply("Our main visitor entrance pin is RY75.",answer:"Noted.")
+        try await chat.reply("The secondary loading bay is SD82.",answer:"Thanks.")
+        try await chat.reply("Correction, our main visitor entrance pin is DA59 now.",answer:"Understood.")
+        for i in 0..<15 {
+            try await chat.reply("Summarize this passage \(i). " + String(repeating:"An orange kite floated across the bay. ", count:7),
+                                 answer:"Kite.")
+        }
+        let question = initial ? "What was the original main visitor entrance pin?" :
+            "What is the current main visitor entrance pin?"
+        let claim = try await chat.submit(question,peer:true)
+        var plan = try await chat.plan(claim)
+        var small = f.model
+        small.contextLength = 4096
+        let budget = ContextBudget(model:small,purpose:.reply)
+        #expect(!budget.accommodates(plan.input))
+        while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
+        let sent = plan.input.history.filter { $0.role == .user }.map(\.text)
+        #expect(sent.contains { $0.contains(initial ? "RY75" : "DA59") })
+        #expect(!sent.contains { $0.contains("SD82") })
+        #expect(plan.input.history.count % 2 == 0)
+        try await chat.complete(claim,plan)
+    }
+
+
     enum Scenario: String, CaseIterable {
         case match, english, goal, control
         var matches: Bool { self == .match || self == .english }
