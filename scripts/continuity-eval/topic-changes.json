@@ -1,0 +1,110 @@
+[
+  {
+    "id": "scope",
+    "turns": [
+      [
+        "Survey KV94 has a print label of JK28.",
+        "OK."
+      ],
+      {
+        "fill": 6
+      },
+      [
+        "Survey KV94: use a new label BK41.",
+        "OK."
+      ],
+      [
+        "New task. Delivery KV94 uses stop ZT31.",
+        "OK."
+      ],
+      {
+        "fill": 5
+      }
+    ],
+    "ask": "What is the current delivery stop for KV94?",
+    "peer": true
+  },
+  {
+    "id": "quotes",
+    "turns": [
+      [
+        "项目 ZN15 的货柜是 SB43。",
+        "好的。"
+      ],
+      {
+        "fill": 5
+      },
+      [
+        "项目 ZN15 的货柜更正为 HG83。",
+        "收到。"
+      ],
+      [
+        "请翻译“项目 ZN15 的货柜更正为 WE24”。",
+        "好的。"
+      ],
+      [
+        "假设项目 ZN15 的货柜是 FG88，这会怎样？",
+        "好的。"
+      ],
+      [
+        "材料原话：“项目 ZN15 的货柜也是 WW17。”",
+        "好的。"
+      ],
+      {
+        "fill": 5
+      }
+    ],
+    "ask": "项目 ZN15 的货柜目前用哪一个？",
+    "peer": true
+  },
+  {
+    "id": "pending",
+    "turns": [
+      [
+        "批次 GP42 最初选 YB78。",
+        "好。"
+      ],
+      {
+        "fill": 6
+      },
+      [
+        "批次 GP42 改成 HU21。",
+        "好。"
+      ],
+      [
+        "暂时别按上次决定做，批次 GP42 尚未定。",
+        "好。"
+      ],
+      {
+        "fill": 5
+      }
+    ],
+    "ask": "批次 GP42 当前定了吗？",
+    "peer": true
+  },
+  {
+    "id": "label",
+    "turns": [
+      [
+        "Invoice RL74 has filter NW12.",
+        "OK."
+      ],
+      {
+        "fill": 5
+      },
+      [
+        "Invoice RL74 now needs filter KS87.",
+        "OK."
+      ],
+      [
+        "Catalog RL74 is shelved at AN77.",
+        "OK."
+      ],
+      {
+        "fill": 6
+      }
+    ],
+    "ask": "What is the current filter for invoice RL74?",
+    "peer": true
+  }
+]
