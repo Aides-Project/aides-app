@@ -21,6 +21,16 @@ struct HomeCompetitionTests {
         #expect(outcome.stopped == true && outcome.error == "cancelled")
     }
 
+    @Test func aCancelledPrefillDoesNotInventAZeroTokenReceipt() {
+        let meter = HomeCompetition.Meter()
+        meter.record(.weights(128, 1_024))
+        meter.record(.loaded)
+        meter.record(.prefill(301))
+        let result = meter.finish(error: "cancelled")
+        #expect(result.prefillMS != nil && result.inputTokens == 301)
+        #expect(result.outputTokens == nil && result.stopped == nil)
+    }
+
     @Test func finishingAFullLoadAfterCancellationIsNotEarlyInterruption() {
         let front = HomeCompetition.Meter()
         front.record(.preempt)
