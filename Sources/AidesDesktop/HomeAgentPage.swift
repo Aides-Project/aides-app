@@ -24,7 +24,11 @@ struct HomeAgentPage: View {
 
     var body: some View {
         Group {
-            if let snapshot = workspace.home.snapshot {
+            if workspace.hasPendingTransition || !workspace.finishedInitialRestore && !workspace.isPreview && !workspace.isConnected {
+                ProgressView(L10n.text("Checking the workspace…")).controlSize(.small)
+            } else if workspace.connectionError != nil || !workspace.isConnected || workspace.home.loadFailed {
+                unverified
+            } else if let snapshot = workspace.home.snapshot {
                 if snapshot.settings.enabled {
                     page(snapshot)
                 } else {
@@ -34,10 +38,8 @@ struct HomeAgentPage: View {
                             .buttonStyle(.desktopFlatProminent)
                     }
                 }
-            } else if workspace.home.loadFailed {
-                HomeAgentUnavailable(workspace: workspace)
             } else {
-                ProgressView(L10n.text("Loading Home…")).controlSize(.small)
+                ProgressView(L10n.text("Checking the workspace…")).controlSize(.small)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -54,6 +56,29 @@ struct HomeAgentPage: View {
             else { reading.overview() }
         }
         .accessibilityIdentifier("home-agent-page")
+    }
+
+    /// Keep only the user's own unsent text. A cached source, an old answer
+    /// and the ordinary chat composer are all inappropriate until rechecked.
+    private var unverified: some View {
+        VStack(spacing: 14) {
+            if workspace.home.loadFailed {
+                HomeAgentUnavailable(workspace: workspace)
+            } else {
+                Text(L10n.text("Home will check again when the host reconnects."))
+                    .desktopUIFont(.body).multilineTextAlignment(.center)
+            }
+            ChatComposerCard(focused: focus.isFocused) {
+                ChatComposerInput(text: reading.text(for: reading.target),
+                                  placeholder: L10n.text("Keep writing your draft…"),
+                                  fontSize: type.contentSize, send: {}, focus: focus)
+                    .id(reading.target)
+                    .accessibilityIdentifier("home-agent-offline-draft")
+                Text(L10n.text("Sending is unavailable until Home checks the workspace."))
+                    .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     private var paper: some View {

@@ -107,5 +107,9 @@
   "The pause was confirmed. Return to the original task to decide what comes next?": "已核实暂停结果。回到原任务，看看接下来怎么处理吗？",
   "Open original task": "打开原任务",
   "The receiving Area confirmed the pause requested by this task. The automation is still paused.": "接收转交的领域已确认原任务发起的暂停请求，自动化仍处于暂停状态。",
-  "Open task in [[1]]": "打开“[[1]]”中的任务"
+  "Open task in [[1]]": "打开“[[1]]”中的任务",
+  "Checking the workspace…": "正在核对工作区…",
+  "Home will check again when the host reconnects.": "主机离线，恢复连接后会重新核对。",
+  "Keep writing your draft…": "继续写草稿…",
+  "Sending is unavailable until Home checks the workspace.": "核对工作区后才能发送。"
 }

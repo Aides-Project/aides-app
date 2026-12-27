@@ -642,6 +642,9 @@ struct WorkspaceView: View {
         .onChange(of: workspace.isConnected) {
             reconcileNavigation()
         }
+        .onChange(of: readyForInstall) {
+            if readyForInstall { reconcileNavigation() }
+        }
         .onChange(of: workspace.workspaceResetRevision) {
             drafts.removeAll()
             homeReading = HomeAgentReading()
@@ -818,9 +821,12 @@ struct WorkspaceView: View {
     private func reconcileNavigation() {
         guard workspace.isConnected else { return }
         navigation.reconcile(areas: workspace.state.areas, projects: workspace.state.projects, chats: workspace.state.chats)
-        if navigation.location == .home, navigation.page == nil {
+        if navigation.location == .home, navigation.page == nil || navigation.page == .homeAgent {
+            guard workspace.connectionError == nil, !workspace.hasPendingTransition else { return }
             if workspace.home.supported {
                 navigation.openHome()
+            } else if workspace.isConnectionBusy {
+                return
             } else if !hasHomeDraft, let id = scopedChats.last(where: { $0.archivedAt == nil })?.id {
                 selectChat(id)
             } else {
@@ -1049,7 +1055,8 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private var detailPage: some View {
-        if navigation.location == .home, workspace.home.supported, navigation.page == .homeAgent || navigation.page == nil {
+        if navigation.location == .home,
+           navigation.page == .homeAgent || (navigation.page == nil && (workspace.home.supported || !workspace.isConnected)) {
             HomeAgentPage(workspace: workspace, reading: homeReading,
                           covered: showsSettings || showsChatSearch || errorBlocked,
                           settings: { openSettings(.homeAgent) }, open: openHomeSource)
