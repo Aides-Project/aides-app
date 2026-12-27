@@ -99,7 +99,13 @@ struct SteerRuntimeTests {
         let pending = try #require(review.entries.last)
         let vote = OperationDecision(id: pending.id, fingerprint: pending.fingerprint,
                                      sequence: try #require(review.sequence), approve: true)
-        if approved { _ = try await service.decide(id, input: vote, device: f.peer) }
+        if approved {
+            _ = try await service.decide(id, input: vote, device: f.peer)
+        } else {
+            let status = try await f.sendFollowUp(to: parent, mode: .steer, "到哪一步了？")
+            #expect(status.answer?.contains("等待批准") == true && status.continued == nil)
+            #expect(try await store.claimQueuedReply() == nil)
+        }
         _ = try await f.sendFollowUp(to: parent, mode: .steer, "改为只读。不要运行脚本或写入文件。")
         await #expect(throws: (any Error).self) { try await service.decide(id, input: vote, device: f.owner) }
         let resumed = try await AidesService(host: service.host)
