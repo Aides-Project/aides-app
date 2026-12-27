@@ -209,10 +209,19 @@ extension ServerState {
             if !ids.contains(binding.id) { fields["enabled"] = .bool(false) }
             return .object(fields)
         }
-        let sets = components.datasets.values.filter { $0.area == area && project == nil }.map { set in
-            CJ.object(["id":.id(set.id),"name":.string(set.name),"area":.id(set.area),"revision":.int(set.revision),
-                       "definition":set.definition,"documents":.bool(set.definition == ComponentDataset.documents),
-                       "quarantined":.bool(set.copiesVerified == false),"manager":set.manager.map(CJ.id) ?? .null])
+        let sets = components.datasets.values.filter { $0.area == area && project == nil }.map { set -> CJ in
+            let isDocuments = set.definition == ComponentDataset.documents
+            var fields: [String:CJ] = [
+                "id":.id(set.id), "name":.string(set.name), "area":.id(set.area), "revision":.int(set.revision),
+                "definition":set.definition, "documents":.bool(isDocuments), "sourceBound":.bool(set.favoriteBinding != nil),
+                "quarantined":.bool(set.copiesVerified == false), "manager":set.manager.map(CJ.id) ?? .null
+            ]
+            // A restriction can be displayed without exposing its binding or
+            // the size of a private source. A missing count never means zero.
+            if !isDocuments, set.copiesVerified != false, !LocalDatasetUse.sensitive(set, in: self) {
+                fields["recordCount"] = .int(set.records.values.reduce(0) { $0 + $1.count })
+            }
+            return .object(fields)
         }
         let hostSets = Set(sets.filter { $0["quarantined"] != .bool(true) }.compactMap { $0["id"]?.uuid })
         let copies = try (documents ?? []).filter { hostSets.contains($0.binding) }.map { try CJ.encoding($0) }
