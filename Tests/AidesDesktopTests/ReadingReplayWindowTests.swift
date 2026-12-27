@@ -9,7 +9,7 @@ import Testing
 /// Never fabricate a missing reply block, extend a lease or run a mutation.
 @MainActor
 struct ReadingReplayWindowTests {
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_READING_WINDOWS"] != nil))
+    @Test(.enabled(if: chatSourceSheetTestEnabled))
     func readMixedHistoryAndInvalidateOneCover() async throws {
         try await withChatSheetRunLoop { try await replayBothLanguages() }
     }

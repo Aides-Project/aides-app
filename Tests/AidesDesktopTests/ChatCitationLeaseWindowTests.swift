@@ -9,7 +9,7 @@ import Testing
 /// Later trace responses repeat the earlier grants to model in-flight reads.
 @MainActor
 struct ChatCitationLeaseWindowTests {
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_CHAT_TIMELINE_NATIVE"] == "1"))
+    @Test(.enabled(if: chatSourceSheetTestEnabled))
     func panelNotFoundAndExpiredEvidenceCloseWithoutRemountingTheCachedPassage() async throws {
         try await withChatSheetRunLoop { try await runScenario() }
     }
