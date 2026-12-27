@@ -1,6 +1,43 @@
 import AidesCore
 import SwiftUI
 
+/// Resolve the next action from this Area's current projection. A hidden
+/// widget, a disabled feature and a grant awaiting repair are distinct.
+@MainActor
+enum DashboardEmptyState: Equatable {
+    case install, join, paused, hidden, layoutUnavailable, setup, unavailable
+    case disabled(String), review(String), open(String, String)
+
+    static func resolve(_ client: ComponentClient) -> Self {
+        guard client.areaEnabled else { return .paused }
+        guard !client.installations.isEmpty else { return .install }
+        let members = client.members
+        guard !members.isEmpty else {
+            return client.installations.contains(where: { $0.canJoinArea }) ? .join : .unavailable
+        }
+        let active = members.filter { !client.isPaused($0) && $0.canJoinArea }
+        guard !active.isEmpty else { return members.contains(where: { client.isPaused($0) }) ? .paused : .unavailable }
+        if !client.displayPages("widget").isEmpty {
+            return client.widgetRevision == nil ? .layoutUnavailable : .hidden
+        }
+        let ids = Set(active.map(\.fieldID))
+        let widgets = client.bindings.filter {
+            $0.text("kind") == "widget" && $0.items("projects").isEmpty && ids.contains($0.text("installation"))
+        }
+        if let broken = widgets.first(where: { $0.flag("configuredEnabled") || $0.flag("enabled") }) {
+            return .review(broken.text("installation"))
+        }
+        if let disabled = widgets.first(where: { $0["configuredEnabled"] == .bool(false) }) {
+            return .disabled(disabled.text("installation"))
+        }
+        let pages = Set(client.pages("view").map(\.fieldID))
+        if let page = client.destinations().first(where: { pages.contains($0.id) }) {
+            return .open(page.id, page.name)
+        }
+        return .setup
+    }
+}
+
 struct AreaDashboard: View {
     @Environment(\.desktopPalette) private var palette
     let workspace: Workspace
@@ -39,6 +76,7 @@ struct AreaDashboard: View {
             if let message = client.message {
                 Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(DesktopSecondary())
                 Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }
+                    .buttonStyle(.desktopFlat)
             } else if client.revision == nil && !workspace.isPreview {
                 ProgressView().controlSize(.small)
             } else if selection == .activity {
@@ -133,13 +171,8 @@ struct AreaDashboard: View {
         .sheet(item: $editor, onDismiss: {
             if let nextSetup { setup = nextSetup; self.nextSetup = nil }
         }) { draft in
-            WidgetLayoutEditor(client: client, draft: draft) { installation in
-                if let installation {
-                    guard let row = draft.rows.first(where: { $0.installation == installation }) else { return }
-                    nextSetup = Setup(installation: installation, generation: row.generation)
-                } else {
-                    nextSetup = Setup(installation: nil)
-                }
+            WidgetLayoutEditor(client: client, draft: draft) { target in
+                nextSetup = Setup(installation: target?.id, generation: target?.generation)
             }
         }
         .sheet(item: $setup, onDismiss: {
@@ -151,24 +184,26 @@ struct AreaDashboard: View {
     }
 
     private var dashboard: some View {
-        let widgets = client.displayPages("widget")
         let visible = DashboardWidgetAccess.visible(client)
+        let paused = client.members.filter { client.isPaused($0) }
         return VStack(alignment: .leading, spacing: 20) {
-            HStack {
+            SettingsActions {
                 PageHeading(L10n.text("Dashboard"))
-                if !widgets.isEmpty && client.widgetRevision != nil {
+                if !visible.isEmpty && !client.displayPages("widget").isEmpty && client.widgetRevision != nil {
                     Button { editor = WidgetLayoutDraft(client) } label: {
                         Label(L10n.text("Edit Dashboard"), systemImage: "slider.horizontal.3")
-                    }.fixedSize().accessibilityIdentifier("edit-dashboard")
-                } else if !client.installations.isEmpty {
-                    Button { setup = Setup(installation: nil) } label: {
-                        Label(L10n.text("Configure widgets…"), systemImage: "plus")
-                    }.fixedSize()
+                    }.accessibilityIdentifier("edit-dashboard")
                 }
             }
             if visible.isEmpty {
-                emptyState(hiddenWidgets: !widgets.isEmpty)
+                emptyState(.resolve(client), paused: paused)
             } else {
+                if !paused.isEmpty {
+                    SettingsActions {
+                        pausedStatus(paused)
+                        Button(ccText("Review paused components", "查看已暂停的组件")) { reviewPaused(paused) }
+                    }
+                }
                 GeometryReader { geometry in
                     let width: CGFloat = visible.contains { $0.widgetSize == "large" } ? 430 : 288
                     let count = min(visible.count, max(1, Int((geometry.size.width + 16) / (width + 16))))
@@ -203,6 +238,7 @@ struct AreaDashboard: View {
                 Text(L10n.text("Check the source and page for this widget."))
                     .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
                 Button(L10n.text("Repair")) { configure(installation) }
+                    .buttonStyle(.desktopFlat)
                     .accessibilityIdentifier("repair-widget-" + item.fieldID)
             }
         } else {
@@ -213,36 +249,62 @@ struct AreaDashboard: View {
         }
     }
 
-    private func emptyState(hiddenWidgets: Bool) -> some View {
-        let view = client.destinations().first
-        let locked = client.bindings.contains {
-            $0.items("projects").isEmpty && ["view", "widget"].contains($0.text("kind"))
-                && (!$0.flag("enabled") || client.pagePresentation($0).needsReview)
-        }
-        return VStack(spacing: 12) {
-            Image(systemName: locked ? "lock" : "square.grid.2x2")
-                .desktopUIFont(.largeTitle, weight: .light).foregroundStyle(DesktopSecondary())
-            if !client.areaEnabled {
+    private func pausedStatus(_ paused: [ComponentJSON]) -> some View {
+        let count = paused.count
+        let copy = count == 1
+            ? ccText("\(paused[0].componentName) is paused in this Area.", "\(paused[0].componentName) 已在此领域暂停。")
+            : ccText("\(count) components are paused in this Area.", "此领域中有 \(count) 个组件已暂停。")
+        return Label(copy, systemImage: "pause.circle").foregroundStyle(DesktopSecondary())
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func reviewPaused(_ paused: [ComponentJSON]) {
+        if paused.count == 1 { configure(paused[0].fieldID) }
+        else { setup = Setup(installation: nil) }
+    }
+
+    private func emptyState(_ state: DashboardEmptyState, paused: [ComponentJSON]) -> some View {
+        VStack(spacing: 12) {
+            if state != .paused, !paused.isEmpty {
+                pausedStatus(paused)
+                Button(ccText("Review paused components", "查看已暂停的组件")) { reviewPaused(paused) }
+                    .desktopLink()
+            }
+            switch state {
+            case .paused where !client.areaEnabled:
                 Text(L10n.text("Components are paused in this Area."))
                 Button(L10n.text("Configure components")) { setup = Setup(installation: nil) }
-            } else if client.installations.isEmpty {
+            case .paused:
+                pausedStatus(paused)
+                Button(ccText("Review paused components", "查看已暂停的组件")) { reviewPaused(paused) }
+            case .install:
                 Text(L10n.text("Install components to add widgets."))
                 Button(L10n.text("Browse components"), action: openSettings)
-            } else if !client.installations.contains(where: { client.isMember($0) }) {
-                Text(L10n.text("Choose Manage components to add your first component."))
-                Button(L10n.text("Configure components")) { setup = Setup(installation: nil) }
-            } else if hiddenWidgets {
+            case .join:
+                Text(ccText("No components have been added to this Area.", "此领域还没有加入组件。"))
+                Button(L10n.text("Manage components")) { setup = Setup(installation: nil) }
+            case .hidden:
                 Text(L10n.text("All widgets are hidden."))
                 Button(L10n.text("Add widgets")) { editor = WidgetLayoutDraft(client) }
-            } else if locked {
-                Text(L10n.text("Review access to show your widgets and pages."))
-                Button(L10n.text("Review access")) { setup = Setup(installation: nil) }
-            } else if let view {
-                Text(L10n.text("No widgets yet. Your pages are available."))
-                Button(L10n.text("Open \(view.name)")) { show(.component(view.id)) }
-            } else {
-                Text(L10n.text("Choose what to use in this Area."))
-                Button(L10n.text("Configure components")) { setup = Setup(installation: nil) }
+            case .layoutUnavailable:
+                Text(ccText("The workspace host did not provide an editable dashboard layout.",
+                            "工作区主机未提供可编辑的仪表板布局。"))
+                Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }
+            case .review(let id):
+                Text(L10n.text("Check the source and page for this widget."))
+                Button(L10n.text("Review access")) { configure(id) }
+            case .disabled(let id):
+                Text(ccText("Widgets are turned off in this Area.", "此领域的小组件已关闭。"))
+                Button(ccText("Manage features", "管理功能")) { configure(id) }
+            case .open(let id, let name):
+                Text(ccText("No widgets yet.", "尚无小组件。"))
+                Button(L10n.text("Open \(name)")) { show(.component(id)) }
+            case .unavailable:
+                Text(L10n.text("Check this package in Components → Installed."))
+                Button(L10n.text("Browse components"), action: openSettings)
+            case .setup:
+                Text(ccText("No widgets have been set up in this Area.", "此领域尚未设置小组件。"))
+                Button(L10n.text("Manage components")) { setup = Setup(installation: nil) }
             }
         }
         .desktopUIFont(.body)
@@ -370,10 +432,10 @@ struct BoundComponentPanel: View {
 
 extension ComponentJSON {
     var sourceLabel: String {
-        let verified = isOfficial
-        let origin = text("source") == "github" ? text("repository") : L10n.text("Local")
-        return [verified ? L10n.text("Official") : L10n.text("Community"), origin, String(fieldID.prefix(8))]
-            .joined(separator: " · ")
+        let repository = text("source") == "github" ? text("repository") : ""
+        let key = String(fieldID.prefix(8))
+        let origin = key.isEmpty ? packageOrigin : "\(packageOrigin) (\(key))"
+        return repository.isEmpty ? origin : origin + "\n" + repository
     }
 }
 

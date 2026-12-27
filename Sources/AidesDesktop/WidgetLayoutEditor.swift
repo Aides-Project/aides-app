@@ -42,9 +42,11 @@ struct WidgetLayoutDraft: Identifiable {
             let settings = widget["widgetLayout"]
             let installation = widget.text("installation")
             let package = client.installations.first { $0.fieldID == installation }
+            let summary = client.pagePresentation(widget).sourceSummary
             return Row(id: widget.fieldID, version: version, installation: installation,
                        generation: package?["generation"]?.stringValue,
-                       title: client.entryTitle(widget), source: client.pagePresentation(widget).label,
+                       title: client.entryTitle(widget),
+                       source: summary.isEmpty ? (package?.componentName ?? "") : summary,
                        size: widget.widgetSize, name: settings?.text("name") ?? "",
                        hidden: settings?.flag("hidden") == true)
         }
@@ -144,7 +146,7 @@ struct WidgetLayoutEditor: View {
     @Environment(\.desktopPalette) private var palette
     let client: ComponentClient
     @ViewState var draft: WidgetLayoutDraft
-    let configure: (String?) -> Void
+    let configure: ((ContextInstallation?) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @ViewState private var failure: String?
     @ViewState private var submitting = false
@@ -249,7 +251,8 @@ struct WidgetLayoutEditor: View {
 
     private var editor: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(L10n.text("Removing a widget hides it here. Bindings, permissions and data stay unchanged."))
+            Text(ccText("Saving changes the dashboard for this Area on all devices. Hiding a widget keeps access and data.",
+                        "保存后，所有设备上的此领域仪表板都会更新。隐藏小组件会保留授权和数据。"))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
             DesktopSettingsGroups {
                 if !draft.placed.isEmpty {
@@ -272,7 +275,9 @@ struct WidgetLayoutEditor: View {
                     }
                 }
             }
-            Button(L10n.text("Configure widgets…")) { leave(.configure(nil)) }
+            if configure != nil {
+                Button(L10n.text("Configure widgets…")) { leave(.configure(nil)) }
+            }
         }
     }
 
@@ -283,9 +288,14 @@ struct WidgetLayoutEditor: View {
         switch target {
         case .close: dismiss()
         case .configure(let installation):
-            guard !outdated else { return }
+            guard !outdated, let configure else { return }
+            var target: ContextInstallation?
+            if let installation {
+                guard let row = draft.rows.first(where: { $0.installation == installation }) else { return }
+                target = .init(id: installation, generation: row.generation ?? "")
+            }
             dismiss()
-            configure(installation)
+            configure(target)
         case .reload:
             submitting = true
             Task {
@@ -307,7 +317,9 @@ struct WidgetLayoutEditor: View {
     private func widgetLabel(_ item: WidgetLayoutDraft.Row) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: item.title).desktopUIFont(.body, weight: .semibold)
-            Text(verbatim: item.source).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            if !item.source.isEmpty, item.source != item.title {
+                Text(verbatim: item.source).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -334,7 +346,8 @@ struct WidgetLayoutEditor: View {
                 }.labelStyle(.iconOnly).disabled(draft.placed.last?.id == item.id)
                     .accessibilityIdentifier("move-widget-down-" + item.id)
                 Spacer()
-                Button(L10n.text("Remove")) { row.hidden.wrappedValue = true }
+                Button(ccText("Hide", "隐藏")) { row.hidden.wrappedValue = true }
+                    .accessibilityHint(item.title)
                     .accessibilityIdentifier("hide-widget-" + item.id)
             }
             DesktopEditableValue(L10n.text("Display name"), value: item.name, onRevert: {
@@ -357,8 +370,10 @@ struct WidgetLayoutEditor: View {
             SettingsActions {
                 DesktopPicker(L10n.text("Size"), selection: row.size,
                               options: ["small", "medium", "large"].map { DesktopOption($0, L10n.lookup($0.capitalized)) })
-                Button(L10n.text("Change data source…")) { leave(.configure(item.installation)) }
-                    .help(L10n.text("Review the binding and permissions in Area Settings."))
+                if configure != nil {
+                    Button(ccText("Manage features…", "管理功能…")) { leave(.configure(item.installation)) }
+                        .help(L10n.text("Review the binding and permissions in Area Settings."))
+                }
             }
         }
         .padding(.vertical, 4)
