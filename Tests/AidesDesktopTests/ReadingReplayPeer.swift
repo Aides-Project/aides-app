@@ -142,16 +142,24 @@ private final class ReadingReplayTransport: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
 
+    private struct Delivery: Sendable {
+        let transport: ReadingReplayTransport
+        @MainActor func run() { transport.deliver() }
+    }
+
     override func startLoading() {
-        Task { @MainActor [self] in
-            do {
-                guard let url = request.url, url.host == "127.0.0.1", url.port == 53371,
-                      url.path.hasPrefix("/api/v1/"), let key = request.value(forHTTPHeaderField: "Authorization"),
-                      let peer = Self.peers[key] else { throw ServerError.invalidAddress }
-                try peer.serve(self, url: url)
-            } catch {
-                client?.urlProtocol(self, didFailWithError: error)
-            }
+        let delivery = Delivery(transport: self)
+        Task { @MainActor in delivery.run() }
+    }
+
+    @MainActor private func deliver() {
+        do {
+            guard let url = request.url, url.host == "127.0.0.1", url.port == 53371,
+                  url.path.hasPrefix("/api/v1/"), let key = request.value(forHTTPHeaderField: "Authorization"),
+                  let peer = Self.peers[key] else { throw ServerError.invalidAddress }
+            try peer.serve(self, url: url)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
         }
     }
 
