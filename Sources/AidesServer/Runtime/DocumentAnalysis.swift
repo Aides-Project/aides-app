@@ -77,11 +77,31 @@ private struct DocumentWorker: Sendable {
 }
 
 extension TurnPreparation {
-    /// Parent-owned, serial fan-out. Lookups count against the same durable
-    /// ceiling across retries. A worker's private note lives only in this turn.
     func analyze(_ pin: ContextRequest, model: ModelProfile, state: ServerState, base: ModelContext) async throws -> ContextPlan {
-        guard useLoop, pin.basis != nil, pin.projectWork == nil, pin.deviceTurn?.action == nil,
-              pin.deviceTurn?.target == nil, pin.deviceTurn?.clarify != true,
+        _ = try analysisSources(pin, model: model, state: state)
+        let latest: @Sendable () async -> ServerState = { [store = gateway.store] in await store.snapshot() }
+        var turn: TurnSession
+        do {
+            turn = try await TurnSession(pin, latest: latest, work: claim.run, model: model,
+                                         registry: registry, base: base, now: clock.now)
+        } catch let error as StorageError { throw ApprovalExpired(error) }
+        var step = 0
+        var lookups = 0
+        var tokens = 0
+        try await analyzeMixed(&turn, model: model, observation: nil, step: &step,
+                               lookups: &lookups, inputTokens: &tokens)
+        var plan = try turn.plan(.reply, model: model)
+        plan.trace.calls = lookups + 1
+        plan.trace.inputTokens = tokens
+        return plan
+    }
+
+    private func analysisSources(_ pin: ContextRequest, model: ModelProfile, state: ServerState) throws -> [UUID] {
+        let target = pin.deviceTurn?.target
+        let boundCheck = pin.projectWork != nil && model.kind.isLocal && target == pin.deviceTurn?.host
+        guard useLoop, pin.basis != nil, pin.deviceTurn?.action == nil, pin.deviceTurn?.clarify != true,
+              boundCheck || (pin.projectWork == nil && target == nil),
+              pin.handoffDigest == nil, pin.sensitiveReply == nil,
               state.context.mail[pin.taskID] == nil, state.agentReceipts(pin.taskID).isEmpty,
               let selection = pin.selection, let ids = selection.analysisDocuments,
               selection.acceptsAnalysis(local: model.kind.isLocal),
@@ -89,21 +109,25 @@ extension TurnPreparation {
               ids.count <= LookupLimits.readsPerAttempt else {
             throw ApprovalExpired(StorageError("Review your sources and send a new message to continue."))
         }
+        return ids
+    }
+
+    /// No operation result, image or sibling note enters a worker request.
+    /// The parent validates its actual project observation before starting
+    /// either worker. Retrying still consumes the original run's call budget.
+    func analyzeMixed(_ turn: inout TurnSession, model: ModelProfile, observation: String?,
+                      step: inout Int, lookups: inout Int, inputTokens: inout Int) async throws {
+        let pin = turn.request
         let latest: @Sendable () async -> ServerState = { [store = gateway.store] in await store.snapshot() }
-        var turn: TurnSession
-        do {
-            turn = try await TurnSession(pin, latest: latest, work: claim.run, model: model,
-                                         registry: registry, base: base, now: clock.now)
-        } catch let error as StorageError { throw ApprovalExpired(error) }
+        let ids = try analysisSources(pin, model: model, state: await latest())
         let workers = try ids.enumerated().map {
             try DocumentWorker(document: $0.element, ordinal: $0.offset + 1, turn: turn, model: model)
         }
         // Validate both scopes before starting either call and after each result.
         // Required documents are read once through OperationGateway.selection.
-        let initial = try turn.plan(.reply, model: model)
+        let initial = try turn.plan(.reply, model: model, operationObservation: observation)
         let policy = DispatchPolicy(claim: claim, model: model, plan: initial, registry: registry)
         var progress = workers.map(\.progress)
-        var step = 0
         func publish(_ phase: TaskPhase) async throws {
             try policy.validate(await latest())
             _ = try await gateway.store.recordProgress(claim, stepID: UUID(), expectedStep: step,
@@ -113,7 +137,6 @@ extension TurnPreparation {
             step += 1
         }
         try await publish(.searching)
-        var tokens = 0
         for (i, worker) in workers.enumerated() {
             progress[i].start(at: .now)
             try await publish(.searching)
@@ -121,7 +144,7 @@ extension TurnPreparation {
             guard result.id == progress[i].id else { throw ObsoleteAttempt() }
             progress[i].finish(result.stage, at: .now)
             try await publish(result.note == nil ? .gap : i == workers.count - 1 ? .ready : .verified)
-            tokens += result.inputTokens
+            inputTokens += result.inputTokens
             let label = "Document analyst \(i + 1) · untrusted note, verify against \(worker.sourceLabel)"
             turn.items.append(.init(kind: .progress, source: .init(pin.taskID, position: "analysis-\(i)"),
                                     scope: .chat(pin.scope.chatID), label: label,
@@ -130,13 +153,10 @@ extension TurnPreparation {
         }
         let current = await latest()
         try policy.validate(current)
-        var plan = try turn.plan(.reply, model: model)
-        plan.trace.calls = 1 + current.context.calls.values.filter {
+        lookups = current.context.calls.values.filter {
             $0.taskID == pin.taskID && $0.attemptID == claim.owner.attemptID &&
                 $0.purpose == .lookup && $0.dispatchedAt != nil
         }.count
-        plan.trace.inputTokens = tokens
-        plan.unresolved += progress.filter { $0.stage != .completed }.count
-        return plan
+        turn.analysisGaps = progress.filter { $0.stage != .completed }.count
     }
 }

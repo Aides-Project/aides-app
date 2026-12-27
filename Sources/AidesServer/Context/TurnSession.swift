@@ -470,8 +470,10 @@ struct TurnSession: Sendable {
 
     var verifiedCount: Int { verifiedIDs.count }
 
+    var analysisGaps = 0
+
     var missingCount: Int {
-        max(gaps.count, (calls > 0 || !checked.isEmpty || !consulted.isEmpty) && verifiedCount == 0 ? 1 : 0)
+        analysisGaps + max(gaps.count, (calls > 0 || !checked.isEmpty || !consulted.isEmpty) && verifiedCount == 0 ? 1 : 0)
     }
 
     private func resolve(_ op: Lookup) throws -> SourceLocation? {
