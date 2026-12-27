@@ -295,7 +295,15 @@ private struct CenterSourceSummary<Reload: View>: View {
             Text(verbatim: title).desktopUIFont(.body, weight: .medium)
                 .frame(width: stacked ? nil : width * 0.25, alignment: .leading)
             VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: status.label).desktopUIFont(.body, monospacedDigit: true)
+                if status.checkedAt != nil {
+                    Text(verbatim: status.label)
+                        .desktopUIFont(.callout, weight: .medium)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .foregroundStyle(palette.hover.foreground)
+                        .background(palette.hover.background, in: RoundedRectangle(cornerRadius: 5))
+                } else {
+                    Text(verbatim: status.label).desktopUIFont(.body, monospacedDigit: true)
+                }
                 if let hint = status.warning {
                     Label(hint, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
