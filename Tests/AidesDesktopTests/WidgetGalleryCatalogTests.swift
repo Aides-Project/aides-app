@@ -18,6 +18,9 @@ struct WidgetGalleryCatalogTests {
         var memberships = true
         var failed = false
         var revision = 7
+        var grid: ComponentJSON? = .object([
+            "version": .number(2), "areaRevision": .number(0), "columns": .number(2), "items": .array([])
+        ])
 
         init() {
             workspace.deviceID = UUID()
@@ -46,9 +49,9 @@ struct WidgetGalleryCatalogTests {
                     "revision": .number(Double(revision)), "workspaceID": .string(workspaceID.uuidString),
                     "memberships": .bool(memberships), "areaEnabled": .bool(true),
                     "activationVersion": .number(1), "featureSwitchVersion": .number(1),
-                    "installations": .array(rows), "bindings": .array(bindings),
+                    "installations": .array(rows), "bindings": .array(bindings), "widgetRevision": .number(0),
                     "connections": .array([.object(["name": .string("Private account")])])
-                ])
+                ]).updating("widgetGrid", grid)
             }
         }
 
@@ -173,6 +176,63 @@ struct WidgetGalleryCatalogTests {
         await client.refresh(force: true)
         #expect(client.message != nil && host.snapshot(client).problem == client.message)
         #expect(host.snapshot(client).emptyText == nil)
+    }
+
+    @Test func legacyAndUnverifiedLayoutsAreReadOnlyEvenWithVisibleDefinitions() async throws {
+        let host = Host()
+        let widget = host.item("Calendar", widgets: ["agenda"], areas: [host.target, host.source])
+        host.rows = [widget]
+        let grid = host.grid
+        let client = host.client()
+        await client.refresh()
+        let definition = try #require(host.all(client).first)
+        let placement = WidgetGalleryPlacement(workspace: host.workspace, area: host.target, client: client,
+                                              definition: definition, size: .small)
+        let prior = try #require(placement.choices.first)
+        #expect(prior.action == .configure)
+        let id = UUID().uuidString
+        host.bindings = [.object([
+            "id": .string(id), "area": .string(host.target.id.uuidString), "projects": .array([]),
+            "kind": .string("widget"), "entry": .string("agenda"), "installation": .string(widget.fieldID),
+            "version": .number(1), "enabled": .bool(true)
+        ])]
+        for reason in [WidgetLayoutQueue.ReadOnlyReason.legacyHost, .unverified] {
+            host.grid = reason == .legacyHost ? nil : grid?.updating("items", .array([.object([:])]))
+            await client.refresh(force: true)
+            let catalog = host.snapshot(client)
+            let layout = client.widgetLayout
+            #expect(layout.readOnlyReason == reason && layout.message == reason.message)
+            #expect(catalog.problem == reason.message && !catalog.canJoin)
+            #expect(catalog.sidebar == [widget])
+            #expect(catalog.definitions(installationID: nil, query: "agenda").count == 2)
+            #expect(!layout.canEdit && !layout.hide(id) && !layout.resize(id, to: .small))
+            #expect(placement.choices.isEmpty && placement.perform(prior) == .unavailable)
+            if reason == .legacyHost {
+                #expect(layout.grid?.visible.map(\.id) == [id])
+                #expect(DashboardGridCards(client).content(id) == .live(host.bindings[0]))
+            } else {
+                #expect(DashboardGridCards(client).content(id) == .unavailable)
+            }
+        }
+        #expect(WidgetLayoutQueue.ReadOnlyReason.legacyHost.message != WidgetLayoutQueue.ReadOnlyReason.unverified.message)
+        host.bindings = []
+        host.grid = grid
+        await client.refresh(force: true)
+        #expect(client.widgetLayout.message == nil && client.widgetLayout.editable)
+        #expect(host.snapshot(client).problem == nil && placement.choices.first?.action == .configure)
+        #expect(host.reads.allSatisfy { $0 == "catalog" })
+    }
+
+    @Test func readOnlyLayoutNeverOffersActivationFromEmptyGallery() async {
+        let host = Host()
+        let client = host.client()
+        host.rows = [host.item("Calendar", widgets: ["agenda"], areas: [])]
+        host.grid = nil
+        await client.refresh()
+        let snapshot = host.snapshot(client)
+        #expect(snapshot.problem == WidgetLayoutQueue.ReadOnlyReason.legacyHost.message)
+        #expect(!snapshot.canJoin && snapshot.emptyText == nil)
+        #expect(host.reads == ["catalog"])
     }
 
     @Test func onlyOfferToJoinComponentsWithUsableWidgets() async {

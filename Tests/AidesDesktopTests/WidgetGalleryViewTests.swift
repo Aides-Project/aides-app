@@ -32,7 +32,7 @@ struct WidgetGalleryViewTests {
 
     @Test func onlyDecisionsCanTriggerActions() {
         let interactive: [WidgetGalleryCard.Kind] = [.add, .resize, .choose, .configure]
-        let feedback: [WidgetGalleryCard.Kind] = [.added, .pending, .unavailable]
+        let feedback: [WidgetGalleryCard.Kind] = [.added, .pending, .unavailable, .preview]
         #expect(interactive.allSatisfy { $0.interactive })
         #expect(feedback.allSatisfy { !$0.interactive })
         #expect((interactive + feedback).filter { $0.glyph == "plus" } == [.add])

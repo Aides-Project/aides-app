@@ -42,7 +42,32 @@ final class WidgetLayoutQueue {
     @ObservationIgnored private var proposal: WidgetLayoutProjection?
     private(set) var pending = Set<String>()
     private(set) var token = UUID()
-    private(set) var message: String?
+    private var editMessage: String?
+
+    /// A present, unreadable v2 response is not evidence of an old host.
+    /// Resolve copy when displaying it, including after a language change.
+    enum ReadOnlyReason: Equatable {
+        case legacyHost, unverified
+
+        var message: String {
+            switch self {
+            case .legacyHost:
+                ccText("Update Aides on the workspace host to edit widgets.",
+                       "请更新工作区主机上的 Aides 后再编辑小组件。")
+            case .unverified:
+                ccText("Couldn’t verify the widget layout. Reload to check it before editing.",
+                       "未能核实小组件布局，请重新载入并核对后再编辑。")
+            }
+        }
+    }
+
+    var readOnlyReason: ReadOnlyReason? {
+        guard !editable, let catalog = client?.catalog else { return nil }
+        guard let layout = catalog["widgetGrid"], layout["version"]?.intValue != 1 else { return .legacyHost }
+        return .unverified
+    }
+
+    var message: String? { readOnlyReason?.message ?? editMessage }
 
     init(client: ComponentClient) {
         self.client = client
@@ -109,14 +134,7 @@ final class WidgetLayoutQueue {
         undoMove = nil
         token = UUID()
         snapshot = latest
-        message = nil
-        if client.catalog != nil, latest == nil {
-            message = client.catalog?["widgetGrid"]?["version"]?.intValue == 2
-                ? Self.conflict
-                : ccText("Update the workspace host to edit widgets.", "请更新工作区主机后再编辑小组件。")
-        } else if interrupted, latest != nil {
-            message = Self.conflict
-        }
+        editMessage = interrupted && latest != nil ? Self.conflict : nil
         reproject()
     }
 
@@ -142,7 +160,7 @@ final class WidgetLayoutQueue {
             projection = result
         } catch {
             projection = nil
-            message = Self.conflict
+            editMessage = Self.conflict
         }
     }
 
@@ -163,7 +181,7 @@ final class WidgetLayoutQueue {
 
     @discardableResult func rename(_ id: String, to name: String) -> Bool {
         guard WidgetLayoutSnapshot.validName(name) else {
-            message = ccText("Use up to 80 characters without line breaks.", "请输入不超过 80 个字符的单行名称。")
+            editMessage = ccText("Use up to 80 characters without line breaks.", "请输入不超过 80 个字符的单行名称。")
             return false
         }
         return submit(id, .rename(name.trimmed))
@@ -184,7 +202,7 @@ final class WidgetLayoutQueue {
         do {
             let result = try edit.apply(id, to: projection)
             guard result != projection else { return false }
-            if !busy { message = nil }
+            if !busy { editMessage = nil }
             queue.append(Request(id: id, columns: columns, edit: edit))
             pending.insert(id)
             self.projection = result
@@ -194,8 +212,8 @@ final class WidgetLayoutQueue {
             }
             return true
         } catch {
-            message = ccText("This widget won’t fit there. Try a different position.",
-                             "这个位置放不下该小组件，请换个位置。")
+            editMessage = ccText("This widget won’t fit there. Try a different position.",
+                                 "这个位置放不下该小组件，请换个位置。")
             return false
         }
     }
@@ -234,8 +252,8 @@ final class WidgetLayoutQueue {
                     return
                 }
                 snapshot = current
-                message = ccText("Couldn’t confirm a widget change. Check the dashboard before trying again.",
-                                 "未能确认小组件更改，请检查仪表板后再试。")
+                editMessage = ccText("Couldn’t confirm a widget change. Check the dashboard before trying again.",
+                                     "未能确认小组件更改，请检查仪表板后再试。")
             }
             proposal = nil
             pending.remove(request.id)
@@ -271,7 +289,7 @@ final class WidgetLayoutQueue {
         token = UUID()
         catalogChanged()
         reproject()
-        message = ccText("Couldn’t confirm the saved layout. Review the dashboard before making more changes.",
-                         "未能核实保存结果，请核对仪表板后再继续更改。")
+        editMessage = ccText("Couldn’t confirm the saved layout. Review the dashboard before making more changes.",
+                             "未能核实保存结果，请核对仪表板后再继续更改。")
     }
 }

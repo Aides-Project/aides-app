@@ -74,6 +74,7 @@ struct WidgetGallery: View {
     private var all: String { ccText("All widgets", "全部小组件") }
     private var destination: String {
         let name = SidebarName.area(area, in: workspace.state.areas)
+        if client.widgetLayout.readOnlyReason != nil { return name }
         return ccText("Add to \(name)", "添加到「\(name)」")
     }
 
@@ -296,14 +297,16 @@ struct WidgetGallery: View {
         let placement = WidgetGalleryPlacement(workspace: workspace, area: area, client: client,
                                               definition: definition, size: size)
         let choices = placement.choices
-        let status = Self.status(choices)
+        let readOnly = client.widgetLayout.readOnlyReason != nil
+        let status = readOnly ? ccText("Preview only", "仅预览") : Self.status(choices)
+        let cardKind: WidgetGalleryCard.Kind = readOnly ? .preview : choices.count > 1 ? .choose : kind(choices.first?.action)
         let sample = WidgetGallerySample(
             generation: item.text("generation"), title: definition.title, size: size,
             component: item["manifest"]?.fieldID ?? "", entry: definition.entryID,
             template: item["widgetTemplates"]?[definition.entryID],
             preferences: client.componentPreferences ?? ComponentCopy.preferred, tables: item.componentCopy.tables)
         return WidgetGalleryCard(sample: sample, geometry: geometry, target: destination,
-                                 kind: choices.count > 1 ? .choose : kind(choices.first?.action), status: status,
+                                 kind: cardKind, status: status,
                                  identifier: "widget-gallery-card-" + definition.id + "-" + size.rawValue) {
             guard valid, child == nil else { return }
             if choices.count > 1 {
@@ -341,11 +344,11 @@ struct WidgetGallery: View {
             VStack(spacing: 14) {
                 if client.catalog == nil && catalog.problem == nil {
                     ProgressView().controlSize(.small)
+                } else if !query.trimmed.isEmpty, catalog.problem == nil || client.widgetLayout.readOnlyReason != nil {
+                    Text(ccText("No matching widgets.", "未找到匹配的小组件。"))
+                    Button(ccText("Clear search", "清除搜索")) { query = "" }
                 } else if catalog.problem == nil {
-                    if !query.trimmed.isEmpty {
-                        Text(ccText("No matching widgets.", "未找到匹配的小组件。"))
-                        Button(ccText("Clear search", "清除搜索")) { query = "" }
-                    } else if let message = catalog.emptyText {
+                    if let message = catalog.emptyText {
                         Text(verbatim: message)
                         if catalog.canJoin {
                             Button(ccText("Add components", "添加组件")) { present(.members) }
@@ -404,7 +407,7 @@ struct WidgetGallery: View {
     }
 
     private func present(_ page: Child.Page) {
-        guard valid, child == nil else { return }
+        guard valid, child == nil, client.widgetLayout.editable else { return }
         switch page {
         case .center, .configure, .members, .join: reloadAfterChild = true
         case .sources: break

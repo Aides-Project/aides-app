@@ -52,7 +52,7 @@ struct WidgetGallerySample: View, Equatable {
 
 struct WidgetGalleryCard: View {
     enum Kind: Equatable {
-        case add, resize, configure, choose, added, pending, unavailable
+        case add, resize, configure, choose, added, pending, unavailable, preview
 
         var interactive: Bool {
             switch self {
@@ -70,6 +70,7 @@ struct WidgetGalleryCard: View {
             case .added: "checkmark"
             case .pending: "clock"
             case .unavailable: "exclamationmark.triangle"
+            case .preview: "eye"
             }
         }
     }
@@ -157,7 +158,7 @@ struct WidgetGalleryCard: View {
     }
 
     private var badge: some View {
-        let show = !kind.interactive || highlighted
+        let show = kind != .preview && (!kind.interactive || highlighted)
         return Image(systemName: kind.glyph)
             .font(.system(size: 14, weight: .semibold))
             .foregroundStyle(palette.surface.color)

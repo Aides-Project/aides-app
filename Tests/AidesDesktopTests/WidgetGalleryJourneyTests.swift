@@ -23,6 +23,7 @@ struct WidgetGalleryJourneyTests {
         let entries = ["Agenda", "Week", "Month", "Schedule", "Schedule", "Forecast"]
         var joined = false
         var loseReceipt = false
+        var layoutIssue: WidgetLayoutQueue.ReadOnlyReason?
         var cards = [JSON]()
         var requests = [JSON]()
         var columns = 4
@@ -99,7 +100,15 @@ struct WidgetGalleryJourneyTests {
                     try #require(cards.contains { $0.fieldID == binding && !$0.flag("hidden") })
                     throw URLError(.notConnectedToInternet)
                 }
-                if action == "catalog" { return catalog }
+                if action == "catalog" {
+                    switch layoutIssue {
+                    case .legacyHost:
+                        return catalog.updating("widgetGrid", nil).updating("componentsAlwaysOn", nil)
+                    case .unverified:
+                        return catalog.updating("widgetGrid", .object(["version": .number(2)]))
+                    case nil: return catalog
+                    }
+                }
                 if action == "widgetLayoutReceipt" && loseReceipt {
                     try #require(request["requestID"] == writes.last?["requestID"])
                     throw URLError(.notConnectedToInternet)
@@ -294,6 +303,69 @@ struct WidgetGalleryJourneyTests {
             try log.joined(separator: "\n").write(to: URL(fileURLWithPath: path).appending(path: "requests.txt"),
                                                  atomically: true, encoding: .utf8)
         }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_WIDGET_JOURNEY"] == "1"))
+    func visibleLegacyDashboardAndGalleryExplainReadOnlyUntilVerified() async throws {
+        let app = NSApplication.shared
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows) != .success {
+            app.finishLaunching()
+        }
+        let host = Host()
+        host.cards[0] = host.cards[0].updating("hidden", .bool(false))
+        host.layoutIssue = .legacyHost
+        let client = host.client()
+        await client.refresh()
+        let session = try #require(AreaSession(preview: host.workspace, client: client))
+        let dashboard = AreaDashboard(workspace: host.workspace, area: host.target, session: session,
+            selection: .dashboard, show: { _ in Issue.record("Unexpected navigation") },
+            openChat: { _ in Issue.record("Unexpected chat") }, openSettings: { Issue.record("Unexpected settings") })
+            .environment(\.appearsActive, true).desktopColors().background(Color(nsColor: .windowBackgroundColor))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 820),
+                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: dashboard)
+        window.alphaValue = 0
+        window.orderBack(nil)
+        defer {
+            if let sheet = window.attachedSheet { window.endSheet(sheet) }
+            window.close()
+            session.invalidate()
+        }
+        func displays(_ reason: WidgetLayoutQueue.ReadOnlyReason, in window: NSWindow) -> Bool {
+            find(window) { node in
+                node.accessibilityLabel?() == reason.message ||
+                    ((node.accessibilityValue?() as Any?) as? String) == reason.message
+            } != nil
+        }
+        try await wait("Visible legacy layout notice") { displays(.legacyHost, in: window) }
+        #expect(client.widgetLayout.grid?.visible.count == 1)
+        try capture(window, "legacy-dashboard")
+        try await press("edit-dashboard", in: window)
+        try await wait("Read-only gallery") { window.attachedSheet != nil }
+        let gallery = try #require(window.attachedSheet)
+        let catalog = WidgetGalleryCatalog(workspace: host.workspace, area: host.target, client: client)
+        let row = try #require(catalog.definitions(installationID: host.calendar, query: "").first)
+        let id = "widget-gallery-card-" + row.id + "-small"
+        for reason in [WidgetLayoutQueue.ReadOnlyReason.legacyHost, .unverified] {
+            host.layoutIssue = reason
+            await client.refresh(force: true)
+            try await wait("Layout notice in gallery") { displays(reason, in: gallery) }
+            try await settle()
+            let card = try #require(find(gallery) { $0.accessibilityIdentifier?() == id })
+            let enabled = try #require(card.isAccessibilityEnabled?() as Bool?)
+            #expect(!enabled)
+            _ = card.accessibilityPerformPress?()
+            try await settle()
+            #expect(gallery.attachedSheet == nil && host.writes.isEmpty)
+            try capture(gallery, reason == .legacyHost ? "legacy-gallery" : "unverified-gallery")
+        }
+        host.layoutIssue = nil
+        await client.refresh(force: true)
+        try await wait("Verified layout resumes editing") { button(id, gallery) != nil }
+        #expect(!displays(.legacyHost, in: gallery) && !displays(.unverified, in: gallery))
+        #expect(host.writes.isEmpty)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_WIDGET_JOURNEY"] == "1"))

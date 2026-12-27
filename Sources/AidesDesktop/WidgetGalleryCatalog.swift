@@ -145,6 +145,12 @@ struct WidgetGalleryCatalog {
         for source in Area.ordered(areas) where source.id != area.id {
             entries.append(contentsOf: groups[source.id.uuidString] ?? [])
         }
+        // Keep the verified definitions searchable on read-only hosts. Do not
+        // send users through an activation flow that cannot place a widget.
+        if let reason = client.widgetLayout.readOnlyReason {
+            problem = reason.message
+            return
+        }
         if incomplete {
             problem = ccText("Some widget definitions could not be verified. Reload the gallery.",
                              "部分小组件定义未能核实，请重新载入。")
