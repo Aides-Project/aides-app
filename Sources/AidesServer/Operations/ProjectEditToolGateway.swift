@@ -5,8 +5,10 @@ extension OperationGateway {
     /// Internal capability of the running agent. Neither the selection API nor
     /// a review client can submit a tool command or an automatic decision.
     func runProjectEdits(claim: ClaimedReply, model: ModelProfile?, store: StateStore<ServerState>,
-                         operation: UUID, commands: [ProjectToolEdit]?, step: Int = 0) async throws -> ProjectEditPlan? {
+                         operation: UUID, commands: [ProjectToolEdit]?, step: Int = 0,
+                         steering: SteeringSnapshot = .init()) async throws -> ProjectEditPlan? {
         let state = await store.snapshot()
+        if commands != nil { try state.checkEditSteering(claim.run.id, planned: steering) }
         if let save = claim.run.weeklySave {
             guard model == nil else { throw ProjectIO.changed }
             try save.verify(commands, step: step)
@@ -19,7 +21,8 @@ extension OperationGateway {
                                          grant: scope.grant, intent: scope.intent)
             return try await tool.perform(commands, step: step)
         }
-        return try await store.applyRunEdits(self, claim: claim, model: model, operation: operation, commands: commands, step: step)
+        return try await store.applyRunEdits(self, claim: claim, model: model, operation: operation,
+                                             commands: commands, step: step, steering: steering)
     }
 
     func toolScope(_ claim: ClaimedReply, _ model: ModelProfile?,
@@ -77,6 +80,7 @@ extension OperationGateway {
               decision.id == batch.plan.id else { throw ProjectIO.changed }
         let (claim, model) = try waitingEdit(run: batch.plan.run, workspace: journal.workspace, state: state)
         let scope = try toolScope(claim, model, state, status: .waiting)
+        try state.checkEditSteering(claim.run.id)
         try scope.validate(batch)
         if let prior = batch.decision {
             guard prior == decision, batch.approver == device else { throw ProjectIO.changed }
@@ -94,6 +98,7 @@ extension OperationGateway {
         }
         return { live in
             guard decision.id == (try live.waitingEditID(claim.run.id)) else { throw ProjectIO.changed }
+            try live.checkEditSteering(claim.run.id)
             _ = try self.toolScope(claim, model, live, status: .waiting)
         }
     }
@@ -117,7 +122,8 @@ extension StateStore where State == ServerState {
     /// Revalidate the claim after acquiring the journal and before each
     /// individual dispatch. A retry observes the durable result only.
     fileprivate func applyRunEdits(_ gateway: OperationGateway, claim: ClaimedReply, model: ModelProfile?,
-                                   operation: UUID, commands: [ProjectToolEdit]?, step: Int) async throws -> ProjectEditPlan? {
+                                   operation: UUID, commands: [ProjectToolEdit]?, step: Int,
+                                   steering: SteeringSnapshot) async throws -> ProjectEditPlan? {
         guard gateway.registry.workspace.standardizedFileURL == storageDirectory.standardizedFileURL,
               operation == (try ProjectToolEdit.operation(run: claim.run.id, step: step)) else { throw ProjectIO.changed }
         let grant = try gateway.toolScope(claim, model, snapshot()).grant
@@ -135,6 +141,7 @@ extension StateStore where State == ServerState {
                 return existing
             }
             guard let commands else { return nil }
+            try state.checkEditSteering(claim.run.id, planned: steering)
             guard step > 0 || !history.contains(where: { $0.plan.run == claim.run.id }) else { throw ProjectIO.changed }
             let proposal = try scope.prepare(commands, operation: operation, history: history, step: step)
             var batch = proposal.batch
@@ -145,6 +152,7 @@ extension StateStore where State == ServerState {
             if proposal.rule == .routine && !batch.plan.items.isEmpty {
                 try await executeHostBatch(&batch, decision: nil, device: scope.intent.device,
                                            gateway: gateway, journal: journal) { live in
+                    try live.checkEditSteering(claim.run.id)
                     _ = try gateway.toolScope(claim, model, live)
                 }
             }
@@ -153,11 +161,15 @@ extension StateStore where State == ServerState {
         guard let result, let batch = result else { return nil }
         guard try gateway.toolScope(claim, model, snapshot()).grant == grant else { throw ProjectIO.changed }
         if batch.selected == nil {
+            // A pending proposal is not a receipt. Once narrowed, preserve its
+            // journal history but never resurface the original approval.
+            if snapshot().context.requests[claim.run.id]?.steering.readOnly == true { return nil }
             guard batch.plan.expires > .now else { throw ProjectIO.changed }
             // A crash after saving a proposal but before recording dispatch
             // also lands here. Do not silently renew an unattended decision.
             try update { live in
                 _ = try gateway.toolScope(claim, model, live)
+                try live.checkEditSteering(claim.run.id)
                 try live.stopReply(claim, status: .waiting, reason: "projectEditApproval")
                 live.context.requests[claim.run.id]?.editWaitID = operation
             }

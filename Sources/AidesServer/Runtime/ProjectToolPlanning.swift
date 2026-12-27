@@ -99,7 +99,10 @@ extension ProjectToolOffer {
             guard plan.purpose == .lookup, local == policy.model.kind.isLocal, input.localOnly == local,
                   let intent = pin.editIntent, plan.trace.restricted,
                   plan.dependencies.uses.isEmpty, plan.presentationOffer == nil else { throw OperationGateway.Denied() }
-            let expected = try self.input(for: pin, message: input.currentMessage, state: state)
+            var expected = try self.input(for: pin, message: input.currentMessage, state: state)
+            if plan.steering.sequence > 0 {
+                expected = try expected.addingUserUpdates(plan.steering.entries.map(\.text), local: local)
+            }
             guard input.blocks == expected.blocks, input.applicationInstructions == expected.applicationInstructions else {
                 throw OperationGateway.Denied()
             }

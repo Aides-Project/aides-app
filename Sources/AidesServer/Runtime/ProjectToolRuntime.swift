@@ -98,6 +98,11 @@ extension TurnPreparation {
                           checkExit: Int32? = nil) async throws -> ProjectToolResult {
         var result = initial
         let local = model.kind.isLocal
+        let planned = await gateway.store.snapshot().context.requests[pin.taskID]?.steering ?? .init()
+        if planned.readOnly {
+            result.observation += " No further project edits were dispatched after the user narrowed the task."
+            return result
+        }
         let operations = OperationGateway(registry: registry)
         let operation = try ProjectToolEdit.operation(run: claim.run.id, step: result.nextStep)
         let loop = AgentLoop()
@@ -124,13 +129,15 @@ extension TurnPreparation {
             guard clock.now() < deadline else { throw CancellationError() }
             let command = try offer.directoryCommand(directory, operation: operation)
             guard let plan = try await operations.runProjectEdits(claim: claim, model: model, store: gateway.store,
-                                                                  operation: operation, commands: [command]) else {
+                                                                  operation: operation, commands: [command],
+                                                                  steering: planned) else {
                 throw UnconfirmedEffect()
             }
             return ProjectToolResult(observation: ProjectToolResult.receipt(plan, local: local))
         }
         var offsets = [String: Int]()
         let proposal: ProjectToolSteps
+        let proposedWith: SteeringSnapshot
         do {
             while true {
                 try Task.checkCancellation()
@@ -141,19 +148,27 @@ extension TurnPreparation {
                                                           now: clock.now(), deadline: deadline) else {
                     throw StorageError(ProjectEditPlanningIssue.limit.rawValue)
                 }
+                let updates = current.context.requests[pin.taskID]?.steering ?? .init()
+                if updates.readOnly {
+                    result.observation += " No further project edits were dispatched after the user narrowed the task."
+                    return result
+                }
                 let planning = try offer.planning(message, pin: pin, model: model, state: current, offsets: offsets,
-                                                  checkExit: checkExit)
+                                                  checkExit: checkExit).incorporating(updates, model: model)
                 guard let dispatch = planning.dependencies.projectTool else { throw UnconfirmedEffect() }
                 var policy = DispatchPolicy(claim: claim, model: model, plan: planning, registry: registry)
                 policy.clock = clock
                 policy.lookupDeadline = until
                 try policy.checkDeadline()
-                let response = try await lookup(policy, deadline: until)
+                let response: CallResult
+                do { response = try await lookup(policy, deadline: until) }
+                catch is SteeringChanged { continue }
                 try await gateway.account(response, owner: claim.owner)
                 result.calls += 1
                 result.tokens += response.output.inputTokens ?? 0
                 let state = await gateway.store.snapshot()
-                try policy.validate(state)
+                do { try policy.validate(state) }
+                catch is SteeringChanged { continue }
                 try policy.checkDeadline()
                 let output = response.output.text
                 if let requested = try dispatch.window?.request(output, offer: offer) {
@@ -166,6 +181,7 @@ extension TurnPreparation {
                     continue
                 }
                 let grant = try intent.validate(request: pin, run: claim.run, state: state, workspace: registry.workspace)
+                proposedWith = updates
                 proposal = try ProjectToolSteps(output, dispatch: dispatch, intent: intent, grant: grant,
                                                 message: message.text, step: result.nextStep)
                 try policy.checkDeadline()
@@ -211,9 +227,14 @@ extension TurnPreparation {
             guard clock.now() < deadline else { throw CancellationError() }
             // A review request throws ApprovalWait after its journal entry and
             // wait state are durable. A new attempt only reads recorded steps.
-            guard let plan = try await operations.runProjectEdits(claim: claim, model: model, store: gateway.store,
-                operation: id, commands: commands, step: index) else { throw UnconfirmedEffect() }
-            result.record(plan, local: local)
+            do {
+                guard let plan = try await operations.runProjectEdits(claim: claim, model: model, store: gateway.store,
+                    operation: id, commands: commands, step: index, steering: proposedWith) else { throw UnconfirmedEffect() }
+                result.record(plan, local: local)
+            } catch is SteeringChanged {
+                result.observation += " Remaining edits were not sent after a change in the user's instructions."
+                return result
+            }
             if result.versions.isEmpty && result.nextStep < steps.count {
                 result.observation += " Further dependent edits were not performed."
                 break
