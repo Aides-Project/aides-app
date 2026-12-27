@@ -114,7 +114,7 @@ struct ComponentSettings: View {
             .disabled(covered || client.busy || performing)
             if let editing, loading || editing.isVisible(in: client) {
                 ComponentBindingEditor(workspace: workspace, client: client, revision: editing.revision, item: editing.item,
-                                       entry: editing.entry, draft: editing.draft, close: {
+                                       entry: editing.entry, draft: editing.draft, pending: currentAccess?.pending, close: {
                     if self.editing?.id == editing.id { self.editing = nil }
                 })
                 .id(editing.id)

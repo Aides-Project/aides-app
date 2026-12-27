@@ -202,10 +202,11 @@ struct ComponentEntrySettings: View {
                     } else {
                         Button(ccText("Remove setup…", "移除此配置…"), role: .destructive) {
                             let area = workspace.state.areas.first { $0.id == client.area }?.name ?? ""
+                            let warning = ComponentActivationReceiptImpact.notice(binding: binding, item: item, client: client, pending: pending)
                             let summary = [area, item.trustedPackageLabel, client.entryTitle(binding, localized: false), source,
                                            binding.fieldID, ccText("Only this setup will be removed. Features that depend on it may stop working.",
                                                                    "只移除此配置。依赖它的功能可能停止工作。"),
-                                           L10n.text("Your data stays in the workspace.")]
+                                           warning ?? "", L10n.text("Your data stays in the workspace.")]
                             confirmation = ComponentConfirmation(title: ccText("Remove this setup?", "移除此配置？"),
                                 summary: summary.filter { !$0.isEmpty }.joined(separator: "\n"),
                                 button: L10n.text("Remove"), destructive: true) {
@@ -388,9 +389,19 @@ struct ComponentBindingEditor: View {
     let entry: ComponentJSON
     @ViewState var draft: BindingDraft
     var activation: ComponentSourceReview? = nil
+    var pending: [ComponentJSON]?
     var close: (() -> Void)? = nil
     @ViewState private var saving = false
     @ViewState private var sourceReview: ComponentConfirmation?
+    @ViewState private var impactReview: ImpactReview?
+
+    private struct ImpactReview {
+        let summary: String
+        let value: ComponentJSON
+        let epoch: UUID
+        let connection: Int
+        let activity: UUID
+    }
     @ViewState private var reviewingSource = false
     @ViewState private var switchedOff = Set<String>()
     @ViewState private var mastodonChoice: MastodonResourceChoice?
@@ -421,7 +432,7 @@ struct ComponentBindingEditor: View {
     }
 
     private func cancel() {
-        guard !savingOrChecking, sourceReview == nil, !choosingDrive,
+        guard !savingOrChecking, sourceReview == nil, impactReview == nil, !choosingDrive,
               (NSApp?.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
         if hasEdits { confirmDiscard = true } else { leave() }
     }
@@ -840,7 +851,7 @@ struct ComponentBindingEditor: View {
             SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Cancel"), action: cancel)
                     .accessibilityIdentifier("component-binding-cancel")
-                Button(activation == nil ? L10n.text("Save") : ccText("Review access", "复核访问权限")) { save() }
+                Button(activation == nil ? L10n.text("Save") : ccText("Review access", "复核访问权限")) { reviewOrSave() }
                     .buttonStyle(.desktopFlatProminent)
                     .accessibilityIdentifier("component-binding-save")
                     .disabled(scopeChanged || draft.value.text("name").trimmed.isEmpty ||
@@ -851,7 +862,7 @@ struct ComponentBindingEditor: View {
         }
         .onExitCommand(perform: cancel)
         .preference(key: SettingsDraftKey.self, value: hasEdits)
-        .preference(key: SettingsBusyKey.self, value: savingOrChecking || sourceReview != nil || choosingDrive)
+        .preference(key: SettingsBusyKey.self, value: savingOrChecking || sourceReview != nil || impactReview != nil || choosingDrive)
         .onAppear { if original == nil { original = draft.value } }
         .onChange(of: additionalScope) { _, scope in
             guard let scope, let defaults = draft.sourceDefaults else { return }
@@ -890,6 +901,18 @@ struct ComponentBindingEditor: View {
             guard let activation, selected, gitAccess else { return }
             put("operations", .array(activation.requested.subtracting(switchedOff).sorted().map(ComponentJSON.string)))
         }
+        .alert(ccText("Check results before saving", "保存前请核对操作结果"), isPresented: Binding(
+            get: { impactReview != nil }, set: { if !$0 { impactReview = nil } }), presenting: impactReview) { review in
+            Button(L10n.text("Save")) {
+                guard review.value == draft.value, review.epoch == client.epoch,
+                      review.connection == workspace.connectionRevision, review.activity == client.activityStamp else {
+                    error = ComponentActivationError.changed.localizedDescription
+                    return
+                }
+                save()
+            }
+            Button(L10n.text("Cancel"), role: .cancel) {}.keyboardShortcut(.defaultAction)
+        } message: { Text(verbatim: $0.summary) }
         .alert(sourceReview?.title ?? "", isPresented: Binding(get: { sourceReview != nil },
             set: { if !$0 { sourceReview = nil } }), presenting: sourceReview) { review in
             Button(review.button) {
@@ -928,7 +951,7 @@ struct ComponentBindingEditor: View {
             for value in scopedResources { workspace.discardResource(value) }
             if let old = draft.appleTicket { client.cancelAppleSelection(old.id, workspace: old.workspace) }
         }
-        .interactiveDismissDisabled(close == nil && (savingOrChecking || hasEdits || sourceReview != nil))
+        .interactiveDismissDisabled(close == nil && (savingOrChecking || hasEdits || sourceReview != nil || impactReview != nil))
         .alert(L10n.text("Discard unsaved changes?"), isPresented: $confirmDiscard) {
             Button(L10n.text("Keep editing"), role: .cancel) {}.keyboardShortcut(.defaultAction)
             Button(L10n.text("Discard changes"), role: .destructive) { if !savingOrChecking { leave() } }
@@ -1450,6 +1473,39 @@ struct ComponentBindingEditor: View {
             if key == "operations", !value, let scope = additionalScope { set = scope.withDependencies(set) }
             put(key, .array(set.sorted().map(ComponentJSON.string)))
         })
+    }
+
+    private func reviewOrSave() {
+        guard !savingOrChecking, !scopeChanged, sourceReview == nil, impactReview == nil else { return }
+        // Activation already reviews its complete host preview. A direct editor
+        // may also be opened outside Settings, without a loaded activity list.
+        guard activation == nil, draft.value["id"] != nil, ["connector", "view", "widget"].contains(kind) else {
+            save()
+            return
+        }
+        let epoch = client.epoch
+        let connection = workspace.connectionRevision
+        let activity = client.activityStamp
+        let value = draft.value
+        reviewingSource = true
+        Task {
+            var list = pending
+            if list == nil { list = try? await CenterAreaStatus.pending(client) }
+            reviewingSource = false
+            guard !Task.isCancelled, value == draft.value, epoch == client.epoch,
+                  connection == workspace.connectionRevision, activity == client.activityStamp, !scopeChanged else {
+                error = ComponentActivationError.changed.localizedDescription
+                return
+            }
+            guard let notice = ComponentActivationReceiptImpact.notice(binding: value, item: item, client: client, pending: list) else {
+                save()
+                return
+            }
+            let area = workspace.state.areas.first { $0.id == client.area }?.name ?? ""
+            let lines = [area, workspace.componentHostName, item.componentName, client.entryTitle(value), notice]
+            impactReview = ImpactReview(summary: lines.filter { !$0.isEmpty }.joined(separator: "\n"), value: value,
+                                        epoch: epoch, connection: connection, activity: activity)
+        }
     }
 
     private func save() {
