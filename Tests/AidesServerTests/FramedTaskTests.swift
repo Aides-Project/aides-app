@@ -58,4 +58,34 @@ struct FramedTaskTests {
         #expect(result.quotes.isEmpty)
         #expect(result.suppressed.contains(pair[0].id))
     }
+
+    @Test(arguments: [
+        "截至今天，上轮第二项是什么？", "截至，上一轮第二项有哪些？", "截至此时，刚才那版的第二项呢？",
+        "As of now, what was option two in the last message?", "As of today, which came first in the last list?"
+    ])
+    func currentTimeDoesNotRestoreAnExpiredList(_ query: String) async throws {
+        let plan = try await menuAfterGap(query)
+        let text = try plan.input.reviewableText()
+        #expect(!text.contains("PM19") && !text.contains("PL86"))
+        #expect(plan.input.applicationInstructions.contains("preceding exchange is unavailable"))
+    }
+
+    @Test(arguments: ["Which was second on the very first list?", "请回看最初清单，第二项是什么？",
+                      "截至 2025 年 7 月 10 日，清单中有什么？", "What did the list contain as of 2025-07-10?"])
+    func namedOriginalOrDateRemainsAvailable(_ query: String) async throws {
+        let plan = try await menuAfterGap(query)
+        let text = try plan.input.reviewableText()
+        #expect(text.contains("PM19") && !text.contains("PL86"))
+    }
+
+    private func menuAfterGap(_ query: String) async throws -> ContextPlan {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("List two options", answer: "1. PA61 2. PM19")
+        try await chat.reply("Replace both from the file", file: .init(name: "once.txt", text: "Only once"),
+                             answer: "1. PJ39 2. PL86")
+        let question = try await chat.submit(query, peer: true)
+        return try await chat.plan(question)
+    }
 }
