@@ -17,22 +17,26 @@ struct ChatMarkdownView: View {
     private var metrics: ChatReadingMetrics { ChatReadingMetrics(typography) }
 
     var body: some View {
-        if streaming || source.utf8.count > 4_096 {
+        if source.utf8.count > 4_096 {
             ChatLongMarkdown(source: source, streaming: streaming, render: render)
         } else {
-            render(cache.document(for: source))
+            render(cache.document(for: source, streaming: streaming))
         }
     }
 
     private func render(_ document: ChatMarkdownDocument) -> some View {
         let notes = source.contains("[^") ? ChatMarkdownNoteIndex(document.sections) : nil
-        let sections = ForEach(document.sections.indices, id: \.self) { index in
+        // Put the navigation ID on the collection entry. A far footnote may
+        // not have a mounted child yet when the 49th block enables laziness.
+        let namespace = documentID
+        let locations = document.sections.indices.lazy.map { ChatMarkdownLocation(document: namespace, section: $0) }
+        let sections = ForEach(locations, id: \.self) { location in
+            let index = location.section
             let section = document.sections[index]
             let previous = index > 0 ? document.sections[index - 1].endingRole : nil
             sectionView(section)
                 .chatReadingSection(index)
                 .padding(.top, metrics.spacing(from: previous, to: section.readingRole))
-                .id(ChatMarkdownLocation(document: documentID, section: index))
                 .environment(\.openURL, OpenURLAction { url in
                     guard url.scheme == "aides-footnote" else {
                         openURL(url)
@@ -172,12 +176,21 @@ struct ChatMarkdownPages<PageView: View>: View {
 /// Only parsed, unstyled text is cached. Typography and colors remain live.
 @MainActor
 private final class ChatMarkdownCache {
-    private var entry: (source: String, document: ChatMarkdownDocument)?
+    private var entry: ChatMarkdownSnapshot?
+    private var wasStreaming = false
 
-    func document(for source: String) -> ChatMarkdownDocument {
-        if let entry, entry.source.utf8.elementsEqual(source.utf8) { return entry.document }
+    func document(for source: String, streaming: Bool) -> ChatMarkdownDocument {
+        if let entry, streaming == wasStreaming, entry.source.utf8.elementsEqual(source.utf8) {
+            return entry.document
+        }
+        if streaming, let next = ChatMarkdownSnapshot.parseShort(source, previous: wasStreaming ? entry : nil) {
+            entry = next
+            wasStreaming = true
+            return next.document
+        }
         let document = ChatMarkdownDocument(source)
-        entry = (source, document)
+        entry = ChatMarkdownSnapshot(source: source, document: document, prefixBytes: 0, prefixSections: 0)
+        wasStreaming = false
         return document
     }
 }
