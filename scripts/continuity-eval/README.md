@@ -18,3 +18,19 @@ python3 -B "$driver" score "$OUT/base.json" "$OUT/next.json" --responses "$OUT/r
 - 准备轮按固定回复提交。导出正常拟合后的 reviewableText 和在同一份计划上按 4096 窗口经 trimOptional 继续裁剪的版本。offset 从 0 起算。truncated 表示摘录与整条原话不同。估算字节与渲染字节分别记录。extraCalls 仅统计请求中超出一次回复的计划调用。
 - 设备端观察者单次新进程和新会话，固定乱序种子 270126，同题各版交错。贪心解码，最多 24 个输出 token，每次 35 秒上限。严格匹配仅去外层空白并统一大小写。NONE 为缺失回答。保留无法作答、超长、拒绝、超时或错误。
 - 标记重叠只表示文本同时出现，包括近期实录、历史对照或合法的例外前提。缺项且有任意摘录时会标为可能截断，需核对原话位置。模型精度、输入完整度、越界和真实服务回归分别判断。
+
+## 工具与方法的本地规划回放
+
+`plan` 同样支持独立工作树和带 `--archive-revision` 的临时源码包。需要当前隔离分支里的 ContinuityConversation 合成测试夹具和 macOS 27 SDK。一次只在该包上运行一条导出命令。输出目录由调用方独占，所有输出路径须尚未存在。
+
+```sh
+python3 -B "$driver" plan --repo "$NEXT" --lock "$LOCK" --script scripts/continuity-eval/actions.json --out "$OUT/script.json"
+python3 -B "$driver" plan --repo "$NEXT" --lock "$LOCK" --out "$OUT/device.json"
+python3 -B scripts/continuity-eval/score-plans.py "$OUT/script.json"
+python3 -B scripts/continuity-eval/score-plans.py "$OUT/device.json"
+```
+
+- 自备纯合成题用 `--cases` 指向与 plans.json 同结构的数组。id 只作关联，ask 与 turns 沿用原协议。accounts 是不重复的英文模拟账本名，默认 Maple。binding 指明本轮明选的连接。rule 是合成方法正文，manual 表示仅手动可用，selected 显式选择方法，supplement 是可选的 details.md 内容。所有操作固定为对隔离内存数据的只读分页查询，每个账本含 9 条合成记录。配置不接受 URL、用户数据目录、可执行脚本或真实服务。
+- 指定 `--script` 时只用给定的协议脚本。仅在此模式下，把如 @Maple 的操作句柄占位符按**本次目录中已显示**的名称换成本轮随机句柄。没有提供脚本时，每次用已有系统模型开启新会话，只给完整的拟合后规划投影，没有真值、脚本动作、额外答案提示或 JSON 修复。不得复用旧会话的句柄。两者均通过实际解析、操作网关、组件存储与结果重组。失败时记录首个错误并停止，不自动补做。
+- 每题输出实际 steps（输入、原始输出、解析、是否接受、状态、耗时、读数）、最终 reply 投影和数据修订。观察者不会再生成用户答复，不能据此判定答复用语。未走外部发送、写入或收费服务。可复核一个 gap 是否真的取得数据，或核实一个 answer 只是交还答复阶段。题库额外检查绑定歧义的实际阻断，不能按一次成功解析算作完成。
+- 评分用 `--key` 指定独立键。值依次是账本名、页长、应在实际调用前出现的方法片段、不得出现的片段、应在同次规划出现的既有指代。空数组要求停止且没有读取。评分同时核对当前可见句柄、真实参数和最终出现的逐条 ID。已知未选绑定的 p07 是施压项，按原目标记录未完成，宿主必须拦截。脚本结果和真实观察分开汇报。用完删除私有输出，只保留汇总和复跑依据。
