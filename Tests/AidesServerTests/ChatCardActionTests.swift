@@ -53,18 +53,27 @@ struct ChatCardActionTests {
                       "pauseAndResume", "removeSource", "leaveAndRejoin", "uninstall"])
     func installedTaskRow(_ scenario: String) async throws {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_TASKS_ZIP"])
-        let package = try ComponentArchive.unpack(Data(contentsOf: URL(fileURLWithPath: path)))
+        let archive = try Data(contentsOf: URL(fileURLWithPath: path))
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let service = f.service
         let registry = ComponentRegistry(workspace: service.host.directory)
         let area = try #require(f.chat.areaID)
+        // The Tasks archive includes service connectors even when only the
+        // workspace dataset is used. Negotiate the whole archive at install.
+        let installer = OperationGateway(registry: ComponentRegistry(workspace: registry.workspace, testImports: true))
+        let revision = await service.store.snapshot().contextRevision ?? 0
+        let result = try await installer.manage(.object([
+            "action": .string("install"), "revision": .int(revision),
+            "zip": .string(archive.base64EncodedString()), "hostCapabilities": HostCapability.advertisement
+        ]), device: f.owner, service: service)
+        let installation = try result.identifier("installation")
         // Deliberately duplicate Area, connector, dataset and row names. No
         // navigation or gesture may fall back to the other grant by label.
         let other = Area(name: "Coding", icon: .hammer, sortOrder: 1)
         let (binding, dataset, page) = try await service.store.update { state -> (UUID, UUID, UUID) in
-            try registry.install(package, state: &state)
-            let installed = try #require(state.installed?.values.first)
+            let installed = try #require(state.installed?[installation.uuidString])
+            #expect(installed.source == LocalImport.digest(archive))
             let key = CJ.string(installed.storageKey)
             state.app.areas.append(other)
             state.components.areaMembers = [area: [installed.storageKey], other.id: [installed.storageKey]]
