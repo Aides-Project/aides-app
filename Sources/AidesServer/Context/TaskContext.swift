@@ -448,6 +448,9 @@ extension TaskContext {
             space -= text.utf8.count
             quotes.append(Quote(original: message, text: text, score: 8, position: position))
         }
+        for original in history.relatedOriginals(question, at: substantive, anchors: anchors, amendment: Self.amendment) {
+            keep(original)
+        }
         // A short repeated reply to unrelated statements with no
         // numbers or matching terms contributes no distinct evidence.
         // Keep answers to questions and menus used by a subsequent choice.
