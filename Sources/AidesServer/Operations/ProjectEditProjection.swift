@@ -83,7 +83,7 @@ struct ProjectEditHistoryScope: Codable, Equatable, Sendable {
     }
 
     func results(_ batches: [ProjectEditBatch], grant: ProjectEditGrant, verified: [ProjectEditProjection],
-                 review: (ProjectEditBatch) -> Bool) throws
+                 now: Date = .now, review: (ProjectEditBatch) -> Bool) throws
         -> (summary: ProjectEditResults, details: [ProjectEditProjection]) {
         let history = batches.filter { contains($0, grant: grant) }
         guard let revision = history.map(\.revision).max() else { throw Abort(.notFound) }
@@ -115,8 +115,13 @@ struct ProjectEditHistoryScope: Codable, Equatable, Sendable {
             }
         }
         guard Set(details.map(\.file.id)).count == details.count else { throw Abort(.conflict) }
+        // Unresolved dispatches remain quarantined for safety. Their private
+        // journal must not become an indefinite alternative download path.
+        let visible = details.filter {
+            $0.file.status != .unknown || ($0.file.expires ?? .distantPast) > now
+        }
         return (.init(run: run, chat: chat, area: grant.area, project: grant.project,
                       target: grant.grantor, binding: grant.binding.revision, revision: revision,
-                      files: details.map(\.file), reviews: reviews), details)
+                      files: details.map(\.file), reviews: reviews), visible)
     }
 }

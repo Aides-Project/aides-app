@@ -69,6 +69,8 @@ extension ProjectEditOriginalTests {
         #expect(throws: (any Error).self) {
             try scope.history.original(request, batches: [current], grant: grant, workspace: workspace, now: current.expires)
         }
+        let expired = try scope.history.results([current], grant: grant, verified: [], now: current.expires) { _ in false }
+        #expect(expired.summary.files.first?.status == .unknown && expired.details.isEmpty)
         let app = try await Application.make(.testing)
         do {
             configureRoutes(app, service: f.service)
