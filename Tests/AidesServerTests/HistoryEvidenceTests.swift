@@ -558,3 +558,28 @@ extension HistoryEvidenceTests {
     }
 }
 
+
+extension HistoryEvidenceTests {
+    @Test(arguments: [false,true], [false,true])
+    func compactLaterFollowupWinsOverAcknowledgement(_ reversed: Bool, _ english: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let first = try await chat.reply(english ?
+            "The quay exhibition uses tray P4C for cloth and tray W3A for glass." :
+            "滨江小学上午上绘画课 P4C，下午上折纸课 W3A。", answer: english ? "OK." : "好的。")
+        for n in 1...2 { try await chat.reply("同步进度 \(n)", answer: String(repeating: "sync ", count: 1024)) }
+        let instruction = english ? (reversed ? "Reverse the trays." : "Don't reverse the trays.") :
+            (reversed ? "两堂课的内容互换。" : "两堂课的内容不要互换。")
+        let decision = try await chat.reply(instruction, answer: "OK.")
+        for n in 3...8 { try await chat.reply("同步进度 \(n)", answer: String(repeating: "sync ", count: 1024)) }
+        let claim = try await chat.submit(english ? "Which code does the quay exhibition use for cloth?" : "滨江小学上午是哪项？", peer: true)
+        var plan = try await chat.plan(claim)
+        var small = f.model
+        small.contextLength = 4096
+        while !ContextBudget(model: small, purpose: .reply).accommodates(plan.input) { try #require(try plan.trimOptional()) }
+        #expect(plan.trace.sources.map(\.location.id) == [first.claim.origin, decision.claim.origin])
+        #expect(try plan.input.reviewableText().contains(instruction))
+    }
+}
+
