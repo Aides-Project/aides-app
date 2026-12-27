@@ -148,6 +148,13 @@ struct ReplyDrafts {
            let generation = previous.streamGeneration {
             guard let incoming = draft.streamGeneration, incoming >= generation,
                   incoming != generation || previous.attemptID == draft.attemptID else { return }
+            // ReplyEvents only appends within a stream. A delayed poll cannot
+            // retract visible text. Replanning starts a separate generation.
+            if incoming == generation {
+                guard draft.chatID == previous.chatID, draft.originMessageID == previous.originMessageID,
+                      draft.text.utf8.count > previous.text.utf8.count,
+                      draft.text.utf8.starts(with: previous.text.utf8) else { return }
+            }
         }
         candidates.removeAll { $0.id == draft.id && $0.ownerAttemptID == draft.ownerAttemptID }
         candidates.insert(draft, at: 0)

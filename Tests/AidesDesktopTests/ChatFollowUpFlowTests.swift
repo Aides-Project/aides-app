@@ -1,0 +1,118 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesDesktop
+
+struct ChatFollowUpFlowTests {
+    private let origin = Message("Read both reports", role: .user)
+    private let task = UUID()
+    private let attempt = UUID()
+    private let workspace = UUID()
+    private let chatID = UUID()
+
+    private func entry(_ sequence: Int, status: ChatFollowUpStatus = .applied) -> ChatFollowUp {
+        ChatFollowUp(id: UUID(), chatID: chatID, taskID: task, originMessageID: origin.id,
+                     attemptID: attempt, mode: .steer, text: "Q\(sequence)", sequence: sequence,
+                     status: status, queuedTaskID: nil)
+    }
+
+    private func fixture() -> (Chat, AppState) {
+        var chat = Chat(title:"Reports", role:.task, id:chatID)
+        chat.messages = [origin]
+        var state = AppState()
+        state.supportsChatFollowUps = true
+        var run = RunSummary(title:"Reply", chatID:chatID, id:task, inputMessageID:origin.id)
+        run.status = .running
+        run.followUpAttemptID = attempt
+        state.tasks = [run]
+        return (chat, state)
+    }
+
+    @Test func steeringIsOrderedWithinTheParentAndSurvivesReplayWithoutDuplicateReplies() throws {
+        var (chat, state) = fixture()
+        var first = entry(1)
+        first.answer = "Report A passed."
+        first.continued = true
+        var next = entry(3,status:.received)
+        next.answer = "Not yet confirmed"
+        state.chatFollowUps = [next, first, first]
+        let live = ChatFollowUpFlow(chat:chat,state:state)
+        let entries = try #require(live.byOrigin[origin.id])
+        #expect(entries.map(\.text) == ["Q1","Q3"])
+        #expect(entries.first?.answer == first.answer && entries.first?.continued == true)
+        #expect(entries.last?.answer == nil)
+        let preview = ReplyPreview(id:task, attemptID:UUID(), chatID:chatID, originMessageID:origin.id,
+                                   text:"temporary", ownerAttemptID:attempt, streamGeneration:2)
+        #expect(ChatReplyRows.inserting(preview, in:live.visibleMessages(in:chat.messages)).map(\.id) == [origin.id,task])
+
+        chat.messages.append(Message("Delivery",role:.assistant,id:task))
+        state.tasks[0].status = .completed
+        next.status = .applied
+        next.answer = "Delivery"
+        state.chatFollowUps = [first,next]
+        let restored = ChatFollowUpFlow(chat:chat,state:state)
+        let final = try #require(restored.byOrigin[origin.id])
+        #expect(final.map(\.id) == entries.map(\.id))
+        #expect(final.compactMap(\.answer) == ["Report A passed."])
+        #expect(ChatReplyRows.inserting(preview, in:restored.visibleMessages(in:chat.messages)).map(\.text) ==
+                ["Read both reports","Delivery"])
+    }
+
+    @Test func foreignOrAmbiguousSnapshotsNeverBorrowAnotherParentsOutput() {
+        var (chat, state) = fixture()
+        let original = entry(1)
+        var wrong = entry(2)
+        wrong.progress = TaskProgress(workspaceID:workspace, taskID:task, chatID:chatID, originMessageID:UUID(),
+                                      attemptID:attempt, sequence:2, status:.running, phase:.verified,
+                                      verified:1, missing:0, date:.now)
+        state.chatFollowUps = [original,entry(1),wrong]
+        let scoped = ChatFollowUpFlow(chat:chat,state:state)
+        #expect(scoped.byOrigin[origin.id]?.map(\.id) == [wrong.id])
+        #expect(scoped.byOrigin[origin.id]?.first?.progress == nil)
+        state.supportsChatFollowUps = false
+        #expect(ChatFollowUpFlow(chat:chat,state:state).byOrigin.isEmpty)
+        state.supportsChatFollowUps = true
+        chat.messages = [Message("other",role:.user)]
+        #expect(ChatFollowUpFlow(chat:chat,state:state).byOrigin.isEmpty)
+        chat.messages = [origin]
+        state.tasks = [RunSummary(title:"other",chatID:UUID(),id:task,inputMessageID:origin.id)]
+        #expect(ChatFollowUpFlow(chat:chat,state:state).byOrigin.isEmpty)
+    }
+
+    @Test func queueLivesOnlyAboveTheComposerUntilActivatedThenAppearsOnce() {
+        var (chat, state) = fixture()
+        let message = Message("Summarize the result",role:.user)
+        let child = UUID()
+        chat.messages.append(message)
+        state.tasks.append(RunSummary(title:"Queued",chatID:chatID,id:child,inputMessageID:message.id))
+        var queued = ChatFollowUp(id:message.id,chatID:chatID,taskID:task,originMessageID:origin.id,attemptID:attempt,
+                                  mode:.queue,text:message.text,sequence:1,status:.queued,queuedTaskID:child)
+        for status in [ChatFollowUpStatus.queued,.withdrawn,.started] {
+            queued.status = status
+            state.chatFollowUps = [queued,queued]
+            let flow = ChatFollowUpFlow(chat:chat,state:state)
+            #expect(flow.byOrigin.isEmpty)
+            #expect(flow.visibleMessages(in:chat.messages).map(\.id) ==
+                    (status == .started ? [origin.id,message.id] : [origin.id]))
+        }
+    }
+
+    @Test func sameGenerationCannotRegressOrReplaceAlreadyStreamedContent() {
+        let (_, state) = fixture()
+        let stream = UUID()
+        var drafts = ReplyDrafts()
+        func preview(_ text:String, _ generation:Int = 1) -> ReplyPreview {
+            ReplyPreview(id:task,attemptID:stream,chatID:chatID,originMessageID:origin.id,text:text,
+                         ownerAttemptID:attempt,streamGeneration:generation)
+        }
+        drafts.receive(preview("First paragraph"))
+        drafts.receive(preview("First"))
+        drafts.receive(preview("Other, longer, but unrelated"))
+        #expect(drafts.preview(for:chatID,in:state,progress:nil)?.text == "First paragraph")
+        drafts.receive(preview("First paragraph\n\nTwo"))
+        #expect(drafts.preview(for:chatID,in:state,progress:nil)?.text == "First paragraph\n\nTwo")
+        drafts.receive(preview("",2))
+        drafts.receive(preview("First paragraph\n\nTwo",1))
+        #expect(drafts.preview(for:chatID,in:state,progress:nil) == nil)
+    }
+}

@@ -5,8 +5,10 @@ struct ChatReplyTail: Equatable {
     let id: UUID?
     let text: String?
     let revision: Int?
+    let followUps: [ChatFollowUpFlow.Change]
 
-    init(_ message: Message?) {
+    init(_ message: Message?, followUps: [ChatFollowUpFlow.Change] = []) {
+        self.followUps = followUps
         id = message?.id
         text = ChatPresentationMode.enabled ? message?.text : message.map(ChatPresentationMode.durableText)
         revision = ChatPresentationMode.enabled ? message?.presentation?.revision : nil
