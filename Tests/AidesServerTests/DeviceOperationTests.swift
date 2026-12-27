@@ -4,6 +4,32 @@ import Testing
 @testable import AidesServer
 
 struct DeviceOperationTests {
+    @Test func plainReplyRetainsPrivateRoutingFactsWithoutRequestingAReport() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = f.service
+        let text = "Give a two-line welcome for a garden tour. Output only those lines."
+        let input = NewMessage(text:text,modelID:f.model.id,approveCloud:false,cloudPreferenceRevision:nil,
+            computerObservation:nil,attachments:nil,toolkitResourceID:nil,toolkitMailAccountID:nil)
+        _ = try await service.message(in:f.chat.id,input:input,deviceID:f.peer)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let state = await service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work:claim.run,model:f.model,snapshot:state)
+        var session = try await TurnSession(pin,latest:fixedState(state),work:claim.run,model:f.model,
+            registry:ComponentRegistry(workspace:service.host.directory),base:base)
+        var plan = try session.plan(.reply,model:f.model)
+        while try plan.trimOptional() {}
+        let facts = try #require(plan.input.blocks.first { $0.citation == DeviceTurn.citation })
+        #expect(facts.text.contains("Initiator D1") && facts.text.contains("Workspace host"))
+        #expect(plan.input.currentMessage.text == text)
+        let rules = plan.input.applicationInstructions
+        #expect(rules.contains(ChatContextPreparation.authority) && rules.contains(DeviceTurn.instructions))
+        #expect(!rules.contains("failed test") && !rules.contains("label assumptions"))
+        #expect(rules.contains("exact formats") && rules.contains("implicit unless"))
+        #expect(session.reads == 0)
+    }
+
     @Test(arguments:[false,true]) func ordinaryMessageBeforeRegistration(existingBoard:Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

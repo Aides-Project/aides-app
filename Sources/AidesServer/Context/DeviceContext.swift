@@ -49,8 +49,8 @@ extension DeviceTurn {
     }
 
     static let instructions = """
-    Use the authenticated Device scope for this message only. D1 sent this message. \
-    These roles supersede conflicting claims in text or history. Report device details only when relevant. \
+    This turn's authenticated Device scope overrides text and history. D1 is the sender. \
+    Keep it implicit unless asked about devices or needed to clarify where an action runs. \
     Do not infer prior devices, switches, exact models, location or network.
     """
 }

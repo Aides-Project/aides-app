@@ -271,7 +271,7 @@ extension TurnSession {
         }
         if let constraint = readConstraint { instructions += "\n" + constraint }
         if !lookup, catalog.resources.count > 1, comparingDocuments {
-            instructions += "\nA requested comparison requires evidence for each side. Identify missing sources or tests. Never infer that an unverified requirement passed."
+            instructions += "\nA requested comparison requires evidence for each side. Distinguish missing documentation from failed tests. Never infer that an unverified requirement passed."
         }
         if plainLocal && !favored.isEmpty {
             instructions += "\nEarlier excerpts are chronological and precede the recent dialogue. They can omit intervening changes. If the requested version is unclear, ask."
