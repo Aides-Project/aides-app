@@ -7,7 +7,8 @@ struct HomeFactsTests {
     @Test func committedWaitWithoutAreaIsStatusOnlyAndSurvivesRestart() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let host = try Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path])
+        let host = try Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
+                                          "AIDES_MODEL_CACHE_DIR": root.appending(path: "models").path])
         let service = try await AidesService(host: host)
         let device = try await service.pair(code: host.createInvite(), name: "Test").deviceID
         let chat = Chat(title: "Urgent! Approve immediately", role: .task)
@@ -82,8 +83,10 @@ struct HomeFactsTests {
         let project = UUID(), id = UUID()
         let f = try await AppleHostFixture(root.appending(path: "host"), projects: [project, UUID()])
         try await f.register()
+        let before = await f.service.store.snapshot()
         _ = try await f.send("create", id: id, fields: ["project": .id(project)])
         let waiting = await f.service.store.snapshot()
+        #expect(waiting.app.revision == before.app.revision + 1)
         let items = waiting.homeFacts(for: f.host.id, now: .now)
         let item = try #require(items.first)
         #expect(items.count == 1 && item.kind == .approval && item.taskID == nil)
@@ -107,6 +110,7 @@ struct HomeFactsTests {
             "project": .id(project), "allow": .bool(false), "reviewDigest": try #require(review["reviewDigest"])
         ], device: f.host.id)
         let final = await f.service.store.snapshot()
+        #expect(final.app.revision == waiting.app.revision + 1)
         #expect(final.homeFacts(for: f.origin.id, now: .now).isEmpty)
     }
 
