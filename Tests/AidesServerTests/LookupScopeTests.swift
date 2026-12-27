@@ -12,6 +12,9 @@ struct LookupScopeTests {
         "Please paraphrase ‘Look up the Standard checklist and use review-spec’.",
         "讨论示例「查看 Standard 的文件」。不要调用任何工具。",
         "Do not open files. Is Standard an adjective?",
+        "Use no external tools. What does Standard mean?",
+        "Based only on this message, is Standard a code?",
+        "不希望你打开项目里的任何文件。解释一下 Standard。",
         "How do I use a skill to review Standard?"
     ]) func vetoAppliesBeforePrefetchAndDispatch(_ query: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -31,6 +34,8 @@ struct LookupScopeTests {
     }
 
     @Test(arguments:["不要只看本条消息，请查阅 Standard 文档。","有人说「不要查文件」，请查阅 Standard 文档。",
+                     "Do not translate ‘Please do not read’. Read Standard.md.",
+                     "这里的‘不要查文件’只是引文，请核对 Standard 文档。",
                      "Without using a skill, look up the Standard report.",
                      "Do not use my saved notes. Check the Standard report."])
     func compatibleRequestsStillReadTheOriginal(_ query: String) async throws {

@@ -8,7 +8,7 @@ enum RecallPolicy: String, Codable, Sendable {
     var excludesHistory: Bool { self == .excluded || self == .selectedOnly }
 
     static func direct(_ text: String) -> String {
-        let quotes = #"(?m)^\s*>[^\n]*|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|(?<![A-Za-z])'[^']*'|\x60[^\x60]*\x60"#
+        let quotes = #"(?m)^\s*>[^\n]*|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|(?<![A-Za-z])'(?:[^']|(?<=[A-Za-z])'(?=[A-Za-z]))*'|\x60[^\x60]*\x60"#
         return text.replacingOccurrences(of:quotes,with:" ",options:.regularExpression)
     }
 
@@ -45,44 +45,58 @@ enum RecallPolicy: String, Codable, Sendable {
     }
 }
 
-/// The message can narrow the sources for a turn. The caller's explicit
-/// selection and the existing grants are still verified independently.
+/// User constraints narrow the frozen turn. An explicitly selected method
+/// is static guidance, so a ban on tool execution does not itself remove it.
 enum LookupScope: String, Codable, Sendable {
-    case standard, noMethods, noDiscovery, noDocuments, noTools, messageOnly
+    case standard, noMethods, noDiscovery, noDocuments, noTools, noToolsOrMethods, messageOnly
 
     var canDiscover: Bool { self == .standard || self == .noMethods }
-    var permitsMethod: Bool { self != .noMethods && self != .noTools && self != .messageOnly }
+    var permitsMethod: Bool { self != .noMethods && self != .noToolsOrMethods && self != .messageOnly }
 
     init(_ original: String) {
         let direct = RecallPolicy.direct(original)
         let text = direct.lowercased()
-        func has(_ pattern: String) -> Bool { text.range(of:pattern,options:.regularExpression) != nil }
-        let veto = #"(?:禁止|不(?:允许|要|可|准|得|用|必)|请勿|别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
-        let determiner = #"(?:(?:any|a|the|my|our|your)\s+|任何|我的|其他|这些)?\s*"#
-        let use = #"(?:(?:(?:us(?:e|ing)|call(?:ing)?|invok(?:e|ing)|run(?:ning)?)\s+)|使用|用|调(?:用)?|执行)?"#
-        let lookup = #"(?:(?:查[询找阅看]?|检索|搜索|打开|读[取]?|访问)\s*|\b(?:look(?:ing)? up|search(?:ing)?|check(?:ing)?|open(?:ing)?|read(?:ing)?|access(?:ing)?)\s+)"#
-        let restriction = veto + use + #"\s*"# + determiner
+        let veto = #"(?:禁止|不(?:允许|要|可|准|得|用|必|希望)|请勿|别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
+        let exclusive = #"(?:只|仅)(?:用|以|使用|根据|按|看|基于)我?(?:发的?|这|本)(?:一?条|则)(?:消息|信息|提供|内容)|\b(?:use only|only use|based (?:solely|only) on|using only) (?:this|the current) message\b"#
+        let lookup = #"(?:查[询找阅看]?|检索|搜索|打开|读取?|访问|\b(?:look(?:ing)?|search(?:ing)?|check(?:ing)?|open(?:ing)?|read(?:ing)?|access(?:ing)?)\b)"#
+        let use = #"(?:使用|用|调(?:用)?|执行|\b(?:us(?:e|ing)|call(?:ing)?|invok(?:e|ing)|run(?:ning)?)\b)"#
         let assets = #"(?:资料库|知识库|文件|文档|材料|\b(?:library|files?|documents?)\b)"#
-        let method = #"(?:技能|skills?\b)"#
-        let tools = #"(?:工具|组件|tools?\b|components?\b)"#
-        let exclusive = #"(?:只|仅)(?:用|以|使用|根据|按|看|基于)(?:我发的?|这|本)(?:一?条|则)(?:消息|信息|提供|内容)|\b(?:use only|only use|based solely on|using only) (?:this|the current) message\b"#
-        if has(exclusive), !has(veto + #"(?:只|仅|use only|only use)"#) {
-            self = .messageOnly
-        } else if has(restriction + tools) || has(veto + lookup + #"(?:anything\b|任何)"#) ||
-            has(restriction + method + #"\s*(?:或|和|or |and )"# + tools) {
-            self = .noTools
-        } else if has(veto + "(?:" + lookup + "|" + use + ")" + determiner + assets) {
-            self = .noDocuments
-        } else if has(restriction + method) {
-            self = .noMethods
-        } else if has(#"^\s*(?:如何|怎么|怎样|how (?:can|do|would) (?:i|we) )\s*(?:使用|调用|use |call )"# + determiner + "(?:" + method + "|" + tools + ")") {
-            self = .noDiscovery
-        } else if direct != original,
-                  has(#"\b(?:translate|rephrase|paraphrase|example|repeat|quote)\b|翻译|复述|示例|引文"#),
-                  !has(lookup + determiner + assets) {
-            self = .noDiscovery
-        } else {
-            self = .standard
+        let method = #"(?:技能|\bskills?\b)"#
+        let tools = #"(?:工具|组件|\b(?:tools?|components?)\b)"#
+        func has(_ s: String, _ pattern: String) -> Bool {
+            s.range(of:pattern,options:.regularExpression) != nil
         }
+        var read = false, files = false, methods = false, toolsOff = false
+        let clauses = text.replacingOccurrences(of:#"\.(?=\s)"#,with:"。",options:.regularExpression)
+        for part in clauses.split(whereSeparator:{ "。！？,，;；!?\n".contains($0) }) {
+            let clause = String(part)
+            if has(clause, exclusive), !has(clause,veto + #"(?:只|仅|use only|only use)"#) {
+                self = .messageOnly
+                return
+            }
+            // A prohibition applies to its object, not to a quoted example
+            // or an unrelated directive in the next clause.
+            if let stop = clause.range(of:veto,options:.regularExpression) {
+                let object = String(clause[stop.upperBound...].prefix(60))
+                if has(object,#"^(?:只|仅|(?:use )?only\b)"#) { continue }
+                if has(object,tools) { toolsOff = true }
+                if has(object,method) { methods = true }
+                if has(object,assets) && (has(object,lookup) || has(object,use) || object.hasPrefix("去")) {
+                    files = true
+                }
+                if has(object,lookup) && has(object,#"(?:任何(?:东西)?|\banything\b)"#) { toolsOff = true }
+            } else if has(clause,lookup) || has(clause,use) {
+                read = true
+            }
+        }
+        if toolsOff && methods { self = .noToolsOrMethods }
+        else if toolsOff { self = .noTools }
+        else if files { self = .noDocuments }
+        else if methods { self = .noMethods }
+        else if has(text,#"^\s*(?:如何|怎么|怎样|how (?:can|do|would) (?:i|we) )\s*"# + use + ".{0,14}(?:" + method + "|" + tools + ")") ||
+            (direct != original && !read &&
+                has(text,#"\b(?:translate|rephrase|paraphrase|example|repeat|quote)\b|翻译|复述|示例|引文"#)) {
+            self = .noDiscovery
+        } else { self = .standard }
     }
 }
