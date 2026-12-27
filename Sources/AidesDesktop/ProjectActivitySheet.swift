@@ -86,7 +86,7 @@ struct ProjectActivitySheet: View {
             do { try await Task.sleep(for: .seconds(max(0, date.timeIntervalSinceNow))) } catch { return }
             inbox.discardExpired()
         }
-        .modalBackdropDismiss()
+        .modalBackdropDismiss(lease: WorkspaceRouteLease(workspace))
         .onDisappear { client.invalidate() }
     }
 

@@ -139,7 +139,8 @@ struct WorkspaceComponents: View {
             }.environment(model.media)
         }
         .onPreferenceChange(SettingsBusyKey.self) { managing = $0 }
-        .modalBackdropDismiss(disabled: review != nil || managing || model.client.busy)
+        .modalBackdropDismiss(lease: WorkspaceRouteLease(workspace),
+                              disabled: review != nil || managing || model.client.busy)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("workspace-component-manager")
     }

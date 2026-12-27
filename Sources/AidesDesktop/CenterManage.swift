@@ -300,7 +300,8 @@ struct CenterSettingsPanel<Content: View>: View {
         .managementDraftGuard(dirty: $history.dirty, blocked: $history.blocked, pending: $history.pending) {
             leave($0, discard: true)
         }
-        .modalBackdropDismiss(disabled: history.blocked || history.pending != nil) { leave(.close) }
+        .modalBackdropDismiss(lease: WorkspaceRouteLease(workspace),
+                              disabled: history.blocked || history.pending != nil) { leave(.close) }
         .managementSheetSize()
     }
 }

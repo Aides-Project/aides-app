@@ -264,7 +264,8 @@ private struct CreationEditor<Content: View>: View {
         .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $closing) { _ in
             if !submitting { dismiss() }
         }
-        .modalBackdropDismiss(disabled: submitting || closing != nil) { cancel() }
+        .modalBackdropDismiss(lease: WorkspaceRouteLease(workspace),
+                              disabled: submitting || closing != nil) { cancel() }
     }
 }
 
