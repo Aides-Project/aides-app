@@ -20,6 +20,8 @@ struct RunFollowUp: Codable, Sendable {
     let requestID: UUID
     let digest: String
     var display: ChatFollowUp
+    var independentQuestion: Bool?
+    var sideReplyID: UUID?
     var cloudModel: TaskBasis.Model?
     var cloudPreferenceRevision: Int?
 }
@@ -97,6 +99,7 @@ struct ContextPlan: Sendable {
     var canvasInput: CanvasInputGrant?
     var projectDraftsAllowed = false
     private(set) var steering = SteeringSnapshot()
+    var sideQuestionID: UUID?
 
     /// Refit against the same optional removal order. The target, approved
     /// material, original user message and every accepted update are required.
@@ -121,11 +124,15 @@ struct ContextPlan: Sendable {
         return plan
     }
 
-    private mutating func restrictUpdates() {
-        guard steering.sequence > 0 else { return }
-        // Only a previously ordinary, source-free pair may be considered
-        // for a same-chat local successor. ChatHistory rechecks all authors.
-        trace.localHistory = dependencies.local && !trace.restricted && trace.sources.isEmpty ? [:] : nil
+    mutating func restrictUpdates(includingQuestion: Bool = false) {
+        guard steering.sequence > 0 || includingQuestion else { return }
+        // Preserve only already verified local history links. Revalidation
+        // must include the complete chain and every contributing author.
+        if !dependencies.local || trace.localMemory != nil || trace.sources.contains(where: { $0.kind != .history }) {
+            trace.localHistory = nil
+        } else if !trace.restricted && trace.sources.isEmpty {
+            trace.localHistory = [:]
+        }
         trace.restricted = true
         trace.localReplayRevision = nil
         trace.localMemory = nil

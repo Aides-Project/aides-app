@@ -52,6 +52,9 @@ struct ModelGateway: Sendable {
                 try policy.validateMaterial(state)
                 try policy.checkServiceDestination(model, purpose: purpose, in: state)
                 try policy.checkDeadline()
+                if purpose == .reply, state.context.requests[policy.claim.run.id]?.hasQuestion == true {
+                    guard state.hasReplySlot(policy.claim.run.id) else { throw SteeringLimit() }
+                }
                 if policy.plan.steering.sequence > 0 && purpose != .review {
                     guard state.hasReplySlot(policy.claim.run.id) else { throw SteeringLimit() }
                     try state.applySteering(policy.plan.steering, to: policy.claim.run.id)
@@ -65,9 +68,9 @@ struct ModelGateway: Sendable {
         if model.kind == .mlx {
             output = try await localModels.withModel(model) { location in
                 #if DEBUG
-                let requireComplete = purpose != .reply || completeBenchmarkReply
+                let requireComplete = purpose != .reply || policy.plan.sideQuestionID != nil || completeBenchmarkReply
                 #else
-                let requireComplete = purpose != .reply
+                let requireComplete = purpose != .reply || policy.plan.sideQuestionID != nil
                 #endif
                 // A negotiated reply is either JSON or the single sentence for
                 // a host-verified table. Both must fit the same reply budget.

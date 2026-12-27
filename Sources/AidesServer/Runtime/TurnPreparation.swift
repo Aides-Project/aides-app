@@ -100,6 +100,10 @@ struct TurnPreparation: Sendable {
         planning: while true {
             try Task.checkCancellation()
             let latest = await latestState()
+            if let question = latest.context.requests[claim.run.id]?.pendingQuestion {
+                try await gateway.answerQuestion(question, claim: claim, model: model, registry: registry)
+                continue planning
+            }
             let steering = try turn.syncSteering(in: latest)
             let spent = latest.consumedLookups(for: pin.taskID)
             let book = steps.isEmpty ? nil : try await gateway.store.operationBook(claim)

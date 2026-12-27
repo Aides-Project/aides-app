@@ -25,7 +25,7 @@ struct SteeringSnapshot: Sendable, Equatable {
 
     init(_ additions: [RunFollowUp]? = nil) {
         guard let additions else { return }
-        for item in additions where item.display.mode == .steer {
+        for item in additions where item.display.mode == .steer && item.independentQuestion != true {
             let update = item.display
             guard update.status == .received || update.status == .applied else { continue }
             // A supplement is never permission. Preserve every previous
@@ -90,8 +90,8 @@ extension ServerState {
 
     // Uncertain handoffs count. Neither a new attempt nor a follow-up
     // creates fresh slots for a steered task.
-    func hasReplySlot(_ id: UUID) -> Bool {
-        var used = 0
+    func hasReplySlot(_ id: UUID, reserving: Int = 0) -> Bool {
+        var used = reserving
         for call in context.calls.values where call.taskID == id && call.purpose == .reply {
             used += 1
             if used >= OperationLimits.replies { return false }
@@ -106,7 +106,7 @@ extension ServerState {
         guard let request = context.requests[run.id], request.steering.sequence > 0 else {
             throw ObsoleteAttempt()
         }
-        guard hasReplySlot(run.id) else {
+        guard hasReplySlot(run.id, reserving: request.pendingQuestion == nil ? 0 : 1) else {
             throw Abort(.conflict, reason: "The last reply is in progress. Queue this message or send it after the task finishes.")
         }
         let pendingApproval = ["ask", "manual", "reviewSuggested", "reviewUnavailable", "componentApproval",
@@ -114,6 +114,15 @@ extension ServerState {
         if let latest = request.followUps?.last?.display, let progress = latest.progress,
            progress.taskID == run.id, let answer = progress.answer(to: latest.text, approval: pendingApproval) {
             context.requests[run.id]?.followUps?[latest.sequence - 1].display.answer = answer
+        } else if let items = request.followUps, let latest = items.last, latest.questionText != nil {
+            guard !request.hasQuestion, latest.display.status == .received,
+                  !items.dropLast().contains(where: {
+                      $0.display.mode == .steer && $0.display.status == .received
+                  }) || hasReplySlot(run.id, reserving: 1) else {
+                throw Abort(.conflict, reason: "Queue the separate question or send it when this task finishes.")
+            }
+            context.requests[run.id]?.followUps?[latest.display.sequence - 1].independentQuestion = true
+            return
         }
         guard run.status == .waiting, request.needsNewApproval != true,
               request.steering.readOnly, pendingApproval else { return }
@@ -132,7 +141,7 @@ extension ServerState {
               var items = request.followUps else { throw SteeringChanged() }
         try snapshot.validateDevices(in: self)
         var changed = false
-        for i in items.indices where items[i].display.mode == .steer && items[i].display.status == .received {
+        for i in items.indices where items[i].display.mode == .steer && items[i].independentQuestion != true && items[i].display.status == .received {
             let item = items[i].display
             items[i].display.continued = item.sequence == snapshot.sequence ? true : nil
             changed = true
@@ -146,7 +155,7 @@ extension ServerState {
 
 private extension TaskProgress {
     func answer(to text: String, approval: Bool) -> String? {
-        guard text.range(of: #"进度|到哪|哪一步|完成了?吗|怎么样了|还(?:剩|要)|\b(?:progress|status|how (?:far|much)|where are|what(?:'s| is) left|are you done)\b"#,
+        guard text.range(of: #"进度|到哪|哪一步|完成了?吗|怎么样了|还(?:剩|要)|\b(?:progress|status|how far|how much (?:is )?left|where are (?:we|you)|what(?:'s| is) left|are you done)\b"#,
                          options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
         let zh = text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
         switch phase {
