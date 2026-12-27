@@ -119,25 +119,27 @@ extension ContextRequest {
               work.chatID == chat.id, work.matches(message) else {
             throw StorageError("The original request could not be verified.")
         }
-        var lookup = LookupScope(message.text)
         let local = model.kind.isLocal
         let intent = LookupIntent(message.text)
+        let fileLookup = (selection == nil || (selection?.lookup == true && selection?.documents.isEmpty == true &&
+            selection?.selectedOnly != true && selection?.skill == nil && selection?.workspaceSources?.isEmpty != false)) &&
+            projectWork == nil && editIntent == nil && work.handoffID == nil && sensitiveReply == nil &&
+            state.pendingChatAttachments?[taskID] == nil
+        let literal = fileLookup && (intent.conflictingNames || !intent.filenames.isEmpty)
+        var lookup = LookupScope(message.text, limitedToNames:literal)
+        if intent.suspended { lookup = .messageOnly }
         if intent.supplied, !intent.documents, !intent.methods, selection == nil, lookup == .standard,
            state.pendingChatAttachments?[taskID] == nil { lookup = .messageOnly }
         // Resolve a restrictive request against names only. Never use the
         // forbidden clause, an index hit, or a model proposal to expand it.
         var namedIDs = Set<UUID>()
         let requestedMethod = lookup.permitsMethod ? intent.namedMethod : nil
-        let fileLookup = selection == nil || (selection?.lookup == true && selection?.documents.isEmpty == true &&
-            selection?.selectedOnly != true && selection?.skill == nil && selection?.workspaceSources?.isEmpty != false)
-        if lookup.canDiscover, fileLookup, intent.conflictingNames || !intent.filenames.isEmpty,
-           projectWork == nil, editIntent == nil, work.handoffID == nil, sensitiveReply == nil,
-           state.pendingChatAttachments?[taskID] == nil {
+        if lookup.canDiscover, literal {
             // Resolve each positive name against the same area and project before
             // forming any menu. No guessing from the eligible subset, negative
             // clauses, method or a later planner search. Ambiguity fails closed.
-            lookup = intent.filenames.count == 2 ? .namedPair : .namedDocument
-            if !intent.conflictingNames && intent.filenames.count <= 2 {
+            lookup = intent.filenames.count > 1 ? .namedList : .namedDocument
+            if !intent.conflictingNames && intent.filenames.count <= LookupLimits.prefetchReads {
                 let matches = (state.documents ?? []).filter { doc in
                     intent.filenames.contains(doc.name.lowercased()) && state.bindings?.contains(where:{
                         $0.id == doc.binding && $0.area == scope.areaID &&
@@ -320,7 +322,8 @@ extension ContextRequest {
                   basis.reference == nil, basis.workspaceRead == nil,
                   selection == nil || (selection?.lookup == true && selection?.documents.isEmpty == true &&
                         selection?.selectedOnly != true && selection?.skill == nil && selection?.workspaceSources?.isEmpty != false),
-                  basis.documents.count <= (basis.lookupScope == .namedPair ? 2 : 1)
+                  basis.documents.count <= (basis.lookupScope == .namedList ? LookupLimits.prefetchReads :
+                    basis.lookupScope == .namedPair ? 2 : 1)
             else { throw StorageError("Invalid document restriction.") }
         }
         if let basis, basis.lookupScope?.canDiscover == false {
