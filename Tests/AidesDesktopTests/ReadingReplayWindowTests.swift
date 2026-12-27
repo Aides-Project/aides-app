@@ -15,22 +15,13 @@ struct ReadingReplayWindowTests {
         let input = URL(fileURLWithPath: try #require(env["AIDES_READING_REPLAY"]), isDirectory: true)
         let output = URL(fileURLWithPath: try #require(env["AIDES_READING_WINDOWS"]), isDirectory: true)
         try #require(FileManager.default.contentsOfDirectory(atPath: output.path).isEmpty)
-        let suiteName = "reading.window." + UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let locale = DesktopLocalization(preferences: defaults)
-        let domain = UserDefaults.argumentDomain
-        let original = UserDefaults.standard.volatileDomain(forName: domain)
-        defer { UserDefaults.standard.setVolatileDomain(original, forName: domain) }
         for language in ["zh", "en"] {
             let peer = try ReadingReplayPeer(root: input.appending(path: language))
             let directory = output.appending(path: language)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-            locale.language = language == "zh" ? .simplifiedChinese : .english
-            var arguments = original
-            arguments["aides.language"] = locale.language.rawValue
-            UserDefaults.standard.setVolatileDomain(arguments, forName: domain)
-            try await DesktopLocalization.$shared.withValue(locale) {
+            let requested: AppLanguage = language == "zh" ? .simplifiedChinese : .english
+            try await ReadingBaselineWindowTests.withLanguage(requested) {
+                try #require(DesktopLocalization.shared.language == requested)
                 try await peer.withWorkspace { workspace in
                     try await tour(peer, workspace: workspace, directory: directory)
                 }
@@ -108,6 +99,7 @@ struct ReadingReplayWindowTests {
         defer { reopened.window.close() }
         try await reopened.waitForElement { $0.accessibilityIdentifier?() == "chat-file-open" }
         try await reopened.settle()
+        try await ReadingReplayUI(fixture: reopened, output: directory).checkPreviewLanguage()
         try reopened.capture(to: directory.appending(path: "reopened.png"))
         #expect(peer.reads["canvas-start"] == 1)
         #expect(workspace.state.metrics.requests == peer.initial.state.metrics.requests)
@@ -171,6 +163,13 @@ private struct ReadingReplayUI {
         print("Reading replay controls absent at failure:", known.filter { !ids.contains($0) })
     }
 
+    private var chinese: Bool { output.lastPathComponent == "zh" }
+
+    func checkPreviewLanguage() async throws {
+        let label = chinese ? "预览原版" : "Preview original"
+        try await fixture.settle { matches("chat-file-open").contains { title($0).contains(label) } }
+    }
+
     func initial(peer: ReadingReplayPeer) async throws {
         try await fixture.waitForElement { item in
             let label = title(item)
@@ -196,7 +195,7 @@ private struct ReadingReplayUI {
         try await ready("reply-document-workers")
         try await ready("chat-source-list")
         let labels = elements.map(title)
-        #expect(labels.contains { $0.contains("Flowchart\n") || $0.contains("流程图\n") })
+        #expect(labels.contains { $0.contains(chinese ? "流程图\n" : "Flowchart\n") })
         #expect(!labels.contains { ["Mermaid source", "Show source", "Mermaid 源码", "查看源码"].contains($0) })
         #expect(fixture.find(SelectionTextView.self).contains { $0.string.contains("280") })
         #expect(peer.reads["commands-display"] == nil && peer.reads["commands-testCases"] == nil)
@@ -216,7 +215,7 @@ private struct ReadingReplayUI {
         try await fixture.settle {
             elements.contains {
                 let value = title($0)
-                return value.contains("小计 110 分钟") || value.contains("Subtotal 110 min")
+                return value.contains(chinese ? "小计 110 分钟" : "Subtotal 110 min")
             }
         }
         let table = try #require(fixture.find(NSTableView.self).first { $0.numberOfRows == 2 })
