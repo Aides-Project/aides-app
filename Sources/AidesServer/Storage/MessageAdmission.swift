@@ -61,12 +61,15 @@ extension ServerState {
         request.projectWork = projectWork
         request.sensitiveReply = input.sensitiveReply
         request.handoffDigest = reply.handoffDigest
-        let turn = try Policy().resolveTurn(request, text:message.text, selected:input.targetDevice, cloud:!model.kind.isLocal,
-                                            sender:input.senderDescription, hostInfo:hostInfo, in:self)
-        if projectWork != nil && turn.clarify {
-            throw Abort(.conflict,reason:"The project is bound to the workspace host. Review the target.")
+        let messageOnly = input.selection?.messageOnly == true
+        if !messageOnly {
+            let turn = try Policy().resolveTurn(request, text:message.text, selected:input.targetDevice, cloud:!model.kind.isLocal,
+                                               sender:input.senderDescription, hostInfo:hostInfo, in:self)
+            if projectWork != nil && turn.clarify {
+                throw Abort(.conflict,reason:"The project is bound to the workspace host. Review the target.")
+            }
+            request.deviceTurn = turn
         }
-        request.deviceTurn = turn
         if let zone = input.componentTimeZone, zone.utf8.count <= 80, TimeZone(identifier:zone) != nil {
             request.componentTimeZone = zone
         }
@@ -74,7 +77,7 @@ extension ServerState {
            locale.wholeMatch(of:/[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*/) != nil {
             request.componentLocale = locale
         }
-        if let editWorkspace, handoff == nil, input.selection?.selectedOnly != true,
+        if let editWorkspace, handoff == nil, !messageOnly, input.selection?.selectedOnly != true,
            RecallPolicy(message.text) != .selectedOnly, LookupScope(message.text).canDiscover {
             try request.admitProjectEdit(input, message: message, run: reply, chat: app.chats[index],
                                          state: self, workspace: editWorkspace)
@@ -86,7 +89,7 @@ extension ServerState {
         runs.append(reply)
         var board = devices ?? DeviceBoard()
         board.turns.removeAll { $0.chat == id }
-        board.turns.append(turn)
+        if let turn = request.deviceTurn { board.turns.append(turn) }
         devices = board
         try request.freeze(work: reply, model: model, in: self)
         if input.selection?.canvasRevision != nil {

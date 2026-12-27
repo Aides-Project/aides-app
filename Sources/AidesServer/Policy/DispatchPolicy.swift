@@ -140,6 +140,11 @@ struct DispatchPolicy: Sendable {
         }
         switch plan.purpose {
         case .reply, .lookup:
+            if pin?.selection?.messageOnly == true {
+                guard plan.purpose == .reply, input.history.isEmpty, input.excerpts.isEmpty,
+                      input.blocks.isEmpty, input.attachments.isEmpty, input.userUpdates.isEmpty,
+                      input.preference == nil else { throw invalid }
+            }
             guard input.currentMessage.sourceMessageID == claim.origin,
                   LocalImport.digest(Data(input.currentMessage.text.utf8)) == claim.run.inputDigest,
                   model.kind.isLocal || (input.attachments.isEmpty && !input.localOnly),

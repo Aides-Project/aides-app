@@ -236,6 +236,10 @@ private func analysisWorkerLimit(project: UUID?) -> Int {
 extension ServerState {
     func validateSelection(_ selection: TurnSelection, chat: Chat, model: ModelProfile) throws {
         let connection = app.cloudConnection(for: model)
+        if selection.messageOnly == true {
+            guard selection.compatibleWithMessageOnly, selection.preferenceRevision == app.settings.preferenceRevision
+            else { throw Abort(.conflict, reason: "Context changed. Review this selection again.") }
+        }
         guard selection.revision == contextRevision, selection.documents.count <= 8,
               selection.acceptsAnalysis(local: model.kind.isLocal),
               (selection.analysisDocuments?.count ?? 0) <= analysisWorkerLimit(project: chat.projectID),
@@ -399,7 +403,7 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
                                        supportsReportCanvas: ChatProjection.available,
                                        analysisWidgets: widgets,
                                        analysisWorkerLimit: analysisWorkerLimit(project: catalog.scope.projectID),
-                                       supportsSelectedOnly: true))
+                                       supportsSelectedOnly: true, supportsMessageOnly: true))
     }
     api.post("context", "preview", ":id", ":revision") { request in
         let device = try await service.authenticatedDevice(request)

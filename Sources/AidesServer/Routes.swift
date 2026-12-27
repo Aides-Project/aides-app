@@ -226,6 +226,14 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
     }
     // Separate path so an older host that ignores new JSON fields
     // cannot reinterpret an exclusive submission as an ordinary one.
+    api.on(.POST, ":id", "message-only", body: .collect(maxSize: "768kb")) { request in
+        let device = try await service.authenticatedDevice(request)
+        let input = try decode(NewMessage.self, request)
+        guard input.selection?.messageOnly == true else {
+            throw Abort(.badRequest, reason: "Only this message cannot be combined with other sources or actions.")
+        }
+        return try await json(service.message(in: id(request), input: input, deviceID: device))
+    }
     api.on(.POST, ":id", "selected-messages", body: .collect(maxSize: "2mb")) { request in
         let device = try await service.authenticatedDevice(request)
         let input = try decode(NewMessage.self, request)
@@ -237,6 +245,9 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
     api.on(.POST, ":id", "messages", body: .collect(maxSize: "768kb")) { request in
         let device = try await service.authenticatedDevice(request)
         let input = try decode(NewMessage.self, request)
+        guard input.selection?.messageOnly != true else {
+            throw Abort(.badRequest, reason: "Use the dedicated route for this message.")
+        }
         guard input.attachments?.isEmpty != false else {
             throw Abort(.badRequest, reason: "Use the attachment endpoint to send images or files.")
         }

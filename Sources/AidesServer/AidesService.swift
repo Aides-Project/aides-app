@@ -263,6 +263,14 @@ struct AidesService: Sendable {
     }
 
     func message(in id: UUID, input: NewMessage, deviceID: UUID) async throws -> AppState {
+        if let selection = input.selection, selection.messageOnly == true {
+            // Reject competing authority before staging files or inspecting
+            // an operation. The server still verifies the route and consent.
+            guard selection.compatibleWithMessageOnly, input.attachments?.isEmpty != false,
+                  input.operation == nil, input.targetDevice == nil, input.sensitiveReply == nil,
+                  input.cloudPreferenceRevision == nil, let route = input.expectedRoute, route.modelID == input.modelID
+            else { throw Abort(.badRequest, reason: "Only this message cannot be combined with other sources or actions.") }
+        }
         guard input.toolkitResourceID == nil, input.toolkitMailAccountID == nil, input.computerObservation == nil else {
             throw Abort(.badRequest, reason: "Toolkit resources and window snapshots are no longer supported.")
         }

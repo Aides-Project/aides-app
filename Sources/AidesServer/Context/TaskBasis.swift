@@ -167,7 +167,7 @@ extension ContextRequest {
         let literal = fileLookup && (intent.conflictingNames || !intent.filenames.isEmpty)
         var lookup = LookupScope(message.text, limitedToNames:literal,
                                  selectedMethod:selection?.skill != nil, selectedOnly:selection?.selectedOnly == true)
-        if intent.suspended { lookup = .messageOnly }
+        if selection?.messageOnly == true || intent.suspended { lookup = .messageOnly }
         if intent.supplied, !intent.documents, !intent.methods, selection == nil, lookup == .standard,
            state.pendingChatAttachments?[taskID] == nil { lookup = .messageOnly }
         // Resolve a restrictive request against names only. Never use the
@@ -274,7 +274,7 @@ extension ContextRequest {
         }
         // Greetings never enter lookup. Do not hash the full installation set
         // to grant capabilities this turn cannot use.
-        let skipCatalog = selection == nil && TurnSession.isGreeting(message.text)
+        let skipCatalog = lookup == .messageOnly || (selection == nil && TurnSession.isGreeting(message.text))
         for binding in skipCatalog ? [] : state.bindings ?? [] where binding.enabled && state.componentsAllowed(binding) && state.bindingInTime(binding.id) && binding.area == scope.areaID &&
             (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID })) {
             // A method may need a connector installed. Its presence grants
@@ -388,6 +388,15 @@ extension ContextRequest {
     }
 
     func validateFormat() throws {
+        if let selection, selection.messageOnly == true {
+            guard let basis, selection.compatibleWithMessageOnly, selection.revision == scope.revision,
+                  selection.preferenceRevision == preferenceRevision, basis.lookupScope == .messageOnly,
+                  basis.recall == .excluded, basis.notes.isEmpty, basis.bindings.isEmpty, basis.documents.isEmpty,
+                  basis.workspaceRead == nil, basis.cloudPreferenceRevision == nil, basis.attachmentDigest == nil,
+                  deviceTurn == nil, projectWork == nil, editIntent == nil, sensitiveReply == nil, handoffDigest == nil,
+                  (lookupCount ?? 0) == 0, followUps?.contains(where: { $0.display.mode == .steer }) != true
+            else { throw StorageError("Invalid single-message authorization.") }
+        }
         if let basis, basis.namedFile != nil, basis.lookupScope != .namedDocument || basis.operationGrants == nil {
             throw StorageError("Invalid file selection.")
         }

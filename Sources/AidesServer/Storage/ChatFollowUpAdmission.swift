@@ -128,6 +128,9 @@ private extension ServerState {
               pin.selection?.canvasRevision == nil, pin.selection?.canvasSummary == nil,
               pin.selection?.analysisDocuments == nil, pin.selection?.reportCanvas == nil,
               pin.selection?.analysisConnector == nil else { throw FollowUpError.unsupported }
+        if pin.selection?.messageOnly == true, input.mode == .steer || !model.kind.isLocal {
+            throw Abort(.badRequest, reason: "This task uses only its original message. Send a separate message instead.")
+        }
         if model.kind.isLocal {
             guard !input.approveCloud, input.cloudPreferenceRevision == nil else { throw FollowUpError.changed }
         } else {
