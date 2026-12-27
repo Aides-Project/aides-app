@@ -3,6 +3,8 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var dashboardWidgetSize: WidgetGridSize = .medium
+    @Entry var dashboardWidgetPresentation: WidgetPresentation?
+    @Entry var dashboardWidgetTitle: String?
 }
 
 /// Geometry alone never authorizes a panel. Resolve the displayed bindings and
@@ -35,6 +37,12 @@ struct DashboardGridCards {
     func title(_ id: String) -> String {
         guard let binding = bindings[id] else { return ccText("Widget", "小组件") }
         return titles[id] ?? client.entryTitle(binding)
+    }
+
+    func presentation(_ binding: ComponentJSON) -> WidgetPresentation? {
+        guard let item = client.installations.first(where: { $0.fieldID == binding.text("installation") }),
+              let template = item["widgetTemplates"]?[binding.text("entry")] else { return nil }
+        return try? WidgetPresentation.parse(template)
     }
 
     func content(_ id: String) -> Content {

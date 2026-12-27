@@ -306,6 +306,8 @@ struct AreaDashboard: View {
             BoundComponentPanel(workspace: workspace, client: client, item: binding, inbox: nil,
                                 scroll: nil, daySelection: $daySelection, show: show, widgetTitle: title)
                 .environment(\.dashboardWidgetSize, item.size)
+                .environment(\.dashboardWidgetTitle, title)
+                .environment(\.dashboardWidgetPresentation, cards.presentation(binding))
                 .widgetLayoutActions(layout: client.widgetLayout, item: item, title: title) {
                     configure(binding.text("installation"))
                 }
