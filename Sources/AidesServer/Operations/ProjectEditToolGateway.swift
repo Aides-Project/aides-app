@@ -9,8 +9,8 @@ extension OperationGateway {
         try await store.applyRunEdits(self, claim: claim, model: model, operation: operation, commands: commands)
     }
 
-    fileprivate func toolScope(_ claim: ClaimedReply, _ model: ModelProfile,
-                               _ state: ServerState, status: WorkStatus = .running) throws -> ProjectEditToolPlan {
+    func toolScope(_ claim: ClaimedReply, _ model: ModelProfile,
+                   _ state: ServerState, status: WorkStatus = .running) throws -> ProjectEditToolPlan {
         try Task.checkCancellation()
         try claim.validate(in: state, model: model, status: status)
         guard let request = state.context.requests[claim.run.id], let intent = request.editIntent,
@@ -20,21 +20,34 @@ extension OperationGateway {
         return ProjectEditToolPlan(grant: grant, intent: intent, run: claim.run)
     }
 
+    private func waitingEdit(run id: UUID, workspace: UUID, state: ServerState) throws -> (ClaimedReply, ModelProfile) {
+        guard let run = state.runs.first(where: { $0.id == id }),
+              run.status == .waiting, run.error == "projectEditApproval",
+              let request = state.context.requests[id], let attempt = request.attemptID,
+              let model = state.app.models.first(where: { $0.id == run.modelID }) else { throw ProjectIO.changed }
+        return (ClaimedReply(owner: .init(workspaceID: workspace, taskID: id, attemptID: attempt),
+                             run: run, reviewModelID: request.reviewModelID), model)
+    }
+
+    /// The device approving a write may differ from both the request origin
+    /// and the resource Mac. Revalidate the original suspended claim too.
+    func validateRemoteReview(run: UUID, grant: ProjectEditGrant, state: ServerState) throws -> ProjectEditIntent {
+        let (claim, model) = try waitingEdit(run: run, workspace: grant.workspace, state: state)
+        let scope = try toolScope(claim, model, state, status: .waiting)
+        guard scope.grant == grant, grant.remoteSelection != nil else { throw ProjectIO.changed }
+        return scope.intent
+    }
+
     /// The decision identifies immutable bytes in the journal. Only that
     /// suspended request can still be approved; a later claim cannot inherit
     /// the ability to decide an unrelated or cancelled operation.
     func decideRunEdits(_ batch: inout ProjectEditBatch, decision: ProjectEditDecision,
                         device: UUID, state: ServerState, journal: ProjectEditJournal) throws {
         try state.requirePairedDevice(device)
-        guard batch.action == .apply, batch.grant.workspace == journal.workspace,
-              let run = state.runs.first(where: { $0.id == batch.plan.run }),
-              run.status == .waiting, run.error == "projectEditApproval",
-              let request = state.context.requests[run.id], let attempt = request.attemptID,
-              let model = state.app.models.first(where: { $0.id == run.modelID }),
-              batch.plan.id == (try ProjectToolEdit.operation(run: run.id)),
+        guard batch.action == .apply, batch.grant.workspace == journal.workspace, batch.grant.remoteSelection == nil,
+              batch.plan.id == (try ProjectToolEdit.operation(run: batch.plan.run)),
               decision.id == batch.plan.id else { throw ProjectIO.changed }
-        let claim = ClaimedReply(owner: .init(workspaceID: journal.workspace, taskID: run.id, attemptID: attempt),
-                                 run: run, reviewModelID: request.reviewModelID)
+        let (claim, model) = try waitingEdit(run: batch.plan.run, workspace: journal.workspace, state: state)
         let scope = try toolScope(claim, model, state, status: .waiting)
         try scope.validate(batch)
         if let prior = batch.decision {
@@ -46,7 +59,7 @@ extension OperationGateway {
             let history = try journal.batches(project: scope.grant.project)
             try batch.rejectUnresolvedOverlap(history)
             let prior = history.filter {
-                $0.plan.run == run.id && $0.action == .apply && $0.plan.id != batch.plan.id
+                $0.plan.run == claim.run.id && $0.action == .apply && $0.plan.id != batch.plan.id
             }.flatMap { $0.plan.items }
             let items = batch.plan.items
             let risk = ProjectEditRiskPolicy.risk(items, prior: prior)
@@ -79,6 +92,7 @@ extension StateStore where State == ServerState {
               operation == (try ProjectToolEdit.operation(run: claim.run.id)) else { throw ProjectIO.changed }
         let state = snapshot()
         let scope = try gateway.toolScope(claim, model, state)
+        guard scope.grant.remoteSelection == nil else { throw ProjectIO.changed }
         let workspace = scope.grant.workspace
         var submitted = false
         let result = try ProjectEditJournal.access(directory: storageDirectory, workspace: workspace,
@@ -129,12 +143,36 @@ extension StateStore where State == ServerState {
         guard batch.action == .apply, batch.selected != nil,
               let run = snapshot().runs.first(where: { $0.id == batch.plan.run }),
               run.status == .waiting, run.error == "projectEditApproval" else { return }
+        try releaseEditWait(run: run.id, origin: batch.origin, chat: batch.chat, grant: batch.grant, operation: batch.plan.id)
+    }
+
+    /// Called only with the authenticated target's journal projection. A
+    /// pending, expired or unavailable review cannot release a suspended run.
+    func resumeRemoteReview(_ results: ProjectEditResults, grant: ProjectEditGrant) throws {
+        let state = snapshot()
+        guard let run = state.runs.first(where: { $0.id == results.run }),
+              run.status == .waiting, run.error == "projectEditApproval" else { return }
+        let operation = try ProjectToolEdit.operation(run: run.id)
+        let rows = results.files.filter { $0.operation == operation && $0.action == .apply }
+        guard !rows.isEmpty, !results.reviews.contains(where: { $0.id == operation }),
+              rows.allSatisfy({ $0.status != .pending && $0.status != .unavailable && $0.status != .dispatched })
+        else { return }
+        let gateway = OperationGateway(registry: .init(workspace: storageDirectory))
+        let intent = try gateway.validateRemoteReview(run: run.id, grant: grant, state: state)
+        guard results.chat == intent.chat, results.binding == intent.revision, results.target == intent.target,
+              results.area == intent.area, results.project == intent.project, results.revision > 0,
+              rows.allSatisfy({ intent.allows($0.kind, path: $0.name, destination: $0.destination) })
+        else { throw ProjectIO.changed }
+        try releaseEditWait(run: run.id, origin: intent.origin, chat: intent.chat, grant: grant, operation: operation)
+    }
+
+    private func releaseEditWait(run: UUID, origin: UUID, chat: UUID, grant: ProjectEditGrant, operation: UUID) throws {
         try update { state in
-            guard let i = state.runs.firstIndex(where: { $0.id == run.id }),
-                  state.runs[i].inputMessageID == batch.origin, state.runs[i].chatID == batch.chat,
-                  state.workspaceID == batch.grant.workspace,
-                  state.context.requests[run.id]?.editIntent?.revision == batch.grant.binding.revision,
-                  try ProjectToolEdit.operation(run: run.id) == batch.plan.id else { throw ProjectIO.changed }
+            guard let i = state.runs.firstIndex(where: { $0.id == run }),
+                  state.runs[i].inputMessageID == origin, state.runs[i].chatID == chat,
+                  state.workspaceID == grant.workspace, state.editFolders?[grant.project] == grant,
+                  state.context.requests[run]?.editIntent?.revision == grant.binding.revision,
+                  try ProjectToolEdit.operation(run: run) == operation else { throw ProjectIO.changed }
             state.transitionRun(at: i, to: .queued)
             state.runs[i].updatedAt = .now
             state.runs[i].error = nil
