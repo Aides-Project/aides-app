@@ -46,6 +46,16 @@ struct DispatchPolicy: Sendable {
                 throw StorageError("Private access expired. Select the source again.")
             }
             try claim.validate(in: state, model: model, status: status)
+            if plan.purpose == .lookup || plan.purpose == .reply {
+                let steering = state.context.requests[claim.owner.taskID]?.steering ?? .init()
+                guard plan.steering == steering else { throw SteeringChanged() }
+                guard plan.input.userUpdates == steering.entries.map(\.text),
+                      steering.sequence == 0 || (model.kind.isLocal && plan.input.localOnly)
+                else { throw StorageError("Review this task's local updates before continuing.") }
+                try steering.validateDevices(in: state)
+            } else if !plan.input.userUpdates.isEmpty {
+                throw StorageError("Updates belong to the active local task only.")
+            }
             if let tool = plan.dependencies.projectTool {
                 guard let pin = state.context.requests[claim.owner.taskID] else { throw ObsoleteAttempt() }
                 try tool.validate(self, pin: pin, state: state, verifyFiles: verifyFiles)
@@ -57,6 +67,7 @@ struct DispatchPolicy: Sendable {
             }
         } catch is CancellationError { throw CancellationError() }
         catch is ObsoleteAttempt { throw ObsoleteAttempt() }
+        catch is SteeringChanged { throw SteeringChanged() }
         catch { throw ApprovalExpired(error) }
     }
 

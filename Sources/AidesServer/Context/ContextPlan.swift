@@ -92,6 +92,40 @@ struct ContextPlan: Sendable {
     private var plainInput: ModelContext?
     var canvasInput: CanvasInputGrant?
     var projectDraftsAllowed = false
+    private(set) var steering = SteeringSnapshot()
+
+    /// Refit against the same optional removal order. The target, approved
+    /// material, original user message and every accepted update are required.
+    func incorporating(_ updates: SteeringSnapshot, model: ModelProfile) throws -> Self {
+        guard updates.sequence != 0 else { return self }
+        guard model.kind.isLocal, purpose == .reply || purpose == .lookup, steering.sequence == 0 else {
+            throw StorageError("Review the task and its local model before continuing.")
+        }
+        var plan = self
+        plan.steering = updates
+        let texts = updates.entries.map(\.text)
+        plan.input = try input.addingUserUpdates(texts)
+        plan.plainInput = try plainInput?.addingUserUpdates(texts)
+        let budget = ContextBudget(model: model, purpose: purpose)
+        while !budget.accommodates(plan.input) {
+            guard try plan.trimOptional() else {
+                throw StorageError("The updates do not fit this model. Review the task before retrying.")
+            }
+        }
+        plan.trace.estimatedBytes = try plan.input.inputBytes()
+        plan.restrictUpdates()
+        return plan
+    }
+
+    private mutating func restrictUpdates() {
+        guard steering.sequence > 0 else { return }
+        // Only a previously ordinary, source-free pair may be considered
+        // for a same-chat local successor. ChatHistory rechecks all authors.
+        trace.localHistory = !trace.restricted && trace.sources.isEmpty ? [:] : nil
+        trace.restricted = true
+        trace.localReplayRevision = nil
+        trace.localMemory = nil
+    }
 
     /// Replace the selected document before capturing *either* the enriched
     /// or the retry context. The model is allowed to see only the fixed schema.
@@ -194,6 +228,7 @@ struct ContextPlan: Sendable {
         guard presentationOffer == nil, let smaller = input.discardingOldestOptionalContent(),
               purpose != .reply || dependencies.keepsReference(in: smaller) else { return false }
         try dependencies.fit(smaller, trace: &trace)
+        restrictUpdates()
         input = smaller
         return true
     }

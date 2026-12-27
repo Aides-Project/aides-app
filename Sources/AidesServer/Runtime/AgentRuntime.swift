@@ -85,20 +85,28 @@ actor AgentRuntime {
         // A private operation can leave a turn even if no excerpt survived
         // fitting. Do not infer preview access from the fitted excerpts alone.
         let snapshot = await gateway.store.snapshot()
-        if initial.chartClarification != nil {
+        if initial.chartClarification != nil && snapshot.context.requests[claim.run.id]?.steering.sequence == 0 {
             let policy = DispatchPolicy(claim: claim, model: model, plan: initial, registry: registry)
             if snapshot.canClarifyChartLocally(policy) {
-                try policy.validate(snapshot)
-                let elapsed = elapsedMilliseconds
-                try await gateway.store.update { state in
-                    try state.completeChartClarification(policy, elapsed: elapsed)
-                }
-                return
+                do {
+                    try policy.validate(snapshot)
+                    let elapsed = elapsedMilliseconds
+                    try await gateway.store.update { state in
+                        try policy.validate(state, verifyFiles: false)
+                        try state.completeChartClarification(policy, elapsed: elapsed)
+                    }
+                    return
+                } catch is SteeringChanged { /* Process the new request below. */ }
             }
         }
         let privateTurn = snapshot.context.mail[claim.run.id] != nil
         while true {
             try Task.checkCancellation()
+            let updates = await gateway.store.snapshot().context.requests[claim.run.id]?.steering ?? .init()
+            if plan.steering != updates {
+                firstText = nil
+                plan = try initial.incorporating(updates, model: model)
+            }
             let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
             // A structured provider may omit the header, or start with code.
             // Only the final validated answer can safely expose these replies.
@@ -106,19 +114,26 @@ actor AgentRuntime {
                 !plan.checksPlainTotal && plan.chartClarification == nil
             let stream = try await notifications.openStream(claim.owner, previewsText: previewsText)
             streamID = stream
-            let result: CallResult
             do {
-                defer { streamID = nil }
-                result = try await gateway.invoke(policy) { [weak self] delta in
-                    if previewsText { await self?.append(delta, stream: stream) }
+                let result: CallResult
+                do {
+                    defer { streamID = nil }
+                    result = try await gateway.invoke(policy) { [weak self] delta in
+                        if previewsText { await self?.append(delta, stream: stream) }
+                    }
                 }
+                try await finish(result, policy: policy, mayCorrect: true)
+                return
+            } catch is SteeringChanged {
+                // No restart of the tool loop. The new generation reuses
+                // the same verified receipts and consumes a reply slot.
+                firstText = nil
+                continue
             } catch MLXRuntimeError.contextExceeded {
                 firstText = nil
                 guard try plan.trimOptional() else { throw MLXRuntimeError.contextExceeded }
                 continue
             }
-            try await finish(result, policy: policy, mayCorrect: true)
-            return
         }
     }
 
@@ -153,7 +168,7 @@ actor AgentRuntime {
                 try policy.validate(state, verifyFiles: false)
                 state.context.finalCoverage = (policy.claim.run.id, coverage.verified, coverage.missing)
                 var finalTrace = saved
-                if checkLateCorrection {
+                if checkLateCorrection || policy.plan.steering.sequence > 0 {
                     // The timer or the post-handoff clock check may have
                     // discarded a known reply. Count the receipt exactly once,
                     // never an unreturned reservation or a previous attempt.
@@ -170,7 +185,7 @@ actor AgentRuntime {
         } catch {
             // Accounting is idempotent for each handoff, including a result
             // that became stale during compilation or the bounded correction.
-            if error is ObsoleteAttempt || error is ApprovalExpired || error is CancellationError {
+            if error is ObsoleteAttempt || error is ApprovalExpired || error is CancellationError || error is SteeringChanged {
                 try? await gateway.account(result, owner: claim.owner)
             }
             throw error

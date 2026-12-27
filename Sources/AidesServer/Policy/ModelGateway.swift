@@ -49,6 +49,18 @@ struct ModelGateway: Sendable {
                 try policy.validateMaterial(state)
                 try policy.checkServiceDestination(model, purpose: purpose, in: state)
                 try policy.checkDeadline()
+                if policy.plan.steering.sequence > 0 {
+                    if purpose == .reply {
+                        let replies = state.context.calls.values.filter {
+                            $0.taskID == policy.claim.run.id && $0.attemptID == policy.claim.owner.attemptID &&
+                                $0.purpose == .reply && $0.dispatchedAt != nil
+                        }
+                        guard replies.count < OperationLimits.replies else {
+                            throw StorageError("New instructions arrived after the reply limit. Review and retry this task.")
+                        }
+                    }
+                    try state.applySteering(policy.plan.steering, to: policy.claim.run.id)
+                }
                 try state.reserveCall(id, for: policy.claim, purpose: purpose, modelID: model.id,
                                       reviewing: purpose == .review ? policy.plan.purpose : nil)
                 state.context.calls[id]?.dispatchedAt = .now
