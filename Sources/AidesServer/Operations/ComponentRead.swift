@@ -395,7 +395,8 @@ extension OperationGateway {
     func documentRows(binding: ComponentBinding, device: UUID, query: String?,
                       document: UUID? = nil, version: Int? = nil, detailed: Bool = false,
                       slot:String? = nil, location:String? = nil, bounded:Bool = false,
-                      includeRevision: Bool = false, store: StateStore<ServerState>) async throws -> CJ {
+                      includeRevision: Bool = false, allowRecognition: Bool = false,
+                      store: StateStore<ServerState>) async throws -> CJ {
         struct Selection: Encodable {
             let documents: [LibraryDocument]
             let dataset: UUID?
@@ -431,7 +432,8 @@ extension OperationGateway {
             let (resource, scope) = try policy.indexTarget(doc, in: await store.snapshot(),reader:binding.id,permission:permission)
             guard resource.binding.generation == binding.generation else { throw ComponentAdapterError.denied }
             let pieces = try observed("page_preview", scope: scope, target: doc.id, key: doc.digest) {
-                try ComponentRead(.document(resource), registry: registry, until: deadline).passages(doc)
+                try ComponentRead(.document(resource), registry: registry, until: deadline,
+                                  allowRecognition: allowRecognition).passages(doc)
             }
             let selected = pieces.filter { location == nil || $0.location.position == location }
             guard !selected.isEmpty else { throw ComponentAdapterError.conflict }
@@ -442,7 +444,11 @@ extension OperationGateway {
             guard try await TaskBasis.fingerprint(authorized()) == TaskBasis.fingerprint(selection) else {
                 throw ComponentAdapterError.conflict
             }
-            return .object(["items":.array(rows),"partial":.bool(selected.count > rows.count || selected.prefix(rows.count).contains { $0.text.count > 1200 })])
+            // Text alone cannot establish complete visual coverage, even for a
+            // short PDF where all readable passages fit in this preview.
+            let partial = doc.name.lowercased().hasSuffix(".pdf") || selected.count > rows.count ||
+                selected.prefix(rows.count).contains { $0.text.count > 1200 }
+            return .object(["items":.array(rows),"partial":.bool(partial)])
         }
         guard let query else {
             var rows = [CJ]()
@@ -476,15 +482,19 @@ extension OperationGateway {
         }
         guard (1...200).contains(query.count) else { throw ComponentAdapterError.limit }
         var rows = [CJ]()
+        var partial = false
         for doc in docs {
             let current = await store.snapshot()
             try current.requirePairedDevice(device)
             let (resource,scope) = try policy.indexTarget(doc,in:current,reader:binding.id,permission:permission)
             guard resource.binding.generation == binding.generation else { throw ComponentAdapterError.denied }
             let hits = try observed("page_search",scope:scope,target:doc.id,key:TaskBasis.fingerprint(query)) {
-                let grant = ComponentRead(.document(resource),registry:registry,until:deadline)
+                let grant = ComponentRead(.document(resource),registry:registry,until:deadline,
+                                          allowRecognition:allowRecognition)
                 return try LibrarySearch(query,in:grant.passages(doc),limit:4,index:grant.index(for:doc)).hits
             }
+            if doc.name.lowercased().hasSuffix(".pdf") || hits.count == 4 ||
+                hits.contains(where: { $0.text.count > 1200 }) { partial = true }
             for hit in hits {
                 rows.append(.object(["id":.id(doc.id),"name":.string(doc.name),"location":.string(hit.location.position),
                                      "version":.int(doc.version),"text":.string(String(hit.text.prefix(1200)))]))
@@ -493,7 +503,7 @@ extension OperationGateway {
         }
         guard try await TaskBasis.fingerprint(authorized()) == TaskBasis.fingerprint(selection) else { throw ComponentAdapterError.conflict }
         let limit = bounded ? 4 : 40
-        var result: [String:CJ] = ["items":.array(Array(rows.prefix(limit))),"partial":.bool(rows.count >= limit)]
+        var result: [String:CJ] = ["items":.array(Array(rows.prefix(limit))),"partial":.bool(partial || rows.count >= limit)]
         result["revision"] = selection.revision.map(CJ.int)
         return .object(result)
     }

@@ -450,10 +450,18 @@ struct ComponentInvocation: Sendable {
                 // Preserve the response shape of Views, script dependencies and old packages.
                 let stamped = !child && source.name == "agent" && input["query"] != nil
                     && output["properties"]?["revision"]?["type"] == .string("integer")
+                // A storage grant may cover outbound native text, never OCR.
+                // A script dependency has no directly verified presentation target.
+                let local: Bool
+                switch source {
+                case .agent(let request): local = request.basis?.target.provider.isLocal == true
+                case .page: local = true
+                default: local = false
+                }
                 return try await gateway.documentRows(binding:binding, device:device, query:input["query"]?.stringValue,
                     document:input["document"]?.uuid, version:input["version"]?.intValue, detailed:detailed, slot:slot,
                     location:input["location"]?.stringValue, bounded:child || source.name == "agent",
-                    includeRevision:stamped, store:store)
+                    includeRevision:stamped, allowRecognition:local && !child, store:store)
             }
             guard let owner = UUID(uuidString:binding.component) else { throw ComponentAdapterError.denied }
             if effects.isSubset(of:["read"]) {

@@ -101,7 +101,7 @@ struct DocumentRecipientTests {
         }
         let (binding,doc) = pair
         let entries = try await OperationGateway(registry:registry).documentRows(binding:binding,device:device,
-            query:nil,document:doc.id,version:1,slot:"sheets",store:service.store)
+            query:nil,document:doc.id,version:1,slot:"sheets",allowRecognition:true,store:service.store)
         #expect(entries["partial"] == .bool(true))
         selection.modelID = model.id
         selection.lookup = true
