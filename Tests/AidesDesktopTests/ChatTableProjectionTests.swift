@@ -32,6 +32,13 @@ struct ChatTableProjectionTests {
         #expect(show(.all, [1: "No match"]).totals.isEmpty)
         let exported = input.table.csv(indices: weekend.rows.map(\.id))
         #expect(exported == "\"day\",\"activity\",\"minutes\"\r\n\"2026-12-26\",\"Book\",65\r\n\"2026-12-27\",\"Book\",45\r\n")
+        let destination = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".csv")
+        defer { try? FileManager.default.removeItem(at: destination) }
+        try PlotExport.write(Data(exported.utf8), to: destination)
+        #expect(throws: (any Error).self) {
+            try PlotExport.write(Data(input.table.csv(indices: [1]).utf8), to: destination)
+        }
+        #expect(try String(contentsOf: destination, encoding: .utf8) == exported)
         #expect(input.table.clipboard(indices: [weekend.rows[0].id]) == "day\tactivity\tminutes\n2026-12-26\tBook\t65")
     }
 

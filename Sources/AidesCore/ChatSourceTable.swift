@@ -15,7 +15,7 @@ package struct ChatSourceTable: Equatable, Sendable {
               let payload = block.payload?.objectValue,
               Set(payload.keys).isSubset(of: ["key","sha256","types","week"]),
               let key = payload["key"]?.stringValue, key == parts[1],
-              key.wholeMatch(of: #/R[0-9]{1,7}/#) != nil,
+              key.wholeMatch(of: #/R[1-9][0-9]{0,6}/#) != nil,
               let digest = payload["sha256"]?.stringValue,
               ArtifactFormat.csv.accepts(csv), ArtifactFormat.digest(csv) == digest,
               let records = Self.parse(csv), let names = records.first else { return nil }

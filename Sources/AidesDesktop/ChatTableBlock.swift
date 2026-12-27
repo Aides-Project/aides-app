@@ -117,6 +117,8 @@ struct ChatDataTable: View {
         chinese ? chineseLabel : english
     }
 
+    private var reading: Bool { source?.week != nil && context.block.id.hasSuffix(":weekly-table") }
+
     private var request: Request { Request(table: table, query: query, source: source) }
     private var rows: [ChatTable.Row] {
         guard let projection, projection.request.table == table else { return [] }
@@ -136,7 +138,7 @@ struct ChatDataTable: View {
         VStack(alignment: .leading, spacing: 6) {
             if let source {
                 SettingsPairLayout {
-                    Text(source.week == nil ? label("Source data", "数据明细") : label("Daily reading log", "每日阅读记录"))
+                    Text(reading ? label("Daily reading log", "每日阅读记录") : label("Source data", "数据明细"))
                         .desktopContentFont().fontWeight(.semibold)
                     if let groups = projection?.result.groups, !groups.isEmpty {
                         groupPicker(groups, weekly: source.week != nil)
@@ -231,7 +233,7 @@ struct ChatDataTable: View {
     // Localize recognized weekly headers only. Clipboard, draft attachments
     // and CSV always use the original column names and original row offsets.
     private var displayTable: ChatTable {
-        guard source?.week != nil else { return table }
+        guard reading else { return table }
         let names = table.columns.map { name in
             switch name.trimmingCharacters(in: .whitespaces).lowercased() {
             case "day", "date", "日期": label("Date", "日期")
@@ -381,10 +383,19 @@ struct ChatDataTable: View {
                 let text = await Self.prepare(table, indices: indices, export: purpose == .export)
                 try Task.checkCancellation()
                 if context.block.artifact != nil {
-                    let checked = try await context.artifact(for: purpose)
+                    let checked: ArtifactDownload
+                    do {
+                        checked = try await context.artifact(for: purpose)
+                    } catch {
+                        // Access can disappear before the journal update arrives.
+                        // Drop the old row views when the host rejects a fresh use.
+                        if source != nil, case ServerError.response(let status, _) = error,
+                           [401, 403, 404, 410].contains(status) { context.lifetime.invalidate() }
+                        throw error
+                    }
                     if let source {
                         guard checked.format == .csv, checked.sha256 == source.digest, source.table == table
-                        else { throw CancellationError() }
+                        else { context.lifetime.invalidate(); throw CancellationError() }
                     } else {
                         guard let chartDigest, checked.format == .chart, checked.sha256 == chartDigest
                         else { throw CancellationError() }

@@ -5,7 +5,7 @@ extension VerifiedReplyTable {
     /// The projection layer attaches the CSV and pins its exact attempt.
     /// No row content travels in an AppState snapshot or a fallback.
     func sourceBlock(id: String, key: String, chinese: Bool) -> MessageBlock? {
-        guard key.wholeMatch(of: #/R[0-9]{1,7}/#) != nil else { return nil }
+        guard key.wholeMatch(of: #/R[1-9][0-9]{0,6}/#) != nil else { return nil }
         let bytes = csv
         guard ArtifactFormat.csv.accepts(bytes) else { return nil }
         var payload: [String: ComponentJSON] = [
@@ -20,7 +20,7 @@ extension VerifiedReplyTable {
             let days = rows.compactMap { week.dates.firstIndex(of: $0[day]) }
             guard days.count == rows.count else { return nil }
             payload["week"] = .array(days.map { .number(Double($0)) })
-            fallback = chinese ? "每日阅读记录" : "Daily reading log"
+            if id == "weekly-table" { fallback = chinese ? "每日阅读记录" : "Daily reading log" }
         }
         return MessageBlock(id: id, kind: "table", fallback: fallback, payload: .object(payload))
     }
