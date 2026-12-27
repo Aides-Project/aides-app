@@ -31,23 +31,25 @@ struct ChatMarkdownView: View {
         let namespace = documentID
         let locations = document.sections.indices.lazy.map { ChatMarkdownLocation(document: namespace, section: $0) }
         let sections = ForEach(locations, id: \.self) { location in
-            let index = location.section
-            let section = document.sections[index]
-            let previous = index > 0 ? document.sections[index - 1].endingRole : nil
-            sectionView(section)
-                .chatReadingSection(index)
-                .padding(.top, metrics.spacing(from: previous, to: section.readingRole))
-                .environment(\.openURL, OpenURLAction { url in
-                    guard url.scheme == "aides-footnote" else {
-                        openURL(url)
+            ChatMarkdownRow {
+                let index = location.section
+                let section = document.sections[index]
+                let previous = index > 0 ? document.sections[index - 1].endingRole : nil
+                sectionView(section)
+                    .chatReadingSection(index)
+                    .padding(.top, metrics.spacing(from: previous, to: section.readingRole))
+                    .environment(\.openURL, OpenURLAction { url in
+                        guard url.scheme == "aides-footnote" else {
+                            openURL(url)
+                            return .handled
+                        }
+                        guard let jump, let target = notes?.target(for: url, returningTo: returnTo),
+                              document.sections.indices.contains(target) else { return .discarded }
+                        if url.host == "read" { returnTo[url.lastPathComponent] = index }
+                        jump(ChatMarkdownLocation(document: documentID, section: target))
                         return .handled
-                    }
-                    guard let jump, let target = notes?.target(for: url, returningTo: returnTo),
-                          document.sections.indices.contains(target) else { return .discarded }
-                    if url.host == "read" { returnTo[url.lastPathComponent] = index }
-                    jump(ChatMarkdownLocation(document: documentID, section: target))
-                    return .handled
-                })
+                    })
+            }
         }
         return Group {
             if document.sections.count > 48 {
@@ -94,6 +96,17 @@ struct ChatMarkdownView: View {
             ChatMarkdownInline(source: block.text, streaming: streaming, size: metrics.bodySize, weight: .regular,
                                lineHeight: metrics.bodyLineHeight, secondary: block.quoteDepth > 0)
         }
+    }
+}
+
+/// A lazy stack needs a fixed number of views per navigation ID. Keep the
+/// conditional renderer behind a single layout child and defer role lookup,
+/// anchor registration and link handling until SwiftUI requests that row.
+private struct ChatMarkdownRow<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) { content() }
     }
 }
 
