@@ -102,7 +102,7 @@ struct LocalModelCatalogModal: View {
                 ForEach(models) { model in
                     Button {
                         selectedModel = model
-                        selectedVariantID = nil
+                        selectedVariantID = model.variants.count == 1 ? model.variants.first?.id : nil
                         library.clearActionError()
                     } label: {
                         HStack(spacing: 10) {
@@ -166,19 +166,24 @@ struct LocalModelCatalogModal: View {
                 } label: {
                     Label(L10n.text("Back to models"), systemImage: "chevron.left")
                 }
-                .buttonStyle(.borderless)
+                .desktopLink()
                 DesktopSectionHeader(model.name)
                 destination
-                DesktopPicker(L10n.text("Quantization"), selection: $selectedVariantID,
-                              options: [DesktopOption<String?>(nil, L10n.text("Choose a version"))]
-                                  + model.variants.map { DesktopOption<String?>($0.id, $0.name) })
-                    .accessibilityIdentifier("local-model-quantization")
+                if model.variants.count == 1, let only = model.variants.first {
+                    SettingsDetail(L10n.text("Quantization"), value: only.name)
+                } else {
+                    DesktopPicker(L10n.text("Quantization"), selection: $selectedVariantID,
+                                  options: [DesktopOption<String?>(nil, L10n.text("Choose a version"))]
+                                      + model.variants.map { DesktopOption<String?>($0.id, $0.name, detail: modelBytes($0.sizeBytes)) })
+                        .accessibilityIdentifier("local-model-quantization")
+                }
                 if let variant {
                     variantInfo(variant)
                 }
                 if let error = library.refreshError {
                     ModelSettingsError(message: error)
                     Button(L10n.text("Retry")) { Task { await library.refresh(workspace) } }
+                        .buttonStyle(.desktopFlat)
                 }
                 if let error = library.actionError {
                     ModelSettingsError(message: error)
@@ -203,12 +208,12 @@ struct LocalModelCatalogModal: View {
             if let memory = item.memoryBytes {
                 SettingsDetail(L10n.text("Estimated memory"), value: modelBytes(memory))
             }
-            if let existing = library.installations.first(where: { $0.id == item.id }) {
+            if library.refreshError == nil, let existing = library.installations.first(where: { $0.id == item.id }) {
                 VStack(alignment: .leading, spacing: 6) {
                     if existing.status == .downloaded {
                         Label(L10n.text("Downloaded"), systemImage: "checkmark.circle")
                     } else if existing.status == .downloading {
-                        Label(L10n.text("Download in progress"), systemImage: "arrow.down.circle")
+                        ModelDownloadProgress(item: existing)
                         Button(L10n.text("Cancel download")) {
                             guard let target = ModelHost(workspace) else { return }
                             Task { await library.cancel(item.id, on: workspace, target: target) }
@@ -229,7 +234,7 @@ struct LocalModelCatalogModal: View {
         SettingsActions(alignment: .trailing) {
             Button(L10n.text("Close"), action: dismiss)
                 .disabled(library.isUpdating)
-            if let variant {
+            if let variant, library.refreshError == nil, !library.isLoading, needsDownload(variant) {
                 Button(L10n.text("Download")) {
                     guard !submitting, canDownload(variant), let target = ModelHost(workspace) else { return }
                     submitting = true
@@ -249,7 +254,10 @@ struct LocalModelCatalogModal: View {
 
     private func canDownload(_ variant: LocalModelVariant) -> Bool {
         !library.isUpdating && !library.isLoading && library.refreshError == nil &&
-        !workspace.isPreview && ModelHost(workspace) != nil &&
+        !workspace.isPreview && ModelHost(workspace) != nil && needsDownload(variant)
+    }
+
+    private func needsDownload(_ variant: LocalModelVariant) -> Bool {
         !library.installations.contains {
             $0.id == variant.id && ($0.status == .downloaded || $0.status == .downloading)
         }
@@ -268,7 +276,11 @@ struct LocalModelCatalogModal: View {
         nextPage = nil
         catalogError = nil
         waiting = true
-        guard let target = ModelHost(workspace) else { return }
+        guard let target = ModelHost(workspace) else {
+            catalogError = "Could not reach the workspace host. Check the connection and reload."
+            waiting = false
+            return
+        }
         do {
             if !query.isEmpty { try await Task.sleep(for: .milliseconds(220)) }
             let result = try await fetch(query: query, page: 1)
