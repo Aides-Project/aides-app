@@ -23,7 +23,7 @@ struct ComponentFileCopySheet: View {
                     VStack(alignment:.leading,spacing:10) {
                         Text(verbatim:item.name).desktopUIFont(.headline).textSelection(.enabled)
                         SettingsDetail(L10n.text("Source"), value: source)
-                        SettingsDetail(L10n.text("Size"), value: Int64(item.size).formatted(.byteCount(style:.file).locale(L10n.locale)))
+                        SettingsDetail(ccText("File size", "文件大小"), value: Int64(item.size).formatted(.byteCount(style:.file).locale(L10n.locale)))
                         Divider()
                         SettingsDetail(L10n.text("Destination"), value: receiver)
                         if let destination {
@@ -44,7 +44,7 @@ struct ComponentFileCopySheet: View {
                         }
                         if let status { Text(verbatim:status) }
                         DisclosureGroup(ccText("Verification details", "校验详情")) {
-                            SettingsDetail(L10n.text("Size"), value: "\(item.size) B")
+                            SettingsDetail(ccText("File size", "文件大小"), value: "\(item.size) B")
                             SettingsDetail("SHA-256", value: item.digest)
                         }
                     }

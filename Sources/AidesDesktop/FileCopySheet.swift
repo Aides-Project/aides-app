@@ -84,8 +84,7 @@ private struct FileCopySheet: View {
     @ViewState private var sourceLocation: FileLocation?
     @ViewState private var target: FileLocation?
     @ViewState private var path = [FileLocationItem]()
-    @ViewState private var folders = [FileLocationItem]()
-    @ViewState private var next: Int?
+    @ViewState private var listing: LocationDirectory?
     @ViewState private var name = ""
     @ViewState private var initialized = false
     @ViewState private var reply: FileCopyReply?
@@ -190,16 +189,20 @@ private struct FileCopySheet: View {
                     .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
             }
             Button(L10n.text("Up one level")) {
-                if path.isEmpty { self.target = nil; folders = []; next = nil }
+                if path.isEmpty { self.target = nil; listing = nil }
                 else { path.removeLast(); browse(target) }
             }.buttonStyle(.desktopFlat)
             if !path.isEmpty { Text(verbatim:path.map(\.name).joined(separator:" › ")) }
+            if listing?.partial == true {
+                Text(FileLocationStatus.partial.locationNotice).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            }
+            let folders = listing?.items.filter { $0.kind == "folder" && $0.actions.isSuperset(of:[.browse,.create]) } ?? []
             ForEach(folders) { item in
                 Button { path.append(item); browse(target) } label: {
                     Label(item.name,systemImage:"folder").frame(maxWidth:.infinity,alignment:.leading)
                 }.buttonStyle(.desktopFlat)
             }
-            if let next { Button(L10n.text("More")) { browse(target,offset:next) } }
+            if let next = listing?.next { Button(L10n.text("Load more")) { browse(target,offset:next) } }
         } else if locations.isEmpty && !busy {
             Text(L10n.text("No writable locations. Check your connections and folder permissions."))
         } else {
@@ -283,8 +286,7 @@ private struct FileCopySheet: View {
         sourceLocation = nil
         target = nil
         path = []
-        folders = []
-        next = nil
+        listing = nil
         failure = nil
     }
 
@@ -297,11 +299,21 @@ private struct FileCopySheet: View {
                 if !initialized { name = original.name; initialized = true }
                 let result = try await list(FileLocationRequest(workspace:reference.workspace,area:reference.area,
                                                                 project:reference.project))
+                guard result.status == .available else {
+                    failure = result.status.locationNotice
+                    return
+                }
                 let visible = try LocationScope(workspace: reference.workspace, area: reference.area,
                                                 project: reference.project).authorized(result)
-                let sources = visible.filter { $0.id == reference && $0.status == .available && $0.actions.contains(.read) }
-                guard sources.count == 1 else { throw ServerError.invalidResponse }
-                sourceLocation = sources.first
+                guard let source = visible.first(where: { $0.id == reference }) else {
+                    failure = FileCopyMessage.text(.expired)
+                    return
+                }
+                guard source.status == .available, source.actions.contains(.read) else {
+                    failure = source.status == .available ? FileCopyMessage.text(.denied) : source.status.locationNotice
+                    return
+                }
+                sourceLocation = source
                 locations = visible.filter { $0.status == .available && $0.actions.contains(.create) &&
                     ($0.provider != .apple || $0.actions.contains(.details)) }
             } else {
@@ -313,7 +325,7 @@ private struct FileCopySheet: View {
     }
 
     private func browse(_ selected: FileLocation, offset: Int = 0) {
-        if offset == 0 { folders = []; next = nil }
+        if offset == 0 { listing = nil }
         guard selected.provider != .host else { return }
         busy = true
         Task {
@@ -321,20 +333,27 @@ private struct FileCopySheet: View {
             do {
                 let response = try await list(.init(workspace:reference.workspace,area:reference.area,
                     project:reference.project,reference:selected.reference,action:.browse,item:path.last?.id,offset:offset))
-                guard [.available,.empty,.partial].contains(response.status) else { throw ServerError.invalidResponse }
-                folders += response.items.filter { $0.kind == "folder" && $0.actions.isSuperset(of:[.browse,.create]) }
-                next = response.next
+                guard [.available,.empty,.partial].contains(response.status) else {
+                    clear()
+                    failure = response.status.locationNotice
+                    return
+                }
+                var page = listing ?? LocationDirectory(selected)
+                try page.append(response, offset: offset)
+                listing = page
             } catch { interrupted() }
         }
     }
 
-    private func interrupted() {
-        if let id = reply?.id {
+    private func interrupted(checking receipt: UUID? = nil) {
+        if let id = receipt ?? reply?.id {
             reply = .init(.unknown,id:id)
             failure = L10n.text("Connection interrupted. Check the receipt before trying another copy.")
         } else {
             clear()
-            failure = L10n.text("The selection expired or changed. Review the resource and choose again.")
+            failure = original == nil
+                ? ccText("Couldn’t verify copy requests. Check the connection and reload.", "未能核实复制请求。请检查连接后重新加载。")
+                : FileLocationStatus.unavailable.locationNotice
         }
     }
 
@@ -356,7 +375,10 @@ private struct FileCopySheet: View {
                     clear()
                     failure = FileCopyMessage.text(result.status)
                 }
-            } catch { interrupted() }
+            } catch {
+                if case .status(_, let id) = call { interrupted(checking: id) }
+                else { interrupted() }
+            }
         }
     }
 
@@ -465,7 +487,7 @@ struct FileCopySummary: View {
             DesktopSectionHeader(L10n.text("Read and transfer once"))
             Text(verbatim:review.original).desktopUIFont(.headline)
             SettingsDetail(L10n.text("Source"), value: workspace.copyLabel(review.source))
-            SettingsDetail(L10n.text("Size"), value: "\(review.bytes) B")
+            SettingsDetail(ccText("File size", "文件大小"), value: "\(review.bytes) B")
             DesktopSectionHeader(L10n.text("Create a new copy"))
             Text(verbatim:review.name).desktopUIFont(.headline)
             SettingsDetail(L10n.text("Destination"), value: workspace.copyLabel(review.target,saving:true))
