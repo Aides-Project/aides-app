@@ -7,7 +7,7 @@
   "Check the previous follow-up before sending again.": "再次发送前，请先核对上一条跟进消息的送达状态。",
   "The host has not confirmed this follow-up.": "主机尚未确认收到这条跟进消息。",
   "This does not cancel a message the host already received.": "此操作不会撤销主机已收到的消息。",
-  "Waiting to start. Open the queue to withdraw a message.": "正在等待启动。可展开队列撤回消息。",
+  "Waiting to process the next queued message.": "等待处理下一条消息。",
   "Follow-ups are unavailable for this task or message.": "此任务或消息不支持跟进。",
   "Allow this cloud model to receive this follow-up for this task?": "允许此云端模型为本次任务接收这条跟进消息吗？",
   "Waiting for delivery confirmation…": "正在等待主机确认接收…",

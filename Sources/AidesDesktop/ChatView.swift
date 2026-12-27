@@ -469,7 +469,7 @@ struct ChatView: View {
                 if sendingFollowUp || active != nil {
                     followUpNotice(target, mode: mode)
                 } else if pendingReply != nil {
-                    Text(L10n.text("Waiting to start. Open the queue to withdraw a message."))
+                    Text(L10n.text("Waiting to process the next queued message."))
                         .desktopUIFont(.caption)
                         .foregroundStyle(DesktopSecondary())
                         .frame(maxWidth: .infinity, alignment: .leading)

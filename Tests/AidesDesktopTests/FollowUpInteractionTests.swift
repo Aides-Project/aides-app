@@ -411,11 +411,18 @@ struct FollowUpInteractionTests {
                     try await window.settle { window.find(SelectionTextView.self).contains { $0.string == final } }
                     try capture(window,prefix+"-5-delivered")
                     let head = try #require(peer.state.chatFollowUps.first { $0.status == .queued })
-                    try await window.waitForElement {
-                        $0.accessibilityIdentifier?() == "chat-follow-up-withdraw-" + head.id.uuidString
+                    let withdrawal = "chat-follow-up-withdraw-" + head.id.uuidString
+                    let waiting = zh ? "等待处理下一条消息。" : "Waiting to process the next queued message."
+                    for expanded in [true, false] {
+                        if !expanded { try await window.press("chat-follow-up-queue") }
+                        try await window.settle { hasElement(withdrawal, in: window) == expanded }
+                        #expect(element(in: window.host) {
+                            $0.accessibilityIdentifier?() == "chat-follow-up-waiting" && labels($0).contains(waiting)
+                        })
                     }
                     #expect(!hasElement("chat-follow-up-stop",in:window))
                     if last.mode == .queue {
+                        try await window.press("chat-follow-up-queue")
                         try await window.press("chat-follow-up-withdraw-" + last.id.uuidString)
                         try await window.settle { peer.withdrawals == [last.id] && !peer.workspace.isWorking }
                         #expect(peer.state.tasks.last?.status == .running && peer.cancellations.isEmpty)
@@ -453,14 +460,15 @@ struct FollowUpInteractionTests {
         }
     }
 
+    // Static SwiftUI text may expose its contents as AXValue with no AXLabel.
+    private func labels(_ node:AnyObject) -> [String] {
+        [node.accessibilityLabel?(),node.accessibilityTitle?(),
+         (node.accessibilityValue?() as Any?) as? String].compactMap { $0 }
+    }
+
     private func verifyRejection(_ message:String, in view:ChatTimelineFixture) async throws {
         let expected = L10n.lookup(message)
         let uncertain = L10n.lookup("Delivery unconfirmed. Check the conversation before sending again.")
-        // Static SwiftUI text may expose its contents as AXValue with no AXLabel.
-        func labels(_ node:AnyObject) -> [String] {
-            [node.accessibilityLabel?(),node.accessibilityTitle?(),
-             (node.accessibilityValue?() as Any?) as? String].compactMap { $0 }
-        }
         var visible = [String]()
         try await view.waitForElement { item in
             guard item.accessibilityIdentifier?() == "chat-follow-up-rejected" else { return false }
