@@ -67,6 +67,7 @@ struct ChatTurnTarget: Equatable {
         let allowed = options.items.filter { route.kind.isLocal || $0.eligible }
         let documents = Set(allowed.filter { $0.kind == .reference }.map(\.id))
         guard selection.acceptsCanvas(in: allowed),
+              selection.acceptsReport(in: options, local: route.kind.isLocal),
               WorkspaceLookup.accepts(selection, in: options, workspace: workspaceID, local: route.kind.isLocal),
               selection.analysisDocuments == nil || options.supportsDocumentAnalysis == true,
               selection.acceptsAnalysis(local: route.kind.isLocal),
@@ -99,6 +100,8 @@ extension TurnSelection {
         if skill == id { skill = nil }
         if reference == id { reference = nil }
         if canvasSummary?.documentID == id { canvasSummary = nil }
+        if reportCanvas?.documentID == id { reportCanvas = nil }
+        if analysisConnector == id { analysisConnector = nil }
         approved.removeAll { $0 == id }
         documents.removeAll { $0 == id }
     }
@@ -122,7 +125,7 @@ extension TurnSelection {
     }
 
     var hasChoices: Bool {
-        workspaceSources != nil || handoffChatID != nil || !approved.isEmpty || !documents.isEmpty ||
+        hasReportChoices || workspaceSources != nil || handoffChatID != nil || !approved.isEmpty || !documents.isEmpty ||
             skill != nil || reference != nil || record != nil || lookup || approvePreference == true
     }
 }
@@ -265,7 +268,7 @@ struct ChatTurnBar: View {
                               systemImage: "cloud").desktopUIFont(.callout)
                     }
                     SettingsActions {
-                        if selection?.canvasSummary == nil && selection?.analysisDocuments == nil &&
+                        if selection?.canvasSummary == nil && selection?.analysisDocuments == nil && selection?.hasReportChoices != true &&
                             selection?.workspaceSources == nil && (target.route.kind.isLocal || offer.flag("eligible")) {
                             Button(target.route.kind.isLocal ? L10n.text("Use in a Chat") : ccText("Allow once with the next message", "允许随下一条消息发送一次")) {
                                 guard ChatSession(workspace) == target.session, target.route.available(in:workspace.state),
@@ -447,6 +450,10 @@ struct ChatTurnBar: View {
         } else {
             var next = selection ?? target.initialSelection(options.revision)
             next.includeLocal(item)
+            guard next.acceptsReport(in: options, local: true) else {
+                review(TurnReview(id: item.id, revision: options.revision, mention: sources.mention))
+                return
+            }
             guard next.withinLimits else {
                 sources.failure = L10n.text("Use up to 8 documents and 64 approved sources.")
                 return

@@ -10,6 +10,42 @@ extension TurnOption {
 }
 
 extension TurnSelection {
+    var hasReportChoices: Bool { reportCanvas != nil || analysisConnector != nil }
+
+    /// Validate the purpose as well as the ID. A component's regular progress
+    /// option can use the same binding ID without offering a read-only widget.
+    func acceptsReport(in options: ContextOptions, local: Bool) -> Bool {
+        guard acceptsReport(local: local) else { return false }
+        if let analysisConnector, !options.replyWidgets.contains(where: { $0.id == analysisConnector }) {
+            return false
+        }
+        guard let reportCanvas else { return true }
+        var grant = reportCanvas
+        grant.allowExport = false
+        return options.supportsReportCanvas == true &&
+            options.items.contains { $0.canvasChoice == grant }
+    }
+
+    /// The export switch is independent. Never transfer it between sources
+    /// or from the older, model-authored category dashboard.
+    func addingReportCanvas(_ source: CanvasSummarySelection, reviewed: Bool,
+                            in options: ContextOptions, local: Bool) -> Self? {
+        guard reviewed, reportCanvas == nil, revision == options.revision else { return nil }
+        var proposal = self
+        proposal.reportCanvas = source
+        proposal.reportCanvas?.allowExport = false
+        guard proposal.acceptsReport(in: options, local: local) else { return nil }
+        return proposal
+    }
+
+    func choosingWidget(_ id: UUID?, in options: ContextOptions, local: Bool) -> Self? {
+        var proposal = self
+        proposal.analysisConnector = id
+        guard id == nil || (revision == options.revision && proposal.acceptsReport(in: options, local: local))
+        else { return nil }
+        return proposal
+    }
+
     func acceptsCanvas(in items: [TurnOption]) -> Bool {
         guard canvasSummary != nil else { return true }
         guard let choice = scopedCanvasSummary else { return false }
@@ -18,6 +54,12 @@ extension TurnSelection {
             return source.documentID == choice.documentID && source.version == choice.version &&
                    source.bindingID == choice.bindingID
         }
+    }
+}
+
+extension ContextOptions {
+    var replyWidgets: [TurnOption] {
+        (analysisWidgets ?? []).filter { $0.kind == .progress && !$0.label.trimmed.isEmpty }
     }
 }
 
