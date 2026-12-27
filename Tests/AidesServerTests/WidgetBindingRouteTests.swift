@@ -137,6 +137,51 @@ struct WidgetBindingRouteTests {
         #expect(response["page"]?["title"] == .string("Recent"))
     }
 
+    @Test(arguments: [true, false])
+    func anExistingWidgetCannotSwitchBetweenProjectAndArea(projectScoped: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        var fields = try await setup(f)
+        let projectList = CJ.array([.id(f.project.id)])
+        fields["projects"] = projectScoped ? projectList : .array([])
+        _ = try await call(f, f.peer, "bind", ["binding": .object(fields)])
+        let before = await f.service.store.snapshot()
+        let widget = try #require(before.bindings?.first { $0.kind == .widget })
+        fields["id"] = .id(widget.id)
+        fields["version"] = .int(widget.version)
+        fields["name"] = .string("Edited")
+        // Omitting projects also resolves to the whole Area on the wire.
+        let replacements: [CJ?] = projectScoped ? [.array([]), nil] : [projectList]
+        for replacement in replacements {
+            var changed = fields
+            changed["projects"] = replacement
+            await #expect(throws: (any Error).self) {
+                try await call(f, f.owner, "bind", ["binding": .object(changed)])
+            }
+        }
+        let after = await f.service.store.snapshot()
+        #expect(after.contextRevision == before.contextRevision)
+        #expect(after.components.settings == before.components.settings)
+        #expect(after.components.widgetLayout == before.components.widgetLayout)
+        #expect(after.components.widgetRevision == before.components.widgetRevision)
+        #expect(after.components.widgetAreaRevisions == before.components.widgetAreaRevisions)
+        #expect(try CJ.encoding(after.bindings) == CJ.encoding(before.bindings))
+        let page: [String:CJ] = ["binding": .id(widget.id), "area": .id(widget.area), "version": .int(widget.version)]
+        for device in [f.owner, f.peer] {
+            await #expect(throws: (any Error).self) { try await call(f, device, "page", page) }
+            if projectScoped {
+                var scoped = page
+                scoped["project"] = .id(f.project.id)
+                #expect(try await call(f, device, "page", scoped)["page"]?["title"] == .string("Recent"))
+            }
+        }
+        // Same-scope edits remain available, including on the other device.
+        _ = try await call(f, f.owner, "bind", ["binding": .object(fields)])
+        let edited = await f.service.store.snapshot()
+        #expect(try edited.activeBinding(widget.id).version == widget.version + 1)
+        #expect(edited.components.widgetLayout == before.components.widgetLayout)
+    }
+
     @Test func projectCardsSkipLayoutAndFailedAreaInitializationRollsBackBinding() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
