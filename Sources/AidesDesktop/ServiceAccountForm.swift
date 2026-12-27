@@ -133,6 +133,7 @@ struct ServiceAccountForm: View {
     let scopes: [String]
     @Binding var draft: ComponentAccountDraft
     @Binding var secret: String
+    var replacementLabel: String? = nil
 
     private var consent: ReviewedAccountConsent? { profile.flatMap(ReviewedAccountConsent.init) }
     private var accountLabel: String {
@@ -157,8 +158,44 @@ struct ServiceAccountForm: View {
         return L10n.text("Access token")
     }
 
+    static func serviceAction(_ scope: String, entry: String) -> String? {
+        if let label = GroupSourceConsent.label(scope, entry:entry) { return label }
+        return switch (entry, scope) {
+        case ("wordpress", "posts.read"): ccText("Read posts, drafts, tags and categories", "读取文章、草稿、标签和分类")
+        case ("wordpress", "posts.write"): ccText("Create, edit and submit drafts for review", "新建、编辑和提交草稿供审核")
+        case ("wordpress", "posts.publish"): ccText("Publish or schedule posts", "发布文章或安排定时发布")
+        case ("wordpress", "media.upload"): ccText("Upload images to this site", "上传图片到此站点")
+        case ("airtable", "read"), ("airtableagent", "read"): ccText("Read table records", "读取表格记录")
+        case ("airtable", "write"): ccText("Create and update table records", "新增和修改表格记录")
+        case ("googlecalendar", "read"), ("outlookcalendar", "read"): ccText("Read calendar events", "读取日历事件")
+        case ("googlecalendar", "write"), ("outlookcalendar", "write"): ccText("Change calendar events", "修改日历事件")
+        case ("googletasks", "read"), ("mstodo", "read"), ("todoist", "read"): ccText("Read tasks and lists", "读取任务和清单")
+        case ("googletasks", "write"), ("mstodo", "write"), ("todoist", "write"): ccText("Change tasks and lists", "修改任务和清单")
+        case ("youtube", "read"): ccText("Read your YouTube account and playlists", "读取你的 YouTube 账户和播放列表")
+        case ("youtube", "write"): ccText("Manage YouTube content, including deleting items", "管理 YouTube 内容，包括删除内容")
+        case ("googlebookslibrary", "library"): ccText("Manage your Google Books library", "管理你的 Google 图书馆藏")
+        case ("zoom", "list"): ccText("List meetings", "列出会议")
+        case ("zoom", "read"): ccText("Read meeting details and join links", "读取会议详情和加入链接")
+        case ("zoom", "summary"): ccText("Read meeting summaries", "读取会议摘要")
+        case ("zoom", "recordings"): ccText("Read meeting recordings", "读取会议录制内容")
+        case ("zoom", "transcript"): ccText("Read meeting transcripts", "读取会议转录")
+        case ("zoom", "create"): ccText("Create meetings", "创建会议")
+        case ("zoom", "update"), ("zoomagent", "update"): ccText("Reschedule meetings", "更改会议时间")
+        case ("zoom", "cancel"): ccText("Cancel meetings", "取消会议")
+        case ("zoomagent", "search"): ccText("Search meetings", "搜索会议")
+        case ("zotero", "library.read"): ccText("Read library records", "读取文献库记录")
+        case ("zotero", "library.write"): ccText("Edit library records", "编辑文献库记录")
+        case ("raindrop", "bookmarks.read"): ccText("Read bookmarks and highlights", "读取书签和标注")
+        case ("raindrop", "bookmarks.write"): ccText("Change bookmarks", "修改书签")
+        case ("readwise", "highlights.read"): ccText("Read highlights", "读取标注")
+        case ("readwise", "highlights.write"): ccText("Create highlights", "创建标注")
+        case ("reader", "documents.read"): ccText("Read saved documents", "读取已保存的文档")
+        default: nil
+        }
+    }
+
     private func label(_ scope: String) -> String? {
-        if let label = GroupSourceConsent.label(scope, entry: draft.declaration) { return label }
+        if let label = Self.serviceAction(scope, entry: draft.declaration) { return label }
         if source?.id == "immich" { return ImmichSelection.label(scope) }
         if source?.id == "paperless" {
             switch scope {
@@ -195,7 +232,7 @@ struct ServiceAccountForm: View {
     var body: some View {
         if let replacing {
             VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim:replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
+                Text(verbatim:replacementLabel ?? replacing.fieldName)
                 Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
                     .desktopUIFont(.callout)
             }
@@ -211,7 +248,7 @@ struct ServiceAccountForm: View {
                 }
             }
             if profile?.fieldID == "shopify", let endpoint = profile?["endpoint"]?.stringValue {
-                Text(verbatim: ccText("Approved store", "获准店铺") + " · " + endpoint)
+                LabeledContent(ccText("Approved store", "获准店铺")) { Text(verbatim:endpoint) }
                     .desktopUIFont(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             } else if source?.id == "mastodon" {
                 VStack(alignment: .leading, spacing: 6) {
@@ -242,11 +279,16 @@ struct ServiceAccountForm: View {
                         .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
                 }
                 if let resource = consent?.resource {
-                    Text(verbatim: "MCP · " + resource).textSelection(.enabled).desktopUIFont(.callout)
+                    LabeledContent(ccText("MCP resource", "MCP 资源")) { Text(verbatim:resource) }
+                        .textSelection(.enabled).desktopUIFont(.callout)
                 }
                 if let required = consent?.required, !required.isEmpty {
                     LabeledContent(L10n.text("Required for sign-in")) {
-                        Text(verbatim:required.sorted().joined(separator:", ")).textSelection(.enabled)
+                        VStack(alignment:.leading) {
+                            ForEach(required.sorted(),id:\.self) { permission in
+                                Text(verbatim:Self.signInPurpose(permission)).textSelection(.enabled)
+                            }
+                        }
                     }.desktopUIFont(.callout)
                 }
                 Text(L10n.text("Choose permissions, then sign in using the browser on this Mac."))
@@ -295,17 +337,36 @@ struct ServiceAccountForm: View {
         Section {
             ForEach(scopes,id:\.self) { scope in
                 Toggle(isOn:binding(scope)) {
-                    VStack(alignment:.leading,spacing:3) {
-                        let title = label(scope)
-                        Text(verbatim:title ?? scope)
-                        let remote = consent?.map[scope] ?? scope
-                        if title != nil || remote != scope {
-                            Text(verbatim:remote == scope ? scope : scope + " · " + remote).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                                .fixedSize(horizontal:false,vertical:true)
-                        }
-                    }
+                    Text(verbatim:label(scope) ?? scope).fixedSize(horizontal:false,vertical:true)
                 }.toggleStyle(.switch)
                     .accessibilityIdentifier("service-permission-" + draft.declaration + "-" + scope)
+            }
+            DisclosureGroup(ccText("Permission codes", "权限代码")) {
+                VStack(alignment:.leading,spacing:8) {
+                    ForEach(scopes,id:\.self) { scope in
+                        VStack(alignment:.leading,spacing:2) {
+                            if let title = label(scope) { Text(verbatim:title) }
+                            Text(verbatim:scope).foregroundStyle(DesktopSecondary())
+                            if let remote = consent?.map[scope], remote != scope {
+                                Text(verbatim:remote).foregroundStyle(DesktopSecondary())
+                            }
+                        }
+                    }
+                    if let required = consent?.required, !required.isEmpty {
+                        Text(L10n.text("Required for sign-in"))
+                        Text(verbatim:required.sorted().joined(separator:"\n")).foregroundStyle(DesktopSecondary())
+                    }
+                }.desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+            }
+            if let replacing {
+                let removed = replacing.strings("scopes").filter { !draft.scopes.contains($0) }
+                if !removed.isEmpty {
+                    VStack(alignment:.leading, spacing:4) {
+                        Text(ccText("Replacing the credential removes these permissions from this connection in every Area.",
+                                    "替换凭据后，此连接在所有领域都将失去以下权限。"))
+                        ForEach(removed,id:\.self) { scope in Text(verbatim:label(scope) ?? scope) }
+                    }.desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                }
             }
             if draft.declaration == "shopify" {
                 Text(ccText("For the low-stock report, select both products and inventory. Inventory includes location names. Orders require separate permission.",
@@ -314,14 +375,10 @@ struct ServiceAccountForm: View {
             }
             let missing = draft.missingServiceScopes(draft.declaration)
             if !missing.isEmpty {
-                let descriptions = missing.map { scope in
-                    label(scope).map { $0 + " (" + scope + ")" } ?? scope
+                VStack(alignment:.leading,spacing:4) {
+                    Text(L10n.text("Also select these permissions to continue"))
+                    ForEach(missing,id:\.self) { scope in Text(verbatim:label(scope) ?? scope) }
                 }
-                let message = draft.declaration == "stripe"
-                    ? ccText("To see payments applied to invoices, also select invoice access (invoices.read).",
-                             "查看收款分配明细还需勾选发票读取权限（invoices.read）。")
-                    : L10n.text("Also select these permissions to continue") + " · " + descriptions.joined(separator:", ")
-                Text(verbatim:message)
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     .fixedSize(horizontal:false,vertical:true)
                     .accessibilityIdentifier("service-missing-permissions-" + draft.declaration)
@@ -349,6 +406,15 @@ struct ServiceAccountForm: View {
                         .toggleStyle(.switch).onChange(of:draft.privateNetwork) { _,_ in secret = "" }
                 }
             }
+        }
+    }
+
+    static func signInPurpose(_ permission: String) -> String {
+        switch permission {
+        case "openid": ccText("Verify account identity", "验证账户身份")
+        case "User.Read": ccText("Read your Microsoft profile", "读取你的 Microsoft 个人资料")
+        case "offline_access": ccText("Keep access when you are away", "离开后仍可保持访问")
+        default: permission
         }
     }
 

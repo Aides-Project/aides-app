@@ -36,4 +36,15 @@ struct ComponentFieldIssueTests {
         #expect(issue(saved.updating("version",.number(1))) == .file)
         #expect(issue(saved.updating("id",.string("other"))) == .file)
     }
+
+    @Test func authorizationLabelsAreScopedToTheReviewedService() {
+        let publish = ServiceAccountForm.serviceAction("posts.publish",entry:"wordpress")
+        #expect(publish != nil)
+        #expect(publish != ServiceAccountForm.serviceAction("posts.read",entry:"wordpress"))
+        #expect(ServiceAccountForm.serviceAction("posts.publish",entry:"unfamiliar") == nil)
+        #expect(ServiceAccountForm.serviceAction("write",entry:"airtable") != nil)
+        #expect(ServiceAccountForm.serviceAction("read",entry:"airtableagent") != nil)
+        #expect(ServiceAccountForm.signInPurpose("offline_access") != "offline_access")
+        #expect(ServiceAccountForm.signInPurpose("unknown") == "unknown")
+    }
 }
