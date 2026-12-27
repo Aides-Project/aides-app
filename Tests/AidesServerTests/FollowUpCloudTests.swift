@@ -1,0 +1,106 @@
+import AidesCore
+@testable import AidesExecution
+@testable import AidesServer
+import Foundation
+import Synchronization
+import Testing
+
+/// Only the transport is replaced. Exercise the regular consent, dispatch,
+/// invalidation and completion paths, including a change during the first call.
+struct FollowUpCloudTests {
+    @Test(arguments: [ChatFollowUpMode.queue, .steer], ["approved", "revoked", "rotated"])
+    func recheckEachDelivery(_ mode: ChatFollowUpMode, _ change: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let store = f.service.store
+        let connection = CloudConnection(method:.openAIKey,isEnabled:true,modelCount:1,credentialRevision:1)
+        let model = ModelProfile(name:"Test",kind:.openAI,endpoint:"",model:"fixture",
+                                 hasCredential:true,connectionID:connection.id)
+        try await store.update { state in
+            state.app.cloudConnections = [connection]
+            state.app.models = [model]
+            state.revise()
+        }
+        let start = await store.snapshot()
+        let key = start.keyFiles(for:connection).id(for:model)
+        try f.service.host.saveAPIKey("fixture-only", for:key)
+        let route = try #require(ChatModelRoute(model,in:start.app))
+        let preference = start.app.settings.preferenceRevision
+        let question = "Draft a short welcome for our guests."
+        let text = "Mention our new garden HL32."
+        let source = NewMessage(text:question,modelID:model.id,approveCloud:true,cloudPreferenceRevision:preference,
+            computerObservation:nil,attachments:nil,toolkitResourceID:nil,toolkitMailAccountID:nil,
+            expectedRoute:route,requestID:UUID())
+        _ = try await f.service.message(in:f.chat.id,input:source,deviceID:f.owner)
+        let parent = try #require(try await store.claimQueuedReply())
+        let current = await store.snapshot()
+        let run = try #require(current.chatState(for:f.peer).tasks.first { $0.id == parent.run.id })
+        let workspace = try #require(current.workspaceID)
+        @Sendable func submit(_ value: String, allow: Bool, revision: Int) async throws -> AppState {
+            let request = ChatFollowUpRequest(workspaceID:workspace,chatID:f.chat.id,taskID:run.id,
+                originMessageID:parent.origin,attemptID:run.followUpAttemptID,requestID:UUID(),mode:mode,
+                text:value,expectedRoute:route,approveCloud:allow,cloudPreferenceRevision:revision)
+            return try await f.service.followUp(in:f.chat.id,input:request,deviceID:f.peer)
+        }
+        let secret = "sk-" + String(repeating:"A",count:36)
+        await #expect(throws:(any Error).self) { try await submit("Unapproved DY23", allow:false,revision:preference) }
+        await #expect(throws:(any Error).self) { try await submit("Outdated NG83", allow:true,revision:preference + 1) }
+        await #expect(throws:(any Error).self) { try await submit(secret, allow:true,revision:preference) }
+        #expect(await store.snapshot().chatState(for:f.owner).chatFollowUps.isEmpty)
+        let bodies = Mutex<[String]>([])
+        let client = ModelClient(exchange:{ outbound in
+            let body = String(decoding:try #require(outbound.httpBody),as:UTF8.self)
+            let step = bodies.withLock { $0.append(body); return $0.count }
+            for forbidden in [secret,"fixture-only","DY23","NG83","FX29"] { #expect(!body.contains(forbidden)) }
+            if step == 1 {
+                try #require(body.contains(question) && !body.contains(text))
+                let state = try await submit(text,allow:true,revision:preference)
+                try #require(state.chatFollowUps.first?.mode == mode)
+                if change != "approved" {
+                    try await store.update { live in
+                        if change == "revoked" { live.app.cloudConnections?[0].isEnabled = false }
+                        else { live.app.cloudConnections?[0].credentialRevision = 2 }
+                        live.revise()
+                    }
+                    await #expect(throws:(any Error).self) {
+                        try await submit("Stale recipient FX29",allow:true,revision:preference)
+                    }
+                }
+            } else {
+                #expect(change == "approved" && step == 2)
+                #expect(body.contains(text))
+                if mode == .steer { #expect(body.contains(question) && !body.contains("Welcome NK48")) }
+                else { #expect(body.contains("Welcome NK48")) }
+            }
+            let reply = step == 1 ? "Welcome NK48" : "Welcome to our garden HL32"
+            let json: [String:Any] = ["status":"completed","output":[["type":"message","role":"assistant",
+                "content":[["type":"output_text","text":reply]]]],"usage":["input_tokens":25,"output_tokens":5]]
+            return HTTPPayload(statusCode:200,body:try JSONSerialization.data(withJSONObject:json))
+        }, exchangeLines:{ _,_ in throw ModelExecutionError.unavailable })
+        let gateway = ModelGateway(host:f.service.host,store:store,chatGPT:f.service.chatGPT,
+                                   localModels:f.service.localModels,client:client)
+        func execute(_ claim: ClaimedReply) async -> WorkStatus {
+            await AgentRuntime(claim,gateway:gateway,notifications:ReplyNotifications(),
+                               registry:.init(workspace:f.service.host.directory),useLoop:true).run()
+        }
+        let result = await execute(parent)
+        let projected = await store.snapshot().chatState(for:f.peer)
+        let update = try #require(projected.chatFollowUps.first { $0.taskID == parent.run.id })
+        if mode == .queue, let next = try await store.claimQueuedReply() {
+            try #require(next.run.id == update.queuedTaskID)
+            let status = await execute(next)
+            if change == "approved" { #expect(status == .completed) }
+        }
+        let final = await store.snapshot()
+        let messages = try #require(final.app.chats.first?.messages)
+        if change == "approved" {
+            #expect(result == .completed)
+            #expect(update.status == (mode == .queue ? .queued : .applied))
+            #expect(messages.last?.text == "Welcome to our garden HL32")
+            #expect(messages.contains { $0.text == "Welcome NK48" } == (mode == .queue))
+        } else {
+            #expect(!messages.contains { $0.text == "Welcome to our garden HL32" })
+        }
+        #expect(bodies.withLock { $0.count } == (change == "approved" ? 2 : 1))
+    }
+}
