@@ -86,6 +86,7 @@ public actor MLXRuntime {
     private var loaded: [String: Loaded] = [:]
     private var idleTasks: [String: Task<Void, Never>] = [:]
     private var activeModel: String?
+    private var observation: Task<ModelOutput, Error>?
     private var queue: [Waiter] = []
     private var residency = Residency.fromRequest
     private var discardAfterUse = Set<String>()
@@ -131,12 +132,7 @@ public actor MLXRuntime {
         residency = .configured(modelID)
         if let modelID {
             discardAfterUse.remove(modelID)
-            if memoryPressure == nil {
-                let monitor = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global())
-                monitor.setEventHandler { [weak self] in Task { await self?.relieveMemoryPressure() } }
-                memoryPressure = monitor
-                monitor.resume()
-            }
+            monitorPressure()
         }
         for id in Array(loaded.keys) {
             if loaded[id]?.keepLoaded == true && id != modelID { releaseResident(id) }
@@ -198,10 +194,40 @@ public actor MLXRuntime {
         guard local.supportsImages || request.context.images.isEmpty else {
             throw ModelExecutionError.invalidConfiguration
         }
-        try await acquire(local.modelID)
+        let idleOnly = request.homePurpose == .observation
+        try await acquire(local.modelID, idleOnly: idleOnly)
         defer { finish(local.modelID) }
+        guard idleOnly else {
+            return try await generateAcquired(request, local: local, beforeInference: beforeInference, onText: onText)
+        }
+        // The runtime serializes all MLX users, including operation reviews.
+        // A foreground arrival cancels this child and waits for GPU completion.
+        monitorPressure()
+        let worker = Task(priority: .background) {
+            try await generateAcquired(request, local: local, beforeInference: beforeInference, onText: onText)
+        }
+        observation = worker
+        defer { observation = nil }
+        return try await withTaskCancellationHandler {
+            let result = try await worker.value
+            try Task.checkCancellation()
+            return result
+        } onCancel: {
+            worker.cancel()
+        }
+        #else
+        throw MLXRuntimeError.unavailable
+        #endif
+    }
+
+    #if canImport(MLX)
+    private func generateAcquired(
+        _ request: ModelRequest, local: MLXModelLocation,
+        beforeInference: @escaping @Sendable () async throws -> Void,
+        onText: @escaping @Sendable (String) async -> Void
+    ) async throws -> ModelOutput {
         try Task.checkCancellation()
-        let model = try await container(for: local)
+        let model = try await container(for: local, mayEvict: request.homePurpose != .observation)
         return try await model.perform { context in
             try Task.checkCancellation()
             let messages = try Self.chatMessages(for: request.context)
@@ -254,12 +280,8 @@ public actor MLXRuntime {
             return try await Self.consume(events, worker: worker, request: request,
                                           promptTokens: promptTokens, onText: onText)
         }
-        #else
-        throw MLXRuntimeError.unavailable
-        #endif
     }
 
-    #if canImport(MLX)
     nonisolated static func consume(
         _ events: AsyncStream<Generation>, worker: Task<Void, Never>, request: ModelRequest, promptTokens: Int,
         onText: @escaping @Sendable (String) async -> Void
@@ -401,12 +423,14 @@ public actor MLXRuntime {
         }
     }
 
-    private func acquire(_ modelID: String) async throws {
+    private func acquire(_ modelID: String, idleOnly: Bool = false) async throws {
         try Task.checkCancellation()
         if activeModel == nil {
             activeModel = modelID
             return
         }
+        guard !idleOnly else { throw MLXRuntimeError.modelInUse }
+        observation?.cancel()
         guard queue.count < 64 else { throw MLXRuntimeError.queueFull }
         let id = UUID()
         try await withTaskCancellationHandler {
@@ -431,7 +455,16 @@ public actor MLXRuntime {
         }
     }
 
+    private func monitorPressure() {
+        guard memoryPressure == nil else { return }
+        let monitor = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global())
+        monitor.setEventHandler { [weak self] in Task { await self?.relieveMemoryPressure() } }
+        memoryPressure = monitor
+        monitor.resume()
+    }
+
     private func relieveMemoryPressure() {
+        observation?.cancel()
         if let activeModel { discardAfterUse.insert(activeModel) }
         for id in Array(loaded.keys) where id != activeModel { discard(id) }
         Memory.clearCache()
@@ -493,15 +526,17 @@ public actor MLXRuntime {
         return budget - weights - allowance - scratch
     }
 
-    private func container(for location: MLXModelLocation) async throws -> ModelContainer {
+    private func container(for location: MLXModelLocation, mayEvict: Bool = true) async throws -> ModelContainer {
         let spaceForOthers = try availableForOtherModels(whileUsing: location)
         idleTasks.removeValue(forKey: location.modelID)?.cancel()
         if let entry = loaded[location.modelID], entry.directory != location.directory {
+            guard mayEvict else { throw MLXRuntimeError.modelInUse }
             discard(location.modelID)
         }
         var otherWeights = loaded.reduce(Int64(0)) {
             $0 + ($1.key != location.modelID ? $1.value.weightBytes : 0)
         }
+        guard mayEvict || otherWeights <= spaceForOthers else { throw MLXRuntimeError.insufficientMemory }
         for candidate in loaded.sorted(by: { $0.value.lastUse < $1.value.lastUse })
             where otherWeights > spaceForOthers && candidate.key != location.modelID && !candidate.value.keepLoaded {
             discard(candidate.key)

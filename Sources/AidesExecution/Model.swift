@@ -79,6 +79,7 @@ public struct ModelRequest: Sendable {
     let prefersDirectLocalResponse: Bool
     package var localCanvasHeader: PresentationHeader?
     package var localDraft: LocalReplyDraft?
+    package var homePurpose: HomeInferencePurpose?
 
     public init(
         provider: ModelProvider, endpoint: URL, model: String, apiKey: String? = nil, context: ModelContext,
@@ -116,6 +117,19 @@ public struct ModelRequest: Sendable {
             throw ModelExecutionError.invalidConfiguration
         }
 
+        if let homePurpose {
+            guard provider == .mlx, cloudMethod == nil, requiresCompleteOutput,
+                  localDraft == nil, localCanvasHeader == nil, context.localOnly,
+                  context.currentMessage.localOnly == true, context.attachments.isEmpty,
+                  context.excerpts.isEmpty, context.userUpdates.isEmpty, context.preference == nil,
+                  context.history.allSatisfy({ $0.localOnly == true }),
+                  context.blocks.count <= homePurpose.evidenceLimit,
+                  context.blocks.allSatisfy({ $0.kind == .reference && $0.offers == nil }),
+                  homePurpose != .observation || (greedyLocalDecoding && context.history.isEmpty && context.blocks.count >= 2),
+                  maxOutputTokens <= homePurpose.outputLimit else {
+                throw ModelExecutionError.invalidConfiguration
+            }
+        }
         guard context.history.count < Self.maximumMessages else { throw ModelExecutionError.inputLimit }
         if !provider.isLocal {
             guard context.attachments.isEmpty, !context.localOnly, context.currentMessage.localOnly != true,
