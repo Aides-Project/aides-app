@@ -12,9 +12,18 @@ extension RunFollowUp {
     // Never infer this from a non-empty answer alone: a question can also
     // carry new restrictions or an amendment to the original task.
     var hostProgressOnly: Bool {
-        display.mode == .steer && display.status == .applied && display.answer != nil &&
-            display.progress?.taskID == display.taskID && display.continued == nil &&
-            questionDelivery == nil && TaskProgress.onlyProgress(standalonePrompt)
+        guard display.status == .applied, display.continued == nil, let progress = answeredProgress else { return false }
+        return progress.change == nil || repeatsOriginal == true
+    }
+
+    // Strip only an entire leading question answered on this run. A phrase
+    // inside a quotation or preceded by another instruction is not enough.
+    var answeredProgress: (question: String, change: String?)? {
+        guard display.mode == .steer, display.answer != nil, display.progress?.taskID == display.taskID,
+              questionDelivery == nil else { return nil }
+        if TaskProgress.onlyProgress(display.text) { return (display.text, nil) }
+        guard let parts = splitQuestion(forProgress: true), TaskProgress.onlyProgress(parts.question) else { return nil }
+        return parts
     }
 }
 
@@ -128,7 +137,7 @@ extension ServerState {
     /// supplement. Do not resume an unknown delivery or an expired grant.
     mutating func reviewSteering(at index: Int) throws {
         let run = runs[index]
-        guard let request = context.requests[run.id], var latest = request.followUps?.last,
+        guard var request = context.requests[run.id], var latest = request.followUps?.last,
               latest.display.mode == .steer, latest.display.status == .received else { throw ObsoleteAttempt() }
         let pendingApproval = ["ask", "manual", "reviewSuggested", "reviewUnavailable", "componentApproval",
                                "projectEditApproval"].contains(run.error ?? "")
@@ -136,12 +145,20 @@ extension ServerState {
         if let progress = latest.display.progress, progress.taskID == run.id {
             latest.display.answer = progress.answer(to: question ?? latest.display.text, approval: pendingApproval)
         }
-        if latest.display.answer != nil, TaskProgress.onlyProgress(latest.standalonePrompt) {
-            // Already answered in this transaction, even during the final
-            // handoff. Do not mark any preceding amendment as consumed.
-            latest.display.status = .applied
-            context.requests[run.id]?.followUps?[latest.display.sequence - 1] = latest
-            return
+        if let progress = latest.answeredProgress {
+            if progress.change != nil,
+               let user = app.chats.first(where: { $0.id == request.scope.chatID })?.messages.first(where: { $0.id == request.origin }),
+               latest.repeatsRequirement(user, in: request) {
+                latest.repeatsOriginal = true
+            }
+            if progress.change == nil || latest.repeatsOriginal == true {
+                // Do not acknowledge any preceding pending amendments.
+                latest.display.status = .applied
+                context.requests[run.id]?.followUps?[latest.display.sequence - 1] = latest
+                return
+            }
+            // Admission must check the same remaining clause as dispatch.
+            request.followUps?[latest.display.sequence - 1] = latest
         }
         let steering = request.steering
         guard steering.sequence > 0 else { throw ObsoleteAttempt() }
@@ -204,8 +221,7 @@ private extension TaskProgress {
     private static let topic = #"(?:进度(?:如何|怎样|怎么样|到哪了?)?|到哪(?:一?步)?了?|哪一步了?|完成了?吗|任务怎么样了|还(?:剩|要)(?:几|多少)步)(?:了|呢)?$|\b(?:progress|status|how far (?:along )?are (?:we|you)|where are (?:we|you)|what(?:'s| is) left|are you done)$"#
 
     static func onlyProgress(_ text: String) -> Bool {
-        // Match the complete original, before quote removal or question
-        // splitting. Any extra clause still goes through normal steering.
+        // Require the complete clause, including any prefix, before quote removal.
         guard text.utf8.count <= 160 else { return false }
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "?？")))
         let lead = #"^(?:(?:请问[，, ]*)?(?:现在|目前|当前)?(?:任务)?|(?:what(?:'s| is) (?:the |your |our )?)?)"#

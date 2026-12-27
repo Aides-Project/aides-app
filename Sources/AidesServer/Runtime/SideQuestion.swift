@@ -27,16 +27,10 @@ extension RunFollowUp {
 
     var questionText: String? { separateRequest?.question }
 
-    /// An explicit side question may end with a bare return to the task.
-    /// Any substantial tail keeps the entire message in the steering path.
-    var standalonePrompt: String {
-        guard let request = separateRequest, request.change == nil else { return display.text }
-        return request.question
-    }
-
     /// Keep the receipt verbatim. Only a substantive instruction after an
     /// explicit return to the task participates in subsequent planning.
     var steeringText: String? {
+        if let progress = answeredProgress { return repeatsOriginal == true ? nil : progress.change }
         guard independentQuestion == true, let request = separateRequest else { return display.text }
         return repeatsOriginal == true ? nil : request.change
     }
@@ -75,7 +69,7 @@ extension RunFollowUp {
     /// never just a shared suffix or the value of an unrelated field.
     private static func fieldReminder(_ change: String, in original: String) -> Bool {
         // Han script extensions also match 。. Keep punctuation outside the name.
-        guard let note = change.wholeMatch(of: /(?:记得|不要省略)(首行|第一行|末行|最后一行|最后)的([\p{Han}&&\p{L}]{2,12})[。！]?/),
+        guard let note = change.wholeMatch(of: /(?:记得|保留|不要省略)(首行|第一行|末行|最后一行|最后)的([\p{Han}&&\p{L}]{2,12})[。！]?/),
               let last = lastInstruction(original),
               let rule = last.line.wholeMatch(of: /(首行|第一行|末行|最后一行)(?:写上|保留)(?:本次)?([\p{Han}&&\p{L}]{2,12})\s+[\w-]{1,64}[，,]必须包含([\p{Han}&&\p{L}]{2,12})/),
               rule.output.2.hasSuffix(String(rule.output.3)), !last.before.contains(String(rule.output.3)),
@@ -85,9 +79,13 @@ extension RunFollowUp {
     }
 
     private var separateRequest: (question: String, change: String?)? {
+        splitQuestion(forProgress: false)
+    }
+
+    func splitQuestion(forProgress: Bool) -> (question: String, change: String?)? {
         let text = display.text
         let options: String.CompareOptions = [.regularExpression, .caseInsensitive]
-        guard display.mode == .steer, cloudModel == nil, text.utf8.count <= 1024,
+        guard display.mode == .steer, forProgress || cloudModel == nil, text.utf8.count <= 1024,
               let end = text.firstIndex(where: { "？?".contains($0) }) else { return nil }
         let marker = text.range(
             of: #"^\s*(?:(?:插问|顺便问)(?:一下|一句|一个小?问题)?|(?:a )?(?:side|quick|separate) question\b)\s*[:：,，-]?\s*"#,
@@ -97,17 +95,17 @@ extension RunFollowUp {
         let question = String(text[start...end])
         let tail = text[text.index(after: end)...].trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.contains("\n"), RecallPolicy.direct(text).contains(where: { "？?".contains($0) }),
-              !SteeringSnapshot.restrictions(RecallPolicy.direct(text)).readOnly else { return nil }
+              forProgress || !SteeringSnapshot.restrictions(RecallPolicy.direct(text)).readOnly else { return nil }
         // No marker requires the user to explicitly resume the original task.
         if tail.isEmpty { return marker == nil ? nil : (question, nil) }
-        let handoff = #"^(?:(?:请)?(?:先(?:回答|答复|答)(?:我|这[个一][问点题])?[，, ]*)?(?:再|然后)?(?:继续|接着)|(?:please )?(?:answer (?:this )?first[, ]+)?(?:(?:and )?then )?(?:continue|resume)\b)"#
-        guard let resume = tail.range(of: handoff, options: options) else { return nil }
+        let handoff = #"^(?:(?:请)?(?:先(?:回答|答复|答|告诉)(?:我|这[个一][问点题])?[，, ]*)?(?:再|然后)?(?:继续|接着)|(?:please )?(?:(?:answer(?: this)?|tell me) first[, ]+)?(?:(?:and )?then )?(?:continue|resume)\b)"#
+        guard let resume = tail.range(of: handoff, options: options) else { return forProgress ? (question, tail) : nil }
         let rest = tail[resume.upperBound...]
         let boundary = rest.firstIndex { "，,。.!！;；\n".contains($0) } ?? rest.endIndex
         let object = rest[..<boundary].trimmingCharacters(in: .whitespaces)
         // Only bare resumption or a direct reference to the task is
         // disposable. Even one word may change language, style or scope.
-        let task = #"^(?:(?:做|写)?(?:你?(?:之前|刚才|原来?)的?)?(?:任务|清单|提纲)|(?:with )?(?:the|your) (?:original )?(?:task|checklist|outline))$"#
+        let task = #"^(?:(?:做|写|完成)?(?:你?(?:之前|刚才|原来?)的?)?(?:任务|计划|清单|提纲)|(?:with )?(?:the|your) (?:original )?(?:task|plan|checklist|outline))$"#
         guard object.isEmpty || object.range(of: task, options: options) != nil else { return (question, tail) }
         let change = rest[boundary...].drop { $0.isWhitespace || "，,。.!！;；".contains($0) }
         return (question, change.isEmpty ? nil : String(change))
