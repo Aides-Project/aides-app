@@ -54,6 +54,11 @@ struct MaterialTime: Equatable, Sendable {
                 seconds + "(?:" + unit + ")?" + join + seconds + unit + ")"
             let pattern = #"(?<![0-9:.])(?:"# + span + "|" + point + ")(?![0-9])"
             let text = question.precomposedStringWithCompatibilityMapping.lowercased()
+            // A seconds fragment may be relative to an earlier minute or
+            // hour. Never treat that suffix as seconds from the beginning.
+            if text.range(of:#"[0-9〇零一二三四五六七八九十百两]\s*(?:分(?:钟)?|小时|(?:h(?:ours?)?|m(?:in(?:ute)?s?)?)(?![a-z]))\s*[0-9〇零一二三四五六七八九十百两]"#,options:.regularExpression) != nil {
+                throw MaterialRange.manual
+            }
             // Do not select just the numeric end of a mixed-numeral interval.
             // Unsupported time expressions need a reviewed range.
             if text.range(of:#"[〇零一二三四五六七八九十百两]\s*(?:秒|分钟|(?:到|至|[-–—~])\s*[0-9〇零一二三四五六七八九十百两]+秒?)|\bsecs?\.\s*(?:to|through|[-–—~])"#,options:.regularExpression) != nil {
