@@ -81,6 +81,44 @@ struct HistoryPrecisionTests {
         #expect(!reply.trace.sources.contains { $0.kind == .memory })
     }
 
+    @Test func unnamedImmediateEditTravelsWithTheAnchorButNotAcrossMissingEvidence() async throws {
+        for hidden in [false,true] {
+            let f = try await OperationFixture()
+            defer { f.cleanup() }
+            let chat = ContinuityConversation(fixture:f)
+            let first = try await chat.reply("演示稿 CH27 的背景用白色。",answer:"好的。")
+            let edit = try await chat.reply("改用浅青色，其余保持不变。",peer:true,
+                file:hidden ? ChatFileAttachment(name:"one.txt",text:"once") : nil,answer:"好的。")
+            try await chat.reply("另一个组织的会议已经取消。",answer:"好的。")
+            for i in 0..<5 {
+                try await chat.reply("Progress \(i)",answer:String(repeating:"data ",count:1030)+String(i))
+            }
+            let claim = try await chat.submit("演示稿 CH27 的背景用什么颜色？")
+            let plan = try await chat.plan(claim)
+            let visible = try plan.input.reviewableText()
+            #expect(!visible.contains("另一个组织"))
+            #expect(visible.contains("浅青色") == !hidden)
+            if hidden { continue }
+            let cite = try #require(plan.trace.sources.first { $0.location.id == edit.claim.origin })
+            #expect(visible.contains("白色"))
+            let snapshot = await chat.service.store.snapshot()
+            let policy = DispatchPolicy(claim:claim,model:f.model,plan:plan,registry:chat.registry)
+            try policy.validate(snapshot)
+            for id in [first.claim.origin,edit.claim.origin] {
+                var revoked = snapshot
+                try revoked.editMemory(.init(revoked.contextRevision ?? 0,.exclude(id,true)),device:f.peer)
+                #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
+            }
+            try await chat.complete(claim,plan)
+            let final = await chat.service.store.snapshot()
+            guard case let .text(value) = try final.citation(claim.run.id,key:cite.id) else {
+                Issue.record("Missing original edit")
+                return
+            }
+            #expect(value.contains("浅青色"))
+        }
+    }
+
     @Test func keyedCorrectionRemainsVerifiableBeyondAdjacentTurns() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

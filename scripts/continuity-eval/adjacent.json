@@ -1,0 +1,14 @@
+[
+  {"id": "update0", "turns": [["周五去车行取车是 12:35。", "收到。"], ["之前写错了，改成 16:48。", "收到。"], {"fill": 6}], "ask": "周五几点去车行取车？", "peer": true},
+  {"id": "update1", "turns": [["The date for the studio opening is March 14.", "OK."], ["Correction, move it to March 27.", "OK."], {"fill": 6}], "ask": "When is the studio opening?", "peer": true},
+  {"id": "update2", "turns": [["征文封面 CF28 用黑底。", "收到。"], ["改用银色，其余保持不变。", "收到。"], {"fill": 6}], "ask": "征文 CF28 封面最终用什么底色？", "peer": true},
+  {"id": "update3", "turns": [["I will bring the blue backpack on my next walking tour.", "OK."], ["That was cancelled and no replacement has been confirmed.", "OK."], {"fill": 6}], "ask": "Which backpack am I taking on my walking tour?", "peer": true},
+  {"id": "update4", "turns": [["下周四送雨衣到北门。", "收到。"], ["对方来电，原计划取消，时间待定。", "收到。"], {"fill": 6}], "ask": "周几把雨衣送到北门？", "peer": true},
+  {"id": "update5", "turns": [["冬季门票 GT57 路线标记是 FQ74。", "收到。"], ["GT57 现改用 RD82。", "收到。"], {"fill": 6}], "ask": "冬季门票 GT57 路线用哪个标记？", "peer": true},
+  {"id": "update6", "turns": [["周一在工作室聚餐。", "收到。"], ["新任务。改成周三，按此处理。", "收到。"], {"fill": 6}], "ask": "哪天在工作室聚餐？", "peer": true},
+  {"id": "update7", "turns": [["The venue for the reception is pier three.", "OK."], ["Moved my violin lesson to pier nine.", "OK."], {"fill": 6}], "ask": "Where is the reception?", "peer": true},
+  {"id": "update8", "turns": [["周四看画展。", "收到。"], ["周六的电影取消，时间待定。", "收到。"], {"fill": 6}], "ask": "周几看画展？", "peer": true},
+  {"id": "update9", "turns": [["明天下午带棉被到宿舍。", "收到。"], ["改用毛毯，其他不变。", "收到。", "HIDDEN99"], {"fill": 6}], "ask": "带什么去宿舍？", "peer": true},
+  {"id": "update10", "turns": [["Store my canoe by the lake.", "OK."], ["Use the garage instead. Keep the rest the same.", "OK."], {"fill": 6}], "ask": "Where is my canoe being stored?", "peer": true},
+  {"id": "update11", "turns": [["Team emblem is the red cape.", "OK."], ["I agree, use that one.", "OK."], {"fill": 6}], "ask": "What is the team emblem?", "peer": true}
+]
