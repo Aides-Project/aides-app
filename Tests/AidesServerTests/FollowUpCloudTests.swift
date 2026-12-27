@@ -8,7 +8,8 @@ import Testing
 /// Only the transport is replaced. Exercise the regular consent, dispatch,
 /// invalidation and completion paths, including a change during the first call.
 struct FollowUpCloudTests {
-    @Test(arguments: [ChatFollowUpMode.queue, .steer], ["approved", "revoked", "rotated", "changed", "legacy", "shared"])
+    @Test(arguments: [ChatFollowUpMode.queue, .steer],
+          ["approved", "revoked", "rotated", "changed", "legacy", "shared", "empty", "lookup", "source", "stale"])
     func recheckEachDelivery(_ mode: ChatFollowUpMode, _ change: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -33,23 +34,26 @@ struct FollowUpCloudTests {
         // Workspace.send omits preference approval for a plain cloud message.
         // Keep an older client's explicit preference grant as a separate control.
         let permitsPreference = change == "legacy" || change == "shared"
-        let succeeds = change == "approved" || permitsPreference
+        let succeeds = change == "approved" || permitsPreference || change == "empty"
         var selection = TurnSelection(revision: try #require(start.contextRevision))
         selection.modelID = route.modelID
         selection.connectionID = route.connectionID
         selection.credentialRevision = route.credentialRevision
-        selection.preferenceRevision = preference
-        selection.approvePreference = true
+        selection.preferenceRevision = change == "stale" ? preference - 1 : preference
+        if change == "shared" { selection.approvePreference = true }
+        if change == "lookup" { selection.lookup = true }
+        if change == "source" { selection.approved = [UUID()] }
+        let reviewed = ["shared", "empty", "lookup", "source", "stale"].contains(change)
         let source = NewMessage(text:question,modelID:model.id,approveCloud:true,
             cloudPreferenceRevision:permitsPreference ? preference : nil,
             computerObservation:nil,attachments:nil,toolkitResourceID:nil,toolkitMailAccountID:nil,
-            selection:change == "shared" ? selection : nil, expectedRoute:route,requestID:UUID())
+            selection:reviewed ? selection : nil, expectedRoute:route,requestID:UUID())
         _ = try await f.service.message(in:f.chat.id,input:source,deviceID:f.owner)
         let parent = try #require(try await store.claimQueuedReply())
         let current = await store.snapshot()
         let run = try #require(current.chatState(for:f.peer).tasks.first { $0.id == parent.run.id })
         let workspace = try #require(current.workspaceID)
-        @Sendable func submit(_ value: String, allow: Bool, revision: Int) async throws -> AppState {
+        @Sendable func submit(_ value: String, allow: Bool, revision: Int?) async throws -> AppState {
             let request = ChatFollowUpRequest(workspaceID:workspace,chatID:f.chat.id,taskID:run.id,
                 originMessageID:parent.origin,attemptID:run.followUpAttemptID,requestID:UUID(),mode:mode,
                 text:value,expectedRoute:route,approveCloud:allow,cloudPreferenceRevision:revision)
@@ -57,14 +61,22 @@ struct FollowUpCloudTests {
         }
         let secret = "sk-" + String(repeating:"A",count:36)
         await #expect(throws:(any Error).self) { try await submit("Unapproved DY23", allow:false,revision:preference) }
+        await #expect(throws:(any Error).self) { try await submit("No review VG41", allow:true,revision:nil) }
         await #expect(throws:(any Error).self) { try await submit("Outdated NG83", allow:true,revision:preference + 1) }
         await #expect(throws:(any Error).self) { try await submit(secret, allow:true,revision:preference) }
         #expect(await store.snapshot().chatState(for:f.owner).chatFollowUps.isEmpty)
+        if ["lookup", "source", "stale"].contains(change) {
+            await #expect(throws:(any Error).self) { try await submit(text,allow:true,revision:preference) }
+            let rejected = await store.snapshot()
+            #expect(rejected.context.calls.isEmpty && rejected.runs.count == 1)
+            #expect(rejected.chatState(for:f.owner).chatFollowUps.isEmpty)
+            return
+        }
         let bodies = Mutex<[String]>([])
         let client = ModelClient(exchange:{ outbound in
             let body = String(decoding:try #require(outbound.httpBody),as:UTF8.self)
             let step = bodies.withLock { $0.append(body); return $0.count }
-            for forbidden in [secret,"fixture-only","DY23","NG83","FX29"] { #expect(!body.contains(forbidden)) }
+            for forbidden in [secret,"fixture-only","DY23","VG41","NG83","FX29"] { #expect(!body.contains(forbidden)) }
             #expect(body.contains("PT83") == (permitsPreference && (step == 1 || mode == .steer)))
             if step == 1 {
                 try #require(body.contains(question) && !body.contains(text))
