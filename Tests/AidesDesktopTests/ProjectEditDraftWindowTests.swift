@@ -21,12 +21,15 @@ struct ProjectEditDraftWindowTests {
         // Set only the test process's volatile arguments, never saved prefs.
         let key = UserDefaults.argumentDomain
         let original = UserDefaults.standard.volatileDomain(forName: key)
-        defer { UserDefaults.standard.setVolatileDomain(original, forName: key) }
         try await DesktopLocalization.$shared.withValue(language) {
             for paired in [false, true] {
-                language.language = paired ? .simplifiedChinese : .english
-                let args = original.merging(["aides.language": language.language.rawValue]) { _, new in new }
+                // The argument domain also overrides named suites. Scope it to this window.
+                let target: AppLanguage = paired ? .simplifiedChinese : .english
+                let args = original.merging(["aides.language": target.rawValue]) { _, new in new }
                 UserDefaults.standard.setVolatileDomain(args, forName: key)
+                defer { UserDefaults.standard.setVolatileDomain(original, forName: key) }
+                language.language = target
+                #expect(language.language == target)
                 let host = UUID(), peer = UUID()
                 let workspace = Workspace(preview: true)
                 let requester = paired ? peer : host
