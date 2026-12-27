@@ -23,6 +23,7 @@ struct Run: Codable, Identifiable, Sendable {
     let operationSeal: String?
     /// Independent of the existing check/report capability. Nil on old runs.
     var editSeal: String?
+    var projectEditAccessNeeded: Bool?
     /// A remote submission ID is a retry key, never a client-chosen message or run ID.
     var submissionID: UUID?
     var submissionDigest: String?
@@ -91,7 +92,9 @@ extension Run {
     func summary() -> RunSummary {
         var result = RunSummary(replyID: id, chat: chatID, input: inputMessageID, model: modelID,
                    created: createdAt, updated: updatedAt, status: status)
-        result.hasOperations = hadComponentReview == true || operationSeal != nil || editSeal != nil || (status == .waiting && ["componentApproval","componentUnknown"].contains(error)) ? true : nil
+        result.hasOperations = hadComponentReview == true || operationSeal != nil || editSeal != nil ||
+            (status == .waiting && ["componentApproval", "componentUnknown"].contains(error)) ? true : nil
+        result.projectEditAccessNeeded = projectEditAccessNeeded
         return result
     }
 }
@@ -117,6 +120,7 @@ extension RunSummary {
         var result = RunSummary(replyID: id, chat: event.chatID, input: event.originMessageID, model: modelID,
                           created: createdAt, updated: updatedAt, status: status)
         result.hasOperations = hasOperations
+        result.projectEditAccessNeeded = projectEditAccessNeeded
         return result
     }
 }

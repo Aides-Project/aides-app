@@ -74,6 +74,9 @@ extension ServerState {
             try request.admitProjectEdit(input, message: message, run: reply, chat: app.chats[index],
                                          state: self, workspace: editWorkspace)
             reply.editSeal = try request.editIntent.map { try TaskBasis.fingerprint($0) }
+            if let block = request.editBlock, [.authorization, .target, .scope].contains(block) {
+                reply.projectEditAccessNeeded = true
+            }
         }
         runs.append(reply)
         var board = devices ?? DeviceBoard()

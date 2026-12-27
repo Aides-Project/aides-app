@@ -45,6 +45,10 @@ struct ProjectEditAdmissionTests {
         let snapshot = await f.service.store.snapshot()
         #expect(snapshot.context.requests[missing.taskID]?.editIntent == nil)
         #expect(snapshot.runs.count == 3)
+        let summaries = snapshot.runs.map { $0.summary() }
+        let data = try AppJSON.encoder().encode(summaries)
+        let display = try AppJSON.decoder().decode([RunSummary].self, from: data)
+        #expect(display.filter { $0.projectEditAccessNeeded == true }.map(\.id) == [missing.taskID])
         for question in ["建议文件修改：修改 A.md", "Explain how to edit A.md.", "先不要修改 A.md", "刚才改了什么"] {
             let pin = try await send(question, f)
             #expect(pin.editIntent == nil && pin.editBlock == nil)

@@ -8,6 +8,8 @@ public struct RunSummary: Identifiable, Codable, Sendable {
     public let inputMessageID: UUID?
     public var modelID: UUID?
     public var hasOperations: Bool?
+    /// Historical guidance only. Always refresh the folder grant before acting.
+    public var projectEditAccessNeeded: Bool?
     public var status: WorkStatus
     public var error: String?
     public let createdAt: Date
@@ -29,6 +31,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
 
     enum Keys: String, CodingKey {
         case id, title, chatID = "threadID", inputMessageID, modelID, hasOperations, status, error, createdAt, updatedAt, kind
+        case projectEditAccessNeeded
         case parentID, scheduledAt, scheduleID, computerObservationID, toolkitGrant, toolkitMailGrant, toolkitReceipt
         case toolkitLocalSelection, toolkitMailSuggestion, toolkitSuggestion, toolkitSuggestionMessageID
         case toolkitLocalDeviceID, sharedMemories
@@ -40,6 +43,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
         title = try box.decode(String.self, forKey: .title)
         chatID = try box.decodeIfPresent(UUID.self, forKey: .chatID)
         inputMessageID = try box.decodeIfPresent(UUID.self, forKey: .inputMessageID)
+        projectEditAccessNeeded = try box.decodeIfPresent(Bool.self, forKey: .projectEditAccessNeeded)
         hasOperations = try box.decodeIfPresent(Bool.self, forKey: .hasOperations)
         modelID = try box.decodeIfPresent(UUID.self, forKey: .modelID)
         status = try box.decode(WorkStatus.self, forKey: .status)
@@ -65,6 +69,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
         try box.encode(title, forKey: .title)
         try box.encodeIfPresent(chatID, forKey: .chatID)
         try box.encodeIfPresent(inputMessageID, forKey: .inputMessageID)
+        try box.encodeIfPresent(projectEditAccessNeeded, forKey: .projectEditAccessNeeded)
         try box.encodeIfPresent(hasOperations, forKey: .hasOperations)
         try box.encodeIfPresent(modelID, forKey: .modelID)
         try box.encode(status, forKey: .status)
