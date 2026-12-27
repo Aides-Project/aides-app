@@ -41,10 +41,11 @@ struct WidgetFaceModel: Equatable, Sendable {
     let rows: [WidgetFaceRow]
     let trend: [Double]
     let message: String?
+    let statusCaption: String?
 
     init(title: String, size: WidgetGridSize, state: WidgetFaceState = .normal,
          rows: [WidgetFaceRow] = [], trend: [Double] = [], message: String? = nil,
-         presentation: WidgetPresentation? = nil) {
+         presentation: WidgetPresentation? = nil, chinese: Bool? = nil) {
         self.title = title
         self.size = size
         self.state = state == .normal && rows.isEmpty ? .empty : state
@@ -53,11 +54,26 @@ struct WidgetFaceModel: Equatable, Sendable {
         // Never join over missing measurements, or plot an unbounded history.
         self.trend = self.state == .normal && (2...48).contains(trend.count) && trend.allSatisfy(\.isFinite)
             ? trend : []
+        self.statusCaption = self.state == .normal ? nil :
+            self.state.caption(chinese: chinese ?? (DesktopLocalization.shared.language.resolved == .simplifiedChinese))
         if let message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             self.message = message
         } else {
-            self.message = self.state.caption(chinese: DesktopLocalization.shared.language.resolved == .simplifiedChinese)
+            self.message = statusCaption
         }
+    }
+
+    /// Only a complete opening sentence may replace a long explanation.
+    /// The unabridged copy is retained for assistive technology and tooltips.
+    var firstStatusSentence: String? {
+        guard state != .normal, let message, message != statusCaption else { return nil }
+        var first: String?
+        message.enumerateSubstrings(in: message.startIndex..., options: .bySentences) { sentence, _, _, stop in
+            first = sentence?.trimmingCharacters(in: .whitespacesAndNewlines)
+            stop = true
+        }
+        guard let first, !first.isEmpty, first != message, first != statusCaption else { return nil }
+        return first
     }
 
     var accessibilityLabel: String {

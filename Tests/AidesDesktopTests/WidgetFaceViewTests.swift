@@ -17,6 +17,44 @@ struct WidgetFaceViewTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_WIDGET_FACE_RENDER"] == "1"))
+    func longStatusFitsACompleteHintWithoutLosingTheFullAccessibleMessage() throws {
+        for (language, lead, extra) in [
+            ("en", "Check sign-in, the grid and visible fields.", " Access requires a reviewed client and organization consent."),
+            ("zh-Hans", "请检查登录状态、网格和可见字段。", "连接需客户端审核及组织许可。")
+        ] {
+            let full = lead + String(repeating: extra, count: 5)
+            func model(_ message: String, size: WidgetGridSize) -> WidgetFaceModel {
+                WidgetFaceModel.sample(title: "Snapshot", size: size, component: "", entry: "", template: nil,
+                                      copy: ComponentCopy(tables: [:], preferences: [language]),
+                                      state: .error, message: message)
+            }
+            func pixels(_ message: String, size: WidgetGridSize, font: Int) throws -> Data {
+                let frame = WidgetGridGeometry(width: 384).size(for: size)
+                let face = WidgetFace(model: model(message, size: size))
+                    .frame(width: frame.width, height: frame.height)
+                    .environment(\.desktopTypography, DesktopTypography(ui: font))
+                let renderer = ImageRenderer(content: face)
+                renderer.scale = 1
+                return try #require(renderer.cgImage?.dataProvider?.data) as Data
+            }
+            let face = model(full, size: .small)
+            #expect(face.firstStatusSentence == lead)
+            #expect(face.accessibilityLabel == "Snapshot\n" + full)
+            let small = try pixels(full, size: .small, font: 13)
+            let short = try pixels(lead, size: .small, font: 13)
+            #expect(small == short)
+            let large = try pixels(full, size: .large, font: 13)
+            let largeShort = try pixels(lead, size: .large, font: 13)
+            #expect(large != largeShort)
+            let caption = try #require(face.statusCaption)
+            #expect(caption == (language == "en" ? "Could not load data" : "无法载入数据"))
+            let fallback = try pixels(String(repeating: "long ", count: 80), size: .small, font: 20)
+            let compact = try pixels(caption, size: .small, font: 20)
+            #expect(fallback == compact)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_WIDGET_FACE_RENDER"] == "1"))
     func renderingLiveControlsNeverInvokesActions() throws {
         var actions = 0
         let face = WidgetFaceModel(title: "Calendar", size: .small,

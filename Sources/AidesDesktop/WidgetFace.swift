@@ -106,13 +106,9 @@ struct WidgetFaceContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let message = model.message {
-                Label { Text(verbatim: message) } icon: {
-                    Image(systemName: statusIcon)
-                }
-                .desktopUIFont(model.rows.isEmpty ? .body : .callout)
-                .foregroundStyle(statusColor)
-                .lineLimit(model.rows.isEmpty ? nil : 2)
-                .layoutPriority(1)
+                status(message)
+                    .foregroundStyle(statusColor)
+                    .layoutPriority(1)
             }
             if let first = model.rows.first {
                 ViewThatFits(in: .vertical) {
@@ -151,6 +147,31 @@ struct WidgetFaceContent: View {
         .accessibilityLabel(Text(verbatim: model.accessibilityLabel))
         .accessibilityAddTraits(.isStaticText)
         .accessibilityValue(Text(verbatim: ""))
+    }
+
+    private func status(_ message: String) -> some View {
+        Label {
+            if let caption = model.statusCaption {
+                // Measure in the actual column, including a live panel's controls
+                // and the user's type size. Never show a clipped instruction.
+                ViewThatFits(in: .vertical) {
+                    Text(verbatim: message).fixedSize(horizontal: false, vertical: true)
+                    if let first = model.firstStatusSentence {
+                        Text(verbatim: first).fixedSize(horizontal: false, vertical: true)
+                            .help(Text(verbatim: message))
+                    }
+                    Text(verbatim: caption).help(Text(verbatim: message))
+                }
+                .desktopUIFont(.body)
+            } else {
+                // In a populated card the notice shares space with readings.
+                Text(verbatim: message).desktopUIFont(.callout).lineLimit(2)
+                    .help(Text(verbatim: message))
+            }
+        } icon: {
+            Image(systemName: statusIcon)
+        }
+        .labelStyle(.titleAndIcon)
     }
 
     private var statusIcon: String {

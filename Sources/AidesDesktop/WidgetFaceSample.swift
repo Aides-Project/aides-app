@@ -11,7 +11,7 @@ extension WidgetFaceModel {
         let preferences = copy.preferences ?? ComponentCopy.preferred
         let chinese = ComponentCopy.order(preferences).first { ["en", "zh-Hans"].contains($0) } == "zh-Hans"
         func status(_ state: WidgetFaceState, _ message: String? = nil) -> Self {
-            Self(title: title, size: size, state: state, message: message ?? state.caption(chinese: chinese))
+            Self(title: title, size: size, state: state, message: message, chinese: chinese)
         }
         guard state == .normal else { return status(state, message) }
         let page = template ?? .object([:])
