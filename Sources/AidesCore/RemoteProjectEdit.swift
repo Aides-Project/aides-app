@@ -23,12 +23,14 @@ package struct RemoteEditJob: Codable, Equatable, Sendable {
 
 package enum RemoteEditCall: Codable, Equatable, Sendable {
     case poll(UUID)
+    case inventory(UUID, [UUID], [UUID])
     case permit(UUID, UUID, String)
     case deliver(UUID, Data?)
 }
 
 package enum RemoteEditReply: Codable, Equatable, Sendable {
     case idle
+    case revoked([UUID])
     case job(RemoteEditJob)
     case authorized(UUID, UUID, String)
     case accepted(UUID)

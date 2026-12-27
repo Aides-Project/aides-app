@@ -251,7 +251,8 @@ struct ServerClient: Sendable {
         }
         let editFolder = route.count == 3 && route.first == "projects" && route.last == "edit-folder"
         let editHistory = route.count >= 3 && route.first == "tasks" && route[2] == "edit-results"
-        if editFolder || editHistory,
+        let editDevice = route == ["project-edit-device"] || route == ["project-edit-devices"]
+        if editFolder || editHistory || editDevice,
            http.value(forHTTPHeaderField: ProjectEditProtocol.header) != ProjectEditProtocol.version {
             throw ServerError.response(status: 426, message: "Update Aides on the workspace host.")
         }
