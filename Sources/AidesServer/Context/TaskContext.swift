@@ -378,17 +378,24 @@ extension TaskContext {
         let chinese = question.unicodeScalars.contains { $0.properties.isIdeographic }
         let verified = Set(history.revisionOriginals.map(\.id))
         var linked: [(index: Int, score: Int)] = []
-        var best: (index: Int, score: Int)?
+        var matched: [(index: Int, rank: Int)] = []
+        var bestRecent: (index: Int, score: Int)?
         for i in turns.indices.reversed() {
             let user = turns[i][0], reply = turns[i][1]
-            guard user.text.utf8.count <= 512, reply.text.utf8.count <= 384,
+            guard user.text.utf8.count <= 512, reply.text.utf8.count <= 768,
                   !occupied.contains(user.id), !occupied.contains(reply.id),
                   !ranked.contains(user.id), let grant = history.localPairs[user.id], grant.reply == reply.id else { continue }
             if grant.derived {
                 guard verified.contains(user.id) else { continue }
             } else {
-                guard !history.restrictedIDs.contains(reply.id),
-                      ranked.contains(reply.id) || (recent.contains(user.id) && recent.contains(reply.id)) else { continue }
+                guard !history.restrictedIDs.contains(reply.id) else { continue }
+                // Preserve the actual selected excerpt. Do not re-score or
+                // expand it just to recover the associated user statement.
+                if let rank = ranked.firstIndex(of: reply.id) {
+                    matched.append((i,rank))
+                    continue
+                }
+                guard recent.contains(user.id), recent.contains(reply.id) else { continue }
             }
             var terms = [String]()
             let score = subject.score(RecallPolicy.direct(reply.text), matches:&terms)
@@ -408,8 +415,18 @@ extension TaskContext {
                     ? direct.contains(/[a-zA-Z]{3,}\s+[a-zA-Z]{3,}/)
                     : direct.unicodeScalars.contains { $0.properties.isIdeographic }
                 if mixed { linked.append((i, score)) }
-            } else if strong, score > (best?.score ?? 0) {
-                best = (i,score)
+            } else if score > (bestRecent?.score ?? 0) {
+                // In the recent window there is no ranked excerpt. A single
+                // shared word is only a cue if it also occurs in a stronger
+                // earlier user statement and the reply bridges languages.
+                let localized = chinese != user.text.unicodeScalars.contains(where: { $0.properties.isIdeographic })
+                let bridge = !strong && localized && terms.count == 1 && turns[..<i].suffix(Self.nearbyTurns).contains { prior in
+                    guard prior[0].text.utf8.count <= 512, recent.contains(prior[0].id) else { return false }
+                    var overlap = [String]()
+                    _ = subject.score(RecallPolicy.direct(prior[0].text), matches: &overlap)
+                    return overlap.count >= 2 && overlap.contains(terms[0])
+                }
+                if strong || bridge { bestRecent = (i,score) }
             }
         }
         for match in linked.sorted(by: { $0.score > $1.score }).prefix(2) {
@@ -421,15 +438,16 @@ extension TaskContext {
                 quotes.append(.init(original:user, text:user.text, score:8, position:"task/revision"))
             }
         }
-        guard let i = best?.index, !turns[i...].contains(where: { Self.startsScope($0[0].text) }) else { return }
-        let user = turns[i][0], reply = turns[i][1]
-        if recent.contains(user.id) {
-            retained.insert(user.id)
-        } else if quotes.count <= 4,
-                  quotes.reduce(0, { $0 + $1.text.utf8.count }) + user.text.utf8.count + reply.text.utf8.count <= Self.budget {
-            suppressed.insert(reply.id)
+        if let i = bestRecent?.index, !turns[i...].contains(where: { Self.startsScope($0[0].text) }) {
+            retained.insert(turns[i][0].id)
+        }
+        var room = Self.budget - quotes.reduce(0) { $0 + $1.text.utf8.count }
+        for hit in matched.sorted(by: { $0.rank < $1.rank }).prefix(2) {
+            let user = turns[hit.index][0]
+            guard quotes.count < 6, user.text.utf8.count <= room,
+                  !turns[hit.index...].contains(where: { Self.startsScope($0[0].text) }) else { break }
             quotes.append(.init(original:user, text:user.text, score:8))
-            quotes.append(.init(original:reply, text:reply.text, score:8, position:"task/pair"))
+            room -= user.text.utf8.count
         }
     }
 
@@ -455,7 +473,7 @@ extension TaskContext {
             // Keep a substantial original intact only with a matching identifier
             // or several terms. A long unrelated response is not an anchor.
             if cost > 1200 && score < 512 && (words.count < 3 || score < 6) { continue }
-            if related.contains(user.id) || score >= 512 || (words.count >= 2 && score >= 5) {
+            if related.contains(user.id) || score >= 512 || (words.count >= 2 && score >= 4) {
                 hits.append((i,related.contains(user.id) ? max(score,8) : score))
             }
         }
