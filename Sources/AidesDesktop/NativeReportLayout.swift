@@ -25,7 +25,7 @@ enum NativeReportLabel {
     }
 
     /// A resource ID can be the only name. Use it also for ambiguous choices,
-    /// never as the identity of the picker selection.
+    /// while keeping the picker selection keyed by the original ID.
     static func name(_ title: String, id: String, duplicates: Bool) -> String {
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, title != id else { return id }
         return duplicates ? "\(title) (\(id))" : title

@@ -11,6 +11,7 @@ struct AnalyticsNativePanel: View {
     @ViewState private var failed = false
     @ViewState private var reload = UUID()
     @ViewState private var reviewing: AnalyticsResourceReview?
+    @ViewState private var reviewUnavailable = false
 
     static func applies(_ binding: ComponentJSON, client: ComponentClient) -> Bool {
         guard binding.text("kind") == "view" else { return false }
@@ -29,6 +30,7 @@ struct AnalyticsNativePanel: View {
             } else if let session, session.current {
                 AnalyticsNativeControls(session:session) { id in
                     reviewing = AnalyticsResourceReview(session,client:client,id:id)
+                    reviewUnavailable = reviewing == nil
                 }
                 .disabled(session.locked)
                 .sheet(item:$reviewing) { review in
@@ -57,6 +59,12 @@ struct AnalyticsNativePanel: View {
                     try? await Task.sleep(for:.seconds(max(0,session.deadline.timeIntervalSinceNow)))
                     if !Task.isCancelled { session.close() }
                 }
+                if reviewUnavailable {
+                    Text(ccText("Could not open access review. Reload the sources and try again.",
+                                "无法打开访问复核，请重新载入来源后重试。"))
+                        .foregroundStyle(DesktopWarning())
+                    Button(L10n.text("Reload")) { reload = UUID() }.disabled(session.locked)
+                }
             } else if session != nil || failed {
                 Text(ccText("Check the connection and display permissions in Manage sources, then reload.",
                             "请在管理来源中检查连接和展示权限，然后重新载入。"))
@@ -79,6 +87,7 @@ struct AnalyticsNativePanel: View {
         session?.close()
         session = nil
         failed = false
+        reviewUnavailable = false
         guard let context = ChatSession(workspace), !workspace.isPreview,
               let id = workspace.currentWorkspaceID, client.catalog?["workspaceID"] == .string(id.uuidString),
               let item = client.installations.first(where:{ $0["id"] == binding["installation"] })

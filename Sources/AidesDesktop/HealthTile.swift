@@ -64,11 +64,19 @@ struct HealthTile: View {
                    let result = session.result, let deadline = session.deadline, deadline > .now {
                     Text(metric.name).desktopUIFont(.headline)
                     reading(result, metric:metric)
-                    let until = deadline.formatted(.dateTime.locale(L10n.locale).hour().minute().second())
-                    Text(ccText("Hidden at \(until)", "将于 \(until) 隐藏"))
-                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                    Button(result == .loading ? L10n.text("Cancel") : ccText("Hide reading", "隐藏读数")) { session.clear() }
-                        .accessibilityIdentifier("health-tile-hide")
+                    if case .average = result {
+                        let until = deadline.formatted(.dateTime.locale(L10n.locale).hour().minute().second())
+                        Text(ccText("Hidden at \(until)", "将于 \(until) 隐藏"))
+                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                    }
+                    NativeReportLine {
+                        if result == .timedOut, let option = available.first(where: { $0.metric == metric.rawValue }) {
+                            Button(ccText("Try again", "重试")) { show(option,metric:metric) }
+                                .accessibilityIdentifier("health-tile-retry")
+                        }
+                        Button(actionTitle(result)) { session.clear() }
+                            .accessibilityIdentifier("health-tile-hide")
+                    }
                 } else {
                     Label(ccText("Readings hidden", "读数已隐藏"), systemImage:"lock")
                         .foregroundStyle(DesktopSecondary())
@@ -126,6 +134,14 @@ struct HealthTile: View {
         }
     }
 
+    private func actionTitle(_ result: HealthTileSession.Result) -> String {
+        switch result {
+        case .loading: L10n.text("Cancel")
+        case .average: ccText("Hide reading", "隐藏读数")
+        default: ccText("Back to metrics", "返回指标选择")
+        }
+    }
+
     @ViewBuilder private func reading(_ result: HealthTileSession.Result, metric: HealthTileSession.Metric) -> some View {
         switch result {
         case .loading: ProgressView().controlSize(.small).accessibilityLabel(metric.name)
@@ -133,8 +149,7 @@ struct HealthTile: View {
         case .offline: Text(ExternalServiceState.offline.message)
         case .denied: Text(ccText("Check access to this metric in Area Settings.",
                                   "请在领域设置中检查此项指标的查看权限。"))
-        case .timedOut: Text(ccText("Reading timed out. Hide it and choose a metric to try again.",
-                                    "读取超时。隐藏读数后可重新选择指标重试。"))
+        case .timedOut: Text(ccText("Reading timed out.", "读取超时。"))
         case .rateLimited: Text(ccText("Request limit reached. Try again later.", "已达到请求上限，请稍后再试。"))
         case .unavailable: Text(ccText("Reading unavailable. Check access in the view.", "读数不可用，请打开页面检查访问权限。"))
         case let .average(value,days,partial,fetched):

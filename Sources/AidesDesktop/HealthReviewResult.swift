@@ -76,6 +76,7 @@ struct HealthReviewResult: View {
         case "empty": ccText("No records in these periods.", "这两个区间没有记录。")
         case "rateLimited": ccText("Request limit reached.", "已达到请求上限。")
         case "offline": ccText("Source offline. Reconnect and refresh.", "来源离线，请连接后刷新。")
+        case "timeout", "timedOut": ccText("Reading timed out. Refresh to try again.", "读取超时，请刷新重试。")
         case "denied": ccText("Check access to this metric.", "请检查此指标的授权。")
         default: ccText("Check the account or choose fewer days.", "请检查账户或缩短区间。")
         }
