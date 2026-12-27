@@ -38,8 +38,15 @@ struct NextcloudAccountEditor: View {
             Form {
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
-                        ComponentLabel(item: item)
+                        ComponentLabel(item: item, title: item.componentName)
+                        if !item.isOfficial {
+                            Text(verbatim: item.packageOrigin).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                            if item.text("source") == "github" {
+                                Text(verbatim: item.text("repository")).desktopUIFont(.callout).textSelection(.enabled)
+                            }
+                        }
                         Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                        DisclosureGroup(L10n.text("Technical details")) { item.packageDetails }
                         if let error {
                             Text(verbatim: error).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
                         }
@@ -170,6 +177,11 @@ struct NextcloudAccountEditor: View {
                 Text(ccText("For file queries in chat, allow both metadata queries and local model access.",
                             "如需在聊天中查询文件，请同时允许元数据查询和本地模型访问。"))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            }
+            DisclosureGroup(ccText("Permission codes", "权限代码")) {
+                ForEach(options.scopes(target), id: \.self) { scope in
+                    SettingsDetail(NextcloudCopy.permission(scope), value: scope)
+                }
             }
             Toggle(ccText("I confirm the instance, port, path, network and permissions.",
                           "我已核实实例、端口、路径、网络和权限。"), isOn: $confirmed)

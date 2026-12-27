@@ -105,9 +105,18 @@ struct AccountConnectTarget: Identifiable {
     let revision: Int
     var id: String { item.fieldID + ":" + entry.fieldID }
 
-    private var source: String {
+    private let source: String
+
+    init(item: ComponentJSON, entry: ComponentJSON, revision: Int) {
+        self.item = item
+        self.entry = entry
+        self.revision = revision
+        // packageLabel also includes the installation ID and technical metadata.
+        // Resolve localized titles once per menu, not once per pair of choices.
+        let name = item.componentName
         let title = item.sourceTitle(entry)
-        return title == item.packageLabel || title.isEmpty ? item.packageLabel : item.packageLabel + " (" + title + ")"
+        let service = title == name || title.isEmpty ? name : name + " (" + title + ")"
+        source = item.isOfficial ? service : service + " [" + item.packageOrigin + "]"
     }
 
     func menuTitle(in targets: [Self]) -> String {
@@ -140,6 +149,7 @@ struct AccountsIndex: View {
 
     var body: some View {
         let groups = snapshot.groups(filter)
+        let canAdd = !AccountConnectTarget.targets(items, revision: snapshot.directory.revision).isEmpty
         Section {
             if workspace.deviceID == nil || workspace.deviceID != workspace.files.board.host {
                 Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
@@ -148,7 +158,7 @@ struct AccountsIndex: View {
                 DesktopPicker(L10n.text("Purpose"), selection: $filter, options: AccountsSnapshot.Filter.options)
                     .accessibilityIdentifier("account-purpose-filter")
             }
-            if AccountConnectTarget.targets(items, revision: snapshot.directory.revision).isEmpty {
+            if !canAdd {
                 Text(L10n.text("Install a component with an account connection to add an account."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
@@ -158,7 +168,7 @@ struct AccountsIndex: View {
                 if filter != .all {
                     Text(L10n.text("No accounts match this purpose.")).foregroundStyle(DesktopSecondary())
                     Button(ccText("Show all accounts", "显示全部账户")) { filter = .all }
-                } else if !AccountConnectTarget.targets(items, revision: snapshot.directory.revision).isEmpty {
+                } else if canAdd {
                     Text(L10n.text("No third-party accounts in this workspace.")).foregroundStyle(DesktopSecondary())
                 }
             }

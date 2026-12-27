@@ -31,7 +31,8 @@ struct AccountHierarchyTests {
         let first = try #require(choices.first)
         let second = try #require(choices.last)
         #expect(first.menuTitle(in: choices) != second.menuTitle(in: choices))
-        #expect(!first.menuTitle(in: [first]).contains(first.item.fieldID.prefix(8)))
+        #expect(!first.menuTitle(in: [first]).contains(String(first.item.fieldID.prefix(8))))
+        #expect(!first.menuTitle(in: [first]).contains("\n"))
         #expect(!first.menuTitle(in: choices).contains(" · "))
         #expect(first.revision == 7 && first.item.fieldID != second.item.fieldID)
     }
