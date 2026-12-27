@@ -112,3 +112,23 @@ struct KeyedHistory {
         return segment.hits.filter { $0.score > 0 || $0.linkedEdit || segment.strength == 0 }.map(\.user)
     }
 }
+
+extension KeyedHistory {
+    /// An omitted subject in an undo can refer only to consecutive direct
+    /// edits of the same identifier, never to an arbitrary matching mention.
+    func consecutiveVersions(in prior: ArraySlice<[Message]>) -> [Message]? {
+        let hits = selected.hits
+        guard query.identifiers.count == 1, hits.count >= 2, prior.count >= hits.count,
+              prior.suffix(hits.count).map({ $0[0].id }) == hits.map(\.user.id),
+              hits.allSatisfy({ !$0.tentative && RecallPolicy.direct($0.user.text) == $0.user.text }),
+              let first = hits.first, first.score > 0, HistoryQuery(first.user.text).identifiers.count == 2
+        else { return nil }
+        for hit in hits.dropFirst() {
+            let text = hit.user.text.lowercased()
+            guard let change = text.wholeMatch(of: /([a-z0-9-]+)\s*(?:改[成用为]|换成|更正为)\s*([a-z0-9-]+)[.。]?|(?:change|set|update) ([a-z0-9-]+) to ([a-z0-9-]+)[.。]?/),
+                  let key = change.1 ?? change.3, query.identifiers.contains(String(key)),
+                  HistoryQuery(text).identifiers.count == 2 else { return nil }
+        }
+        return hits.map(\.user)
+    }
+}

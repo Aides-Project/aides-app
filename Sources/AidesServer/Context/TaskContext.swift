@@ -13,6 +13,12 @@ struct TaskContext {
         let text: String
         let score: Int
         var position = "task"
+        var relation: DecisionRelation?
+
+        func label(dated: Bool) -> String {
+            let origin = HistoryExcerpt.label(for: original, partial: text != original.text, dated: dated)
+            return origin + (relation.map { " · " + $0.rawValue } ?? "")
+        }
     }
     var quotes = [Quote]()
     var retained = Set<UUID>()
@@ -192,6 +198,33 @@ struct TaskContext {
             }
         }
         return []
+    }
+
+    /// A version history requires one declared field and consecutive
+    /// changes to that field. Never undo another field by proximity.
+    static func fieldVersions(in turns: ArraySlice<[Message]>) -> (field: String, users: [Message])? {
+        var field: String?
+        var users = [Message]()
+        for pair in turns.suffix(5).reversed() {
+            let user = pair[0]
+            guard user.text.utf8.count <= 512, RecallPolicy.direct(user.text) == user.text else { return nil }
+            let entries = lines(user.text)
+            guard let first = entries.first, entries.map(\.1).joined(separator: "\n") == user.text else { return nil }
+            users.append(user)
+            if case .boundary("task") = first.0 {
+                guard let field else { return nil }
+                var declared = Set<String>()
+                for entry in entries.dropFirst() {
+                    guard case let .field(name) = entry.0, declared.insert(name).inserted else { return nil }
+                }
+                return declared.contains(field) ? (field, Array(users.reversed())) : nil
+            }
+            guard entries.count == 1, case let .correction(name) = first.0,
+                  field == nil || field == name,
+                  !matches(user.text, #"[,，;；]|如果|假设|\b(?:if|unless|when)\b"#) else { return nil }
+            field = name
+        }
+        return nil
     }
 
     /// A broken adjacency still allows an independently named saved fact.
