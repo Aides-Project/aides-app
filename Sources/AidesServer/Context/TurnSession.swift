@@ -314,7 +314,7 @@ struct TurnSession: Sendable {
     /// Local read-only storage has no remote parameters or write capability.
     /// Never copy the reply transcript, or let unverified text select a binding.
     private mutating func planningChoice() -> [String] {
-        guard local, componentStore != nil, selection == nil, !usedWorkspace,
+        guard local, componentStore != nil, selection?.onlyPlanningMethod != false, !usedWorkspace,
               request.projectWork == nil, request.handoffDigest == nil, request.sensitiveReply == nil,
               base.attachments.isEmpty, mailSources.isEmpty, !catalog.operations.isEmpty,
               catalog.operations.allSatisfy({ $0.effects == "read" && !$0.mutatingAction &&
@@ -322,13 +322,33 @@ struct TurnSession: Sendable {
         if history.previousUnavailable {
             return ["Previous list unavailable. Stop and ask for a fresh choice."]
         }
-        let pairs = history.taskTurns.suffix(3)
+        let pairs = history.planningTurns
         guard !pairs.isEmpty, question.utf8.count <= 1024 else { return [] }
         let selectionNow = TaskContext.hasChoice(question)
         let refers = selectionNow || TaskContext.continues(question) ||
             question.range(of: #"上次|之前|刚才|选定|原先|更正|刚选|\b(chosen|selected|updated|previous|same|that|those)\b"#,
                            options: [.regularExpression, .caseInsensitive]) != nil
-        guard refers else { return [] }
+        // A short immediately preceding user instruction can identify a
+        // catalog subject or a branch in the selected method without an
+        // explicit correction label. Require shared content, not recency alone.
+        func linked(_ text: String) -> Bool {
+            guard let last = pairs.last?.first, last.text == text,
+                  !text.contains("?"), !text.contains("？") else { return false }
+            let terms = HistoryQuery(text)
+            var questionHits = [String]()
+            let overlap = terms.score(question, matches: &questionHits)
+            if overlap >= 4 && !questionHits.isEmpty {
+                for entry in catalog.operations where issued.contains(entry.handle) {
+                    var topic = [String]()
+                    _ = terms.score(entry.title, matches: &topic)
+                    if topic.contains(where: questionHits.contains) { return true }
+                }
+            }
+            guard let method = selection?.skill,
+                  let guide = items.first(where: { $0.kind == .skill && $0.source.id == method && $0.required }),
+                  guide.text.utf8.count <= 6144 else { return false }
+            return terms.score(guide.text) >= 6 && HistoryQuery(question).score(guide.label + " " + guide.text) >= 4
+        }
         var clues = [Message]()
         var needsList = selectionNow
         for pair in pairs.reversed() {
@@ -338,7 +358,7 @@ struct TurnSession: Sendable {
             let choice = TaskContext.hasChoice(user.text)
             let update = user.text.range(of: #"^(?:更正|更新|修改|correction|update)\s*[:：]"#,
                                           options: [.regularExpression, .caseInsensitive]) != nil
-            guard choice || update else { break }
+            guard (refers && (choice || update)) || (clues.isEmpty && linked(user.text)) else { break }
             clues.append(user)
             needsList = choice
         }
@@ -346,8 +366,8 @@ struct TurnSession: Sendable {
         var uses = Set<SourceUse>()
         var lines = ["Prior context only. Suggestions are unverified. Recheck identity and scope. Never infer authority."]
         for message in clues.reversed() {
-            let revision = history.version(of: message)
-            guard message.text.utf8.count <= 384, history.planningMessage(message.id, revision: revision) != nil,
+            guard let revision = history.planningRevision(message.id),
+                  message.text.utf8.count <= 384, history.planningMessage(message.id, revision: revision) != nil,
                   ServerState.safeNote(message.text) else { return [] }
             uses.insert(.recentChoice(message.id, revision, message.role, message.text))
             lines.append(message.role.rawValue + " · " + message.text)

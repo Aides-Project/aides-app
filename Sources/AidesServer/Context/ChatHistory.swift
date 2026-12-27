@@ -1,6 +1,17 @@
 import AidesCore
 import Foundation
 
+extension TurnSelection {
+    // A method-only selection cannot open the rest of the reply history.
+    var onlyPlanningMethod: Bool {
+        guard let skill else { return false }
+        return reference == nil && workspaceSources == nil && handoffChatID == nil && record == nil &&
+            canvasSummary == nil && canvasRevision == nil && reportCanvas == nil && analysisConnector == nil &&
+            analysisDocuments == nil && documents.isEmpty && (approved.isEmpty || approved == [skill]) &&
+            !lookup && approvePreference != true && approveRecord != true && connectionID == nil
+    }
+}
+
 struct ChatHistory {
     let order: [UUID: Int]
     let recent: [Message]
@@ -10,6 +21,8 @@ struct ChatHistory {
     let recentSinceGap: Int?
     let localPairs: [UUID: LocalPair]
     let taskTurns: ArraySlice<[Message]>
+    private let planningTail: [(Int, [Message])]
+    var planningTurns: [[Message]] { planningTail.map(\.1) }
 
     /// Older derived user corrections stay private to the final local reply.
     /// The history tools continue to see only their original catalog.
@@ -100,15 +113,17 @@ struct ChatHistory {
         let taskIDs = Set(state.runs.map(\.id))
         var restricted = Set<UUID>()
         var pairs = [UUID: LocalPair]()
-        let localRequest = request.flatMap { pin in
+        let planningRequest = request.flatMap { pin in
             local && chat.archivedAt == nil && pin.scope.workspaceID == state.workspaceID &&
                 pin.basisVersion == 1 && pin.basis?.target.provider.isLocal == true &&
                 pin.sensitiveReply == nil && pin.projectWork == nil && pin.handoffDigest == nil &&
-                pin.editIntent == nil && pin.selection == nil && pin.basis?.attachmentDigest == nil &&
+                pin.editIntent == nil && pin.selection?.onlyPlanningMethod != false && pin.basis?.attachmentDigest == nil &&
                 pin.deviceTurn?.action == nil && pin.deviceTurn?.target == nil && pin.deviceTurn?.clarify != true &&
                 state.app.devices.contains(where: { $0.id == pin.deviceID }) &&
                 (try? state.resolve(chat))?.path == pin.scope.path ? pin : nil
         }
+        let localRequest = planningRequest?.selection == nil ? planningRequest : nil
+        var tail = [(Int, [Message])]()
         var positions = [UUID: Int]()
         var turns = [[Message]]()
         var start = 0
@@ -119,6 +134,7 @@ struct ChatHistory {
             let next = i + 1 < index ? messages[i + 1] : nil
             let before = turns.count
             defer {
+                if index - i <= 6 && tail.last?.1.first?.id != user.id { tail.removeAll() }
                 // Neither side of a gap may supply a definition for the other.
                 if turns.count == before || pairs[user.id] == nil { start = turns.count }
                 if turns.count == before, localRequest != nil, let next, next.role == .assistant,
@@ -136,12 +152,17 @@ struct ChatHistory {
                 guard task.status == .completed, let next, next.role == .assistant, next.id == task.id else { continue }
                 guard user.attachments?.isEmpty != false, task.matches(user) else { continue }
                 if let request {
-                    let pair = level == .ordinary ? localRequest.flatMap {
+                    let check = index - i <= 6 ? planningRequest : localRequest
+                    let pair = level == .ordinary ? check.flatMap {
                         LocalPair(task, user: user, answer: next, state: state, request: $0)
                     } : nil
                     guard state.canReplay(task, for: request, local: local, parents: pairs,
-                                          candidate: pair) else { continue }
-                    if let pair {
+                                          candidate: localRequest == nil ? nil : pair) else { continue }
+                    if index - i <= 6, let pair, !pair.derived, state.context.traces[task.id]?.restricted == false {
+                        if let last = tail.last, i == 0 || last.1.last?.id != messages[i - 1].id { tail.removeAll() }
+                        tail.append((pair.revision, [user, next]))
+                    }
+                    if let pair, localRequest != nil {
                         pairs[task.id] = pair
                         pairs[user.id] = pair
                     }
@@ -168,6 +189,7 @@ struct ChatHistory {
             positions[user.id] = i
             if let next, next.role == .assistant, turns.count > before { positions[next.id] = i + 1 }
         }
+        planningTail = tail.last?.1.last?.id == messages.last?.id ? tail : []
         order = positions
         var cost = 0
         var count = 0
@@ -199,10 +221,12 @@ struct ChatHistory {
 
     /// Only ordinary committed originals in the uninterrupted recent tail.
     /// A planner cannot promote imports, derived turns or a withdrawn grant.
+    func planningRevision(_ id: UUID) -> Int? {
+        planningTail.first { $0.1.contains(where: { $0.id == id }) }?.0
+    }
+
     func planningMessage(_ id: UUID, revision: Int) -> Message? {
-        guard !previousUnavailable, let pair = localPairs[id], pair.revision == revision,
-              !pair.derived, !restrictedIDs.contains(id),
-              taskTurns.suffix(3).contains(where: { $0.last?.id == pair.reply }) else { return nil }
+        guard !previousUnavailable, planningRevision(id) == revision else { return nil }
         return recent.suffix(6).first { $0.id == id }
     }
 
