@@ -4,10 +4,14 @@ import Foundation
 extension OperationGateway {
     /// Internal capability of the running agent. Neither the selection API nor
     /// a review client can submit a tool command or an automatic decision.
-    func runProjectEdits(claim: ClaimedReply, model: ModelProfile, store: StateStore<ServerState>,
+    func runProjectEdits(claim: ClaimedReply, model: ModelProfile?, store: StateStore<ServerState>,
                          operation: UUID, commands: [ProjectToolEdit]?, step: Int = 0) async throws -> ProjectEditPlan? {
         let state = await store.snapshot()
-        if let intent = state.context.requests[claim.run.id]?.editIntent,
+        if let save = claim.run.weeklySave {
+            guard model == nil else { throw ProjectIO.changed }
+            try save.verify(commands, step: step)
+        }
+        if let intent = state.context.requests[claim.run.id]?.editIntent ?? claim.run.weeklySave?.intent,
            state.editFolders?[intent.project]?.remoteSelection != nil {
             guard operation == (try ProjectToolEdit.operation(run: claim.run.id, step: step)) else { throw ProjectIO.changed }
             let scope = try toolScope(claim, model, state)
@@ -18,9 +22,10 @@ extension OperationGateway {
         return try await store.applyRunEdits(self, claim: claim, model: model, operation: operation, commands: commands, step: step)
     }
 
-    func toolScope(_ claim: ClaimedReply, _ model: ModelProfile,
+    func toolScope(_ claim: ClaimedReply, _ model: ModelProfile?,
                    _ state: ServerState, status: WorkStatus = .running) throws -> ProjectEditToolPlan {
         try Task.checkCancellation()
+        guard let model else { return try reportScope(claim, state: state, status: status) }
         try claim.validate(in: state, model: model, status: status)
         guard let request = state.context.requests[claim.run.id], let intent = request.editIntent,
               request.attemptID == claim.owner.attemptID, request.needsNewApproval != true,
@@ -29,7 +34,11 @@ extension OperationGateway {
         return ProjectEditToolPlan(grant: grant, intent: intent, run: claim.run)
     }
 
-    private func waitingEdit(run id: UUID, workspace: UUID, state: ServerState) throws -> (ClaimedReply, ModelProfile) {
+    private func waitingEdit(run id: UUID, workspace: UUID, state: ServerState) throws -> (ClaimedReply, ModelProfile?) {
+        if let run = state.runs.first(where: { $0.id == id }), let save = run.weeklySave {
+            guard save.intent.workspace == workspace else { throw ProjectIO.changed }
+            return (save.claim(run), nil)
+        }
         guard let run = state.runs.first(where: { $0.id == id }),
               run.status == .waiting, run.error == "projectEditApproval",
               let request = state.context.requests[id], let attempt = request.attemptID,
@@ -77,7 +86,7 @@ extension OperationGateway {
         if !decision.selected.isEmpty {
             let history = try journal.batches(project: scope.grant.project)
             try batch.rejectUnresolvedOverlap(history)
-            let prior = try ProjectEditStep.recheck(batch, intent: scope.intent, history: history)
+            let prior = try ProjectEditStepDependency.recheck(batch, intent: scope.intent, history: history)
             let items = batch.plan.items
             let risk = ProjectEditRiskPolicy.risk(items, prior: prior)
             guard try policy.editRule(grant: scope.grant, setting: scope.intent.setting,
@@ -92,6 +101,7 @@ extension OperationGateway {
 
 private extension ProjectEditToolPlan {
     func validate(_ batch: ProjectEditBatch) throws {
+        try run.weeklySave?.verify(batch.plan.items)
         guard batch.action == .apply, batch.grant == grant, batch.plan.run == run.id,
               batch.chat == run.chatID, batch.origin == run.inputMessageID,
               batch.requester == intent.device, batch.policy == intent.setting?.version,
@@ -106,7 +116,7 @@ private extension ProjectEditToolPlan {
 extension StateStore where State == ServerState {
     /// Revalidate the claim after acquiring the journal and before each
     /// individual dispatch. A retry observes the durable result only.
-    fileprivate func applyRunEdits(_ gateway: OperationGateway, claim: ClaimedReply, model: ModelProfile,
+    fileprivate func applyRunEdits(_ gateway: OperationGateway, claim: ClaimedReply, model: ModelProfile?,
                                    operation: UUID, commands: [ProjectToolEdit]?, step: Int) async throws -> ProjectEditPlan? {
         guard gateway.registry.workspace.standardizedFileURL == storageDirectory.standardizedFileURL,
               operation == (try ProjectToolEdit.operation(run: claim.run.id, step: step)) else { throw ProjectIO.changed }
@@ -128,6 +138,7 @@ extension StateStore where State == ServerState {
             guard step > 0 || !history.contains(where: { $0.plan.run == claim.run.id }) else { throw ProjectIO.changed }
             let proposal = try scope.prepare(commands, operation: operation, history: history, step: step)
             var batch = proposal.batch
+            try claim.run.weeklySave?.verify(batch.plan.items)
             _ = try gateway.toolScope(claim, model, state)
             try journal.saveBatch(&batch)
             submitted = true
@@ -169,7 +180,8 @@ extension StateStore where State == ServerState {
               let run = state.runs.first(where: { $0.id == batch.plan.run }),
               run.status == .waiting, run.error == "projectEditApproval",
               batch.plan.id == (try state.waitingEditID(run.id)) else { return }
-        try releaseEditWait(run: run.id, origin: batch.origin, chat: batch.chat, grant: batch.grant, operation: batch.plan.id)
+        try releaseEditWait(run: run.id, origin: batch.origin, chat: batch.chat, grant: batch.grant,
+                            operation: batch.plan.id, outcome: batch.plan.items.first?.status)
     }
 
     /// Called only with the authenticated target's journal projection. A
@@ -197,16 +209,22 @@ extension StateStore where State == ServerState {
                       intent.allows($0.kind, path: $0.name, destination: $0.destination)
               })
         else { throw ProjectIO.changed }
-        try releaseEditWait(run: run.id, origin: intent.origin, chat: intent.chat, grant: grant, operation: operation)
+        try releaseEditWait(run: run.id, origin: intent.origin, chat: intent.chat, grant: grant,
+                            operation: operation, outcome: exact.first?.status)
     }
 
-    private func releaseEditWait(run: UUID, origin: UUID, chat: UUID, grant: ProjectEditGrant, operation: UUID) throws {
+    private func releaseEditWait(run: UUID, origin: UUID, chat: UUID, grant: ProjectEditGrant,
+                                 operation: UUID, outcome: ProjectEditStatus?) throws {
         try update { state in
             guard let i = state.runs.firstIndex(where: { $0.id == run }),
                   state.runs[i].inputMessageID == origin, state.runs[i].chatID == chat,
                   state.workspaceID == grant.workspace, state.editFolders?[grant.project] == grant,
-                  state.context.requests[run]?.editIntent?.revision == grant.binding.revision,
                   try state.waitingEditID(run) == operation else { throw ProjectIO.changed }
+            if let save = state.runs[i].weeklySave {
+                guard save.request.binding == grant.binding.revision, let outcome else { throw ProjectIO.changed }
+                return try state.finishWeeklySave(run, status: outcome)
+            }
+            guard state.context.requests[run]?.editIntent?.revision == grant.binding.revision else { throw ProjectIO.changed }
             state.context.requests[run]?.editWaitID = nil
             state.transitionRun(at: i, to: .queued)
             state.runs[i].updatedAt = .now

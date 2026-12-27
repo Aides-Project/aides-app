@@ -75,3 +75,54 @@ extension OperationGateway {
         return .init(grant: grant, intent: intent, run: run)
     }
 }
+
+extension WeeklyReportProjectSave {
+    func verify(_ commands: [ProjectToolEdit]?, step: Int) throws {
+        guard step == 0, let commands, commands.count == 1, let command = commands.first,
+              command.input.kind == .create, command.input.name.utf8.elementsEqual(request.name.utf8),
+              !command.input.model, command.input.destination == nil, command.destination == nil,
+              command.source.vacant, let text = command.input.text,
+              ArtifactFormat.digest(Data(text.utf8)) == request.digest else { throw ProjectIO.changed }
+    }
+
+    func verify(_ items: [ProjectEditItem]) throws {
+        guard items.count == 1, let item = items.first, item.kind == .create,
+              item.name.utf8.elementsEqual(request.name.utf8), item.destination == nil,
+              item.directoryPaths == nil, item.afterDigest == request.digest, item.beforeDigest == nil,
+              item.after.map({ ArtifactFormat.digest(Data($0.utf8)) == request.digest }) ?? true
+        else { throw ProjectIO.changed }
+    }
+
+    func claim(_ run: Run) -> ClaimedReply {
+        .init(owner: .init(workspaceID: intent.workspace, taskID: intent.task, attemptID: attempt),
+              run: run, reviewModelID: nil)
+    }
+}
+
+extension ServerState {
+    /// Reviewed saves terminate here, never in the model queue. The chat
+    /// text describes the initial receipt. Reversals have their own journal.
+    mutating func finishWeeklySave(_ id: UUID, status: ProjectEditStatus) throws {
+        guard let index = runs.firstIndex(where: { $0.id == id }), let save = runs[index].weeklySave,
+              runs[index].status == .running ||
+                (runs[index].status == .waiting && runs[index].error == "projectEditApproval"),
+              let chat = app.chats.firstIndex(where: { $0.id == save.intent.chat }),
+              !app.chats[chat].messages.contains(where: { $0.id == id }) else { throw ProjectIO.changed }
+        let origin = try runs[index].acceptedInput(in: app.chats[chat], request: nil)
+        let text: String
+        switch status {
+        case .verified:
+            text = save.chinese ? "周报已保存到项目，写入内容已核验。" : "The report was saved to the project and verified."
+        case .denied:
+            text = save.chinese ? "已拒绝保存周报。" : "Saving the report was declined."
+        default:
+            text = save.chinese ? "未能核实周报已保存，请查看文件结果。" :
+                "The report save could not be verified. Check the file result."
+        }
+        app.chats[chat].messages.insert(Message(text, role: .assistant, id: id), at: origin.index + 1)
+        transitionRun(at: index, to: .completed)
+        runs[index].updatedAt = .now
+        runs[index].error = nil
+        revise()
+    }
+}

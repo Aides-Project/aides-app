@@ -8,7 +8,7 @@ struct RemoteProjectTool: Sendable {
     let gateway: OperationGateway
     let store: StateStore<ServerState>
     let claim: ClaimedReply
-    let model: ModelProfile
+    let model: ModelProfile?
     let grant: ProjectEditGrant
     let intent: ProjectEditIntent
 
@@ -29,7 +29,7 @@ struct RemoteProjectTool: Sendable {
     }
 
     func list(_ directory: String) async throws -> [String] {
-        guard intent.needsDiscovery, model.kind.isLocal,
+        guard intent.needsDiscovery, model?.kind.isLocal == true,
               directory.isEmpty || (intent.includes(directory + "/") && grant.binding.access.recursive &&
                                      grant.binding.access.includes(directory)) else { throw ProjectIO.changed }
         let names: [String] = try await send(.list(intent, directory))
@@ -45,7 +45,7 @@ struct RemoteProjectTool: Sendable {
     }
 
     func read(_ path: String, vacant: Bool, reference: String) async throws -> ProjectToolOffer.File {
-        guard intent.includes(path), grant.binding.access.includes(path),
+        guard (model != nil || vacant), intent.includes(path), grant.binding.access.includes(path),
               ProjectEditRiskPolicy.target(path) != .blocked else { throw ProjectIO.changed }
         let file: RemoteDiskFile = try await send(.read(intent, path, vacant))
         guard file.path.utf8.elementsEqual(path.utf8), vacant == (file.original == nil),
@@ -60,6 +60,7 @@ extension RemoteProjectTool {
     /// Only a newly prepared proposal can reach .apply. On restart, a pending
     /// journal entry requires manual review even if it had been routine.
     func perform(_ commands: [ProjectToolEdit]?, step: Int = 0) async throws -> ProjectEditPlan? {
+        try claim.run.weeklySave?.verify(commands, step: step)
         let response: RemoteDiskPlan
         let batch: RemoteProjectToolBatch?
         if let commands {
@@ -109,6 +110,7 @@ extension RemoteProjectTool {
               plan.items.isEmpty || ProjectEditBudget.classify(plan.items) != .blocked,
               plan.sequence == (response.decided && !plan.items.isEmpty ? 2 : 1)
         else { throw ProjectIO.changed }
+        try claim.run.weeklySave?.verify(plan.items)
         for item in plan.items {
             guard item.before == nil, item.after == nil,
                   intent.matchesDirectory(path: item.name, levels: item.directoryPaths),

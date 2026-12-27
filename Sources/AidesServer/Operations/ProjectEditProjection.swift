@@ -51,10 +51,21 @@ struct ProjectEditResultScope {
               let grant = try? gateway.policy.editGrant(project: project, device: device, state: state,
                                                         workspace: gateway.registry.workspace),
               grant.area == area, grant.workspace == state.workspaceID else { throw Abort(.forbidden) }
+        if let save = run.weeklySave {
+            try run.checkAuthority(state.context.requests[id])
+            guard grant.binding.revision == save.request.binding, grant.grantor == save.request.target else {
+                throw Abort(.forbidden)
+            }
+            // An uncommitted preview remains a report, not project data.
+            if run.status != .completed {
+                guard try save.request.read(in: state, device: device, directory: gateway.registry.workspace)
+                    .attempt == save.sourceAttempt else { throw Abort(.forbidden) }
+            }
+        }
         self.run = run
         self.grant = grant
         let waiting = run.status == .waiting && run.error == "projectEditApproval" &&
-            state.context.requests[run.id]?.editIntent?.revision == grant.binding.revision
+            (state.context.requests[run.id]?.editIntent ?? run.weeklySave?.intent)?.revision == grant.binding.revision
         history = .init(run: run.id, chat: run.chatID, origin: run.inputMessageID,
                         editable: chat.archivedAt == nil && grant.binding.access.mode != .readOnly,
                         setting: chat.approval, waiting: waiting)
