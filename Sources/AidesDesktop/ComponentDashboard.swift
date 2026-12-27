@@ -235,7 +235,7 @@ struct AreaDashboard: View {
         if DashboardWidgetAccess.needsRepair(item, in: client) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(verbatim: client.entryTitle(item)).desktopUIFont(.headline)
-                Text(L10n.text("Check the source and page for this widget."))
+                Text(client.mailWidget(item) == nil ? L10n.text("Check the source and page for this widget.") : MailWidget.setupHint)
                     .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
                 Button(L10n.text("Repair")) { configure(installation) }
                     .buttonStyle(.desktopFlat)
@@ -316,6 +316,13 @@ struct AreaDashboard: View {
     @ViewBuilder private func panel(_ item: ComponentJSON, inbox: InboxAccount? = nil, scroll: ScrollViewProxy? = nil) -> some View {
         BoundComponentPanel(workspace: workspace, client: client, item: item, inbox: inbox,
                             scroll: scroll, daySelection: $daySelection, show: show)
+    }
+}
+
+private extension MailWidget {
+    static var setupHint: String {
+        ccText("Check the mail account, message list and background refresh access. Enable its scheduled refresh in Automations.",
+               "请检查邮件账户、邮件列表与后台刷新权限，并在自动化中开启相应的定时刷新。")
     }
 }
 
@@ -457,6 +464,25 @@ struct PageReadBatch {
     var data = [String:ComponentJSON]()
     var offers = [String:[ComponentJSON]]()
     var failures = [String]()
+    // A skipped search is a rendering placeholder, not an empty response.
+    var completed = Set<String>()
+
+    /// Invalidate pagination and empty states without retaining a second copy
+    /// of the user's draft or any private resource handles.
+    static func current(_ completed: Set<String>, page: ComponentPage,
+                        from previous: ComponentJSON, to fields: ComponentJSON) -> Set<String> {
+        guard previous != fields else { return completed }
+        func changed(_ input: ComponentJSON) -> Bool {
+            if let object = input.objectValue { return object.values.contains(where: changed) }
+            if let array = input.arrayValue { return array.contains(where: changed) }
+            guard let path = input.stringValue, path.hasPrefix("$state.") else { return false }
+            let key = String(path.dropFirst(7))
+            return previous[key] != fields[key]
+        }
+        return Set(page.sources.compactMap {
+            completed.contains($0.fieldID) && !changed($0["input"] ?? .null) ? $0.fieldID : nil
+        })
+    }
 
     // A panel may query several independent sources over the same host
     // connection. Keep authorization and provider diagnostics source-specific.
@@ -496,7 +522,14 @@ struct PageReadBatch {
                     throw ServerError.response(status:403,message:L10n.text("Permission denied."))
                 }
                 guard try accept(response) else { break }
-                let value = response["data"] ?? .null
+                var value = response["data"] ?? .null
+                if value == .null, response.text("status") == "empty" {
+                    value = .object(["items": .array([]), "status": .string("empty")])
+                }
+                if value != .null, !value.flag("partial"),
+                   ["", "ok", "success", "empty"].contains(value.text("status")) {
+                    batch.completed.insert(id)
+                }
                 if let driveActions {
                     batch.data[id] = driveActions.projection(value,source:id,browse:batch.data["browse"],fields:fields)
                 } else {
@@ -521,7 +554,8 @@ struct PageReadBatch {
                     connectionFailure = failure
                     continue
                 }
-                var reason = accountBound ? ExternalServiceState.operationError(error) : L10n.error(error.localizedDescription)
+                var reason = accountBound || ExternalServiceState.classify(error) == .timedOut
+                    ? ExternalServiceState.operationError(error) : L10n.error(error.localizedDescription)
                 if case let ServerError.response(status,_) = error {
                     if status == 401 || status == 404 { throw error }
                     if status == 403 {
@@ -529,13 +563,13 @@ struct PageReadBatch {
                         reason = L10n.text("Permission denied.")
                     }
                 }
-                batch.failures.append(displayName + " · " + reason)
+                batch.failures.append(displayName + "\n" + reason)
             }
         }
         try Task.checkCancellation()
         if let connectionFailure {
             let names = unreachable.formatted(.list(type: .and).locale(L10n.locale))
-            batch.failures.append(names + " · " + connectionFailure)
+            batch.failures.append(names + "\n" + connectionFailure)
         }
         return batch
     }
@@ -615,6 +649,7 @@ struct ComponentPanel: View {
     @ViewState private var cardReceipt: CardDAVPage.Receipt?
     @ViewState private var drivePaging = ComponentDrivePaging()
     @ViewState private var data = [String: ComponentJSON]()
+    @ViewState private var currentSources = Set<String>()
     @ViewState private var offers = [String: [ComponentJSON]]()
     @ViewState private var message: String?
     @ViewState private var waiting: ComponentJSON?
@@ -646,7 +681,9 @@ struct ComponentPanel: View {
     }
 
     private func operationError(_ error: Error) -> String {
-        if accountBound { return ExternalServiceState.operationError(error) }
+        if accountBound || ExternalServiceState.classify(error) == .timedOut {
+            return ExternalServiceState.operationError(error)
+        }
         return PageReadBatch.connectionMessage(for: error) ?? L10n.error(error.localizedDescription)
     }
 
@@ -776,6 +813,13 @@ struct ComponentPanel: View {
             .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
     }
 
+    private var continuationSources: Set<String> {
+        guard !currentSources.isEmpty, !isWidget, online, !uncertain, message == nil,
+              client.bindings.contains(binding), !client.pagePresentation(binding).needsReview
+        else { return [] }
+        return currentSources
+    }
+
     private var panelContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 8) {
@@ -788,8 +832,10 @@ struct ComponentPanel: View {
                 ComponentSourceButton(workspace: workspace, client: client, binding: binding)
                 Button { launch { form.result = nil; await refresh() } } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(review != nil || busy || waiting != nil || ((isMetric || isArtWidget) && !canRead))
-            }.buttonStyle(.plain)
+                }.labelStyle(.iconOnly).help(L10n.text("Reload"))
+                    .buttonStyle(DesktopIconButtonStyle())
+                    .disabled(review != nil || busy || waiting != nil || work != nil || !online || ((isMetric || isArtWidget) && !canRead))
+            }
             if !isWidget && online && page != nil {
                 ComponentCollaborationPanel(workspace:workspace,client:client,binding:binding)
             }
@@ -813,13 +859,13 @@ struct ComponentPanel: View {
             if isRSS {
                 if !online { Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary()) }
                 else if let page, let rss {
-                    RSSContent(page:page,snapshot:rss,result:form.result,perform:perform)
-                        .disabled(busy || waiting != nil || uncertain)
                     if !isWidget {
                         RSSUnsubscribe(client:client,connector:rss.reader.connector,datasetRevision:rss.revision,
                                        retainHistory:rss.feed?["retain"]?.boolValue,error:$message)
                             .disabled(busy || waiting != nil || uncertain)
                     }
+                    RSSContent(page:page,snapshot:rss,result:form.result,perform:perform)
+                        .disabled(busy || waiting != nil || uncertain)
                 }
             } else if let page, let batch = review {
                 InboxReviewView(review:batch.binding(in:$review),page:page,
@@ -833,17 +879,28 @@ struct ComponentPanel: View {
             } else if let page, let mail = client.mailWidget(binding) {
                 if let connector = client.bindings.first(where:{ $0["id"] == binding["connector"] }),
                    let account = mail.account(for:connector,client:client) {
-                    MailWidgetContent(counter:mail.counter,account:account,page:page,response:data[mail.counter.rawValue])
+                    MailWidgetContent(counter:mail.counter,account:account,page:page,response:data[mail.counter.rawValue],
+                                      accountLabel:client.accountLabel(account))
+                } else if !busy && message == nil {
+                    Text(MailWidget.setupHint).foregroundStyle(DesktopSecondary())
+                }
+            } else if isMetric && inViewport && !canRead {
+                if message == nil && (!online || workspace.files.board.host == nil) {
+                    Text(online ? ccText("Waiting for the workspace host.", "正在等待工作区主机就绪。") : L10n.text("Offline"))
+                        .foregroundStyle(DesktopSecondary())
                 }
             } else if isArtWidget {
                 if !online {
                     Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
-                } else if inViewport && !canRead {
-                    Label(L10n.text("Permission denied."), systemImage: "lock").foregroundStyle(DesktopSecondary())
+                } else if inViewport && !canRead && message == nil {
+                    Label(L10n.text("Check the source and page for this widget."), systemImage: "lock")
+                        .foregroundStyle(DesktopSecondary())
                 } else if canRead, let page, let saved = data["saved"] {
                     let rows = saved.items("items")
                     if rows.isEmpty {
-                        Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(DesktopSecondary())
+                        if !busy, message == nil, waiting == nil, !uncertain {
+                            Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(DesktopSecondary())
+                        }
                     } else {
                         ArtWidgetContent(page: page, rows: rows).id(saved["revision"]?.intValue)
                     }
@@ -855,8 +912,9 @@ struct ComponentPanel: View {
                     Label(notice,systemImage:"lock").desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         .fixedSize(horizontal:false,vertical:true)
                 }
-                let issues: Set<ExternalServiceState> = accountBound && inbox == nil && standaloneWriter == nil
-                    ? Set(data.values.compactMap(ExternalServiceState.notice)) : []
+                let issues: Set<ExternalServiceState> = inbox == nil && standaloneWriter == nil
+                    ? Set(data.values.compactMap(ExternalServiceState.notice).filter { accountBound || $0 == .timedOut })
+                    : []
                 if message == nil && !busy {
                     ForEach(ExternalServiceState.allCases.filter(issues.contains), id:\.self) { issue in
                         Text(issue.message).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
@@ -864,8 +922,9 @@ struct ComponentPanel: View {
                     }
                 }
                 let allowsEmptyMessage = documents?.notice(on:binding) == nil && issues.isEmpty && (driveActions == nil || ["ok","empty"].contains(data["browse"]?.text("status") ?? ""))
-                if !isHealthReview && allowsEmptyMessage && inbox == nil && standaloneWriter == nil && !page.sources.isEmpty && !busy && message == nil &&
-                    data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
+                if !isHealthReview && allowsEmptyMessage && inbox == nil && standaloneWriter == nil &&
+                    online && !busy && selectionRead == nil && waiting == nil && !uncertain && message == nil &&
+                    page.primaryListEmpty(data: data.filter { currentSources.contains($0.key) }, fields: form.fields) {
                     Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(DesktopSecondary())
                 }
                 let storage = client.storageContext(binding)
@@ -885,8 +944,11 @@ struct ComponentPanel: View {
                     }.disabled(busy || waiting != nil || uncertain)
                 }
                 if let stage = nextcloudStage, stage.storage == storage, stage.epoch == client.epoch {
-                    Label(L10n.text("Temporary copy") + " · " + stage.name,systemImage:"doc")
-                        .desktopUIFont(.callout).privacySensitive()
+                    LabeledContent {
+                        Text(verbatim: stage.name).textSelection(.enabled)
+                    } label: {
+                        Label(L10n.text("Temporary copy"), systemImage: "doc")
+                    }.desktopUIFont(.callout).privacySensitive()
                 }
                 if form.actionID == "details", page.action("details")?.text("operation") == "get",
                    let row = form.submittedRow, let detail = form.result,
@@ -948,7 +1010,8 @@ struct ComponentPanel: View {
                                   stagedMailRow:ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true
                                     ? form.stagedMailRow(page) : nil, locationContext:locationContext, openMeteo:credit,
                                   comparison: comparison, serviceLinks: serviceLinks, metSelection: metSelection,
-                                  userEdited: serviceDraft == nil ? nil : { form.userEdited($0) }, cardAccess: cardAccess)
+                                  userEdited: serviceDraft == nil ? nil : { form.userEdited($0) }, cardAccess: cardAccess,
+                                  currentSources: issues.isEmpty ? continuationSources : [])
                     .disabled(busy || waiting != nil || uncertain)
                 if let cardOffer, cardOffer.read.expires != nil, form.actionID == "emails",
                    form.result != nil, form.submittedFields == form.fields, cardOffer.read.source.page == binding {
@@ -964,6 +1027,7 @@ struct ComponentPanel: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .buttonStyle(.desktopFlat)
         .background {
             if let destination, !ProjectWidgetFocus.applies(binding,client:client) {
                 Button { open(destination) } label: {
@@ -989,7 +1053,7 @@ struct ComponentPanel: View {
                         }), waiting == approval else { return }
                         waiting = nil
                         if serviceDraft != nil && result.text("status") == "denied" {
-                            if !rejectServiceAction(result) { discardPage() }
+                            if !rejectServiceAction(result) { discardPage(denied: true) }
                         } else if let notice = result.pickupNotice {
                             checkTemplateAccess(result)
                             message = notice
@@ -1020,6 +1084,7 @@ struct ComponentPanel: View {
             ComponentFileCopySheet(item:item,source:workspace.deviceLabel(item.host),
                 receiver:workspace.deviceLabel(item.device),server:try? workspace.authenticated()) {
                 guard item.epoch == client.epoch, fileCopy?.id == item.id, client.bindings.contains(binding),
+                      client.areaEnabled, binding.flag("enabled"), !client.pagePresentation(binding).needsReview,
                       workspace.files.board.host == item.host, workspace.deviceID == item.device,
                       workspace.isConnected, workspace.connectionError == nil, !workspace.hasPendingTransition
                 else { return nil }
@@ -1040,6 +1105,12 @@ struct ComponentPanel: View {
     private var monitoredPanel: some View {
         presentedPanel
         .onChange(of:visibleMailSources) { updateMailReads() }
+        .onChange(of: form.fields) { previous, current in
+            // Native editors can also update form.fields outside updateFields.
+            if !busy, let page, previous != .object([:]), !currentSources.isEmpty {
+                currentSources = PageReadBatch.current(currentSources, page: page, from: previous, to: current)
+            }
+        }
         .onChange(of: templateSource) { before, after in
             guard let before, before != after else { return }
             templateChoice.invalidate(before.field, form: &form)
@@ -1528,6 +1599,9 @@ struct ComponentPanel: View {
         }
         fields = ProjectRowSelection.edit(fields,previous:previous,binding:binding)
         form.fields = fields
+        if let page {
+            currentSources = PageReadBatch.current(currentSources, page: page, from: previous, to: fields)
+        }
         if nextcloudStage != nil {
             if fields.updating("name",previous["name"]).updating("page",previous["page"]) == previous {
                 form.result = stagedResult
@@ -1546,6 +1620,7 @@ struct ComponentPanel: View {
         message = nil
         highlight = nil
         for id in changed { data[id] = nil; offers[id] = nil }
+        currentSources.subtract(changed)
         pendingReads.formUnion(changed)
         let ids = pendingReads
         selectionRead = Task {
@@ -1559,6 +1634,7 @@ struct ComponentPanel: View {
                         return try await invoke(source,row:.null,readOnly:true,readInput:input)
                     }, accept:process, purge:{ _ in form.result = nil })
                 try Task.checkCancellation()
+                currentSources.formUnion(PageReadBatch.current(batch.completed, page: page, from: fields, to: form.fields))
                 data.merge(batch.data) { _,new in new }
                 offers.merge(batch.offers) { _,new in new }
                 if !batch.failures.isEmpty && !uncertain { message = batch.failures.joined(separator:"\n") }
@@ -1566,7 +1642,7 @@ struct ComponentPanel: View {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 if case let ServerError.response(status,_) = error, [401,403,404].contains(status) {
                     selectionRead = nil
-                    await revoke()
+                    await revoke(denied: status == 403)
                     return
                 }
                 message = operationError(error)
@@ -1603,6 +1679,7 @@ struct ComponentPanel: View {
         clearReceived()
         stopReading()
         busy = true
+        currentSources = []
         let notice = pendingSelection
         let day = daySelection?.view == binding ? daySelection : nil
         if day != nil { daySelection = nil }
@@ -1745,7 +1822,8 @@ struct ComponentPanel: View {
             if actions?.canBrowse == false { throw ServerError.response(status:403,message:L10n.text("Permission denied.")) }
             let generation = drivePaging.generation
             let draft = ComponentServiceDraft(client,binding:binding,page:loaded)
-            var batch = try await PageReadBatch.load(loaded, fields: form.fields, files:files,
+            let requestedFields = form.fields
+            var batch = try await PageReadBatch.load(loaded, fields: requestedFields, files:files,
                 only:cards?.sources ?? sources?.initial(on:loaded,fields:form.fields,continuing:opening != nil)
                     ?? client.storageSources(loaded,binding:binding),
                 drive:listing, driveActions:actions, accountBound:accountBound, invoke: { source in
@@ -1812,6 +1890,7 @@ struct ComponentPanel: View {
                 return
             }
             serviceDraft = draft
+            currentSources = PageReadBatch.current(batch.completed, page: loaded, from: requestedFields, to: form.fields)
             data = batch.data
             if opening != nil, let identity = data.removeValue(forKey:"identities") {
                 // Reuse the exact identity verified above. A second read can rotate its token.
@@ -1852,7 +1931,7 @@ struct ComponentPanel: View {
             }
         } catch {
             guard !Task.isCancelled else { return }
-            if case let ServerError.response(status,_) = error, [401,403,404].contains(status) { await revoke(); return }
+            if case let ServerError.response(status,_) = error, [401,403,404].contains(status) { await revoke(denied: status == 403); return }
             if error is CancellationError { return }
             if isRSS { rss = nil; contentPreview = nil }
             if driveListing != nil { data = [:]; offers = [:]; clearReceipt() }
@@ -1867,12 +1946,12 @@ struct ComponentPanel: View {
         }
     }
 
-    private func revoke() async {
-        discardPage()
+    private func revoke(denied: Bool) async {
+        discardPage(denied: denied)
         await client.refresh(force:true)
     }
 
-    private func discardPage() {
+    private func discardPage(denied: Bool = false) {
         if isBlogger { blogger = BloggerEditor() }
         nextcloudStage = nil
         serviceDraft = nil
@@ -1899,7 +1978,14 @@ struct ComponentPanel: View {
         rss = nil
         page = nil
         waiting = nil
-        message = L10n.text("Permission denied.")
+        if denied {
+            message = L10n.text("Permission denied.")
+        } else if !online {
+            message = L10n.text("Could not reach the workspace host. Check the connection and reload.")
+        } else {
+            message = ccText("The page or access changed. Reload to check the current status.",
+                             "页面或访问权限已变化，请重新加载以核实当前状态。")
+        }
     }
 
     // Only called for a negative decision from this sheet or the matching
@@ -2478,7 +2564,7 @@ struct ComponentPanel: View {
                     message = L10n.text("Permission denied.")
                     return
                 }
-                await revoke()
+                await revoke(denied: true)
                 return
             }
             if try process(response) {
@@ -2716,11 +2802,11 @@ struct ComponentPanel: View {
             form.result = nil
             guard !Task.isCancelled else { return }
             if serviceDraft != nil && (rejected || draftExpired) {
-                await revoke()
+                await revoke(denied: rejected)
                 return
             }
             if case let ServerError.response(status, _) = error, [401, 403, 404].contains(status) {
-                await revoke()
+                await revoke(denied: status == 403)
                 return
             }
             let bloggerWrite = isBlogger && form.actionID.map(BloggerAccess.writes.contains) == true
@@ -2792,7 +2878,7 @@ struct ComponentPanel: View {
         case "denied": form.result = nil; message = L10n.text("Permission denied.")
         case "unknown": uncertain = true; form.result = nil; message = unconfirmedMessage
         default:
-            if accountBound, let state = ExternalServiceState.notice(response) { throw state }
+            if let state = ExternalServiceState.notice(response), accountBound || state == .timedOut { throw state }
             throw ServerError.response(status: 400, message: response["message"]?.stringValue ?? L10n.text("Operation unavailable."))
         }
         return false
@@ -2808,16 +2894,18 @@ private struct ComponentResult: View {
             Text(L10n.text("Result")).desktopUIFont(.headline)
             if output.flag("partial") { Text(L10n.text("Some results are incomplete.")).foregroundStyle(DesktopWarning()) }
             if let code = output["exitCode"]?.intValue, let text = output["output"]?.stringValue {
-                Text(L10n.text("Exit code · \(code)")).foregroundStyle(DesktopSecondary())
+                LabeledContent(ccText("Exit code", "退出码"), value: String(code)).foregroundStyle(DesktopSecondary())
                 ScrollView([.horizontal,.vertical]) {
                     Text(text).desktopCodeFont().textSelection(.enabled)
                 }.frame(maxHeight: 250)
             } else if let items = output["records"]?.arrayValue ?? output["items"]?.arrayValue {
                 if output["records"] != nil {
-                    Text(L10n.text("Review \(items.count) records before saving."))
+                    if !items.isEmpty { Text(L10n.text("Review \(items.count) records before saving.")) }
                     proposalSummary
                 }
-                if items.isEmpty { Text(L10n.text("No results")).foregroundStyle(DesktopSecondary()) }
+                if items.isEmpty, !output.flag("partial"), ["", "ok", "success", "empty"].contains(output.text("status")) {
+                    Text(L10n.text("No results")).foregroundStyle(DesktopSecondary())
+                }
                 ForEach(items.indices.prefix(500), id: \.self) { index in
                     let fields = items[index].objectValue ?? [:]
                     ForEach(fields.keys.sorted().prefix(24), id: \.self) { field in
@@ -2834,11 +2922,11 @@ private struct ComponentResult: View {
 
     @ViewBuilder private var proposalSummary: some View {
         if let duplicates = output["duplicates"]?.intValue, duplicates > 0 {
-            Text(L10n.text("Skipped duplicates · \(duplicates)"))
+            LabeledContent(ccText("Skipped duplicates", "已跳过的重复记录"), value: String(duplicates))
         }
         let conflicts = output.strings("conflicts")
         if !conflicts.isEmpty {
-            Text(L10n.text("Conflicting IDs · \(conflicts.joined(separator: ", "))"))
+            LabeledContent(ccText("Conflicting IDs", "冲突的标识符"), value: conflicts.joined(separator: ", "))
                 .foregroundStyle(DesktopWarning()).textSelection(.enabled)
         }
     }

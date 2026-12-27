@@ -25,7 +25,7 @@ struct PageReadConnectionTests {
         #expect(purged == ["Documents"])
         #expect(batch.data == ["Summary": .number(3)])
         try #require(batch.failures.count == 2)
-        #expect(batch.failures[0] == "Documents · " + L10n.text("Permission denied."))
+        #expect(batch.failures[0] == "Documents\n" + L10n.text("Permission denied."))
         let message = try #require(PageReadBatch.connectionMessage(for: URLError(.cannotConnectToHost)))
         #expect(batch.failures[1].contains("Records") && batch.failures[1].contains("Updates"))
         #expect(batch.failures[1].hasSuffix(message))
@@ -54,10 +54,47 @@ struct PageReadConnectionTests {
             }, accept: { _ in true }, purge: { _ in })
             try #require(batch.failures.count == sources.count)
             let name = sources.count == 1 ? "报告" : L10n.text("Source") + " 1"
-            #expect(batch.failures[0] == name + " · " + L10n.text("Permission denied."))
+            #expect(batch.failures[0] == name + "\n" + L10n.text("Permission denied."))
             if sources.count == 2 {
-                #expect(batch.failures[1].hasPrefix(L10n.text("Source") + " 2 · "))
+                #expect(batch.failures[1].hasPrefix(L10n.text("Source") + " 2\n"))
             }
         }
+    }
+
+    @Test func onlyCompletedReadsCanShowEmptyResultsOrEnableContinuation() async throws {
+        let page = try ComponentPage(.object([
+            "title": .string("Demo"),
+            "layout": .array([.object(["type": .string("text"), "text": .string("Reports")])]),
+            "dataSources": .array([
+                .object(["id": .string("search"), "operation": .string("find"),
+                         "input": .object(["query": .string("$state.query")])]),
+                .object(["id": .string("summary"), "operation": .string("read"),
+                         "input": .object(["filter": .array([.string("$state.category")])])])
+            ])
+        ]))
+        let fields = ComponentJSON.object(["query": .string("test"), "category": .string("work")])
+        let good = try await PageReadBatch.load(page, fields: fields, invoke: { _ in
+            .object(["status": .string("empty")])
+        }, accept: { _ in true }, purge: { _ in })
+        #expect(good.completed == ["search", "summary"])
+        #expect(page.primaryListEmpty(data: good.data, fields: fields))
+        let next = fields.updating("query", .string("new"))
+        let current = PageReadBatch.current(good.completed, page: page, from: fields, to: next)
+        #expect(current == ["summary"])
+        let changed = next.updating("category", .string("home"))
+        #expect(PageReadBatch.current(current, page: page, from: next, to: changed).isEmpty)
+        #expect(PageReadBatch.current(current, page: page, from: next, to: fields) == ["summary"])
+        let blank = fields.updating("query", .string(""))
+        let skipped = try await PageReadBatch.load(page, fields: blank, invoke: { source in
+            #expect(source.fieldID == "summary")
+            throw URLError(.timedOut)
+        }, accept: { _ in true }, purge: { _ in })
+        #expect(skipped.completed.isEmpty)
+        #expect(skipped.failures.first?.hasSuffix(ExternalServiceState.timedOut.message) == true)
+        #expect(!page.primaryListEmpty(data: skipped.data, fields: blank))
+        let partial = try await PageReadBatch.load(page, fields: fields, invoke: { _ in
+            .object(["data": .object(["status": .string("restricted"), "items": .array([])])])
+        }, accept: { _ in true }, purge: { _ in })
+        #expect(partial.completed.isEmpty)
     }
 }

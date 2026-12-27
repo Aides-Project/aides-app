@@ -70,6 +70,7 @@ struct ComponentRenderer: View {
     var userEdited: ((ComponentJSON) -> Void)?
     var stripe: StripeNativeControls?
     var cardAccess: CardDAVAccess?
+    var currentSources: Set<String> = []
     private var cards: CardDAVAccess? { cardAccess ?? (isCardDAV ? .closed : nil) }
     struct Replacement {
         let action: String?
@@ -343,6 +344,15 @@ struct ComponentRenderer: View {
             // nickname may refer to the service instead of the account.
             return AnyView(EmptyView())
         }
+        // Scope generic continuations to live read-only lists. Inbox and drive
+        // views have their own grant-aware paging and selection semantics.
+        if !preview, row == .null, inbox == nil, drive == nil, driveActions == nil,
+           let continuation = PresentationContinuation(node: node, page: page, data: data, fields: state,
+                                                       binding: binding, refresh: refresh, currentSources: currentSources) {
+            return AnyView(PresentationField(node: node, label: title, copy: page.copy,
+                                             choices: options(node), documents: allowedDocuments,
+                                             state: userInput(node), continuation: continuation))
+        }
         if kind == "search" && action.isEmpty, let refresh {
             return AnyView(PageSearch(title:title,label:L10n.text("Search"),text:value(node),search:refresh,
                                       inbox:inbox != nil && key == "keyword",
@@ -430,6 +440,12 @@ struct ComponentRenderer: View {
                 Text(context ?? (preview ? L10n.text("Configured on the host") : L10n.text("Check the binding"))).fontWeight(.medium).textSelection(.enabled)
             })
         case "text":
+            if !preview, row == .null, inbox == nil, drive == nil, driveActions == nil, refresh != nil,
+               binding?.text("kind") == "view", PresentationContinuation.showsCursor(node, page: page) {
+                return AnyView(DisclosureGroup(ccText("Next page cursor", "下一页游标")) {
+                    Text(verbatim: text).desktopCodeFont().textSelection(.enabled)
+                })
+            }
             // Preserve full instructions in scrolling forms, even when nested
             // groups propose a smaller height. Dashboard cards can compress.
             let widget = binding?.text("kind") == "widget"
