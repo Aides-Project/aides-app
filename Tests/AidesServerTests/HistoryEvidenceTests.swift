@@ -42,17 +42,16 @@ struct HistoryEvidenceTests {
             #expect(candidate.trace.estimatedBytes == (try candidate.input.inputBytes()))
         }
         let state = await chat.service.store.snapshot()
-        let policy = DispatchPolicy(claim: claim, model: small, plan: plan, registry: chat.registry)
         var changed = state
         changed.app.chats[0].messages[0] = Message("Other", role: .user, id: seed.claim.origin)
         let fitted = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
         try fitted.validate(state)
         #expect(throws: ApprovalExpired.self) { try fitted.validate(changed) }
-        #expect(policy.plan.input.history.count.isMultiple(of: 2))
+        #expect(plan.input.history.count.isMultiple(of: 2))
         try await chat.complete(claim, plan)
         let final = await chat.service.store.snapshot()
         if let key = plan.trace.sources.first?.id, case let .text(value) = try final.citation(claim.run.id, key: key) {
-            #expect(value == source)
+            #expect(value == state.app.chats[0].messages.first(where: { $0.id == seed.claim.origin })?.text)
         }
         let follow = try await chat.reply("继续")
         #expect(follow.plan.input.history.last?.sourceMessageID == claim.run.id)
@@ -119,6 +118,77 @@ struct HistoryEvidenceTests {
                                                 registry: chat.registry, base: base)
             #expect(!session.needsLookup, "unrequested discovery: \(text)")
             try await chat.complete(claim, session.plan(.reply, model: f.model))
+        }
+    }
+}
+
+extension HistoryEvidenceTests {
+    @Test func identifiersRolesAndOffsetsAreStableOverTwentyRebuilds() throws {
+        let request = HistoryQuery("运输清单 VX-194 承重 kg")
+        let header = "Product | Owner | Maximum kg"
+        let intro = "清单（观察日期 2024-10-01）"
+        let noise = String(repeating: "VX-191 | Park | 19\n", count: 40)
+        let row = "VX-194 | Chan | not 18 kg, 12 kg except 9 kg in transit"
+        let value = [intro, header, noise + row, noise].joined(separator: "\n")
+        let original = Message(value, role: .user)
+        let initial = HistoryExcerpt(original, version: 18, query: request)
+        #expect(initial.text.contains(header) && initial.text.contains(row))
+        #expect(initial.location.position != "" && !initial.location.position.contains("VX-194"))
+        let start = ContinuousClock.now
+        for _ in 1...20 {
+            let rebuilt = HistoryExcerpt(original, version: 18, query: request)
+            let loaded = try #require(HistoryExcerpt(restoring: original, version: 18, at: rebuilt.location))
+            #expect(loaded.text == initial.text && loaded.location == initial.location)
+            #expect(loaded.text.count <= 350)
+            #expect(loaded.expanded().text.contains(row))
+        }
+        #expect(HistoryExcerpt(restoring: original, version: 19, at: initial.location) == nil)
+        #expect(HistoryExcerpt(restoring: original, version: 18,
+                               at: SourceLocation(original.id, version: 18, position: "chars/1/100-9")) == nil)
+        print("20 evidence reconstructions bytes=\(initial.text.utf8.count) elapsed=\(start.duration(to: .now))")
+        #expect(request.score("VX-194 是货号") > request.score(String(repeating: "运输清单 VX-1940 kg ", count: 100)))
+        #expect(request.score("VX-1940") == 0)
+        #expect(HistoryQuery("机票收据").score("航班报销凭证存在财务文件夹。") == 0)
+    }
+
+    @Test func longSingleLinePreservesGraphemesAndLimit() throws {
+        let pad = String(repeating: "🧑🏽‍🔧", count: 2200)
+        let claim = "荔枝园返程禁止乘坐 BZ-719，除非渡轮取消"
+        let original = Message(pad + claim + pad, role: .user)
+        let hit = HistoryExcerpt(original, version: 2, query: HistoryQuery("BZ-719"))
+        #expect(hit.text.contains(claim) && hit.preview.contains("BZ-719"))
+        #expect(hit.text.hasPrefix("…") && hit.text.hasSuffix("…") && hit.text.count <= 350)
+        #expect(!hit.text.contains("\u{fffd}"))
+        let full = hit.expanded()
+        #expect(full.text.count <= 4000 && full.text.contains(claim))
+        #expect(HistoryExcerpt(restoring: original, version: 2, at: full.location)?.text == full.text)
+    }
+
+    @Test func bothFittingPassesPreferTheSameRelatedEvidence() throws {
+        var model = ModelProfile(name: "Fixture", kind: .mlx, endpoint: "", model: "fixture")
+        model.contextLength = 4096
+        let budget = ContextBudget(model: model, purpose: .reply)
+        let stale = ModelMessage(role: .user, text: String(repeating: "old ", count: 1800), sourceMessageID: UUID())
+        let reply = ModelMessage(role: .assistant, text: "Noted", sourceMessageID: UUID())
+        let request = ModelMessage(role: .user, text: "Continue", sourceMessageID: UUID())
+        let source = ModelContext(applicationInstructions: "Rules", history: [stale, reply], currentMessage: request)
+        let blocks = [
+            ContextBlock(.reference, citation: "R1", label: "Selected", text: "approved"),
+            ContextBlock(.history, citation: "R2", label: "Proposal", text: "A or B"),
+            ContextBlock(.history, citation: "R3", label: "Choice", text: "B"),
+            ContextBlock(.memory, citation: "R4", label: "Other", text: "Unrelated")
+        ]
+        let fitted = try budget.fit(source, blocks: blocks, scores: ["R2":8, "R3":9, "R4":1], evidence: ["R2","R3"])
+        #expect(budget.accommodates(fitted))
+        #expect(fitted.history.isEmpty && fitted.blocks.map(\.citation) == ["R1","R2","R3"])
+        let smaller = try #require(fitted.discardingOldestOptionalContent())
+        #expect(smaller.blocks.map(\.citation) == ["R1"])
+        #expect(smaller.currentMessage.sourceMessageID == request.sourceMessageID)
+        let image = ChatFileAttachment(name: "small.png", image: Data([1,2,3]))
+        let fixed = ModelContext(applicationInstructions: "Rules", currentMessage: request, attachments: [image])
+        let big = ContextBlock(.reference, citation: "R5", label: "Required", text: String(repeating: "a", count: 4000))
+        #expect(throws: ModelExecutionError.self) {
+            try budget.fit(fixed, blocks: [big, blocks[1]], scores: ["R2":1], evidence: ["R2"])
         }
     }
 }
