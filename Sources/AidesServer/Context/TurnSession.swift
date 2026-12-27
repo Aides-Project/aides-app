@@ -582,6 +582,10 @@ struct TurnSession: Sendable {
         catalog.operations.contains { $0.binding.id == item.source.id && $0.binding.entry == DriveUse.agent }
     }
 
+    private var guidanceBudget: Int {
+        min(6144, max(1024, (request.contextLength ?? 65536) / 2))
+    }
+
     // Match the verified target, exact operation input, local dataset
     // revision, and the final excerpt. Re-run this proof on checkpoint
     // recovery. Never infer it from a count of bindings or a model claim.
@@ -604,10 +608,17 @@ struct TurnSession: Sendable {
         else { return }
         let method = requestedMethod
         if conditions?.method == true || !loaded.isEmpty {
-            guard let method, loaded == [method.binding.id], consulted.contains(method.use(.entry)),
-                  method.supplementNames.allSatisfy({ consulted.contains(method.use(.supplement($0))) }),
-                  checked.dropLast().allSatisfy({ $0.target?.id == method.binding.id })
-            else { return }
+            guard let method, loaded == [method.binding.id],
+                  checked.dropLast().allSatisfy({ $0.target?.id == method.binding.id }) else { return }
+            // The last menu is ephemeral. Recompute complete visibility
+            // from the same verified sources and budget, also on recovery.
+            var remaining = guidanceBudget
+            let uses = [method.use(.entry)] + method.supplementNames.map { method.use(.supplement($0)) }
+            for use in uses {
+                guard consulted.contains(use), let item = items.first(where: { provenance[$0.source] == use }),
+                      item.text.utf8.count <= remaining else { return }
+                remaining -= item.text.utf8.count
+            }
         }
         let selected = action.explicit && selection?.approved == [target.id] &&
             catalog.operations.count == 1 && catalog.resources.isEmpty
@@ -935,7 +946,8 @@ struct TurnSession: Sendable {
     }
 
     var readConstraint: String? {
-        if let count = completedPageCount, let cap = conditions?.rowCeiling, count < cap {
+        if let count = completedPageCount, let cap = conditions?.rowCeiling {
+            guard count < cap else { return nil }
             return "The collection had only \(count) of the requested \(cap) rows. Report the actual count."
         }
         switch readBarrier {
@@ -1126,7 +1138,7 @@ struct TurnSession: Sendable {
         // Entries and supplements keep their existing grants and digests.
         // Mark incomplete methods rather than silently dropping exceptions.
         if local && !usedWorkspace && mailSources.isEmpty {
-            var space = min(6144, max(1024, (request.contextLength ?? 65536) / 2))
+            var space = guidanceBudget
             let methods = items.filter { item in
                 if case .skill = provenance[item.source] { return true }
                 return false
