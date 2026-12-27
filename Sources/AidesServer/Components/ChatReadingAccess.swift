@@ -158,19 +158,21 @@ struct ChatReadingAuthority: Sendable {
             binding: binding.id, page: target, component: package.manifest.name, operation: operation,
             source: package.manifest.name, layout: "list", fields: fields, rows: value.rows, partial: false,
             createdAt: created, expires: expiry, action: nil, reading: .init(labels: labels, operation: focus, pins: pins))
-        return ChatReadingResult(card: card, records: records)
+        let revision = try state.grantedDataset(binding, execution: widget.list).revision
+        return ChatReadingResult(card: card, records: records, revision: revision)
     }
 }
 
 struct ChatReadingResult: Sendable {
     let card: ComponentChatCard
     let records: [ChatCardRecord.Row?]
+    let revision: Int
 
     func destination(_ index: Int) throws -> CJ {
         guard let view = card.page, records.indices.contains(index), let record = records[index],
               let pin = card.reading?.pins[index], let operation = card.reading?.operation else { throw Abort(.notFound) }
         return .object(["view": .id(view), "operation": .string(operation), "record": .string(record.id),
-                        "recordVersion": .int(record.version), "readingPin": .string(pin)])
+                        "recordVersion": .int(record.version), "readingPin": .string(pin), "readingRevision": .int(revision)])
     }
 }
 

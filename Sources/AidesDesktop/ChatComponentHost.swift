@@ -13,6 +13,8 @@ struct ChatCardOpen: Identifiable {
     private let binding: UUID?
     private let page: UUID?
     private let operation: String?
+    let reading: Bool
+    private let readingPin: String?
 
     init(_ card: ComponentChatCard? = nil, index: Int? = nil) {
         task = card?.task
@@ -23,14 +25,30 @@ struct ChatCardOpen: Identifiable {
         page = card?.page
         operation = card?.operation
         self.index = index
+        reading = card?.reading != nil
+        readingPin = index.flatMap { card?.readingPin(at: $0) }
     }
 
     func matches(_ card: ComponentChatCard) -> Bool {
         guard let task, let locator, let page,
               card.accepts(task: task, locator: locator, privateUntil: nil),
               installation == card.installation, binding == card.binding,
-              page == card.page, operation == card.operation, expires == card.expires else { return false }
+              page == card.page, operation == card.operation, reading == (card.reading != nil) else { return false }
+        if reading {
+            guard let expires, expires > .now else { return false }
+            guard let index else { return true }
+            return readingPin != nil && readingPin == card.readingPin(at: index)
+        }
+        guard expires == card.expires else { return false }
         return index.map(card.rows.indices.contains) ?? true
+    }
+
+    func selection(_ focus: ComponentJSON, card: ComponentChatCard) -> NoticeSelection? {
+        guard index != nil, matches(card),
+              let selection = NoticeSelection(focus, readingPin: readingPin),
+              selection.view == page?.uuidString,
+              selection.operation == (reading ? card.reading?.operation : card.operation) else { return nil }
+        return selection
     }
 }
 
@@ -337,8 +355,13 @@ private struct ChatComponentDestination: View {
     }
 
     private var active: Bool {
-        owner.session == ChatSession(workspace) && owner.workspaceID == workspace.currentWorkspaceID &&
-            (request.expires ?? .distantFuture) > .now
+        guard owner.session == ChatSession(workspace), owner.workspaceID == workspace.currentWorkspaceID,
+              (request.expires ?? .distantFuture) > .now else { return false }
+        guard request.reading else { return true }
+        guard let task = request.task, let locator = request.locator,
+              let chat = workspace.state.chats.first(where: { $0.id == owner.chatID && $0.archivedAt == nil }),
+              let message = chat.messages.first(where: { $0.id == task && $0.role == .assistant }) else { return false }
+        return message.presentation?.blocks.contains(.componentChat(locator)) == true
     }
 
     private func load() async {
@@ -347,21 +370,20 @@ private struct ChatComponentDestination: View {
         guard !Task.isCancelled, active else { return }
         do {
             guard client.revision != nil else { throw ServerError.invalidResponse }
-            if !ready, let task = request.task, let locator = request.locator {
+            if !ready || request.reading, let task = request.task, let locator = request.locator {
                 let path = ["chat",task.uuidString,"cards",locator.uuidString]
                 let server = try workspace.authenticated()
                 let card: ComponentChatCard = try await server.get(path)
                 guard !Task.isCancelled, active, request.matches(card),
                       let page = client.chatViews().first(where: card.matches) else { throw ServerError.invalidResponse }
-                if let index = request.index {
+                if !ready, let index = request.index {
                     let focus: ComponentJSON = try await server.get(path + ["view",String(index)])
-                    guard !Task.isCancelled, active, let selection = NoticeSelection(focus), selection.view == page.fieldID,
-                          selection.operation == card.operation else { throw ServerError.invalidResponse }
+                    guard !Task.isCancelled, active, let selection = request.selection(focus, card: card) else { throw ServerError.invalidResponse }
                     client.noticeSelection = selection
                 }
                 try Task.checkCancellation()
                 guard active else { return }
-                push(page)
+                if !ready { push(page) }
             }
             if ready && !history.isEmpty && openedEpoch != client.epoch { dismiss(); return }
             openedEpoch = client.epoch

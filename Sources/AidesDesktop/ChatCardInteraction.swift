@@ -13,14 +13,33 @@ extension ComponentChatCard {
                       fields.contains(key) && value.arrayValue == nil && value.objectValue == nil && value != .null
                   }
               }) else { return false }
+        if let reading {
+            guard privateUntil == nil, expires != nil, action == nil, !partial, layout == "list",
+                  fields == ["items.title", "items.language", "items.progress", "items.updated"],
+                  rows.count <= 3, rows.count == reading.pins.count,
+                  reading.pins.allSatisfy({ pin in
+                      guard let pin else { return true }
+                      return page != nil && reading.operation?.isEmpty == false && Data(base64Encoded: pin)?.count == 32
+                  }),
+                  rows.allSatisfy({ row in
+                      row.count == 4 && row["items.title"]?.stringValue?.isEmpty == false &&
+                      row["items.language"]?.stringValue != nil && row["items.updated"]?.stringValue != nil &&
+                      (1...99).contains(row["items.progress"]?.intValue ?? 0)
+                  }) else { return false }
+        }
         if let privateUntil {
             guard let expires, expires <= privateUntil, privateUntil > now, page == nil, action == nil else { return false }
         }
         return true
     }
 
+    func readingPin(at index: Int) -> String? {
+        guard let reading, reading.pins.indices.contains(index) else { return nil }
+        return reading.pins[index]
+    }
+
     func canComplete(_ index: Int) -> Bool {
-        action?.isEmpty == false && page != nil && !partial && serviceStatus == nil && expires == nil &&
+        reading == nil && action?.isEmpty == false && page != nil && !partial && serviceStatus == nil && expires == nil &&
             rows.indices.contains(index) && rows[index]["items.status"] == .string("open")
     }
 

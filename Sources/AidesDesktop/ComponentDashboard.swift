@@ -1850,6 +1850,15 @@ struct ComponentPanel: View {
                 rss = snapshot
                 return
             }
+            // Keep the native View and its action/approval pipeline. Its initial
+            // all-items page may not contain the widget's current reading row.
+            if let notice, notice.readingRevision != nil, initialLoad {
+                guard loaded.sources.count == 1, loaded.sources.first?.text("operation") == notice.operation else {
+                    throw ComponentPage.Invalid.unsupported
+                }
+                form.fields = form.fields.updating("stage", .string("reading"))
+                    .updating("page", .number(1)).updating("search", .string(""))
+            }
             let target = notice.flatMap { selection in
                 loaded.sources.first { $0.text("operation") == selection.operation }?.fieldID
             }

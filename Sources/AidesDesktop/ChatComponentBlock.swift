@@ -117,9 +117,25 @@ private struct ChatComponentResult: View {
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
             if let card, current(), lifetime.visible {
-                ChatCardSummary(card:card, labels:labels, expanded:expanded, canAct:!busy && !locked) { index in
-                    guard review == nil, !locked, !busy, card.canComplete(index) else { return }
-                    issue(ChatCardGesture(index:index), phase:.review, card:card)
+                if card.reading != nil {
+                    ChatReadingCard(card: card, expanded: expanded) {
+                        guard active, self.card == card else { return false }
+                        do {
+                            let fresh = try await fetch()
+                            guard active, fresh.rows == card.rows, fresh.reading == card.reading,
+                                  fresh.page == card.page, fresh.binding == card.binding,
+                                  fresh.installation == card.installation else { throw ServerError.invalidResponse }
+                            return true
+                        } catch {
+                            if active { clear(); failed = true }
+                            return false
+                        }
+                    }
+                } else {
+                    ChatCardSummary(card:card, labels:labels, expanded:expanded, canAct:!busy && !locked) { index in
+                        guard review == nil, !locked, !busy, card.canComplete(index) else { return }
+                        issue(ChatCardGesture(index:index), phase:.review, card:card)
+                    }
                 }
                 if busy { ProgressView().controlSize(.small) }
             } else if completed {
@@ -193,7 +209,9 @@ private struct ChatComponentResult: View {
         failed = false
         do {
             let result = try await fetch()
-            let metadata: ComponentJSON = try await workspace.authenticated().get(result.endpoint + ["labels"])
+            let metadata: ComponentJSON
+            if let reading = result.reading { metadata = reading.labels }
+            else { metadata = try await workspace.authenticated().get(result.endpoint + ["labels"]) }
             guard active else { return }
             labels = metadata
             card = result

@@ -6,8 +6,17 @@ struct NoticeSelection: Equatable {
     let operation: String
     let record: String
     let version: Int
+    let readingRevision: Int?
 
-    init?(_ response: ComponentJSON) {
+    init?(_ response: ComponentJSON, readingPin: String? = nil) {
+        if let readingPin {
+            guard response["readingPin"] == .string(readingPin),
+                  let revision = response["readingRevision"]?.intValue, revision >= 0 else { return nil }
+            readingRevision = revision
+        } else {
+            guard response["readingPin"] == nil, response["readingRevision"] == nil else { return nil }
+            readingRevision = nil
+        }
         view = response.text("view")
         operation = response.text("operation")
         record = response.text("record")
@@ -17,13 +26,14 @@ struct NoticeSelection: Equatable {
     }
 
     func matches(_ result: ComponentJSON) -> Bool {
-        ComponentPage.rows(result).contains { $0.fieldID == record && $0["version"]?.intValue == version }
+        guard readingRevision == nil || result["revision"]?.intValue == readingRevision else { return false }
+        return ComponentPage.rows(result).contains { $0.fieldID == record && $0["version"]?.intValue == version }
     }
 
     /// Beyond the first page, narrow the original list query under its revision.
     /// Bind the ID after resolving the template so even "$state.foo" is literal data.
     func lookup(_ source: ComponentJSON, fields: ComponentJSON, result: ComponentJSON) throws -> ComponentJSON? {
-        guard source.text("operation") == operation, result.flag("partial"),
+        guard readingRevision == nil, source.text("operation") == operation, result.flag("partial"),
               let revision = result["revision"], revision.intValue != nil,
               !ComponentPage.rows(result).contains(where: { $0.fieldID == record }) else { return nil }
         let input = try ComponentPage.parameters(source,state:fields,row:.null)
