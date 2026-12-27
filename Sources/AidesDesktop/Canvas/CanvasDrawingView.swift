@@ -176,6 +176,7 @@ struct CanvasDrawingView: View {
 
     private func control(_ icon: String, _ title: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: icon).frame(width: 18, height: 18) }
+            .buttonStyle(DesktopIconButtonStyle())
             .accessibilityLabel(Text(verbatim: title))
             .help(title)
     }

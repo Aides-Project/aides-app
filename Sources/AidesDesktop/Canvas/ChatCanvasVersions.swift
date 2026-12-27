@@ -1,7 +1,7 @@
 import AidesCore
 import SwiftUI
 
-private func canvasLabel(_ english: String, _ chinese: String) -> String {
+func canvasLabel(_ english: String, _ chinese: String) -> String {
     DesktopLocalization.shared.language.resolved == .simplifiedChinese ? chinese : english
 }
 
@@ -15,10 +15,15 @@ struct ChatCanvasVersions: View {
         Button {
             presented = true
         } label: {
-            Label("v\(context.block.artifact?.revision ?? 1)", systemImage: "clock.arrow.circlepath")
+            let version = "v\(context.block.artifact?.revision ?? 1)"
+            let title = document.isIndependentExample ? canvasLabel("Versions", "版本") : canvasLabel("Sources", "来源")
+            Text(verbatim: title + "  " + version)
         }
-        .help(canvasLabel("Edit and manage canvas versions", "修改和管理画布版本"))
-        .accessibilityLabel(canvasLabel("Canvas versions", "画布版本"))
+        .help(document.isIndependentExample ? canvasLabel("Edit and manage canvas versions", "修改和管理画布版本") :
+                canvasLabel("Review sources", "重新审阅来源"))
+        .accessibilityLabel(document.isIndependentExample ? canvasLabel("Canvas versions", "画布版本") :
+                                canvasLabel("Review sources", "重新审阅来源"))
+        .accessibilityValue("v\(context.block.artifact?.revision ?? 1)")
         .accessibilityIdentifier("canvas-versions")
         .disabled(!context.isCurrent || context.chat.archivedAt != nil)
         .sheet(isPresented: $presented) {
@@ -54,6 +59,13 @@ private struct CanvasVersionSheet: View {
     @ViewState private var question = ""
     @ViewState private var chosen = Set<String>()
     @ViewState private var failure: String?
+    @ViewState private var retryID = 0
+
+    private struct LoadKey: Equatable {
+        let source: ArtifactAccess?
+        let retry: Int
+    }
+    @ViewState private var needsVerification = false
     @ViewState private var pending: Task<Void, Never>?
     @ViewState private var sourceReview: CanvasSourceReview?
     @ViewState private var inspectSource = false
@@ -115,16 +127,25 @@ private struct CanvasVersionSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ReadingHeader(title: canvasLabel("Canvas versions", "画布版本"), symbol: "clock.arrow.circlepath",
+            ReadingHeader(title: document.isIndependentExample ? canvasLabel("Canvas versions", "画布版本") :
+                            canvasLabel("Review sources", "重新审阅来源"), symbol: "clock.arrow.circlepath",
                           identifier: "canvas-versions", busy: pending != nil) { leave(.close) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(verbatim: document.work.title).desktopUIFont(.headline)
+                    Text(verbatim: loaded?.work.title ?? document.work.title).desktopUIFont(.headline)
                     if document.isIndependentExample {
-                        versionPicker
-                        if let loaded, let source, context.isCurrent {
+                        if !history.isEmpty { versionPicker.disabled(needsVerification) }
+                        if source == nil {
+                            Text(canvasLabel("This version is missing from chat history. Open the latest canvas in the chat.",
+                                             "聊天记录中找不到这个版本。请从聊天中打开最新画布。"))
+                                .foregroundStyle(DesktopWarning())
+                        } else if let loaded, let source, context.isCurrent {
                             controls(loaded, source: source)
-                        } else if failure == nil { ProgressView() }
+                        } else if failure == nil {
+                            ProgressView(L10n.text("Loading canvas preview…")).controlSize(.small)
+                        } else {
+                            Button(L10n.text("Retry loading")) { retryID += 1 }
+                        }
                     } else {
                         reviewSources
                     }
@@ -135,6 +156,9 @@ private struct CanvasVersionSheet: View {
             }
             if let failure {
                 Text(verbatim: failure).foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
+                if needsVerification {
+                    Button(canvasLabel("Return to chat to verify", "返回聊天核对")) { leave(.close) }
+                }
             }
         }
         .padding(16)
@@ -147,7 +171,7 @@ private struct CanvasVersionSheet: View {
             leave($0, discard: true)
         }
         .interactiveDismissDisabled(pending != nil || departure != nil)
-        .task(id: source?.messageID) { await load() }
+        .task(id: LoadKey(source: source, retry: retryID)) { await load() }
         .onChange(of: context.isCurrent) {
             if !context.isCurrent { sourceReview = nil; dismiss() }
         }
@@ -157,6 +181,10 @@ private struct CanvasVersionSheet: View {
     @ViewBuilder private var reviewSources: some View {
         Text(canvasLabel("To make a new canvas, review and select the CSV summary again in Skills and references. The previous snapshot stays private.",
                          "如需生成新画布，请在「技能与引用」中重新审阅并选择 CSV 汇总。旧快照不会转发。"))
+        if target == nil {
+            Text(canvasLabel("Choose a model in this chat to review sources.", "请先在本聊天中选择模型，再审阅来源。"))
+                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+        }
         Button(canvasLabel("Review sources…", "重新审阅来源…")) {
             guard let target, context.isCurrent, context.chat.archivedAt == nil else { return }
             sourceReview = CanvasSourceReview(scope: context.scope, target: target)
@@ -167,7 +195,7 @@ private struct CanvasVersionSheet: View {
             if let model, review.matches(context.scope, target: target), context.isCurrent {
                 ChatContextPicker(workspace: workspace, chat: context.chat, model: model,
                     target: review.target, consume: { _ in },
-                    origin: document.work.title + " · v" + String(review.scope.artifactRevision ?? 1),
+                    origin: document.work.title + " (v" + String(review.scope.artifactRevision ?? 1) + ")",
                     sourceIsCurrent: { context.isCurrent && review.matches(context.scope, target: target) })
             } else {
                 Text(L10n.text("Review sources after a model or permission change."))
@@ -180,7 +208,7 @@ private struct CanvasVersionSheet: View {
         DesktopPicker(canvasLabel("Version to edit", "选择版本"), selection: Binding(get: { number }, set: {
             if $0 != number { leave(.version($0)) }
         }), options: history.map { item in
-            let suffix = item == latest ? canvasLabel(" · Latest", " · 最新") : ""
+            let suffix = item == latest ? canvasLabel(" (Latest)", "（最新）") : ""
             return DesktopOption(item.reference.revision, "v\(item.reference.revision)" + suffix)
         })
         if let latest, latest.reference.revision != number {
@@ -203,6 +231,10 @@ private struct CanvasVersionSheet: View {
             }
         }
         DesktopEditableField(canvasLabel("Canvas name", "画布名称"), text: $name)
+        if !validName {
+            Text(canvasLabel("Enter a name up to 256 UTF-8 bytes.", "请输入名称，最多 256 个 UTF-8 字节。"))
+                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+        }
         let values = source.reference == context.block.artifact ? liveState : current.savedState ?? current.work.initialState
         let controls = current.work.controls.filter { $0.kind != .button }
         if !controls.isEmpty {
@@ -212,7 +244,12 @@ private struct CanvasVersionSheet: View {
                 Toggle(isOn: Binding(get: { chosen.contains(control.id) }, set: { on in
                     if on { chosen.insert(control.id) } else { chosen.remove(control.id) }
                 })) {
-                    Text(verbatim: control.label + " · " + CanvasComparison.value(values[control.id]))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: control.label)
+                        Text(verbatim: CanvasComparison.value(values[control.id]))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    }
+                    .accessibilityElement(children: .combine)
                 }
                 .toggleStyle(.checkbox)
             }
@@ -221,7 +258,9 @@ private struct CanvasVersionSheet: View {
         Text(canvasLabel("Saving runs a safety check in the isolated player and adds a new message. Restore uses the exact saved version.",
                          "保存时会在隔离环境中试运行，通过后新增一条消息。恢复会使用原版本的完整内容。"))
             .foregroundStyle(DesktopSecondary()).desktopUIFont(.callout)
+        Text(verbatim: workspace.workspaceHostLabel).desktopUIFont(.callout)
         saveButtons(source: source, parameters: parameters)
+            .disabled(needsVerification)
         Divider()
         editForm(current, source: source, parameters: parameters)
     }
@@ -241,10 +280,7 @@ private struct CanvasVersionSheet: View {
                 }.disabled(!validName).buttonStyle(.desktopFlatProminent).accessibilityIdentifier("canvas-adopt")
             }
         }
-        ViewThatFits(in: .horizontal) {
-            HStack { actions(source, parameters: parameters) }
-            VStack(alignment: .leading) { actions(source, parameters: parameters) }
-        }
+        SettingsActions { actions(source, parameters: parameters) }
     }
 
     @ViewBuilder private func actions(_ source: ArtifactAccess, parameters: [String: ComponentJSON]) -> some View {
@@ -266,7 +302,12 @@ private struct CanvasVersionSheet: View {
                                        parameters: [String: ComponentJSON]) -> some View {
         Text(canvasLabel("Ask for changes", "让助手修改")).desktopUIFont(.headline)
         if let target, let model {
-            Text(verbatim: model.name + " · " + workspace.state.billingLabel(for: model))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: model.name)
+                Text(verbatim: workspace.state.billingLabel(for: model))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            }
+            .accessibilityElement(children: .combine)
             Text(canvasLabel("Send this version’s complete source, checked values and request to this model once. Preview the draft before applying it.",
                              "本次只向该模型发送所选版本的完整源码、勾选的参数和修改要求。请预览新草稿后再应用。"))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
@@ -288,9 +329,13 @@ private struct CanvasVersionSheet: View {
                                                       target: target, context: context)
                 }
             }
-            .disabled(request.isEmpty || request.count > 20_000 || workspace.isWorking ||
+            .disabled(needsVerification || request.isEmpty || request.count > 20_000 || workspace.isWorking ||
                       workspace.state.tasks.contains { $0.chatID == context.chat.id && $0.isPendingReply })
             .accessibilityIdentifier("canvas-request-edit")
+            if request.count > 20_000 {
+                Text(canvasLabel("Shorten the request to 20,000 characters.", "请将修改要求缩短到 20,000 字以内。"))
+                    .foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
+            }
         } else {
             Text(canvasLabel("Choose a model in this chat to request changes.", "请在本聊天中选择用于修改的模型。"))
         }
@@ -333,7 +378,7 @@ private struct CanvasVersionSheet: View {
     }
 
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
-        guard pending == nil, departure == nil, context.isCurrent else { return }
+        guard pending == nil, departure == nil, !needsVerification, context.isCurrent else { return }
         failure = nil
         pending = Task {
             defer { pending = nil }
@@ -344,37 +389,19 @@ private struct CanvasVersionSheet: View {
                 dismiss()
             } catch {
                 if Task.isCancelled || !context.isCurrent { return }
-                if case ServerError.response(409, _) = error {
+                switch CanvasWriteIssue(error) {
+                case .conflict:
                     failure = canvasLabel("Version conflict. Open the latest original to edit again, or save a copy.",
                                           "版本冲突。请打开原作最新版重新修改，或另存副本。")
-                } else {
-                    failure = canvasLabel("Could not finish. Check access, the isolated player and version history before retrying.",
-                                          "操作未完成。请核对权限、隔离运行环境和版本记录后再试。")
+                case .declined:
+                    failure = canvasLabel("The host declined the request. Check access and version history before retrying.",
+                                          "主机拒绝了请求，请核对权限和版本记录后再试。")
+                case .unknown:
+                    needsVerification = true
+                    failure = canvasLabel("Result unconfirmed. Check for a new message or version in this chat before submitting again.",
+                                          "结果尚未确认。请先回到聊天核对是否已新增消息或版本，以免重复提交。")
                 }
             }
         }
-    }
-}
-
-enum CanvasComparison {
-    static func value(_ value: ComponentJSON?) -> String {
-        guard let value, let data = try? JSONEncoder().encode(value) else { return "—" }
-        return String(decoding: data, as: UTF8.self)
-    }
-
-    static func between(_ old: CanvasDocument, _ new: CanvasDocument) -> [String] {
-        let a = old.work, b = new.work
-        var result = [String]()
-        if a.script != b.script { result.append(canvasLabel("Logic changed", "计算逻辑已修改")) }
-        if a.html != b.html || a.css != b.css || a.svg != b.svg || a.drawing != b.drawing || a.scene != b.scene {
-            result.append(canvasLabel("Visuals changed", "布局或图形已修改"))
-        }
-        if a.controls != b.controls { result.append(canvasLabel("Controls changed", "控件已修改")) }
-        let first = old.savedState ?? a.initialState
-        let last = new.savedState ?? b.initialState
-        for id in Set((a.controls + b.controls).map(\.id)).sorted() where first[id] != last[id] {
-            result.append(id + " · " + value(first[id]) + " → " + value(last[id]))
-        }
-        return result
     }
 }

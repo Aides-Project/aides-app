@@ -34,20 +34,21 @@ struct ChatCanvasBlock: View {
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     context.fallback
-                    if failed {
+                    if failed, context.isCurrent, context.block.artifact != nil {
                         CanvasFailureNotice(
                             message: L10n.text("Canvas preview unavailable. Retry loading, or ask for a new canvas in chat."),
                             identifier: "canvas-preview-failure"
                         )
                         Button(L10n.text("Retry loading")) { attempt = UUID() }
                             .accessibilityIdentifier("canvas-reload")
-                    } else {
+                    } else if !failed, context.isCurrent, context.block.artifact != nil {
                         ProgressView(L10n.text("Loading canvas preview…")).controlSize(.small)
                     }
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .buttonStyle(.desktopFlat)
         .task(id: attempt) { await load() }
         .sheet(isPresented: $expanded) {
             if let content, context.isCurrent {
@@ -135,6 +136,7 @@ private struct ChatCanvasSurface: View {
     @ViewState private var sceneVisible = false
     @ViewState private var measuredHeight: CGFloat = 300
     @ViewState private var compact = false
+    @ViewState private var savedFile: String?
     @ViewState private var failureHeight: CGFloat = 0
     private var player: ChatCanvasPlayer { content.player }
     private var document: CanvasDocument { player.document }
@@ -156,6 +158,7 @@ private struct ChatCanvasSurface: View {
                         Label(L10n.text("Expand canvas"), systemImage: "arrow.up.left.and.arrow.down.right")
                     }
                     .labelStyle(.iconOnly)
+                    .buttonStyle(DesktopIconButtonStyle())
                     .help(L10n.text("Expand canvas"))
                     .accessibilityIdentifier("canvas-expand")
                 }
@@ -222,6 +225,11 @@ private struct ChatCanvasSurface: View {
 
     @ViewBuilder private var controls: some View {
         actions
+        if let savedFile {
+            Label(canvasLabel("Saved on this Mac", "已保存到本机") + "  " + savedFile, systemImage: "checkmark")
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                .privacySensitive()
+        }
         if player.phase == .failed {
             CanvasFailureNotice(message: failureMessage, identifier: "canvas-run-failure")
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { failureHeight = ceil($0) }
@@ -234,9 +242,9 @@ private struct ChatCanvasSurface: View {
 
     private var actions: some View {
         let revision = player.revision
-        return CanvasActionLayout {
-            HStack(spacing: 8) { playback }.fixedSize()
-            HStack(spacing: 8) { manage(revision) }.fixedSize()
+        return SettingsPairLayout {
+            HStack(spacing: 8) { playback }
+            SettingsActions { manage(revision) }
         }
         .controlSize(.small)
     }
@@ -251,7 +259,7 @@ private struct ChatCanvasSurface: View {
                     .accessibilityIdentifier("canvas-resume")
             }
             Button(L10n.text("Restart canvas"), systemImage: "arrow.counterclockwise", action: player.start)
-                .labelStyle(.iconOnly).help(L10n.text("Restart canvas"))
+                .labelStyle(.iconOnly).buttonStyle(DesktopIconButtonStyle()).help(L10n.text("Restart canvas"))
                 .accessibilityIdentifier("canvas-reset")
         } else if player.phase == .starting {
             ProgressView(L10n.text("Starting canvas…")).controlSize(.small)
@@ -265,7 +273,7 @@ private struct ChatCanvasSurface: View {
         }
         if player.active || player.phase == .starting {
             Button(L10n.text("Stop"), systemImage: "stop", action: player.stop)
-                .labelStyle(.iconOnly).help(L10n.text("Stop"))
+                .labelStyle(.iconOnly).buttonStyle(DesktopIconButtonStyle()).help(L10n.text("Stop"))
                 .accessibilityIdentifier("canvas-stop")
         }
     }
@@ -273,7 +281,9 @@ private struct ChatCanvasSurface: View {
     private func manage(_ revision: UUID) -> some View {
         Group {
             ChatCanvasVersions(context: context, document: document, state: player.frame.state)
-            ChatCanvasTransfer(context: context, document: document, frame: player.frame) {
+            ChatCanvasTransfer(context: context, document: document, frame: player.frame,
+                               imageReady: player.frame.scene == nil || (player.active && content.scene.ready),
+                               savedFile: $savedFile) {
                 try await capture(revision: revision)
             }
         }
@@ -361,34 +371,5 @@ private struct ChatCanvasSurface: View {
         }
         try check()
         return data
-    }
-}
-
-/// Preserve the identity of the menus and their sheets when the chat narrows.
-private struct CanvasActionLayout: Layout {
-    private func frames(_ width: CGFloat?, _ views: Subviews) -> [CGRect] {
-        let primary = views[0].sizeThatFits(.unspecified)
-        let secondary = views[1].sizeThatFits(.unspecified)
-        let required = primary.width + secondary.width + 12
-        let available = width.flatMap { $0.isFinite ? $0 : nil } ?? required
-        let stacked = available < required
-        let height = max(primary.height, secondary.height)
-        return [
-            CGRect(origin: CGPoint(x: 0, y: stacked ? 0 : (height - primary.height) / 2), size: primary),
-            CGRect(origin: CGPoint(x: stacked ? 0 : available - secondary.width,
-                                   y: stacked ? primary.height + 6 : (height - secondary.height) / 2), size: secondary)
-        ]
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let boxes = frames(proposal.width, subviews)
-        return CGSize(width: boxes.map(\.maxX).max() ?? 0, height: boxes.map(\.maxY).max() ?? 0)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (view, box) in zip(subviews, frames(bounds.width, subviews)) {
-            view.place(at: CGPoint(x: bounds.minX + box.minX, y: bounds.minY + box.minY),
-                       anchor: .topLeading, proposal: ProposedViewSize(box.size))
-        }
     }
 }

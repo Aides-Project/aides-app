@@ -285,15 +285,19 @@ private struct CanvasNumberEntry: View {
                 if draft != nil {
                     Button(action: commit) {
                         Label(layoutLabel("Apply", "应用"), systemImage: "checkmark")
-                    }.labelStyle(.iconOnly).disabled(parsed == nil)
+                    }.buttonStyle(.desktopFlat).disabled(parsed == nil)
                         .help(L10n.text("Press Return to apply this value."))
                 }
             }
             if draft != nil, parsed == nil {
                 let range = "\(scalarLabel(control.min.map(ComponentJSON.number))) – \(scalarLabel(control.max.map(ComponentJSON.number)))"
-                let step = control.step.map { layoutLabel(" · Step ", " · 步长 ") + scalarLabel(.number($0)) } ?? ""
-                Text(verbatim: layoutLabel("Enter a number in ", "请输入范围内的数值 ") + range + step)
-                    .foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: layoutLabel("Enter a number in ", "请输入范围内的数值 ") + range)
+                    if let step = control.step {
+                        Text(verbatim: layoutLabel("Step ", "步长 ") + scalarLabel(.number(step)))
+                    }
+                }
+                .foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
             }
         }
         .onChange(of: number) { draft = nil }

@@ -12,7 +12,7 @@ struct CanvasSceneView: View {
                 Image(systemName: "cube.transparent").desktopUIFont(.title2)
                 Text(reason.message).multilineTextAlignment(.center)
                 if reason != .invalid {
-                    Button(L10n.text("Retry 3D preview")) { controller.stop() }
+                    Button(L10n.text("Retry 3D preview")) { controller.stop() }.buttonStyle(.desktopFlat)
                 }
             } else {
                 SceneContainer(scene: scene, paused: paused, controller: controller)
@@ -28,7 +28,7 @@ struct CanvasSceneView: View {
                         HStack(spacing: 8) { zoom }
                     }
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(DesktopIconButtonStyle())
                 .disabled(!controller.ready)
             }
         }

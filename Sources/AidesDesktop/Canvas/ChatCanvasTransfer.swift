@@ -15,8 +15,8 @@ private extension CanvasTransferFile.Format {
     var choice: ReadingExport {
         let scope = switch self {
         case .package: L10n.text("Editable canvas and current parameters")
-        case .png: L10n.text("Canvas image · PNG")
-        case .csv: L10n.text("Current canvas data · CSV")
+        case .png: canvasLabel("Canvas image (PNG)", "画布图片（PNG）")
+        case .csv: canvasLabel("Current canvas data (CSV)", "当前画布数据（CSV）")
         }
         return ReadingExport(basename: "Canvas", suffix: rawValue, scope: scope)
     }
@@ -26,14 +26,18 @@ struct ChatCanvasTransfer: View {
     let context: ChatBlockContext
     let document: CanvasDocument
     let frame: CanvasFrame
+    let imageReady: Bool
+    @Binding var savedFile: String?
     let png: () async throws -> Data
     @ViewState private var pending: Task<Void, Never>?
     @ViewState private var panel: NSSavePanel?
     @ViewState private var failure: String?
 
     var body: some View {
-        Menu {
-            Button(L10n.text("Export picture (PNG)…"), systemImage: "photo") { save(.png) }
+        DesktopActionMenu {
+            Button(imageReady ? L10n.text("Export picture (PNG)…") :
+                       canvasLabel("Load the 3D scene to export PNG", "载入三维场景后可导出 PNG"),
+                   systemImage: "photo") { save(.png) }.disabled(!imageReady)
             if CanvasTransferData.hasCSV(document, frame: frame) {
                 Button(L10n.text("Export current data (CSV)…"), systemImage: "tablecells") { save(.csv) }
             }
@@ -44,17 +48,8 @@ struct ChatCanvasTransfer: View {
             ChatCanvasImportButton(workspace: context.workspace, chat: context.chat)
         } label: {
             if pending != nil { ProgressView().controlSize(.small) }
-            else if let image = NSImage(systemSymbolName: "square.and.arrow.up",
-                                        accessibilityDescription: L10n.text("Export or import a canvas")) {
-                // The AppKit menu button can read the image description in
-                // preference to the label on the enclosing SwiftUI Menu.
-                Image(nsImage: image)
-            } else {
-                Text(L10n.text("Export or import a canvas"))
-            }
+            else { Text(canvasLabel("Export / Import", "导出与导入")) }
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
         .accessibilityIdentifier("canvas-transfer")
         .accessibilityLabel(L10n.text("Export or import a canvas"))
         .help(L10n.text("Export or import a canvas"))
@@ -72,8 +67,9 @@ struct ChatCanvasTransfer: View {
     }
 
     private func save(_ format: CanvasTransferFile.Format) {
-        guard pending == nil, context.isCurrent, let parent = NSApp.keyWindow,
+        guard pending == nil, context.isCurrent, (format != .png || imageReady), let parent = NSApp.keyWindow,
               parent.isVisible, parent.attachedSheet == nil else { return }
+        savedFile = nil
         pending = Task {
             defer { if !Task.isCancelled { pending = nil; panel = nil } }
             do {
@@ -93,6 +89,7 @@ struct ChatCanvasTransfer: View {
                     guard context.isCurrent else { throw CancellationError() }
                     return context.lifetime.expiresAt
                 }
+                if context.isCurrent, !Task.isCancelled { savedFile = url.lastPathComponent }
             } catch {
                 guard !Task.isCancelled, context.isCurrent else { return }
                 if case ArtifactFileDestination.Failure.destination = error {
@@ -110,22 +107,29 @@ struct ChatCanvasTransfer: View {
 struct ChatCanvasImportButton: View {
     let workspace: Workspace
     let chat: Chat
-    private let close: () -> Void
+    private let close: (() -> Void)?
 
-    init(workspace: Workspace, chat: Chat, close: @escaping () -> Void = {}) {
+    init(workspace: Workspace, chat: Chat, close: (() -> Void)? = nil) {
         self.workspace = workspace
         self.chat = chat
         self.close = close
     }
 
     var body: some View {
+        if close == nil {
+            command
+        } else {
+            command.desktopLink()
+        }
+    }
+
+    private var command: some View {
         Button {
-            close()
+            close?()
             Task { await choose() }
         } label: {
             Label(L10n.text("Import canvas…"), systemImage: "square.and.arrow.down")
         }
-        .buttonStyle(.borderless)
         .disabled(ChatSession(workspace) == nil || chat.archivedAt != nil)
         .accessibilityIdentifier("canvas-import")
     }
@@ -163,8 +167,9 @@ struct ChatCanvasImportButton: View {
             prompt.messageText = L10n.text("Add a copy to this chat?")
             prompt.informativeText = [
                 L10n.text("The workspace host will save the canvas and its parameters. It will stay paused until you choose Interact."),
-                workspace.workspaceHostLabel, L10n.text("Target chat · \(chat.title)"),
-                L10n.text("Canvas name · \(document.work.title)")
+                workspace.workspaceHostLabel,
+                canvasLabel("Target chat", "目标聊天") + "  " + chat.title,
+                canvasLabel("Canvas name", "画布名称") + "  " + document.work.title
             ].joined(separator: "\n")
             prompt.addButton(withTitle: L10n.text("Cancel")).keyEquivalent = "\r"
             prompt.addButton(withTitle: L10n.text("Import canvas")).keyEquivalent = ""
