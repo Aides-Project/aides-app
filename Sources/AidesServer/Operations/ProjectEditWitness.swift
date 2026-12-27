@@ -76,6 +76,7 @@ struct ProjectEditWitness {
                     throw ProjectIO.changed
                 }
                 try check(staged, text: text)
+                try vault.stage(item: item.id, pin: staged)
                 return staged
             }
             return ProjectEditReceipt(order: order, storage: reserved, staged: pin)
@@ -85,14 +86,9 @@ struct ProjectEditWitness {
         }
     }
 
-    func abandon(_ receipt: ProjectEditReceipt) {
-        if incoming == nil, let staged = receipt.staged {
-            try? receipt.storage.withParent(recovery: true) { fd in
-                try check(staged, text: item.after)
-                _ = try FileSaveDisk.pinnedInfo(fd, staged)
-                if unlinkat(fd, slot, 0) == 0 { _ = fsync(fd) }
-            }
-        }
+    func abandon() {
+        // The recovery index verifies ownership, detaches the candidate
+        // exclusively, then rechecks its identity before removal.
         try? vault.abandon(item: item.id)
     }
 
