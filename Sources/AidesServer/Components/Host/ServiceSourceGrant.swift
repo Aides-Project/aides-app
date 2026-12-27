@@ -93,16 +93,27 @@ extension ServerState {
     /// Only the paired management form receives this scope list. It is a
     /// suggestion, never accepted back without repeating route validation.
     func manualServiceScopes(_ query: CJ) -> CJ? {
+        manualServiceAccess(query)?.scopes
+    }
+
+    /// Report an approval barrier only for a recognized, validated service.
+    /// Missing data or a different installation is not proof of a pending review.
+    func manualServiceAccess(_ query: CJ) -> (scopes: CJ?, availability: String?)? {
         guard let id = query["installation"]?.uuid, let entry = query["entry"]?.stringValue,
               let source = ComponentServiceSource.source(entry), source.method != "oauth",
               !OAuthProvider.requiresStandard(entry:entry,declaration:entry,origin:source.origin,in:self),
               let package = installed?[id.uuidString], package.installation == id, package.generation != nil,
-              entry != "youtubepublic" || YouTubeSearchApproval.permits(package, installation: id),
               let connector = package.manifest.connectors?.first(where: { $0.id == entry }),
               let body = package.definitions?[connector.entry],
               let grant = try? ServiceSourceGrant(source:source,component:package.manifest.id,definition:body)
         else { return nil }
-        return .array(grant.scopes.sorted().map(CJ.string))
+        if entry == "youtubepublic", !YouTubeSearchApproval.permits(package, installation: id) {
+            guard let origin = package.github, origin.official, origin.digest == package.digest,
+                  origin.version == package.manifest.version,
+                  (try? YouTubeSearchApproval.current()) == nil else { return (nil, "untrustedComponent") }
+            return (nil, "missingReview")
+        }
+        return (.array(grant.scopes.sorted().map(CJ.string)), nil)
     }
 }
 

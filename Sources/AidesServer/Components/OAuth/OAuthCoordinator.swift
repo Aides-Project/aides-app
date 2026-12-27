@@ -346,8 +346,9 @@ actor OAuthCoordinator {
             "reservedOrigins":.array(state.oauthReservedOrigins.sorted().map(CJ.string)),
             "profileStatus":.string(state.oauthProfileStatus),"refreshStatus":.string(state.oauthRefreshStatus)
         ]
-        response["availability"] = availability.map(CJ.string)
-        response["manualScopes"] = state.manualServiceScopes(p)
+        let manual = state.manualServiceAccess(p)
+        response["availability"] = (availability ?? manual?.availability).map(CJ.string)
+        response["manualScopes"] = manual?.scopes
         return .object(response)
     }
 
