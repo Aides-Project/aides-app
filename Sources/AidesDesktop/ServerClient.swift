@@ -217,6 +217,7 @@ struct ServerClient: Sendable {
         let offersPresentation = credential != nil && ChatPresentationMode.enabled
         if offersPresentation {
             request.setValue(ChatPresentationProtocol.version, forHTTPHeaderField: ChatPresentationProtocol.header)
+            request.setValue(ChatPresentationProtocol.turnVersion, forHTTPHeaderField: ChatPresentationProtocol.turnHeader)
         }
         if let credential {
             request.setValue("Bearer \(credential.token)", forHTTPHeaderField: "Authorization")
@@ -227,6 +228,8 @@ struct ServerClient: Sendable {
         let decoder = JSONDecoder()
         if !offersPresentation || http.value(forHTTPHeaderField: ChatPresentationProtocol.header) != ChatPresentationProtocol.version {
             decoder.userInfo[.legacyChatProjection] = true
+        } else if http.value(forHTTPHeaderField: ChatPresentationProtocol.turnHeader) == ChatPresentationProtocol.turnVersion {
+            decoder.userInfo[.negotiatedChatTurn] = true
         }
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()

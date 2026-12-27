@@ -10,15 +10,22 @@ enum ChatProjection {
     // Only the display version is ambient. The requesting device always
     // comes from the authenticated service argument, never a wire field.
     @TaskLocal static var enabled = false
+    @TaskLocal static var turnEnabled = false
 
     static func withRequest(_ request: Request, respond: () async throws -> Response) async throws -> Response {
         let negotiated = available && request.headers[ChatPresentationProtocol.header] == [ChatPresentationProtocol.version]
+        let turn = negotiated && request.headers[ChatPresentationProtocol.turnHeader] == [ChatPresentationProtocol.turnVersion]
         return try await $enabled.withValue(negotiated) {
-            let response = try await respond()
-            if negotiated {
-                response.headers.replaceOrAdd(name: ChatPresentationProtocol.header, value: ChatPresentationProtocol.version)
+            try await $turnEnabled.withValue(turn) {
+                let response = try await respond()
+                if negotiated {
+                    response.headers.replaceOrAdd(name: ChatPresentationProtocol.header, value: ChatPresentationProtocol.version)
+                }
+                if turn {
+                    response.headers.replaceOrAdd(name: ChatPresentationProtocol.turnHeader, value: ChatPresentationProtocol.turnVersion)
+                }
+                return response
             }
-            return response
         }
     }
 }
