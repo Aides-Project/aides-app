@@ -6,50 +6,81 @@ struct ChatMathBlock: View {
     @Environment(\.desktopTypography) private var typography
 
     var body: some View {
-        if let raw = context.block.text, !raw.isEmpty, context.block.artifact == nil, context.block.payload == nil {
-            ChatDisplayFormula(raw: raw, formula: ChatInlineFormula(raw, size: typography.contentSize, display: true))
+        if let raw = context.block.text, !raw.isEmpty, context.block.artifact == nil, context.block.payload == nil,
+           context.message.privateReplyExpiry == nil, context.isVisible {
+            let metrics = ChatReadingMetrics(typography)
+            ChatDisplayFormula(raw: raw, formula: ChatInlineFormula(raw, metrics: metrics, display: true),
+                               metrics: metrics, canCopy: { context.isVisible && context.message.privateReplyExpiry == nil })
         } else {
             context.fallback
         }
     }
 }
 
-private extension ChatInlineFormula {
-    init?(_ source: String, size: CGFloat, display: Bool) {
+extension ChatInlineFormula {
+    init?(_ source: String, metrics: ChatReadingMetrics, display: Bool) {
+        let size = display ? metrics.displayMathSize : metrics.inlineMathSize
         guard let expression = ChatLaTeX(source),
-              let layout = ChatMathLayout(expression, size: size * (display ? 1.18 : 1.08), display: display)
-        else { return nil }
-        self.init(layout: layout, alternative: expression.alternative)
+              let layout = ChatMathLayout(expression, size: size, display: display) else { return nil }
+        let chinese = DesktopLocalization.shared.language.resolved == .simplifiedChinese
+        self.init(layout: layout, alternative: expression.spoken(chinese: chinese))
     }
 }
 
 private struct ChatDisplayFormula: View {
     let raw: String
     let formula: ChatInlineFormula?
-    @Environment(\.desktopPalette) private var palette
+    let metrics: ChatReadingMetrics
+    let canCopy: @MainActor () -> Bool
 
     var body: some View {
-        HStack(alignment: .top, spacing: 4) {
-            if let formula {
-                ScrollView(.horizontal) {
-                    Image(nsImage: formula.layout.image(color: NSColor(palette.text.color)))
-                        .renderingMode(.template)
-                        .foregroundStyle(palette.text.color)
-                        .accessibilityLabel(Text(verbatim: formula.alternative))
-                        .padding(.vertical, 5)
+        if let formula {
+            // Symmetric gutters keep the copy control out of the equation's
+            // center. If even one gutter would overlap, give TeX the full row.
+            ViewThatFits(in: .horizontal) {
+                equation(formula)
+                    .padding(.horizontal, 32)
+                    .frame(maxWidth: .infinity)
+                    .overlay(alignment: .trailing) { copyButton }
+                VStack(alignment: .trailing, spacing: 0) {
+                    ViewThatFits(in: .horizontal) {
+                        equation(formula).frame(maxWidth: .infinity)
+                        ScrollView(.horizontal) { equation(formula) }
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    copyButton
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                VStack(alignment: .leading, spacing: 4) {
+            }
+            .frame(maxWidth: .infinity)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
                     Text(L10n.text("Unsupported or oversized formula. Showing LaTeX."))
                         .desktopUIFont(.caption)
                         .foregroundStyle(.secondary)
-                    SelectionText(raw, style: .code)
+                    Spacer(minLength: 0)
+                    copyButton
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                SelectionText(rich: AttributedString(raw), style: .code, canCopy: canCopy)
             }
-            ChatCopyButton(value: raw, label: L10n.text("Copy LaTeX"))
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private var copyButton: some View {
+        ChatCopyButton(value: raw, label: L10n.text("Copy LaTeX"), canCopy: canCopy)
+            .accessibilityIdentifier("chat-math-copy")
+    }
+
+    private func equation(_ formula: ChatInlineFormula) -> some View {
+        var text = AttributedString(raw)
+        text[ChatMathSpan.self] = .init(number: 0, display: true)
+        return SelectionText(rich: text, formulas: [0: formula], lineHeight: formula.layout.height, canCopy: canCopy)
+            .frame(width: ceil(formula.layout.width))
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, metrics.displayMathSize * 0.33)
+            .accessibilityLabel(Text(verbatim: formula.alternative))
+            .accessibilityIdentifier("chat-math-display")
     }
 }
 
@@ -58,11 +89,26 @@ struct ChatMathText: View {
     let headingSize: CGFloat?
     let bold: Bool
     let streaming: Bool
+    var weight: NSFont.Weight?
+    var lineHeight: CGFloat?
+    var foreground: Color?
+    var numeric = false
+    var alignment: NSTextAlignment = .left
 
     @Environment(\.desktopTypography) private var typography
+    @Environment(\.selectionContext) private var selection
+    @ViewState private var inlineLimit: CGFloat = 190
 
-    static func containsMath(_ source: AttributedString) -> Bool {
+    nonisolated static func containsMath(_ source: AttributedString) -> Bool {
         source.runs.contains { $0[ChatMathSpan.self] != nil }
+    }
+
+    nonisolated static func startsWithDisplay(_ source: AttributedString) -> Bool {
+        source.runs.first { !source[$0.range].characters.allSatisfy(\.isWhitespace) }?[ChatMathSpan.self]?.display == true
+    }
+
+    nonisolated static func endsWithDisplay(_ source: AttributedString) -> Bool {
+        source.runs.last { !source[$0.range].characters.allSatisfy(\.isWhitespace) }?[ChatMathSpan.self]?.display == true
     }
 
     var body: some View {
@@ -70,82 +116,82 @@ struct ChatMathText: View {
             // Transient/private replies don't acquire extra actions or cached images.
             Text(source)
         } else {
-            let sections = pieces()
-            VStack(alignment: .leading, spacing: 6) {
+            let metrics = ChatReadingMetrics(typography)
+            let sections = Self.pieces(source, metrics: metrics, width: inlineLimit)
+            VStack(alignment: .leading, spacing: metrics.spacing(from: .paragraph, to: .rich)) {
                 ForEach(sections.indices, id: \.self) { i in
                     switch sections[i] {
                     case .display(let raw, let formula):
-                        ChatDisplayFormula(raw: raw, formula: formula)
+                        ChatDisplayFormula(raw: raw, formula: formula, metrics: metrics,
+                                           canCopy: { selection?.active() != false })
                     case .paragraph(let text, let inline):
-                        let formulas = text.runs.compactMap { run in
-                            run[ChatMathSpan.self].map { _ in String(text[run.range].characters) }
-                        }.uniquedMath
-                        SelectionText(rich: text, headingSize: headingSize, bold: bold, formulas: inline)
-                            .contextMenu { copyChoices(formulas) }
-                        if let first = formulas.first {
-                            if formulas.count == 1 {
-                                Button(L10n.text("Copy LaTeX")) { copy(first) }.desktopLink().desktopUIFont(.callout)
-                            } else {
-                                DesktopActionMenu(L10n.text("Copy LaTeX")) { copyChoices(formulas) }
-                            }
-                        }
+                        SelectionText(rich: text, headingSize: headingSize, bold: bold, formulas: inline,
+                                      weight: weight, lineHeight: lineHeight, foreground: foreground,
+                                      numeric: numeric, alignment: alignment)
+                            .accessibilityActions { copyActions(text, inline: inline) }
                     }
                 }
             }
-        }
-    }
-
-    private func copy(_ source: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(source, forType: .string)
-    }
-
-    private func copyChoices(_ formulas: [String]) -> some View {
-        ForEach(formulas.indices, id: \.self) { index in
-            Button { copy(formulas[index]) } label: {
-                Text(verbatim: "\(L10n.text("Copy LaTeX"))  \(index + 1). \(formulas[index].prefix(48))")
+            .frame(maxWidth: .infinity, alignment: alignment == .right ? .trailing : alignment == .center ? .center : .leading)
+            .onGeometryChange(for: CGFloat.self) { min(190, floor($0.size.width)) } action: { width in
+                if width > 0 { inlineLimit = width }
             }
         }
     }
 
-    private enum Piece {
+    private func copyActions(_ text: AttributedString, inline: [Int: ChatInlineFormula]) -> some View {
+        let choices = text.runs.compactMap { run -> (String, String)? in
+            guard let span = run[ChatMathSpan.self], let formula = inline[span.number] else { return nil }
+            return (String(text[run.range].characters), formula.alternative)
+        }
+        return ForEach(choices.indices, id: \.self) { index in
+            Button {
+                guard selection?.active() != false else { return }
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(choices[index].0, forType: .string)
+            } label: {
+                Text(verbatim: "\(L10n.text("Copy LaTeX")) \(index + 1). \(choices[index].1)")
+            }
+        }
+    }
+
+    enum Piece {
         case display(String, ChatInlineFormula?)
         case paragraph(AttributedString, [Int: ChatInlineFormula])
     }
 
-    private func pieces() -> [Piece] {
+    static func pieces(_ source: AttributedString, metrics: ChatReadingMetrics, width: CGFloat) -> [Piece] {
         var result: [Piece] = []
         var start = source.startIndex
         var inline: [Int: ChatInlineFormula] = [:]
         func flush(until end: AttributedString.Index) {
             guard start < end else { return }
-            let content = AttributedString(source[start..<end])
+            var content = AttributedString(source[start..<end])
+            // A soft line break adjoining a display is a space after Markdown
+            // parsing. It should not indent the next paragraph by one glyph.
+            if start != source.startIndex, content.characters.first == " " {
+                content.characters.removeFirst()
+            }
             if !content.characters.allSatisfy(\.isWhitespace) { result.append(.paragraph(content, inline)) }
             inline = [:]
         }
         for run in source.runs {
             guard let span = run[ChatMathSpan.self] else { continue }
             let raw = String(source[run.range].characters)
-            let size = headingSize ?? typography.contentSize
-            let formula = ChatInlineFormula(raw, size: size, display: span.display)
-            if !span.display, let formula, formula.layout.width <= 190, formula.layout.height <= size * 3 {
-                inline[span.number] = formula
-            } else if span.display || formula != nil {
-                // Promote a large inline expression to a scrollable line rather
-                // than truncating an unbreakable attachment in a narrow bubble.
-                flush(until: run.range.lowerBound)
-                result.append(.display(raw, formula))
-                start = run.range.upperBound
+            if !span.display {
+                guard let formula = ChatInlineFormula(raw, metrics: metrics, display: false) else { continue }
+                if formula.layout.width <= min(width, 190), formula.layout.height <= metrics.bodySize * 3 {
+                    inline[span.number] = formula
+                    continue
+                }
             }
+            // A promoted formula needs display-style limits as well as a
+            // horizontal scroll view. Never stretch a previously inline image.
+            flush(until: run.range.lowerBound)
+            result.append(.display(raw, ChatInlineFormula(raw, metrics: metrics, display: true)))
+            start = run.range.upperBound
         }
         flush(until: source.endIndex)
         return result
-    }
-}
-
-private extension Array where Element == String {
-    var uniquedMath: [String] {
-        var seen = Set<String>()
-        return filter { seen.insert($0).inserted }
     }
 }

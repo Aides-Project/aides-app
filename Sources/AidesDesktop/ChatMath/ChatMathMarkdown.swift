@@ -30,6 +30,18 @@ struct ChatMathMarkdown {
         var probes = chars.count * 3
         while i < chars.count, originals.count < 64, probes > 0 {
             let c = chars[i]
+            // A relative reference destination may itself contain dollars.
+            // A placeholder here would survive as part of the actual link.
+            if c == "[", (i == 0 || chars[i - 1].isWhitespace),
+               let end = chars[(i + 1)..<min(chars.count, i + 1_001)].firstIndex(where: {
+                   $0 == "]" || $0 == "[" || $0.isNewline
+               }), chars[end] == "]", chars[safeMath: end + 1] == ":" {
+                i = end + 2
+                while i < chars.count, chars[i].isWhitespace, !chars[i].isNewline { i += 1 }
+                if chars[safeMath: i]?.isNewline == true { i += 1 }
+                while i < chars.count, !chars[i].isNewline { i += 1 }
+                continue
+            }
             if c == "`" || c == "~" {
                 var end = i + 1
                 while end < chars.count, chars[end] == c { end += 1 }
@@ -79,7 +91,9 @@ struct ChatMathMarkdown {
             var j = body
             var nested = 0
             var markdownEscape = false
-            while j < chars.count, j - body <= ChatLaTeX.byteLimit, probes > 0 {
+            // Keep a closed, oversized expression intact for the error reader.
+            // The parser still rejects anything beyond its 4096-byte limit.
+            while j < chars.count, j - body <= 16 * 1024, probes > 0 {
                 probes -= 1
                 if chars[j...].starts(with: closing) { break }
                 if !display && chars[j].isNewline || chars[j] == "`" || chars[j] == "$" { break }
@@ -98,12 +112,28 @@ struct ChatMathMarkdown {
             }
             guard j < chars.count, j > body, chars[j...].starts(with: closing),
                   width > 1 || (!chars[j - 1].isWhitespace && chars[safeMath: j + 1]?.isNumber != true) else {
-                if c == "\\", !markdownEscape {
-                    // Markdown alone would consume the backslash of an
-                    // unclosed TeX opener, including during streaming.
+                if !markdownEscape && (c == "\\" || display || next?.isNumber != true) {
+                    // Protect an incomplete expression up to the next independent
+                    // Markdown or math opener. Don't let Markdown discard TeX
+                    // escapes while waiting for another streamed token.
+                    var end = body
+                    while end < min(j, chars.count), !chars[end].isNewline,
+                          !["[", "*", "~", "<"].contains(chars[end]) {
+                        if chars[end] == "\\", let after = chars[safeMath: end + 1] {
+                            if after == "(" || after == "[" || after.isNewline { break }
+                            end += 2
+                        } else {
+                            end += 1
+                        }
+                    }
+                    let unfinished = String(chars[i..<end])
+                    bytes += unfinished.utf8.count
+                    guard bytes <= 16 * 1024 else { break }
                     result += String(chars[start..<i]) + marker + String(originals.count) + "Z"
-                    originals.append((String(chars[i..<body]), nil))
-                    start = body
+                    originals.append((unfinished, nil))
+                    start = end
+                    i = end
+                    continue
                 }
                 i += width
                 continue
