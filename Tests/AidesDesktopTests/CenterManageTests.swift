@@ -132,7 +132,7 @@ struct CenterManageTests {
         host.enabled = false
         host.grants = [host.grant]
         await client.refresh(force: true)
-        #expect(CenterAreaStatus.resolve(host.package, client: client) == .paused)
+        #expect(CenterAreaStatus.resolve(host.package, client: client) == .legacyRestriction)
         host.legacy = true
         await client.refresh(force: true)
         #expect(CenterAreaStatus.resolve(host.package, client: client) == .unknown)

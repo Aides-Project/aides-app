@@ -12,7 +12,6 @@ struct CenterGrant: View {
     @Environment(CenterModel.self) private var model
 
     private var status: CenterAreaStatus {
-        guard client.areaEnabled else { return .paused }
         guard package.canJoinArea else { return .unavailable }
         return CenterAreaStatus.bindingStatus(grant, package: package, client: client, pending: pending)
     }

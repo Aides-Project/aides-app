@@ -342,7 +342,7 @@ import Testing
         host.lostReceipt = true
         await #expect(throws: (any Error).self) { try await client.setMembership(item, joined: true, at: 10) }
         let joined = try #require(client.members.first)
-        #expect(CenterAreaStatus.resolve(joined, client: client) == .paused)
+        #expect(CenterAreaStatus.resolve(joined, client: client) == .legacyRestriction)
         try await client.setMembership(joined, joined: true, at: 11)
         await model.load()
         #expect(model.installed.first { $0.id == key }?.memberNames == [host.area.name])

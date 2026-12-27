@@ -65,6 +65,7 @@ struct CenterHierarchyTests {
     var activity = [ComponentJSON]()
     var rejectActivity = false
     var paused = false
+    var alwaysOn = false
     var ungrantedPage = false
     var catalogEntry: ComponentJSON {
         .object(["id": .string("example"), "name": .string("Example"), "version": .string("1.1.0"),
@@ -90,7 +91,7 @@ struct CenterHierarchyTests {
             ]
             switch payload["action"]?.stringValue {
             case "catalog":
-                fields["componentPause"] = .number(1)
+                fields[alwaysOn ? "componentsAlwaysOn" : "componentPause"] = .number(1)
                 fields["installations"] = .array(installed ? [package] : [])
                 fields["memberships"] = .bool(true)
                 fields["activity"] = .bool(activitySupported)
@@ -152,8 +153,14 @@ struct CenterHierarchyTests {
         #expect(CenterAreaStatus.verified(host.package, client: client, pending: []) == .partial)
         host.paused = true
         await client.refresh(force: true)
-        #expect(CenterAreaStatus.verified(host.package, client: client, pending: []) == .componentPaused)
-        #expect(CenterAreaStatus.verified(host.package, client: client, pending: nil) == .componentPaused)
+        #expect(CenterAreaStatus.verified(host.package, client: client, pending: []) == .legacyRestriction)
+        #expect(CenterAreaStatus.verified(host.package, client: client, pending: nil) == .legacyRestriction)
+        #expect(CenterAreaStatus.legacyRestriction.label == ComponentClient.hostUpdateHint)
+        host.paused = false
+        host.alwaysOn = true
+        await client.refresh(force: true)
+        #expect(CenterAreaStatus.verified(host.package, client: client, pending: []) == .partial)
+        #expect(CenterAreaStatus.verified(host.package, client: client, pending: nil) == .unknown)
     }
 
     @Test func activeModelWorkDoesNotRequestReviewAndForeignRowsFailClosed() async throws {
