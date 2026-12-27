@@ -722,8 +722,7 @@ struct TurnSession: Sendable {
                 lines.append(#"Only for another required input use {"requests":[{"op":"read_operation","handle":"<copy>","input":{}}]} with its listed fields."#)
             } else if responses.contains("read_operation") {
                 if simpleLimit {
-                    lines.append(#"To read, put the requested integer N inside input. Respect user limits and loaded guidance."#)
-                    lines.append(#"{"requests":[{"op":"read_operation","input":{"limit":N},"handle":"<copy>"}]}"#)
+                    lines.append(#"To continue: {"requests":[{"op":"read_operation","handle":"<copy>","input":{"limit":N}}]}. Replace N with the requested integer. Respect user limits and loaded guidance."#)
                 } else {
                     lines.append(#"To read {"requests":[{"op":"read_operation","handle":"<copy>","input":{}}]}. Fill input using listed fields. Write integers as numbers."#)
                 }
