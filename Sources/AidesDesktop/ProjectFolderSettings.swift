@@ -249,6 +249,9 @@ private struct ProjectFolderForm: View {
         VStack(spacing: 0) {
             Form {
                 Section {
+                    ProjectEditFolderEntry(workspace: workspace, project: project.id, area: areaID)
+                } header: { DesktopSectionHeader(SidebarName.project(project, in: workspace.state.projects)) }
+                Section {
                     if workspace.isLocalMode {
                         SettingsDetail(L10n.text("Resource device"), value: workspace.deviceLabel(workspace.deviceID))
                     } else {
@@ -259,7 +262,7 @@ private struct ProjectFolderForm: View {
                     } else if !draft.dirty {
                         Text(ccText("No check folder selected.", "尚未选择检查文件夹。")).foregroundStyle(DesktopSecondary())
                     }
-                } header: { DesktopSectionHeader(SidebarName.project(project, in: workspace.state.projects)) }
+                } header: { DesktopSectionHeader(L10n.text("Project checks")) }
                 if !workspace.isPreview {
                     if conflict {
                         Text(L10n.text("Folder access changed elsewhere. Review the new access and choose the folder again."))
@@ -364,8 +367,8 @@ private struct ProjectFolderForm: View {
                     .accessibilityIdentifier("project-check-platform")
                     if draft.platform == .linux { LinuxPreparationNote() }
                     if draft.platform == .trustedMac {
-                        Text(ccText("Project chats can also propose file changes. Writing requires separate review.",
-                                    "项目对话也可提议更改文件。写入须另行复核。"))
+                        Text(ccText("This check allows manual proposals with individual review. Direct edits need separate file access.",
+                                    "此检查允许逐次复核的手动修改建议。直接编辑须单独授予文件权限。"))
                             .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
                     }
                 }

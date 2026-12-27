@@ -80,7 +80,7 @@ enum ContextPage: Hashable {
         case .data: L10n.text("Area data")
         case .rules: L10n.text("Automations")
         case .memory, .projectMemory: L10n.text("Memory & Instructions")
-        case .checks: L10n.text("Project checks")
+        case .checks: ccText("Files & checks", "文件与检查")
         case .accounts: L10n.text("Accounts")
         case .dashboard: L10n.text("Dashboard")
         case .activity: L10n.text("Activity")
