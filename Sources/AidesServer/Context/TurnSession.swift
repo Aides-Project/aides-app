@@ -246,7 +246,9 @@ struct TurnSession: Sendable {
               LookupLimits.permitsRead(after: reads), now() < deadline else { return false }
         let available = componentStore != nil && !catalog.operations.isEmpty
         let hasSources = available || !supplements.isEmpty || !catalog.resources.isEmpty || catalog.skills.contains { !$0.binding.manual && !loaded.contains($0.binding.id) }
-        let recalls = question.range(of: "上次|之前|回顾|earlier|last time|previous|recall|remember", options: [.regularExpression, .caseInsensitive]) != nil
+        let continuing = local && selection == nil && request.projectWork == nil && base.attachments.isEmpty &&
+            calls == 0 && consulted.isEmpty && !history.taskTurns.isEmpty && TaskContext.continuesWithoutRead(question)
+        let recalls = !continuing && question.range(of: "上次|之前|回顾|earlier|last time|previous|recall|remember", options: [.regularExpression, .caseInsensitive]) != nil
         let short = question.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
         guard !Self.isGreeting(question) else { return false }
         if base.attachments.isEmpty && short.range(of: "^(只检查|仅限|限于|只看|only (check|consider)|scope:|limit to)\\s*[a-z0-9 ._-]+$",
@@ -261,7 +263,7 @@ struct TurnSession: Sendable {
                                           options: [.regularExpression, .caseInsensitive]) != nil
             let explicit = question.range(of: #"工作区|领域|查找|搜索|搜一下|有哪些|\b(workspace|find)\b"#,
                                           options: [.regularExpression, .caseInsensitive]) != nil
-            let inquiry = personal && (!local || asks || question.range(
+            let inquiry = personal && !continuing && (!local || asks || question.range(
                 of: #"什么|哪[些个天]|多少|几[个点场]|有没有|列出|查看|找一下|\b(what|where|which|when|show|list|search|how many|do I|are there)\b"#,
                 options: [.regularExpression, .caseInsensitive]) != nil)
             if !workspaceHandles.isEmpty || namedAreas.contains(where: { $0.id != request.scope.areaID }) ||

@@ -63,19 +63,19 @@ def exercise_task(server, clients, model, prefix):
     correction = "更正：数量改为十只，其他不变。"
     turns = [opening] + [prefix + " " + str(i) + " " + c * 880 for i, c in enumerate("一二三四五六七八九十甲乙丙丁戊己庚辛壬癸")]
     turns.insert(9, correction)
-    turns += ["继续。", "往下。"]
+    turns += ["继续。", "这是我们上次选好的方案，照着继续。", "按之前的安排继续", "往下。"]
     start = time.monotonic()
     for i, text in enumerate(turns):
-        if i == len(turns) - 2:
+        if i == len(turns) - 4:
             server.stop()
             server.start()
-        client = clients[int(i >= len(turns) - 2)]
+        client = clients[int(i >= len(turns) - 4)]
         task = client.post(f"/chats/{chat}/messages", {"modelID": model, "text": text})["tasks"][-1]["id"]
         fixture["wait_for_task"](client, task, "completed")
         trace = client.request("GET", "/context/trace/" + task)
         fixture["require"](trace["calls"] == 1 and "localHistory" not in trace, f"turn={i + 1} calls={trace['calls']} disclosed={'localHistory' in trace}")
         fixture["require"](all(s["label"] != "latest" for s in trace["sources"]), "Duplicated automatic goal")
-        if i >= len(turns) - 2:
+        if i >= len(turns) - 4:
             sources = [s for s in trace["sources"] if s["location"]["position"] == "task"]
             originals = [client.request("GET", f'/context/source/{task}/{s["id"]}')["text"] for s in sources]
             fixture["require"](originals == [opening, correction], "Lost original after restart")

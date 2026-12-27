@@ -72,6 +72,17 @@ struct TaskContext {
         lines(text).contains { if case .choice = $0.0 { true } else { false } }
     }
 
+    static func continues(_ text: String) -> Bool {
+        guard text.utf8.count <= 2048 else { return false }
+        return matches(text, #"继续|接着|往下|下一步|剩下的|其他不变|\b(?:continue|resume|go on|next step|keep the rest)\b"#)
+    }
+
+    /// Distinguish a reference within a continuation from a request to
+    /// retrieve a source. This never changes access after discovery starts.
+    static func continuesWithoutRead(_ text: String) -> Bool {
+        continues(text) && !matches(text, #"查|找|搜|核对|回顾|检索|工作区|领域|\b(?:search|recall|find|look up|check|verify|workspace)\b"#)
+    }
+
     static func historical(_ question: String) -> Bool {
         matches(question, #"回看|最初|原来|当时|历史|\b(?:original|originally|previously|look back|history)\b"#)
     }
@@ -84,9 +95,10 @@ struct TaskContext {
         guard gap || (!turns.isEmpty && (turns.count * 2 > recent.count || !hits.isEmpty)) else { return result }
         guard question.utf8.count <= 2048 else { return gap ? Self(suppressed: hits, clarify: true) : result }
         let query = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        if historical(query) { return result }
+        if historical(query) && !continuesWithoutRead(query) { return result }
         if gap { return Self(suppressed: hits, clarify: true) }
-        let continuing = matches(query, #"^(?:请)?(?:继续|接着|往下|下一步|剩下的|其他不变|(?:continue|go on|next step|keep the rest)\b)"#)
+        let continuing = continues(query)
+        let present = matches(query, #"当前|现在|现用|最新|现行|目前|有效|\b(?:current|currently|latest|now|active|in force)\b"#)
         let picking = matches(query, #"^(?:就)?(?:按|选|采用|用|第|(?:take|use|choose|pick|the)\b)"#) &&
             (choice(query) || matches(query, #"最后|上一个|\blast (?:one|choice|option)\b"#))
         let current = lines(query)
@@ -97,7 +109,8 @@ struct TaskContext {
             if case let .correction(key) = kind { return key }
             return nil
         }
-        let focused = continuing || !edits.isEmpty || matches(query, #"^(?:更正|correction\b)"#)
+        let focused = continuing || !edits.isEmpty || matches(query, #"^(?:更正|correction\b)"#) || present
+        var relevant = !present || continuing || !edits.isEmpty
         guard focused || !hits.isEmpty else { return result }
 
         var changed = Set(edits)
@@ -154,8 +167,10 @@ struct TaskContext {
                     anchored = true
                     score = 9
                 case .field(let key):
+                    if present && query.lowercased().contains(key) { relevant = true }
                     guard !changed.contains(key), fields.insert(key).inserted else { continue }
                 case .correction(let key):
+                    if present && query.lowercased().contains(key) { relevant = true; anchored = true }
                     guard changed.insert(key).inserted else { continue }
                     score = 10
                 }
@@ -179,6 +194,7 @@ struct TaskContext {
                 break
             }
         }
+        if !relevant { return Self() }
         if focused && !anchored { result.quotes.removeAll() }
         result.quotes.reverse()
         return result
