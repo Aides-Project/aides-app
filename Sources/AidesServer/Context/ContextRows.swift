@@ -111,6 +111,7 @@ extension ServerState: WorkspaceRows {
     }
 
     mutating func restoreRows(_ rows: [String: Data]) throws {
+        try validateComponentStorage(after: nil)
         let decoder = AppJSON.decoder()
         for (key, data) in rows {
             let parts = key.split(separator: ":")

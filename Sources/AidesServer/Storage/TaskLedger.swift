@@ -230,6 +230,7 @@ struct TaskLedger {
 
 extension ServerState: WorkspaceLedger {
     func persist(after previous: (any WorkspaceLedger)?, in tx: StoreTransaction) throws {
+        try validateComponentStorage(after: previous as? ServerState)
         guard let workspaceID else {
             if tx.upgradingWorkspace,
                try tx.number("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='sync_v1_head'") == 1,

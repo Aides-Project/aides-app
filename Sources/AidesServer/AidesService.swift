@@ -29,7 +29,7 @@ struct AidesService: Sendable {
         self.host = host
         self.center = center
         self.cloudCatalog = cloudCatalog
-        let store = try StateStore(directory: host.directory, defaultState: ServerState())
+        let store = try StateStore(directory: host.directory, defaultState: ServerState.newWorkspace())
         self.store = store
         let localModels = LocalModelLibrary(directory: host.modelCacheDirectory, store: store)
         self.localModels = localModels
@@ -42,6 +42,10 @@ struct AidesService: Sendable {
                 state.contextRevision = 0
             }
         }
+        // Even an unrelated preferences migration can prune automation
+        // state. Preserve the original restrictions before the first revise().
+        try await store.update { $0.attachServerCustody(host) }
+        try await ComponentRegistry(workspace: host.directory).bootstrap(store)
         if await store.snapshot().app.cloudConnections == nil {
             let chatGPTID = await chatGPT.migrationID()
             try await store.update { state in
@@ -67,8 +71,6 @@ struct AidesService: Sendable {
                 state.revise()
             }
         }
-        try await store.update { $0.attachServerCustody(host) }
-        try await ComponentRegistry(workspace: host.directory).bootstrap(store)
         try await HostAccountVault(host:host).reconcile(store)
         try await OAuthCoordinator.current.backfillIdentities(store:store,host:host)
         try await localModels.restoreProfiles()
@@ -82,8 +84,9 @@ struct AidesService: Sendable {
                 try state.recoverAutomations()
             }
         }
-        if snapshot.runs.contains(where: { $0.status == .running }) || !snapshot.interruptedMailApprovals.isEmpty ||
-            !snapshot.interruptedGmailReviews.isEmpty || !snapshot.interruptedFileHandoffs.isEmpty {
+        let recovered = await store.snapshot()
+        if recovered.runs.contains(where: { $0.status == .running }) || !recovered.interruptedMailApprovals.isEmpty ||
+            !recovered.interruptedGmailReviews.isEmpty || !recovered.interruptedFileHandoffs.isEmpty {
             try await store.update { state in
                 state.recoverChatQueue()
                 state.context.replyRevision = state.app.revision + 1

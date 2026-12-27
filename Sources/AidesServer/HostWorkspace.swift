@@ -55,10 +55,7 @@ struct HostWorkspace {
             defer { close(lock) }
             guard try metadata(for: "aides.sqlite3", in: folder) == nil else { return nil }
             let id = UUID()
-            var initial = ServerState()
-            initial.workspaceID = id
-            initial.contextRevision = 0
-            _ = try StateStore(directory: directory, defaultState: initial)
+            _ = try StateStore(directory: directory, defaultState: ServerState.newWorkspace(id: id))
             let created = try inspect(folder, idle: false)
             guard created.id == id else { throw StorageError("Local workspace changed during setup.") }
             return created
@@ -101,7 +98,8 @@ struct HostWorkspace {
         guard fstat(pinned,&current) == 0, current.st_dev == root.st_dev, current.st_ino == root.st_ino,
               let state = try StateStore<ServerState>.readExisting(directory:directory),
               let id = state.workspaceID,
-              state.schemaVersion == ServerState.currentSchema || state.schemaVersion == ServerState.editSchema,
+              state.schemaVersion == ServerState.currentSchema || state.schemaVersion == ServerState.editSchema ||
+                  state.schemaVersion == ServerState.componentSchema || state.schemaVersion == ServerState.componentEditSchema,
               !idle || (!state.runs.contains(where: { $0.status == .running }) &&
                         !state.components.rules.values.contains(where:{ $0["status"]?.text == "running" }) &&
                         !state.components.receipts.values.contains(where:{ $0["status"]?.text == "dispatching" }) &&
