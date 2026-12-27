@@ -83,6 +83,35 @@ struct ProjectEditRecovery {
         }
     }
 
+    /// Check the entire selection under the outer journal lease before
+    /// committing the first file. Each reservation also checks actual free
+    /// space again, since unrelated applications can consume the volume.
+    func preflight(root: ComponentFilePin, sizes: [Int]) throws {
+        guard !sizes.isEmpty else { return }
+        _ = try transaction(create: true) { index in try checkCapacity(index, root: root, sizes: sizes) }
+    }
+
+    private func checkCapacity(_ index: Index, root: ComponentFilePin, sizes: [Int]) throws {
+        guard root.name == nil, sizes.count <= ProjectEditBudget.hardItems,
+              sizes.allSatisfy({ (0...ProjectEditBudget.hardTotalBytes).contains($0) })
+        else { throw Self.invalid }
+        let required = sizes.reduce(0) { $0 + max(4096, $1) }
+        let charges = index.entries.values.reduce(required) { $0 + $1.charge }
+        guard index.entries.count + sizes.count <= Self.itemLimit, charges <= quota else { throw Self.full }
+        let pending = index.entries.values.filter { $0.verified == nil }.reduce(required) { $0 + $1.charge }
+        try root.withParent { project in
+            try ChatAttachmentFiles.withDirectory(in: directory) { base in
+                var a = stat(), b = stat(), capacity = statfs()
+                guard fstat(project, &a) == 0, fstat(base, &b) == 0,
+                      a.st_dev == b.st_dev, a.st_ino != b.st_ino,
+                      fstatfs(base, &capacity) == 0 else { throw Self.invalid }
+                let available = capacity.f_bavail.multipliedReportingOverflow(by: UInt64(capacity.f_bsize))
+                guard !available.overflow, available.partialValue >= headroom,
+                      available.partialValue - headroom >= UInt64(pending) else { throw Self.full }
+            }
+        }
+    }
+
     /// Charge the complete before/after pair, including space for pending
     /// writes by other items. Physical candidate allocation and fsync precede
     /// the writer's atomic exchange. Never evict live material to make room.
@@ -93,26 +122,13 @@ struct ProjectEditRecovery {
         else { throw Self.invalid }
         guard let result = try transaction(create: true, { index in
             guard index.entries[item] == nil else { throw Self.invalid }
-            let charges = index.entries.values.reduce(max(4096, bytes)) { $0 + $1.charge }
-            guard index.entries.count < Self.itemLimit, charges <= quota else { throw Self.full }
+            try checkCapacity(index, root: root, sizes: [bytes])
             for id in dependencies {
                 guard let previous = index.entries[id], previous.projectIdentity == root.identity,
                       let deadline = previous.deadline, deadline > now, !previous.transferred,
                       !index.entries.values.contains(where: { $0.dependencies.contains(id) })
                 else { throw Self.invalid }
                 if let slot = previous.slot { try check(slot) }
-            }
-            let pending = index.entries.values.filter { $0.verified == nil }.reduce(max(4096, bytes)) { $0 + $1.charge }
-            try root.withParent { project in
-                try ChatAttachmentFiles.withDirectory(in: directory) { base in
-                    var a = stat(), b = stat(), capacity = statfs()
-                    guard fstat(project, &a) == 0, fstat(base, &b) == 0,
-                          a.st_dev == b.st_dev, a.st_ino != b.st_ino,
-                          fstatfs(base, &capacity) == 0 else { throw Self.invalid }
-                    let available = capacity.f_bavail.multipliedReportingOverflow(by: UInt64(capacity.f_bsize))
-                    guard !available.overflow, available.partialValue >= headroom,
-                          available.partialValue - headroom >= UInt64(pending) else { throw Self.full }
-                }
             }
             guard let pin = try ComponentFilePin.withRecoveryFolder(
                 workspace: directory, workspaceID: workspace, operation: operation, create: true,
@@ -152,7 +168,8 @@ struct ProjectEditRecovery {
             }
             guard at >= entry.reserved else { throw Self.invalid }
             if let saved {
-                guard saved.size <= entry.bytes, saved.size <= ProjectEditBudget.hardFileBytes else { throw Self.invalid }
+                guard saved != entry.candidate?.pin, saved.size <= entry.bytes,
+                      saved.size <= ProjectEditBudget.hardFileBytes else { throw Self.invalid }
                 var operation = entry.operation, leaf = item
                 if saved.identity != entry.folderIdentity || saved.name != Self.name(item) {
                     // An inverse swap uses the actual predecessor's inode in

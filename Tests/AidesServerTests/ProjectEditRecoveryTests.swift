@@ -55,7 +55,10 @@ struct ProjectEditRecoveryTests {
         defer { f.cleanup() }
         let vault = ProjectEditRecovery(directory: f.folder, workspace: f.workspace, quota: 8_192)
         let operation = UUID(), first = UUID(), second = UUID()
+        try vault.preflight(root: f.project, sizes: [4096, 4096])
+        #expect(throws: (any Error).self) { try vault.preflight(root: f.project, sizes: [4096, 4097]) }
         _ = try vault.reserve(operation: operation, item: first, root: f.project, bytes: 4096)
+        #expect(throws: (any Error).self) { try vault.preflight(root: f.project, sizes: [1, 1]) }
         _ = try vault.reserve(operation: operation, item: second, root: f.project, bytes: 4096)
         _ = try vault.verify(item: first, saved: nil, at: .now)
         #expect(throws: (any Error).self) {
