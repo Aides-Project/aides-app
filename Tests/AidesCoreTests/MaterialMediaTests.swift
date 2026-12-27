@@ -27,6 +27,13 @@ struct MaterialMediaTests {
         #expect(SelectedMaterial.matchingColumns([row("Tag Floor Delta Zone Floor Delta",0),first,next],
                                                    options:options) == nil)
         #expect(SelectedMaterial.matchingColumns([header,first,next],options:.init(query:"Compare TB2 and DE5")) == nil)
+        let similar = row("Tag Amt Unit Tag Arnt Unit Tag Amt Unit",0)
+        let record = row("A12 1.77 m TB2 -2.00 m DE5 +4.00 m",30)
+        let groups = try #require(SelectedMaterial.matchingColumns([similar,record],options:options))
+        #expect(groups.map(\.text) == ["Tag | Arnt | Unit","TB2 | -2.00 | m","Tag | Amt | Unit","DE5 | +4.00 | m"])
+        var shifted = record.cells
+        shifted[3] = .init(value:"TB2",box:shifted[4].box)
+        #expect(SelectedMaterial.matchingColumns([similar,.init(cells:shifted)],options:options) == nil)
     }
 
     @Test func focusedTableKeepsSignedRowsAndDuplicateKeysInSourceOrder() throws {

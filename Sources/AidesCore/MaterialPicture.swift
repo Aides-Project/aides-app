@@ -139,7 +139,17 @@ extension SelectedMaterial {
               let width = labels.dropFirst().firstIndex(of:name), width >= 2,
               labels.count.isMultiple(of:width), Set(labels.prefix(width)).count == width else { return nil }
         let starts = stride(from:0,to:labels.count,by:width)
-        guard starts.allSatisfy({ labels[$0..<($0+width)].elementsEqual(labels.prefix(width)) }) else { return nil }
+        let exact = starts.allSatisfy { labels[$0..<($0+width)].elementsEqual(labels.prefix(width)) }
+        if !exact {
+            // Recognition may disagree on a non-key label. Require repeated
+            // key headings, a stable second field and matching key geometry
+            // throughout. Never correct the heading from a neighbouring group.
+            guard labels.count / width >= 3,
+                  labels.indices.filter({ labels[$0] == name }) == Array(starts),
+                  (1..<width).contains(where: { column in
+                      starts.allSatisfy { labels[$0+column] == labels[column] }
+                  }) else { return nil }
+        }
         var found = Set<String>(), result = Array(rows.prefix(first-1))
         for row in rows[first...] {
             guard row.cells.count == labels.count else { return nil }
@@ -149,6 +159,12 @@ extension SelectedMaterial {
                 let cells = row.cells[range]
                 let key = row.cells[start].value.precomposedStringWithCompatibilityMapping.uppercased()
                 guard keys(key) == [key], cells.dropFirst().allSatisfy({ keys($0.value).isEmpty }) else { return nil }
+                if !exact {
+                    let x = row.cells[start].box.midX, box = header[start].box
+                    guard abs(x - box.midX) < max(box.width,row.cells[start].box.width),
+                          x < (box.midX + header[start+1].box.midX)/2,
+                          start == 0 || x > (header[start-1].box.midX + box.midX)/2 else { return nil }
+                }
                 if wanted.contains(key) {
                     guard found.insert(key).inserted else { return nil }
                     result.append(.init(cells:Array(header[range])))
