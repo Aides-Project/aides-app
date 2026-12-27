@@ -94,9 +94,7 @@ struct ChatView: View {
     }
 
     private var pendingReply: RunSummary? {
-        workspace.state.tasks.first {
-            $0.chatID == chat.id && $0.isPendingReply
-        }
+        ChatFollowUpTarget.firstUnfinished(in: chat.id, state: workspace.state)
     }
 
     var body: some View {
@@ -402,11 +400,12 @@ struct ChatView: View {
         // Both entry points use the task shown with this draft, even if it ends
         // between processing the key event and starting the request.
         let active = activeTask
+        let idle = active == nil && pendingReply == nil
         let target = active.flatMap(followUpTarget)
         let mode = followUpMode
         let submit: (ChatFollowUpMode) -> Void = { choice in
             if active != nil { sendFollowUp(to: target, mode: choice) }
-            else { sendDraft(approval) }
+            else if idle { sendDraft(approval) }
         }
         return ChatComposerCard(focused: editor.isFocused) {
             if workspace.approvalMode(for: chat) == .delegate { ReviewerNotice(workspace: workspace) }
@@ -454,6 +453,12 @@ struct ChatView: View {
             }
             if sendingFollowUp || unconfirmedFollowUp || active != nil {
                 followUpNotice(target, mode: mode)
+            } else if pendingReply != nil {
+                Text(L10n.text("Waiting to start. Open the queue to withdraw a message."))
+                    .desktopUIFont(.caption)
+                    .foregroundStyle(DesktopSecondary())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("chat-follow-up-waiting")
             }
             ChatComposerInput(
                 text: $draft, placeholder: target == nil ? L10n.text("Message Aides ...") : mode.sendLabel,
@@ -715,7 +720,7 @@ struct ChatView: View {
 
     private var canSendDraft: Bool {
         workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil &&
-            !workspace.isWorking && activeTask == nil && !sendingFollowUp && !isPickingFiles && !draft.trimmed.isEmpty &&
+            !workspace.isWorking && pendingReply == nil && !sendingFollowUp && !isPickingFiles && !draft.trimmed.isEmpty &&
             modelPrompt == .ready && contextReady && attachmentWarning == nil && !staleProjectCheck
     }
 

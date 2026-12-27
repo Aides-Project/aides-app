@@ -11,11 +11,21 @@ struct ChatFollowUpTarget: Encodable, Equatable, Sendable {
     let route: ChatModelRoute
     let cloudPreferenceRevision: Int?
 
-    static func active(in chat: UUID, state: AppState) -> RunSummary? {
+    static func firstUnfinished(in chat: UUID, state: AppState) -> RunSummary? {
         state.tasks.first {
             $0.isReply(in: chat) &&
                 ($0.isPendingReply || (state.supportsChatFollowUps && $0.status == .waiting))
         }
+    }
+
+    // An executor may still be serving a different chat. A queued child
+    // has no active turn until the host transitions its own receipt.
+    static func active(in chat: UUID, state: AppState) -> RunSummary? {
+        guard let first = firstUnfinished(in: chat, state: state) else { return nil }
+        if first.status == .queued && state.chatFollowUps.contains(where: {
+            $0.chatID == chat && $0.mode == .queue && $0.status == .queued && $0.queuedTaskID == first.id
+        }) { return nil }
+        return first
     }
 
     init?(task: RunSummary, chat: Chat, state: AppState, workspaceID: UUID?, route: ChatModelRoute?) {
@@ -25,7 +35,7 @@ struct ChatFollowUpTarget: Encodable, Equatable, Sendable {
               let current = Self.active(in: chat.id, state: state), task.id == current.id,
               current.modelID == task.modelID, current.followUpAttemptID == task.followUpAttemptID,
               let origin = current.inputMessageID, task.inputMessageID == origin,
-              chat.messages.contains(where: { $0.id == origin && $0.role == .user }) else { return nil }
+              chat.messages.last(where: { $0.id == origin && $0.role == .user }) != nil else { return nil }
         self.workspaceID = workspaceID
         chatID = chat.id
         taskID = task.id

@@ -108,6 +108,25 @@ struct ChatFollowUpTests {
         #expect(!original.accepted(in: s.state, device: s.device))
     }
 
+    @Test func aQueueHeadWaitingForTheExecutorCanOnlyBeWithdrawn() throws {
+        var s = try Scenario()
+        let item = s.receipt(for: s.target.request(UUID(), mode: .queue, text: "Next"))
+        s.state.chats[0].messages.append(Message(item.text, role: .user, id: item.id))
+        s.state.tasks[0].status = .cancelled
+        let child = s.state.tasks[1]
+        let chat = s.state.chats[0]
+        #expect(ChatFollowUpTarget.firstUnfinished(in: chat.id, state: s.state)?.id == child.id)
+        #expect(ChatFollowUpTarget.active(in: chat.id, state: s.state) == nil)
+        #expect(ChatFollowUpTarget(task: child, chat: chat, state: s.state,
+            workspaceID: s.id, route: s.target.route) == nil)
+        #expect(item.withdrawal(in: s.state, workspace: s.id)?.queuedTaskID == child.id)
+        s.state.chatFollowUps[0].status = .started
+        #expect(item.withdrawal(in: s.state, workspace: s.id) == nil)
+        #expect(ChatFollowUpTarget.active(in: chat.id, state: s.state)?.id == child.id)
+        #expect(ChatFollowUpTarget(task: child, chat: chat, state: s.state,
+            workspaceID: s.id, route: s.target.route) != nil)
+    }
+
     @Test func withdrawalIsOnlyForTheSelectedUnstartedChild() throws {
         var s = try Scenario()
         let target = s.target
