@@ -125,10 +125,8 @@ extension ReplyHistory {
                 title = "Attempt \(attempts.count)"
             } else if event.phase == .completed {
                 title = "Reply saved"
-            } else if event.phase == .adjusted {
-                title = "Plan adjusted · Tried a different search"
             } else if let operation = event.operation, event.phase == .verified {
-                title = "Verified · \(L10n.text(operation.label))"
+                title = operation.label
             } else {
                 title = event.headline
             }
@@ -150,6 +148,8 @@ extension TaskProgress {
         default: false
         }
     }
+
+    var unresolvedDelivery: Bool { status == .waiting && reason == .deliveryUnknown }
 
     var requiresReview: Bool { reason == .approvalChanged || reason == .invalidCheckpoint }
 

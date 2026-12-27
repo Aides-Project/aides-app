@@ -76,7 +76,7 @@ struct ChatPlanTests {
         try history.append(.init(summary: final, events: before + after, reset: false, hasMore: true),
                            for: run(.completed), origin: origin)
         #expect(history.activity.filter { $0.title.key == "Attempt [[1]]" }.map(\.title.values) == [["1"], ["2"]])
-        #expect(history.activity[1].title.key == "Plan adjusted · Tried a different search")
+        #expect(history.activity[1].title.key == "Tried a different search")
         for stale in [event(6, .completed, .completed), event(6, .completed, .completed, worker: retry, step: step)] {
             #expect(throws: ServerError.self) {
                 try history.append(.init(summary: stale, events: [stale], reset: false, hasMore: false),
@@ -89,6 +89,14 @@ struct ChatPlanTests {
         #expect(!final.belongs(to: run(.completed), workspace: workspace, origin: UUID()))
         #expect(!final.belongs(to: run(.running), workspace: workspace, origin: origin))
         #expect(!final.belongs(to: run(.completed), workspace: UUID(), origin: origin))
+    }
+
+    @Test func unknownDeliveryDoesNotFollowResumeOrSourceReview() {
+        let pending = TaskProgress(workspaceID: workspace, taskID: taskID, chatID: chat, originMessageID: origin,
+                                   sequence: 3, status: .waiting, phase: .waiting, verified: 0, missing: 0,
+                                   reason: .deliveryUnknown, date: now)
+        #expect(pending.unresolvedDelivery && !pending.requiresReview)
+        #expect(!event(3, .waiting, .waiting).unresolvedDelivery)
     }
 
     @Test func unrecordedAndUncertainStagesNeverAppearVerified() {

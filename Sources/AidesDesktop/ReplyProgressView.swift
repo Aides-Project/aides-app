@@ -17,12 +17,14 @@ struct ReplyProgressView: View {
     @ViewState private var headline = ReplyHeadline()
     @ViewState private var history = ReplyHistory()
     @ViewState private var unavailable = false
+    @ViewState private var retryID = 0
 
     private struct Request: Equatable {
         let session: ChatSession
         let sequence: Int
         let status: WorkStatus
         let origin: UUID
+        let retryID: Int
     }
 
     private func verified(_ event: TaskProgress?) -> TaskProgress? {
@@ -37,7 +39,7 @@ struct ReplyProgressView: View {
         let project = task.hasOperations == true || resolved?.operation != nil
         let hasHistory = workspace.replyOrigins?[task.id] == origin
         let request = expanded && hasHistory ? session.map {
-            Request(session: $0, sequence: current?.sequence ?? 0, status: task.status, origin: origin)
+            Request(session: $0, sequence: current?.sequence ?? 0, status: task.status, origin: origin, retryID: retryID)
         } : nil
 
         VStack(alignment: .leading, spacing: 6) {
@@ -94,7 +96,7 @@ struct ReplyProgressView: View {
                     }
                 }
             } else if expanded {
-                Text(L10n.text("Offline"))
+                Text(ccText("Connect to the workspace to check progress.", "请连接工作区以核对进度。"))
             }
         }
         .desktopUIFont(.callout)
@@ -125,13 +127,18 @@ struct ReplyProgressView: View {
             .accessibilityLabel(L10n.text("Elapsed time in seconds: \(seconds)"))
     }
 
+    private func coverage(_ event: TaskProgress) -> String {
+        ccText("\(event.verified) checked, \(event.missing) missing",
+               "已核对 \(event.verified) 项，缺少 \(event.missing) 项")
+    }
+
     private func disclosure(_ event: TaskProgress?) -> some View {
         let title: String
         if task.status == .completed, task.hasOperations == true || event?.operation != nil {
             title = L10n.text("Task plan and results")
         } else if task.status == .completed, let final = event,
            final.verified > 0 || final.missing > 0 {
-            title = L10n.text("Checked: \(final.verified) · Missing: \(final.missing)")
+            title = coverage(final)
         } else if task.status == .completed {
             title = L10n.text("Reply saved")
         } else {
@@ -177,15 +184,19 @@ struct ReplyProgressView: View {
                     Text(step.date.formatted(.dateTime.hour().minute().second().locale(L10n.locale))).monospacedDigit().fixedSize()
                     VStack(alignment: .leading, spacing: 3) {
                         Text(L10n.text(activity.title))
+                        if step.operation != nil && step.phase == .verified {
+                            Label(L10n.text("Verified"), systemImage: "checkmark")
+                        }
                         if step.hasStep && step.operation == nil && (step.verified > 0 || step.missing > 0) {
-                            Text(L10n.text("Checked: \(step.verified) · Missing: \(step.missing)"))
+                            Text(verbatim: coverage(step))
                         }
                     }
                 }
                 .accessibilityElement(children: .combine)
             }
             if unavailable {
-                Text(L10n.text("Could not load the steps. Reopen this list to try again."))
+                Text(ccText("Couldn’t load the steps.", "未能读取执行步骤。")).foregroundStyle(DesktopWarning())
+                Button(L10n.text("Retry")) { retryID += 1 }.desktopLink()
             } else if history.events.isEmpty {
                 ProgressView().controlSize(.small).accessibilityLabel(L10n.text("Loading steps"))
             }
@@ -231,13 +242,28 @@ struct ReplyRecovery: View {
             if task.hasOperations == true || event?.operation != nil {
                 Text(L10n.text("Review the project settings before sending a new request."))
             } else if task.status == .waiting {
-                if event?.requiresReview == true {
+                if event?.unresolvedDelivery == true {
+                    Text(ccText("Delivery is unconfirmed. This request may already count toward usage. Check the recorded outcome before making a new request.",
+                                "尚未确认请求是否送达，可能已计入用量。请先核对结果，再决定是否另发请求。"))
+                        .foregroundStyle(DesktopWarning())
+                    if let session = ChatSession(workspace) {
+                        Button(L10n.text("Check recorded outcome")) {
+                            Task { await workspace.refreshHandoff(session: session) }
+                        }
+                        if !archived {
+                            Button(L10n.text("Cancel run")) {
+                                Task {
+                                    guard ChatSession(workspace) == session,
+                                          workspace.taskProgress?[task.id] == event else { return }
+                                    await workspace.cancel(task.id)
+                                }
+                            }
+                        }
+                    }
+                } else if event?.requiresReview == true {
                     Text(L10n.text("Review your sources and send a new message to continue."))
                     reviewAction
                 } else if !archived {
-                    if event?.reason == .deliveryUnknown {
-                        Text(L10n.text("The last request may already count toward usage. Continuing may use another request."))
-                    }
                     retry
                     if canReview { reviewAction }
                 }
@@ -277,7 +303,7 @@ struct ReplyRecovery: View {
                 DesktopPicker(L10n.text("Choose MLX model"), selection: Binding<UUID?>(get: { nil }, set: { id in
                     guard let id else { return }
                     Task { await workspace.rebindReplyModel(task.id, to: id) }
-                }), options: models.map { DesktopOption(Optional($0.id), $0.name) }, showsLabel: false)
+                }), options: models.map { DesktopOption(Optional($0.id), $0.localPickerName) }, showsLabel: false)
             }
         } else if workspace.replyOrigins == nil || event?.status == .waiting {
             Button(L10n.text("Continue reply")) {
