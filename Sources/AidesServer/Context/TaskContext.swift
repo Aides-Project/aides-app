@@ -443,6 +443,11 @@ extension TaskContext {
             guard let user = history.original(forSelectedReply: id),
                   !ranked.contains(user.id), !occupied.contains(user.id), !recent.contains(user.id),
                   user.text.utf8.count <= room else { continue }
+            // A short statement can be the correction in another language.
+            // An unrelated question is not evidence simply because its
+            // answer happened to mention this subject.
+            if user.text.contains(where: { "？?".contains($0) }),
+               subject.score(RecallPolicy.direct(user.text)) == 0 { continue }
             quotes.append(.init(original:user, text:user.text, score:8, position:"task/origin"))
             room -= user.text.utf8.count
             added += 1
