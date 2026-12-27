@@ -273,20 +273,20 @@ struct ComponentNextStep: View {
         }
         let pages = active.filter { $0.text("kind") == "view" && !client.pagePresentation($0).needsReview }
         let widgets = active.filter { $0.text("kind") == "widget" && !client.pagePresentation($0).needsReview }
-        if !active.isEmpty, client.areaEnabled, let package = client.installations.first(where: target.matches),
-           client.isMember(package), !client.isPaused(package) {
+        if !active.isEmpty, let package = client.installations.first(where: target.matches),
+           client.isMember(package), client.canUseComponents(for: package) {
             Section {
                 SettingsActions {
                     ForEach(pages, id: \.fieldID) { page in
                         Button(L10n.text("Open \(client.entryTitle(page))")) {
-                            guard client.isMember(package), !client.isPaused(package),
+                            guard client.installations.contains(package), client.isMember(package), client.canUseComponents(for: package),
                                   client.pages("view").contains(page) else { return }
                             open(.component(page.fieldID))
                         }.accessibilityIdentifier("activation-open-" + page.fieldID)
                     }
                     if widgets.contains(where: { $0["widgetLayout"]?.flag("hidden") == true }) {
                         Button(ccText("Add to Dashboard…", "添加到仪表板…")) {
-                            guard client.areaEnabled, client.isMember(package), !client.isPaused(package),
+                            guard client.installations.contains(package), client.isMember(package), client.canUseComponents(for: package),
                                   widgets.contains(where: { client.bindings.contains($0) && $0["widgetLayout"]?.flag("hidden") == true })
                             else { return }
                             layout = WidgetLayoutDraft(client)
@@ -294,7 +294,7 @@ struct ComponentNextStep: View {
                     }
                     if widgets.contains(where: { $0["widgetLayout"]?.flag("hidden") != true }) {
                         Button(L10n.text("Open Dashboard")) {
-                            guard client.areaEnabled, client.isMember(package), !client.isPaused(package),
+                            guard client.installations.contains(package), client.isMember(package), client.canUseComponents(for: package),
                                   widgets.contains(where: { client.bindings.contains($0) && $0["widgetLayout"]?.flag("hidden") != true })
                             else { return }
                             open(.dashboard)

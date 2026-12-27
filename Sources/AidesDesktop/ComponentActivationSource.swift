@@ -10,6 +10,7 @@ final class ComponentActivationSource: Identifiable {
     let revision: Int
     let draft: BindingDraft
     let requested: Set<String>
+    private let installation: ComponentJSON
     private let workspace: Workspace
     private let connection: Int
     private let epoch: UUID
@@ -18,10 +19,11 @@ final class ComponentActivationSource: Identifiable {
 
     init?(workspace: Workspace, client: ComponentClient, item: ComponentJSON, row: ComponentJSON) {
         guard client.supportsFeatureSwitches, let area = client.area, client.project == nil,
-              client.isMember(item), client.areaEnabled, !client.isPaused(item), client.installations.contains(item),
+              client.isMember(item), client.canUseComponents(for: item), client.installations.contains(item),
               let revision = client.revision, row.text("kind") == "connector",
               let entry = item["manifest"]?.items("connectors").first(where: { $0["id"] == row["entry"] })
         else { return nil }
+        self.installation = item
         self.workspace = workspace
         self.connection = workspace.connectionRevision
         self.epoch = client.epoch
@@ -53,8 +55,9 @@ final class ComponentActivationSource: Identifiable {
     }
 
     func current(_ client: ComponentClient) -> Bool {
-        client.supportsFeatureSwitches && client.areaEnabled && connection == workspace.connectionRevision &&
-            epoch == client.epoch && revision == client.revision
+        client.supportsFeatureSwitches && connection == workspace.connectionRevision &&
+            epoch == client.epoch && revision == client.revision && client.installations.contains(installation) &&
+            client.isMember(installation) && client.canUseComponents(for: installation)
     }
 
     static func selection(_ value: ComponentJSON, in intent: ComponentJSON) throws -> ComponentJSON {

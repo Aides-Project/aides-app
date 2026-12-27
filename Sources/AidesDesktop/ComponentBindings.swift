@@ -51,11 +51,11 @@ struct ComponentEntrySettings: View {
             }
             ForEach(bound, id: \.fieldID) { binding in
                 bindingRow(binding)
-                if documents && !client.isPaused(item) && client.project == nil && binding["slots"] == nil {
+                if documents && client.canUseComponents(for: item) && client.project == nil && binding["slots"] == nil {
                     copies(binding)
                 }
             }
-            if client.areaEnabled && !client.isPaused(item) && client.project == nil {
+            if client.canUseComponents(for: item) && client.project == nil {
                 if kind == "connector" {
                     sourceActions
                 } else if !VercelBinding.previewOnly(item, kind: kind) && (bound.isEmpty || kind != "skill") {
@@ -193,9 +193,9 @@ struct ComponentEntrySettings: View {
                     }
                 }
             }
-            if client.project == nil && !client.isPaused(item) {
+            if client.project == nil && client.canUseComponents(for: item) {
                 SettingsActions {
-                    Button(L10n.text("Edit…")) { edit(binding) }.disabled(!client.areaEnabled)
+                    Button(L10n.text("Edit…")) { edit(binding) }
                         .accessibilityIdentifier("edit-binding-" + binding.fieldID)
                     if RSSBinding.matches(connector), RSSBinding.source(binding) != nil {
                         RSSUnsubscribe(client: client, connector: binding, error: $error)
@@ -287,7 +287,7 @@ struct ComponentEntrySettings: View {
 
     private func createDataset() {
         guard let area = client.area, !creatingCollection, !client.busy, client.revision == revision,
-              client.areaEnabled, !client.isPaused(item), let title = collection.title,
+              client.canUseComponents(for: item), let title = collection.title,
               let schemas = connector?.items("datasets"),
               let schema = schemas.count == 1 ? schemas.first : schemas.first(where: { $0.fieldID == schemaID })
         else { return }
@@ -412,11 +412,11 @@ struct ComponentBindingEditor: View {
     @ViewState private var confirmDiscard = false
 
     private var savingOrChecking: Bool { client.busy || saving || verifyingDrive || reviewingSource || choosingFolder != nil }
-    private var paused: Bool {
-        let current = client.installations.first { $0.fieldID == item.fieldID } ?? item
-        return client.isPaused(current)
+    private var hostRestricted: Bool {
+        guard let current = client.installations.first(where: { $0.fieldID == item.fieldID }) else { return false }
+        return !client.canUseComponents(for: current)
     }
-    private var scopeChanged: Bool { client.revision != revision || paused }
+    private var scopeChanged: Bool { client.revision != revision || hostRestricted }
     private var schema: ComponentJSON? {
         guard activation == nil else { return nil }
         return ComponentSettingsEntry.configuration(item, kind: kind, entry: entry.fieldID)
@@ -804,9 +804,8 @@ struct ComponentBindingEditor: View {
                             Text(L10n.text("The selection expired or changed. Review the resource and choose again."))
                                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                         }
-                        if paused {
-                            Text(ccText("This component is paused in this Area. Your draft has not been saved.",
-                                        "此组件已在当前领域暂停。草稿尚未保存。"))
+                        if hostRestricted {
+                            Text(verbatim: ccText("Your draft has not been saved. ", "草稿尚未保存。") + ComponentClient.hostUpdateHint)
                                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
                         } else if scopeChanged {
                             Text(L10n.text("The configuration changed on another device. Your draft is still here. Review the current settings before making a new edit."))
