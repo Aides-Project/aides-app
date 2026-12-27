@@ -35,6 +35,7 @@ struct ChatComposerInput: NSViewRepresentable {
     let placeholder: String
     let fontSize: CGFloat
     let send: () -> Void
+    var sendAlternate: (() -> Void)? = nil
     var focus: ChatComposerFocus?
     var sources: ChatTurnSources?
     var presentSelection: ((SelectionRequest) -> Void)?
@@ -153,7 +154,9 @@ struct ChatComposerInput: NSViewRepresentable {
                       modifiers.intersection([.control, .option]).isEmpty else { return false }
                 if input.sources?.chooseFocused() == true { return true }
                 input.sources?.mention = nil
-                input.send()
+                if (field as? ComposerTextView)?.repeatingKey == true { return true }
+                if modifiers.contains(.command), let alternate = input.sendAlternate { alternate() }
+                else { input.send() }
                 return true
             case #selector(NSResponder.insertTab(_:)):
                 field.window?.selectNextKeyView(field)
@@ -222,11 +225,13 @@ final class ComposerTextView: NSTextView {
     // current event may instead belong to another window or an input method.
     private(set) var typedCharacter: String?
     private(set) var editingModifiers: NSEvent.ModifierFlags?
+    private(set) var repeatingKey = false
     override func keyDown(with event: NSEvent) {
         guard inputEnabled else { return }
         editingModifiers = event.modifierFlags
+        repeatingKey = event.isARepeat
         if !hasMarkedText(), !event.modifierFlags.contains(.command) { typedCharacter = event.characters }
-        defer { typedCharacter = nil; editingModifiers = nil }
+        defer { typedCharacter = nil; editingModifiers = nil; repeatingKey = false }
         super.keyDown(with: event)
     }
 

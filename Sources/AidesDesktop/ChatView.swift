@@ -17,6 +17,9 @@ struct ChatView: View {
     @ViewState private var editor = ChatComposerFocus()
     @ViewState private var sources = ChatTurnSources()
     @ViewState private var contextRequest: ContextRequest?
+    @AppStorage(ChatFollowUpMode.preferenceKey) private var followUpMode = ChatFollowUpMode.initial
+    @ViewState private var sendingFollowUp = false
+    @ViewState private var unconfirmedFollowUp = false
 
     private struct ContextRequest: Identifiable {
         let id = UUID()
@@ -202,15 +205,17 @@ struct ChatView: View {
 
     private var timeline: some View {
         let metrics = ChatReadingMetrics(typography)
+        let flow = ChatFollowUpFlow(chat:chat, state:workspace.state)
+        let history = flow.visibleMessages(in:chat.messages)
         let menu = ChatMenuTarget(chat, in: workspace)
         let preview = workspace.replyPreview(for: chat.id)
-        let messages = ChatReplyRows.inserting(preview, in: chat.messages)
-        let hasPreview = messages.count != chat.messages.count
-        let replies = ChatReplyRows(chat: chat, tasks: workspace.state.tasks, origins: workspace.replyOrigins,
+        let messages = ChatReplyRows.inserting(preview, in: history)
+        let hasPreview = messages.count != history.count
+        let replies = ChatReplyRows(chat: chat, tasks: flow.visibleTasks(in:workspace.state.tasks), origins: workspace.replyOrigins,
                                     workspaceID: ChatPresentationMode.enabled ? workspace.currentWorkspaceID : nil,
                                     project: workspace.state.projects.first { $0.id == chat.projectID })
         let isWaiting = preview == nil && replies.hasDetachedPending
-        let turns = ChatTimelineTurns(chat.messages)
+        let turns = ChatTimelineTurns(history)
         // Target the last row to correct estimates for appended replies.
         // Keep the margin outside deferred Markdown so its nested lazy
         // paragraphs stay visible when they replace the placeholder.
@@ -233,6 +238,9 @@ struct ChatView: View {
                                                       reference: { reviewContext(reference: message) }) { review in
                                     editor.save()
                                     remember = review
+                                }
+                                if let entries = flow.byOrigin[message.id] {
+                                    ChatFollowUpSegments(entries:entries)
                                 }
                                 if let task = replies.byOrigin[message.id], message.handoff?.showsTask ?? true {
                                     ReplyProgressView(workspace: workspace, task: task, origin: message.id,
@@ -272,8 +280,8 @@ struct ChatView: View {
             }
             .modifier(ChatTimelineScrolling(
                 scroll: scroll, chat: chat.id, jump: chatJump, turns: turns, preview: hasPreview ? preview : nil,
-                bottomTarget: bottomTarget, lastMessageID: chat.messages.last?.id,
-                tail: ChatReplyTail(messages.last), headerHeight: headerHeight
+                bottomTarget: bottomTarget, lastMessageID: history.last?.id,
+                tail: ChatReplyTail(messages.last,followUps:flow.tail), headerHeight: headerHeight
             ))
         }
     }
@@ -335,6 +343,10 @@ struct ChatView: View {
             case .ready, .choose, .disconnected:
                 EmptyView()
             }
+            ChatFollowUpReceipts(workspace: workspace, chatID: chat.id)
+                .id(chat.id)
+                .frame(maxWidth: chatWidth)
+                .padding(.horizontal, DesktopSurface.pageInset)
             composer
         }
     }
@@ -359,8 +371,33 @@ struct ChatView: View {
         return !workspace.canUse(selection, for: chat, model: selectedModel)
     }
 
+    private var activeTask: RunSummary? {
+        ChatFollowUpTarget.active(in: chat.id, state: workspace.state)
+    }
+
+    private var plainTextOnly: Bool {
+        draftAttachments.isEmpty && !isPickingFiles && composition == nil &&
+            documentRequest.wrappedValue?.chatID != chat.id && workspace.turnSelections[chat.id] == nil &&
+            workspace.projectSelections[chat.id] == nil && workspace.files.targets[chat.id] == nil
+    }
+
+    private func followUpTarget(_ task: RunSummary) -> ChatFollowUpTarget? {
+        guard plainTextOnly, modelPrompt == .ready else { return nil }
+        return ChatFollowUpTarget(task: task, chat: chat, state: workspace.state,
+                                  workspaceID: workspace.currentWorkspaceID, route: route)
+    }
+
     private var composer: some View {
         let approval = workspace.submissionApproval(for: chat)
+        // Both entry points use the task shown with this draft, even if it ends
+        // between processing the key event and starting the request.
+        let active = activeTask
+        let target = active.flatMap(followUpTarget)
+        let mode = followUpMode
+        let submit: (ChatFollowUpMode) -> Void = { choice in
+            if active != nil { sendFollowUp(to: target, mode: choice) }
+            else { sendDraft(approval) }
+        }
         return ChatComposerCard(focused: editor.isFocused) {
             if workspace.approvalMode(for: chat) == .delegate { ReviewerNotice(workspace: workspace) }
             if let selection = workspace.projectSelections[chat.id] {
@@ -405,13 +442,18 @@ struct ChatView: View {
                     .foregroundStyle(DesktopSecondary())
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if sendingFollowUp || unconfirmedFollowUp || active != nil {
+                followUpNotice(target, mode: mode)
+            }
             ChatComposerInput(
-                text: $draft, placeholder: L10n.text("Message Aides ..."), fontSize: typography.contentSize,
-                send: { sendDraft(approval) }, focus: editor, sources: turnTarget == nil ? nil : sources,
+                text: $draft, placeholder: target == nil ? L10n.text("Message Aides ...") : mode.sendLabel,
+                fontSize: typography.contentSize, send: { submit(mode) },
+                sendAlternate: { submit(mode.other) }, focus: editor,
+                sources: active == nil && turnTarget != nil ? sources : nil,
                 presentSelection: { editor.save(); textRequest = $0 }
             )
                 .sheet(item: $textRequest, onDismiss: editor.restore) { SelectionSheet(request: $0) }
-                .onChange(of: draft) { textRequest = nil }
+                .onChange(of: draft) { textRequest = nil; unconfirmedFollowUp = false }
                 .padding(.vertical, 4)
                 .padding(.horizontal, 3)
             if modelPrompt == .ready, let selectedModel, !selectedModel.kind.isLocal || !workspace.isLocalMode {
@@ -440,7 +482,7 @@ struct ChatView: View {
                     // Preserve the three layout slots while setup owns the only model actions.
                     Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
                 }
-                sendButton(approval)
+                sendButton(approval, active: active, mode: mode, target: target)
             }
         }
     }
@@ -465,24 +507,57 @@ struct ChatView: View {
             L10n.text("Send this message and approved context to \(model.name) in the cloud once")
     }
 
-    private func sendButton(_ approval: ChatSubmissionApproval) -> some View {
-        let canAct = pendingReply == nil ? canSendDraft : !workspace.isWorking
-        let title = pendingReply == nil ? Self.sendLabel(for: modelPrompt == .ready ? selectedModel : nil) : L10n.text("Stop reply")
-        return Button {
-            if let reply = pendingReply {
-                Task { await workspace.cancel(reply.id) }
-            } else {
-                sendDraft(approval)
-            }
-        } label: {
-            Image(systemName: pendingReply == nil ? "paperplane.fill" : "stop.fill")
-                .desktopUIFont(.title3, weight: .semibold)
+    private func followUpNotice(_ target: ChatFollowUpTarget?, mode: ChatFollowUpMode) -> some View {
+        let message: String
+        if sendingFollowUp {
+            message = L10n.text("Waiting for delivery confirmation…")
+        } else if unconfirmedFollowUp {
+            message = L10n.text("Delivery unconfirmed. Check the conversation before sending again.")
+        } else if ChatSession(workspace) == nil {
+            message = L10n.text("Reconnect to send a follow-up.")
+        } else if !workspace.state.supportsChatFollowUps || workspace.currentWorkspaceID == nil {
+            message = L10n.text("Update the host to send follow-ups, or wait for this task to finish.")
+        } else if !plainTextOnly {
+            message = L10n.text("Clear attachments and selections to send a text follow-up.")
+        } else if target == nil {
+            message = L10n.text("Follow-ups require a local model and ordinary text.")
+        } else {
+            message = mode.sendLabel + " ↩"
         }
-        .buttonStyle(ChatSendButtonStyle())
-        .accessibilityLabel(title)
-        .help(title)
-        .keyboardShortcut(.return, modifiers: .command)
-        .disabled(!canAct)
+        return Text(verbatim: message).desktopUIFont(.caption)
+            .foregroundStyle(DesktopSecondary())
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("chat-follow-up-notice")
+    }
+
+    @ViewBuilder private func sendButton(_ approval: ChatSubmissionApproval, active: RunSummary?,
+                                         mode: ChatFollowUpMode, target: ChatFollowUpTarget?) -> some View {
+        if let active {
+            let session = ChatSession(workspace)
+            ChatFollowUpButtons(mode: mode, canSend: target != nil && canSendFollowUp,
+                                canStop: session != nil && !workspace.isWorking) {
+                sendFollowUp(to: target, mode: $0)
+            } stop: {
+                Task {
+                    guard let session, ChatSession(workspace) == session,
+                          let current = activeTask, current.id == active.id,
+                          current.followUpAttemptID == active.followUpAttemptID else { return }
+                    await workspace.cancel(active.id)
+                }
+            }
+        } else {
+            let title = Self.sendLabel(for: modelPrompt == .ready ? selectedModel : nil)
+            Button {
+                sendDraft(approval)
+            } label: {
+                Image(systemName: "paperplane.fill").desktopUIFont(.title3, weight: .semibold)
+            }
+            .buttonStyle(ChatSendButtonStyle())
+            .accessibilityLabel(title)
+            .help(title)
+            .keyboardShortcut(.return, modifiers: .command)
+            .disabled(!canSendDraft)
+        }
     }
 
     private var contextButton: some View {
@@ -630,8 +705,30 @@ struct ChatView: View {
 
     private var canSendDraft: Bool {
         workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil &&
-            !workspace.isWorking && pendingReply == nil && !isPickingFiles && !draft.trimmed.isEmpty &&
+            !workspace.isWorking && activeTask == nil && !sendingFollowUp && !isPickingFiles && !draft.trimmed.isEmpty &&
             modelPrompt == .ready && contextReady && attachmentWarning == nil && !staleProjectCheck
+    }
+
+    private var canSendFollowUp: Bool {
+        !sendingFollowUp && !workspace.isWorking && ChatSession(workspace) != nil &&
+            plainTextOnly && !draft.trimmed.isEmpty
+    }
+
+    private func sendFollowUp(to target: ChatFollowUpTarget?, mode: ChatFollowUpMode) {
+        guard let target, canSendFollowUp, let session = ChatSession(workspace),
+              editor.field?.hasMarkedText() != true else { return }
+        if let event = NSApp.currentEvent, event.type == .keyDown && event.isARepeat { return }
+        let original = draft
+        sendingFollowUp = true
+        unconfirmedFollowUp = false
+        Task {
+            defer { sendingFollowUp = false }
+            guard session == ChatSession(workspace), plainTextOnly else { return }
+            let accepted = await workspace.sendFollowUp(original, to: target, mode: mode)
+            guard draft == original else { return }
+            if accepted { draft = "" }
+            else { unconfirmedFollowUp = true }
+        }
     }
 
     private func sendDraft(_ approval: ChatSubmissionApproval) {

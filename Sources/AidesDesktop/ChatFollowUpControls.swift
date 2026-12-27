@@ -1,0 +1,122 @@
+import AidesCore
+import SwiftUI
+
+extension ChatFollowUpMode {
+    var sendLabel: String {
+        self == .steer ? L10n.text("Steer the current task") : L10n.text("Queue after the current task")
+    }
+
+    var alternateLabel: String {
+        self == .steer ? L10n.text("Queue this message instead (⌘↩)") : L10n.text("Steer with this message instead (⌘↩)")
+    }
+}
+
+/// One toolbar slot. Only the alternate Send action owns the busy shortcut.
+struct ChatFollowUpButtons: View {
+    let mode: ChatFollowUpMode
+    let canSend: Bool
+    let canStop: Bool
+    let send: (ChatFollowUpMode) -> Void
+    let stop: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: stop) {
+                Image(systemName: "stop.fill").desktopUIFont(.body, weight: .semibold)
+                    .frame(width: 32, height: 32).contentShape(.rect)
+            }
+            .buttonStyle(ChatToolbarButtonStyle(warning:true))
+            .accessibilityLabel(L10n.text("Stop reply"))
+            .help(L10n.text("Stop reply"))
+            .accessibilityIdentifier("chat-follow-up-stop")
+            .disabled(!canStop)
+
+            Button { send(mode.other) } label: {
+                Text(verbatim: mode.other.title + " ⌘↩")
+                    .desktopUIFont(.caption).fixedSize().padding(.horizontal, 4).frame(minHeight: 28)
+            }
+            .buttonStyle(ChatToolbarButtonStyle())
+            .keyboardShortcut(.return, modifiers:.command)
+            .accessibilityLabel(mode.alternateLabel)
+            .help(mode.alternateLabel)
+            .accessibilityIdentifier("chat-follow-up-alternate")
+            .disabled(!canSend)
+
+            Button { send(mode) } label: {
+                Image(systemName: "paperplane.fill").desktopUIFont(.title3,weight:.semibold)
+            }
+            .buttonStyle(ChatSendButtonStyle())
+            .accessibilityLabel(mode.sendLabel)
+            .help(mode.sendLabel)
+            .accessibilityIdentifier("chat-follow-up-send")
+            .disabled(!canSend)
+        }
+    }
+}
+
+struct ChatFollowUpReceipts: View {
+    let workspace: Workspace
+    let chatID: UUID
+    @ViewState private var expanded = false
+
+    /// Keep the host's chat-wide acceptance order across different parents.
+    static func pending(in state: AppState, chatID: UUID) -> [ChatFollowUp] {
+        guard state.supportsChatFollowUps, !state.chatFollowUps.isEmpty else { return [] }
+        var waiting = [UUID:ChatFollowUp]()
+        for item in state.chatFollowUps where item.chatID == chatID && item.mode == .queue && item.status == .queued {
+            if let task = item.queuedTaskID { waiting[task] = item }
+        }
+        guard !waiting.isEmpty else { return [] }
+        return state.tasks.compactMap { task in
+            guard task.status == .queued, task.isReply(in:chatID),
+                  let item = waiting[task.id], item.id == task.inputMessageID else { return nil }
+            return item
+        }
+    }
+
+    var body: some View {
+        let items = Self.pending(in:workspace.state, chatID:chatID)
+        if let first = items.first {
+            VStack(alignment:.leading, spacing:5) {
+                Button { expanded.toggle() } label: {
+                    HStack(spacing:6) {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        Text(verbatim: L10n.text("Queued") + " (\(items.count))")
+                            .fixedSize()
+                        if !expanded {
+                            Text(verbatim:first.text).lineLimit(1).truncationMode(.tail)
+                            if items.count > 1 { Text(verbatim:"+\(items.count - 1)").fixedSize() }
+                        }
+                        Spacer(minLength:0)
+                    }.contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .help(L10n.text("Review queued messages"))
+                .accessibilityIdentifier("chat-follow-up-queue")
+                if expanded {
+                    ScrollView {
+                        VStack(alignment:.leading,spacing:8) {
+                            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                                HStack(alignment:.firstTextBaseline, spacing:8) {
+                                    Text(verbatim:"\(index+1).").monospacedDigit()
+                                    Text(verbatim:item.text).fixedSize(horizontal:false, vertical:true)
+                                        .textSelection(.enabled)
+                                    Spacer(minLength:0)
+                                    Button(L10n.text("Withdraw")) {
+                                        Task { await workspace.withdrawFollowUp(item) }
+                                    }
+                                    .desktopLink()
+                                    .accessibilityIdentifier("chat-follow-up-withdraw-" + item.id.uuidString)
+                                    .disabled(workspace.isWorking || ChatSession(workspace) == nil)
+                                }
+                            }
+                        }
+                    }.frame(maxHeight:120)
+                }
+            }
+            .desktopUIFont(.callout)
+            .padding(.horizontal,10).padding(.vertical,6)
+            .background(.quaternary.opacity(0.4),in:RoundedRectangle(cornerRadius:9))
+        }
+    }
+}
