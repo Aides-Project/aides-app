@@ -68,9 +68,14 @@ struct ChatHistory {
                   HistoryExcerpt(restoring: original, version: pair.revision, at: locator) != nil else { return nil }
         }
         if original.role == .assistant {
-            guard index + 1 < taskTurns.endIndex,
-                  TaskContext.hasChoice(taskTurns[index + 1][0].text) else { return nil }
-            return (original, taskTurns[index + 1][0].id)
+            guard index + 1 < taskTurns.endIndex else { return nil }
+            let next = taskTurns[index + 1][0]
+            if !TaskContext.hasChoice(next.text) {
+                guard let position = order[original.id], order[next.id] == position + 1,
+                      let choice = localPairs[next.id], choice.updatedUserText == nil,
+                      TaskContext.adjacentOrdinal(original, reply: next) else { return nil }
+            }
+            return (original, next.id)
         }
         return (original, nil)
     }

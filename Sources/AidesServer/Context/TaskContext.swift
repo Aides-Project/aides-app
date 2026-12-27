@@ -163,6 +163,23 @@ struct TaskContext {
         return HistoryQuery(question).factScore(topic:topic,value:value) > 0
     }
 
+    // A standalone ordinal is evidence only in a local reply, never a
+    // decision for planning. Require the complete answer, not a mention.
+    private static func shortOrdinal(_ text: String) -> Bool {
+        guard text.utf8.count <= 96 else { return false }
+        return matches(text, #"^\s*(?:第\s*[一二三123]\s*[个项款种条套]|[前后]一个|"# +
+            #"(?:(?:i(?:['’]ll| will)? )?(?:go with|pick) )?(?:the )?(?:(?:first|second|third)(?: one)?|option (?:one|two|three|[123])))[。.!！]?\s*$"#)
+    }
+
+    static func adjacentOrdinal(_ answer: Message, reply: Message) -> Bool {
+        guard shortOrdinal(reply.text), adjacentResponse(answer, reply: reply) else { return false }
+        let list = RecallPolicy.direct(answer.text)
+        guard matches(list, #"(?:第[一1]|\bfirst\b|\b1[.)])[^，,。.;；\n]+[，,。.;；\n]\s*(?:第[二2]|\bsecond\b|\b2[.)])"#)
+        else { return false }
+        return !matches(reply.text, #"第[三3]|\b(?:third|three|3)\b"#) ||
+            matches(list, #"第[三3]|\bthird\b|\b3[.)]"#)
+    }
+
     /// A missing exchange breaks adjacency. Only the contiguous checked
     /// local suffix may contribute a choice or an update.
     static func select(_ question: String, turns: ArraySlice<[Message]>, recent: Set<UUID>,
@@ -225,7 +242,22 @@ struct TaskContext {
                 continue
             } else {
                 if !focused && !hits.contains(user.id) { continue }
-                entries = lines(user.text)
+                if continuing, !picked, shortOrdinal(user.text) {
+                    // The newest answer blocks fallback to an older menu.
+                    // Preserve all three originals together or none of them.
+                    guard i > window.startIndex, !endsScope(window[i - 1][0].text),
+                          window[i - 1][0].text.utf8.count <= 1024,
+                          adjacentOrdinal(window[i - 1][1], reply: user) else {
+                        result.suppressed.formUnion(hits)
+                        break
+                    }
+                    let required = (window[i - 1] + [user]).filter { !recent.contains($0.id) }
+                    guard required.count + result.quotes.count <= 6,
+                          required.reduce(0, { $0 + $1.text.utf8.count }) <= remaining else { break }
+                    entries = [(.choice, user.text)]
+                } else {
+                    entries = lines(user.text)
+                }
             }
             guard !entries.isEmpty else { continue }
             // A keyword match alone never volunteers the rest of a task.
