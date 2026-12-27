@@ -305,7 +305,9 @@ extension OperationGateway {
                     return projected
                 }, documents: (state.documents ?? []).filter { doc in
                     guard let b = state.bindings?.first(where: { $0.id == doc.binding }) else { return true }
-                    return state.componentsAllowed(b)
+                    // A detached collection is still owned by the workspace.
+                    // A document attached to a disabled grant stays out of its inventory.
+                    return b.enabled && state.componentsAllowed(b) && state.bindingInTime(b.id)
                 }, invalid: invalid)
         }
     }
