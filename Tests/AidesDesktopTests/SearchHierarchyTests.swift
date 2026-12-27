@@ -59,3 +59,15 @@ extension SearchHierarchyTests {
         #expect(WorkspaceLookup.destinationTitle(one, in: targets) != WorkspaceLookup.destinationTitle(two, in: targets))
     }
 }
+
+extension SearchHierarchyTests {
+    @Test func lookupFailuresRemainDistinctWithoutLeakingServiceDiagnostics() {
+        #expect(WorkspaceLookupFailure(URLError(.timedOut)) == .timeout)
+        #expect(WorkspaceLookupFailure(ServerError.response(status: 504, message: "private")) == .timeout)
+        #expect(WorkspaceLookupFailure(ServerError.response(status: 409, message: "private")) == .changed)
+        let denied = WorkspaceLookupFailure(ServerError.response(status: 403, message: "private"))
+        #expect(denied == .unavailable)
+        #expect(!denied.explanation.contains("private"))
+        #expect(denied.explanation != L10n.text("No matching sources."))
+    }
+}

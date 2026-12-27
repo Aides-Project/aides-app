@@ -12,6 +12,8 @@ struct WorkspaceLookupPanel: View {
 
     @ViewState private var draftID = UUID()
     @ViewState private var query = ""
+    @ViewState private var areaFilter: UUID?
+    @ViewState private var kindFilter: WorkspaceSourceKind?
     @ViewState private var retry = 0
     @ViewState private var loaded: Scope?
     @ViewState private var options: ContextOptions?
@@ -42,7 +44,7 @@ struct WorkspaceLookupPanel: View {
             if let request, request == loaded, let options, options.supportsWorkspaceSearch == true {
                 WorkspaceLookupBrowser(workspace: workspace, id: request.id, draft: draft, composing: chat != nil,
                                        options: options, query: $query, current: { request == scope },
-                                       close: close, openChat: openChat)
+                                       close: close, openChat: openChat, area: $areaFilter, kind: $kindFilter)
             } else {
                 VStack(spacing: 10) {
                     if request == nil {
@@ -60,6 +62,7 @@ struct WorkspaceLookupPanel: View {
             }
         }
         .padding(14)
+        .buttonStyle(.desktopFlat)
         .task(id: request) {
             options = nil
             loaded = nil
@@ -84,45 +87,44 @@ private struct WorkspaceLookupBrowser: View {
     let close: () -> Void
     let openChat: (UUID) -> Void
 
+    // Filters outlive an options refresh. Never silently broaden a local
+    // search to connected services after a workspace revision changes.
+    @Binding var area: UUID?
+    @Binding var kind: WorkspaceSourceKind?
+
     @Environment(\.desktopPalette) private var palette
     @FocusState private var focused: Bool
-    @ViewState private var area: UUID?
-    @ViewState private var kind: WorkspaceSourceKind?
     @ViewState private var request: UUID?
     @ViewState private var page: WorkspaceSearchPage?
-    @ViewState private var failed = false
+    @ViewState private var failure: WorkspaceLookupFailure?
     @ViewState private var selected: WorkspaceSource?
     @ViewState private var preview: WorkspaceSearchHit?
     @ViewState private var cursors: [String] = []
 
     private var hits: [WorkspaceSearchHit] { page?.hits ?? [] }
-    private var canSearch: Bool { !query.trimmed.isEmpty && query.trimmed.utf8.count <= 512 && request == nil }
+    private var missingArea: Bool { area != nil && !workspace.state.areas.contains { $0.id == area } }
+    private var canSearch: Bool {
+        !missingArea && !query.trimmed.isEmpty && query.trimmed.utf8.count <= 512 && request == nil
+    }
 
     var body: some View {
+        // Keep the actual list mounted behind the preview. A return must
+        // restore the precise scroll offset without issuing a new search.
         VStack(spacing: 8) {
-            if let preview {
-                Button { back() } label: {
-                    Label(L10n.text("Back to search results"), systemImage: "chevron.left")
-                }.buttonStyle(.plain).frame(maxWidth: .infinity, alignment: .leading)
-                Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(verbatim: preview.title).desktopUIFont(.headline)
-                        Text(verbatim: preview.source.lookupLabel(in: workspace.state))
-                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                        WorkspaceLookupPreview(workspace: workspace, source: preview.source, chat: draft) {
-                            WorkspaceLookupActions(workspace: workspace, source: preview.source, draft: draft,
-                                                   composing: composing, options: options, current: current,
-                                                   close: close, openChat: openChat)
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
-                }
-            } else {
-                controls
-                Divider()
-                results
-                    .task { await Task.yield(); if !Task.isCancelled { focused = true } }
-            }
+            controls
+            Divider()
+            results
+        }
+        .opacity(preview == nil ? 1 : 0)
+        .disabled(preview != nil)
+        .allowsHitTesting(preview == nil)
+        .accessibilityHidden(preview != nil)
+        .overlay {
+            if let preview { previewPane(preview) }
+        }
+        .task {
+            await Task.yield()
+            if !Task.isCancelled, preview == nil { focused = true }
         }
         .onChange(of: query) { reset() }
         .onChange(of: area) { reset() }
@@ -134,20 +136,50 @@ private struct WorkspaceLookupBrowser: View {
         }
         .task(id: request) {
             guard let token = request, current() else { return }
-            let input = WorkspaceSearchRequest(workspace: id, draft: OptionsRequest(draft), query: query.trimmed,
-                                               area: area, kind: kind, cursor: cursors.last)
-            let response: WorkspaceSearchPage? = try? await workspace.authenticated().post(["context", "search"], body: input)
+            await load(token)
+        }
+    }
+
+    private func previewPane(_ hit: WorkspaceSearchHit) -> some View {
+        VStack(spacing: 8) {
+            Button { back() } label: {
+                Label(L10n.text("Back to search results"), systemImage: "chevron.left")
+            }.desktopLink().frame(maxWidth: .infinity, alignment: .leading)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(verbatim: hit.title).desktopUIFont(.headline)
+                    WorkspaceSourceCaption(details: .init(hit.source, in: workspace.state), readOnly: true)
+                    WorkspaceLookupPreview(workspace: workspace, source: hit.source, chat: draft) {
+                        WorkspaceLookupActions(workspace: workspace, source: hit.source, draft: draft,
+                                               composing: composing, options: options, current: current,
+                                               close: close, openChat: openChat)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
+            }
+        }
+    }
+
+    private func load(_ token: UUID) async {
+        let input = WorkspaceSearchRequest(workspace: id, draft: OptionsRequest(draft), query: query.trimmed,
+                                           area: area, kind: kind, cursor: cursors.last)
+        do {
+            let response: WorkspaceSearchPage = try await workspace.authenticated().post(["context", "search"], body: input)
             guard !Task.isCancelled, current(), token == request,
                   input.query == query.trimmed, input.area == area, input.kind == kind else { return }
             request = nil
-            guard let response, response.hits.allSatisfy({ hit in
+            guard response.hits.allSatisfy({ hit in
                 hit.source.workspace == id && WorkspaceLookup.wellFormed(hit.source) &&
                     WorkspaceLookup.owns(hit.source, in: workspace.state) &&
                     (input.area == nil || input.area == hit.source.area) &&
                     (input.kind == nil || input.kind == hit.source.kind)
-            }) else { failed = true; return }
+            }) else { failure = .changed; return }
             page = response
             selected = response.hits.first?.source
+        } catch {
+            guard !Task.isCancelled, current(), token == request else { return }
+            request = nil
+            failure = WorkspaceLookupFailure(error)
         }
     }
 
@@ -156,12 +188,14 @@ private struct WorkspaceLookupBrowser: View {
             HStack {
                 HStack {
                     Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary())
+                        .accessibilityHidden(true)
                     TextField(L10n.text("Search workspace"), text: $query)
+                        .textFieldStyle(.plain)
                         .focused($focused)
                         .accessibilityIdentifier("workspace-search-input")
                         .onSubmit {
                             if let selected, let hit = hits.first(where: { $0.source == selected }) {
-                                preview = hit
+                                showPreview(hit)
                             } else if canSearch { search() }
                         }
                         .onKeyPress(keys: [.upArrow, .downArrow]) { key in
@@ -172,9 +206,10 @@ private struct WorkspaceLookupBrowser: View {
                             return .handled
                         }
                     DesktopClearSearch(text: $query) { focused = true }
-                }.desktopInput(.search)
+                }.desktopInput(.search).layoutPriority(1)
                 if request == nil {
-                    Button(L10n.text("Search")) { search() }.disabled(!canSearch)
+                    Button(L10n.text("Search")) { search() }.buttonStyle(.desktopFlatProminent)
+                        .fixedSize().disabled(!canSearch)
                 } else { Button(L10n.text("Cancel")) { reset() } }
             }
             HStack {
@@ -188,6 +223,12 @@ private struct WorkspaceLookupBrowser: View {
                         DesktopOption<WorkspaceSourceKind?>($0, $0.lookupTitle)
                     }, showsLabel: false)
                 .accessibilityIdentifier("workspace-search-kind")
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if kind == nil || kind == .external {
+                Text(ccText("Connected services may receive your search terms.", "已连接的服务可能会收到搜索词。"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -196,57 +237,106 @@ private struct WorkspaceLookupBrowser: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
-                    if let page {
-                        ForEach(page.hits) { hit in
-                            Button {
-                                selected = hit.source
-                                preview = hit
-                            } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(verbatim: hit.source.lookupLabel(in: workspace.state))
-                                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                                    Text(verbatim: hit.title).desktopUIFont(.body, weight: .medium).lineLimit(2)
-                                    Text(verbatim: hit.excerpt).desktopUIFont(.callout).lineLimit(2)
-                                }.padding(9).frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(hit.source == selected ? palette.selection.background : .clear,
-                                                in: .rect(cornerRadius: 8))
-                                    .contentShape(.rect)
-                            }.buttonStyle(.plain).id(hit.source)
-                        }
+                    if missingArea {
+                        Text(ccText("The selected Area is no longer available.", "所选领域已不可用。"))
+                        clearOptions
+                    } else if let page {
                         if page.hits.isEmpty {
-                            Text(L10n.text(page.issues.isEmpty ? "No matching sources." : "No matches in the available sources."))
+                            if page.issues.isEmpty { Text(L10n.text("No matching sources.")) }
+                            else { Text(ccText("The search was incomplete.", "搜索未能完整执行。")) }
+                            clearOptions
+                        } else if !page.issues.isEmpty {
+                            Text(L10n.text("Only some results are available"))
+                                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                        }
+                        ForEach(page.hits) { hit in
+                            resultRow(hit).id(hit.source)
                         }
                         ForEach(Array(page.issues.enumerated()), id: \.offset) { _, issue in
-                            let owner = workspace.state.areas.first { $0.id == issue.area }?.name
-                            let parts = [owner, issue.kind.lookupTitle, issue.explanation].compactMap { $0 }
-                            Text(verbatim: parts.joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                            issueRow(issue)
                         }
-                        HStack {
-                            if !cursors.isEmpty {
-                                Button(L10n.text("Previous page")) { search(Array(cursors.dropLast())) }
-                            }
-                            Spacer()
-                            if let next = page.nextCursor {
-                                Button(L10n.text("Next page")) { search(cursors + [next]) }
+                        if !cursors.isEmpty || page.nextCursor != nil {
+                            ViewThatFits(in: .horizontal) {
+                                HStack { pagination(page) }.fixedSize(horizontal: true, vertical: false)
+                                VStack(alignment: .leading) { pagination(page) }
                             }
                         }
                     } else if request != nil {
                         ProgressView().controlSize(.small)
-                    } else if failed {
-                        Text(L10n.text("Search failed. Check access and search again without sensitive information."))
-                        Button(L10n.text("Retry")) { search() }
+                    } else if let failure {
+                        Text(failure.explanation)
+                        Button(L10n.text("Retry")) { search(failure == .changed ? [] : cursors) }
+                        clearOptions
                     } else if query.trimmed.utf8.count > 512 {
                         Text(L10n.text("Shorten your search to 512 bytes or fewer."))
-                    } else {
-                        Text(L10n.text("Press Return to search. Connected services may receive the search terms."))
-                            .foregroundStyle(DesktopSecondary())
+                    } else if area != nil || kind != nil {
+                        clearOptions
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            .onChange(of: selected, initial: true) {
-                if let selected { proxy.scrollTo(selected) }
+            .onChange(of: selected) {
+                if let selected, preview == nil { proxy.scrollTo(selected) }
             }
         }
+    }
+
+    private var clearOptions: some View {
+        Button(area != nil || kind != nil ? ccText("Clear filters", "清除筛选") : L10n.text("Clear search")) {
+            if area != nil || kind != nil {
+                area = nil
+                kind = nil
+            } else { query = "" }
+            focused = true
+        }.desktopLink()
+    }
+
+    private func resultRow(_ hit: WorkspaceSearchHit) -> some View {
+        let highlighted = hit.source == selected
+        return Button { showPreview(hit) } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: hit.title).desktopUIFont(.body, weight: .medium).lineLimit(2)
+                    if !hit.excerpt.trimmed.isEmpty, hit.excerpt != hit.title {
+                        Text(verbatim: hit.excerpt).desktopUIFont(.callout).lineLimit(2)
+                    }
+                    WorkspaceSourceCaption(details: .init(hit.source, in: workspace.state,
+                                                          areaFilter: area, kindFilter: kind))
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right").desktopUIFont(.caption)
+                    .foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
+            }.padding(9)
+                .foregroundStyle(highlighted ? palette.selection.foreground : palette.text.color)
+                .background(highlighted ? palette.selection.background : .clear, in: .rect(cornerRadius: 8))
+                .contentShape(.rect)
+        }.buttonStyle(.plain)
+            .accessibilityAddTraits(highlighted ? .isSelected : [])
+            .accessibilityHint(ccText("Preview source", "预览来源"))
+    }
+
+    private func issueRow(_ issue: WorkspaceSearchIssue) -> some View {
+        let owner = workspace.state.areas.first { $0.id == issue.area }?.name
+        return VStack(alignment: .leading, spacing: 2) {
+            if area == nil, let owner { Text(verbatim: owner).desktopUIFont(.caption) }
+            if kind == nil { Text(issue.kind.lookupTitle).desktopUIFont(.callout, weight: .medium) }
+            Label(issue.explanation, systemImage: "exclamationmark.circle")
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+        }.padding(.vertical, 4)
+    }
+
+    @ViewBuilder private func pagination(_ page: WorkspaceSearchPage) -> some View {
+        if !cursors.isEmpty {
+            Button(L10n.text("Previous page")) { search(Array(cursors.dropLast())) }
+        }
+        if let next = page.nextCursor {
+            Button(L10n.text("Next page")) { search(cursors + [next]) }
+        }
+    }
+
+    private func showPreview(_ hit: WorkspaceSearchHit) {
+        guard current(), preview == nil, request == nil, hits.contains(hit) else { return }
+        selected = hit.source
+        focused = false
+        preview = hit
     }
 
     private func search(_ path: [String] = []) {
@@ -264,7 +354,7 @@ private struct WorkspaceLookupBrowser: View {
     private func reset() {
         request = nil
         page = nil
-        failed = false
+        failure = nil
         selected = nil
         preview = nil
         cursors = []
@@ -279,6 +369,34 @@ private extension WorkspaceSearchIssue {
         case .unsupported: L10n.text("Search isn’t supported")
         case .unavailable: L10n.text("Unavailable")
         case .partial: L10n.text("Only some results are available")
+        }
+    }
+}
+
+/// Errors must not disclose diagnostics from a connected service or present
+/// an incomplete or unverified search as a successful empty result.
+enum WorkspaceLookupFailure: Equatable {
+    case timeout, changed, unavailable
+
+    init(_ error: Error) {
+        if (error as? URLError)?.code == .timedOut {
+            self = .timeout
+        } else if case let ServerError.response(status, _) = error {
+            switch status {
+            case 408, 504: self = .timeout
+            case 409: self = .changed
+            default: self = .unavailable
+            }
+        } else {
+            self = .unavailable
+        }
+    }
+
+    var explanation: String {
+        switch self {
+        case .timeout: ccText("Search timed out. Try again or narrow the search.", "搜索超时。请重试或缩小搜索范围。")
+        case .changed: ccText("Results changed. Search again from the first page.", "搜索结果已变化，请从第一页重新搜索。")
+        case .unavailable: L10n.text("Search failed. Check access and search again without sensitive information.")
         }
     }
 }
