@@ -47,9 +47,9 @@ struct DesktopActionMenu<Content: View, Label: View>: View {
                 }
             }
             .desktopUIFont(.body, weight: .regular).fontWeight(.regular)
+            .opacity(visible ? 1 : 0)
         }
         .buttonStyle(ActionMenuButtonStyle(iconOnly: iconOnly, expanded: owner.expanded, focused: owner.focused))
-        .opacity(visible ? 1 : 0)
         .allowsHitTesting(visible)
         .focusable(false)
         .focusEffectDisabled()
