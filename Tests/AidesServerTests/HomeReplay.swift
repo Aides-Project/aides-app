@@ -106,6 +106,9 @@ enum HomeReplay {
             let start = ContinuousClock.now
             let side = event.device ?? .owner
             let device = side == .owner ? host.owner : host.peer
+            // A real proposal can commit across a second boundary. Never
+            // inspect it with a clock predating the new receipt timestamp.
+            now = max(now, .now)
             if event.op == "tick" { now.addTimeInterval(try event.interval(default: 0)) }
             var step = Step(op: event.op, device: side, at: now)
             do {
