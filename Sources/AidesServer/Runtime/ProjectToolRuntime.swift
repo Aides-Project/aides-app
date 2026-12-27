@@ -14,6 +14,9 @@ struct ProjectToolResult: Sendable {
             return "Project results are private. Refer to the host's file review. Do not claim any write succeeded."
         }
         if plan.items.isEmpty { return "No project changes were necessary. No files were written." }
+        if let item = plan.items.first, item.directoryPaths != nil {
+            return "Directory creation status: \(item.status.rawValue). Only verified means created. No files were written."
+        }
         let groups = Dictionary(grouping: plan.items, by: { $0.status.rawValue })
         let summary = groups.keys.sorted().map { "\($0)=\(groups[$0]?.count ?? 0)" }.joined(separator: ", ")
         return "Host project edit results: \(summary). Only verified means written. Report any gaps. Do not invent changes."
@@ -54,6 +57,16 @@ extension TurnPreparation {
         catch is ObsoleteAttempt { throw ObsoleteAttempt() }
         catch {
             throw ApprovalExpired(StorageError("Review the project folder, exact file names and access. No changes were submitted."))
+        }
+        if let directory = intent.directoryPath {
+            try Task.checkCancellation()
+            guard clock.now() < deadline else { throw CancellationError() }
+            let command = try offer.directoryCommand(directory, operation: operation)
+            guard let plan = try await operations.runProjectEdits(claim: claim, model: model, store: gateway.store,
+                                                                  operation: operation, commands: [command]) else {
+                throw UnconfirmedEffect()
+            }
+            return ProjectToolResult(observation: ProjectToolResult.receipt(plan, local: local))
         }
         let planning = try offer.planning(message, pin: pin, model: model, state: await gateway.store.snapshot())
         var policy = DispatchPolicy(claim: claim, model: model, plan: planning, registry: registry)

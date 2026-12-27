@@ -47,10 +47,11 @@ package struct ProjectEditFile: Codable, Equatable, Sendable, Identifiable {
     package let canRedo: Bool
     package let expires: Date?
     package let action: ProjectEditDirection
+    package let directoryPaths: [String]?
 
     package init(id: UUID, operation: UUID, order: Int, kind: ProjectEditKind, name: String, destination: String?,
                  status: ProjectEditStatus, reason: String?, added: Int?, removed: Int?, undone: Bool, canUndo: Bool,
-                 canRedo: Bool, expires: Date?, action: ProjectEditDirection) {
+                 canRedo: Bool, expires: Date?, action: ProjectEditDirection, directoryPaths: [String]? = nil) {
         self.id = id
         self.operation = operation
         self.order = order
@@ -66,6 +67,7 @@ package struct ProjectEditFile: Codable, Equatable, Sendable, Identifiable {
         self.canRedo = canRedo
         self.expires = expires
         self.action = action
+        self.directoryPaths = directoryPaths
     }
 }
 

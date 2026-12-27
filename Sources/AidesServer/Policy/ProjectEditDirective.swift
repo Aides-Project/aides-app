@@ -65,6 +65,8 @@ struct ProjectEditDirective: Codable, Sendable, Equatable {
         }
     }
 
+    /// Only an explicit, independent folder request can carry this scope.
+    var directoryPath: String?
     var changes: [Change] = []
     var discovery: [Discovery] = []
     var requiresReview = false

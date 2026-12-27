@@ -37,6 +37,7 @@ struct ProjectEditIntent: Codable, Equatable, Sendable {
     private let submitDigest, grantDigest: String
     private let directive: ProjectEditDirective
 
+    var directoryPath: String? { directive.directoryPath }
     var paths: [String] { directive.paths }
     var needsDiscovery: Bool { !directive.discovery.isEmpty }
     var requiresReview: Bool {

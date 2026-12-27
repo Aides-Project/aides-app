@@ -10,6 +10,39 @@ struct ProjectEditTarget: Codable, Equatable, Sendable {
     let pin: ComponentFilePin?
     let digest: String?
     private let revision: UUID
+    // nil: file; empty: requested directory vacancy; populated: exact
+    // created directories in this request, shallowest first.
+    private(set) var directoryIDs: [String]?
+
+    var directoryPaths: [String]? {
+        guard directoryIDs != nil, (1...path.components.count).contains(parents.count) else { return nil }
+        return (parents.count...path.components.count).map { path.components.prefix($0).joined(separator: "/") }
+    }
+
+    /// Locate the first missing directory without modifying the project.
+    /// A symlink, an ambiguous spelling, a regular file or an inaccessible
+    /// directory is never interpreted as a missing ancestor.
+    static func directoryVacancy(grant: ProjectEditGrant, path: String) throws -> Self {
+        let name = try authorized(path, grant)
+        guard grant.binding.access.recursive, grant.binding.access.allows(.create, path: path),
+              ProjectEditRiskPolicy.target(path) != .blocked else { throw ComponentAdapterError.denied }
+        for index in name.components.indices {
+            let part = name.components[index]
+            let vacancy = try descend(grant, name.components.prefix(index)) { directory -> Self? in
+                var info = stat()
+                if fstatat(directory.fd, part, &info, AT_SYMLINK_NOFOLLOW) == 0 {
+                    guard info.st_mode & S_IFMT == S_IFDIR else { throw ComponentAdapterError.conflict }
+                    return nil
+                }
+                guard errno == ENOENT else { throw ComponentAdapterError.conflict }
+                try FileSaveDisk.vacant(part, in: directory.fd)
+                return Self(path: name, parents: directory.chain, pin: nil, digest: nil,
+                            revision: grant.binding.revision, directoryIDs: [])
+            }
+            if let vacancy { return vacancy }
+        }
+        throw ComponentAdapterError.conflict
+    }
 
     static func read(grant: ProjectEditGrant, path: String) throws -> (target: Self, text: String) {
         try snapshot(grant: grant, path: path, expected: nil)
@@ -53,6 +86,11 @@ struct ProjectEditTarget: Codable, Equatable, Sendable {
 
     func validate(grant: ProjectEditGrant) throws {
         guard revision == grant.binding.revision else { throw ComponentAdapterError.denied }
+        if let directoryIDs {
+            guard directoryIDs.isEmpty, try Self.directoryVacancy(grant: grant, path: path.value) == self
+            else { throw ComponentAdapterError.conflict }
+            return
+        }
         let current = try pin == nil ? Self.vacant(grant: grant, path: path.value)
                                      : Self.snapshot(grant: grant, path: path.value, expected: self).target
         guard self == current else { throw ComponentAdapterError.conflict }
@@ -61,7 +99,7 @@ struct ProjectEditTarget: Codable, Equatable, Sendable {
     /// Only borrows the verified parent. The executor checks the leaf immediately
     /// before rename and reopens the chain after rename for the actual receipt.
     func withParent<T>(grant: ProjectEditGrant, _ body: (Int32, String) throws -> T) throws -> T {
-        guard revision == grant.binding.revision, grant.binding.access.includes(path.value) else {
+        guard directoryIDs == nil, revision == grant.binding.revision, grant.binding.access.includes(path.value) else {
             throw ComponentAdapterError.denied
         }
         return try Self.descend(grant, path.components.dropLast(), readOnly: false) { directory in

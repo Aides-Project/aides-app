@@ -74,8 +74,18 @@ struct ProjectToolOffer: Sendable {
     let nonce: String
     let files: [File]
 
+    /// Directory plans are object-only. Model output cannot choose a folder,
+    /// add a child, or turn this action into a file write.
+    func directoryCommand(_ name: String, operation: UUID) throws -> ProjectToolEdit {
+        guard files.count == 1, let file = files.first, file.target.vacant,
+              file.target.path.value.utf8.elementsEqual(name.utf8) else { throw ProjectIO.changed }
+        let id = try OperationGateway.operationID(TaskBasis.fingerprint([operation.uuidString, name]))
+        return ProjectToolEdit(input: .init(id: id, kind: .create, name: name), offered: file.target, destination: nil)
+    }
+
     func commands(from text: String, run: UUID, intent: ProjectEditIntent,
                   grant: ProjectEditGrant, limitedTo userText: String?) throws -> [ProjectToolEdit] {
+        guard intent.directoryPath == nil else { throw ProjectToolProposal.Invalid() }
         let edits = try ProjectToolProposal.decode(text, nonce: nonce, offered: Set(files.map(\.reference)))
         let operation = try ProjectToolEdit.operation(run: run)
         guard edits.count <= ProjectEditBudget.hardItems else { throw ProjectToolProposal.Invalid() }
@@ -166,7 +176,8 @@ extension OperationGateway {
                                     scope: scope, target: grant.grantor, key: path) {
                 if let remoteFile { return remoteFile }
                 if vacant {
-                    let target = try ProjectEditTarget.vacant(grant: grant, path: path)
+                    let target = try intent.directoryPath == nil ? ProjectEditTarget.vacant(grant: grant, path: path)
+                        : ProjectEditTarget.directoryVacancy(grant: grant, path: path)
                     return ProjectToolOffer.File(reference: ref, target: .host(target), original: nil)
                 }
                 let snapshot = try ProjectEditTarget.read(grant: grant, path: path)

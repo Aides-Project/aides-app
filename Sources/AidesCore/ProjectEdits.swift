@@ -252,10 +252,12 @@ public struct ProjectEditItem: Codable, Equatable, Sendable, Identifiable {
     public let afterBytes: Int
     public package(set) var status: ProjectEditStatus
     public package(set) var reason: String?
+    /// Nil for a regular file. A directory operation has no file bytes.
+    package let directoryPaths: [String]?
 
     package init(id: UUID, kind: ProjectEditKind, name: String, destination: String?, before: String?, after: String?,
                  beforeDigest: String?, afterDigest: String?, beforeBytes: Int, afterBytes: Int,
-                 status: ProjectEditStatus, reason: String? = nil) {
+                 status: ProjectEditStatus, reason: String? = nil, directoryPaths: [String]? = nil) {
         self.id = id
         self.kind = kind
         self.name = name
@@ -268,6 +270,7 @@ public struct ProjectEditItem: Codable, Equatable, Sendable, Identifiable {
         self.afterBytes = afterBytes
         self.status = status
         self.reason = reason
+        self.directoryPaths = directoryPaths
     }
 }
 
