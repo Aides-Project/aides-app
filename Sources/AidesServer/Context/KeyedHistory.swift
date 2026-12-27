@@ -39,7 +39,9 @@ struct KeyedHistory {
         topic = marker.flatMap { part in
             let name = direct[part.upperBound...].prefix { !".。,，!！:：?？\n".contains($0) }
             let query = HistoryQuery(String(name))
-            return query.hasIdentifier || query.searchTerms.isEmpty ? nil : query
+            // A code alone does not identify a topic. If the user also
+            // names the subject, require the complete phrase's terms.
+            return query.namesSubject ? query : nil
         }
     }
 

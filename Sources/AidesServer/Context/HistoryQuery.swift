@@ -82,6 +82,7 @@ struct HistoryQuery {
     }
 
     var hasIdentifier: Bool { terms.values.contains(512) }
+    var namesSubject: Bool { searchTerms.contains { terms[$0] != 512 } }
 
     /// Optional library preselection uses complete tokens from the question,
     /// never output qualifiers or a word fragment in an unrelated file name.
