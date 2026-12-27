@@ -81,7 +81,7 @@ struct WeeklyReportProjectTests {
             #expect(current.context.calls.count == before.context.calls.count)
             let turn = ChatProjection.$turnEnabled.withValue(true) { current.completedChatTurn(result.run, chatID: f.chat.id) }
             #expect(turn?.attemptID == current.runs.last?.weeklySave?.attempt && turn != nil)
-            let reopened = try #require(StateStore<ServerState>.readExisting(directory: service.host.directory))
+            let reopened = try #require(try StateStore<ServerState>.readExisting(directory: service.host.directory))
             try reopened.validateRuns()
             _ = try await service.revoke(peer.deviceID, deviceID: f.owner)
             #expect(try await post(id).status == .unauthorized)
