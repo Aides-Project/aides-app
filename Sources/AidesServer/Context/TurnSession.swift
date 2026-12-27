@@ -329,6 +329,7 @@ struct TurnSession: Sendable {
     private var directory = [Entry]()
     private(set) var offers = [ContextBlock.Offer]()
     private var simpleLimit = false
+    private var singleList = false
     private var issued = Set<String>()
     private(set) var reads = 0
     private(set) var calls = 0
@@ -970,7 +971,24 @@ struct TurnSession: Sendable {
         offers = offered.map { .init($0.handle,$0.name,op:$0.operation.rawValue) }
         let reads = offered.filter { $0.operation == .read_operation }
         simpleLimit = !reads.isEmpty && reads.allSatisfy(\.simpleLimit)
+        singleList = simpleLimit && available.count == 1 && isSingleList
         return available.filter { !$0.available }.map(\.name)
+    }
+
+    // Presentation only. A single *visible* handle is not proof that
+    // there are no alternatives beyond the ranked directory. Do not
+    // suppress discovery on subsequent data reads or an ambiguous target.
+    private var isSingleList: Bool {
+        guard local, !usedWorkspace, base.attachments.isEmpty, request.steering.sequence == 0,
+              request.projectWork == nil, request.handoffDigest == nil, request.sensitiveReply == nil,
+              selection?.reference == nil, selection?.record == nil, workspaceDirectory.isEmpty,
+              catalog.resources.isEmpty, catalog.operations.count == 1, let op = catalog.operations.first,
+              !op.privateTurn, op.effects == "read", op.descriptor["input"]?["properties"]?.objectValue?.count == 1,
+              checked.allSatisfy({ $0.operation == .load_skill || $0.operation == .read_resource }),
+              op.explicit || question.localizedCaseInsensitiveContains(op.component) else { return false }
+        return !workspaceAvailable || (namedAreas.allSatisfy { $0.id == request.scope.areaID } &&
+            question.range(of: #"工作区|领域|查找|搜索|\b(workspace|find|search|compare)\b|比较|对比|对照"#,
+                           options: [.regularExpression, .caseInsensitive]) == nil)
     }
 
     var lookupFormat: String {
@@ -988,6 +1006,14 @@ struct TurnSession: Sendable {
         case .supplement:
             lines.append(#"To open the supplement use {"requests":[{"op":"read_resource","handle":"<copy>"}]}."#)
         case .ready:
+            if singleList {
+                return """
+                Output one JSON object. If the requested count is clear from the user or the applicable method branch, use
+                {"requests":[{"op":"read_operation","handle":"<copy>","input":{"limit":N}}]}
+                Copy the listed handle and replace N with a positive integer. Respect the latest user choice and limit.
+                If done, blocked or uncertain return {"action":"answer"}.
+                """
+            }
             if !loaded.isEmpty {
                 lines.append("Match loaded guidance to the requested target and latest user choice. Stay within user limits. Stop if unsure. Do not reload.")
             }
@@ -1059,7 +1085,8 @@ struct TurnSession: Sendable {
             ops.append("search_memory(query)")
             displayed.insert(.memoryAvailable)
         }
-        var evidence = planningChoice()
+        let choice = planningChoice()
+        var evidence = [String]()
         if local, !fileResults.isEmpty {
             ops.append(FilePlanning.instructions)
             var remaining = 16 * 1024
@@ -1120,13 +1147,11 @@ struct TurnSession: Sendable {
         }
         consulted.formUnion(displayed)
         let unavailable = prepareOffers()
-        switch readBarrier {
-        case .missing, .denied: ops = []
-        case .load: ops = []
-        case .supplement: ops = []
-        case .ready: break
-        }
-        var lines = ops + workspaceDirectory + unavailable + results + evidence
+        if readBarrier != .ready || singleList { ops = [] }
+        var lines = ops + workspaceDirectory + unavailable + results
+        // Keep the original user decision next to the branch it selects.
+        // Guidance remains untrusted and never supplies a grant or a cap.
+        lines += singleList ? evidence + choice : choice + evidence
         for read in checked where !read.automatic {
             let name = display(read)
             var status = read.operation.rawValue + (name.isEmpty ? "" : " " + name) + ": " + read.outcome.rawValue
