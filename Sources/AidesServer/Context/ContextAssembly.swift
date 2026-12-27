@@ -63,6 +63,7 @@ extension TurnSession {
         var gap = false
         var priority = Set<String>()
         var retained = Set<UUID>()
+        var lowerPriority = Set<UUID>()
         var plainLocal = false
         let dated = local && !lookup && TaskContext.dated(base.currentMessage.text)
         if !local, !lookup, !privateTurn, request.selection?.reference == nil,
@@ -115,7 +116,10 @@ extension TurnSession {
                 } else {
                     task.recoverLocalHit(question, in: history, recent: recentIDs, ranked: ranked, related: relatedOriginals)
                 }
-                retained = task.retained.union(TaskContext.compactPairs(history.recent).intersection(recentIDs))
+                retained = task.retained
+                if !gap, recent.count > 2 {
+                    lowerPriority = TaskContext.longAnswers(history.recent).intersection(recentIDs)
+                }
                 if !gap, task.quotes.isEmpty, task.retained.isEmpty, ranked.isEmpty, task.suppressed.isEmpty,
                    !task.clarify, recent.count > 8 {
                     let allowed = history.recent.filter { recentIDs.contains($0.id) }
@@ -264,7 +268,7 @@ extension TurnSession {
             currentMessage: base.currentMessage, attachments: lookup ? [] : base.attachments)
         let fitted = try ContextBudget(model: model, purpose: purpose)
             .fit(input, blocks: blocks, scores: Dictionary(uniqueKeysWithValues: optional),
-                 evidence: priority, messages: retained)
+                 evidence: priority, messages: retained, lowerPriority: lowerPriority)
         for message in fitted.history {
             guard let id = message.sourceMessageID else { throw StorageError("History lost its original message.") }
             dependencies.history[id] = .history(id, message.role == .user ? .user : .assistant, message.text)

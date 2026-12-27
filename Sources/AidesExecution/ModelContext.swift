@@ -55,11 +55,14 @@ public struct ModelContext: Sendable {
     // or change the wire format. Drop related optional evidence together.
     private var evidenceCitations = Set<String>()
     private var evidenceMessages = Set<UUID>()
+    private var lowerPriorityTurns = Set<UUID>()
 
-    package func prioritizing(citations: Set<String>, messages: Set<UUID>) -> Self {
+    package func prioritizing(citations: Set<String>, messages: Set<UUID>,
+                              lowerPriority: Set<UUID> = []) -> Self {
         var copy = self
         copy.evidenceCitations = citations
         copy.evidenceMessages = messages
+        copy.lowerPriorityTurns = lowerPriority
         return copy
     }
 
@@ -195,15 +198,25 @@ public struct ModelContext: Sendable {
         } else if let first = optionalCitations.first(where: { !evidenceCitations.contains($0) }) {
             reduced.optionalCitations.removeAll { $0 == first }
             reduced.blocks.removeAll { $0.citation == first }
-        } else if !evidenceCitations.isEmpty || !evidenceMessages.isEmpty {
+        } else if !evidenceCitations.isEmpty || !evidenceMessages.isEmpty || !lowerPriorityTurns.isEmpty {
             var start = history.startIndex
+            var oldest: Range<Int>?
             while start < history.endIndex {
                 let end = history[(start + 1)...].firstIndex { $0.role == .user } ?? history.endIndex
                 if !history[start..<end].contains(where: { $0.sourceMessageID.map(evidenceMessages.contains) == true }) {
-                    reduced.history.removeSubrange(start..<end)
-                    return reduced
+                    if oldest == nil { oldest = start..<end }
+                    if lowerPriorityTurns.isEmpty || history[start].sourceMessageID.map(lowerPriorityTurns.contains) == true {
+                        reduced.history.removeSubrange(start..<end)
+                        if let id = history[start].sourceMessageID { reduced.lowerPriorityTurns.remove(id) }
+                        return reduced
+                    }
                 }
                 start = end
+            }
+            if let oldest {
+                reduced.lowerPriorityTurns.removeAll()
+                reduced.history.removeSubrange(oldest)
+                return reduced
             }
             // At the hard limit never leave a detached decision, menu or
             // correction. Mandatory blocks are not in the removal order.

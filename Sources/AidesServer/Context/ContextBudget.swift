@@ -36,7 +36,7 @@ struct ContextBudget {
     }
 
     func fit(_ input: ModelContext, blocks: [ContextBlock], scores: [String: Int],
-             evidence: Set<String> = [], messages: Set<UUID> = []) throws -> ModelContext {
+             evidence: Set<String> = [], messages: Set<UUID> = [], lowerPriority: Set<UUID> = []) throws -> ModelContext {
         let required = blocks.filter { scores[$0.citation] == nil }
         let fixed = ModelContext(applicationInstructions: input.applicationInstructions, preference: input.preference,
             currentMessage: input.currentMessage, attachments: input.attachments)
@@ -64,7 +64,8 @@ struct ContextBudget {
         var history = input.history
         var remaining = available - usage.values.reduce(0, +)
         let demand = overflow.reduce(0) { $0 + $1.1 }
-        while evidence.isEmpty && messages.isEmpty && history.count > 8 && remaining < demand && (usage[.recent] ?? 0) > available * Bucket.recent.share / 100 {
+        while evidence.isEmpty && messages.isEmpty && lowerPriority.isEmpty &&
+                history.count > 8 && remaining < demand && (usage[.recent] ?? 0) > available * Bucket.recent.share / 100 {
             let freed = history.prefix(2).reduce(0) { $0 + Self.cost($1.text) }
             history.removeFirst(2)
             remaining += freed
@@ -79,8 +80,8 @@ struct ContextBudget {
         var final = try ModelContext(applicationInstructions: input.applicationInstructions, preference: input.preference,
             history: history, currentMessage: input.currentMessage, attachments: input.attachments)
             .including(chosen, localOnly: local, removalOrder: removal)
-            .prioritizing(citations: evidence, messages: messages).fittingRequestLimit()
-        if !local || !evidence.isEmpty || !messages.isEmpty {
+            .prioritizing(citations: evidence, messages: messages, lowerPriority: lowerPriority).fittingRequestLimit()
+        if !local || !evidence.isEmpty || !messages.isEmpty || !lowerPriority.isEmpty {
             while !accommodates(final) {
                 guard let smaller = final.discardingOldestOptionalContent() else { throw ModelExecutionError.inputLimit }
                 final = smaller

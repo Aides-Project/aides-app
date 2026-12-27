@@ -300,7 +300,8 @@ extension TaskContext {
     static func recentEvidence(_ question: String, recent: [Message], related: [UUID]) -> Set<UUID> {
         guard recent.count > 8, question.utf8.count <= 1024, !continues(question),
               !endsScope(question), !hasChoice(question),
-              question.contains(where:{ "?？".contains($0) }) || recalls(question) || historical(question)
+              question.contains(where:{ "?？".contains($0) }) || recalls(question) || historical(question) ||
+              recent.contains(where: { $0.role == .user && $0.text.utf8.count > 1200 })
         else { return [] }
         let subject = HistoryQuery(String(question.prefix { !"?？".contains($0) }))
         var hits = [(index:Int,score:Int)]()
@@ -308,9 +309,13 @@ extension TaskContext {
             let user = recent[i]
             guard user.role == .user, recent[i+1].role == .assistant else { break }
             if endsScope(user.text) && !historical(question) { break }
-            guard user.text.utf8.count + recent[i+1].text.utf8.count <= 1200 else { continue }
+            let cost = user.text.utf8.count + recent[i+1].text.utf8.count
+            guard cost <= budget else { continue }
             var words = [String]()
             let score = subject.score(user.text,matches:&words)
+            // Keep a substantial original intact only with a matching identifier
+            // or several terms. A long unrelated response is not an anchor.
+            if cost > 1200 && score < 512 && (words.count < 3 || score < 6) { continue }
             if related.contains(user.id) || score >= 512 || (words.count >= 2 && score >= 5) {
                 hits.append((i,related.contains(user.id) ? max(score,8) : score))
             }
@@ -320,7 +325,7 @@ extension TaskContext {
             $0.score != $1.score ? $0.score > $1.score : (original ? $0.index < $1.index : $0.index > $1.index)
         }
         var evidence = Set<UUID>()
-        var room = 1800
+        var room = budget
         for hit in ranked.prefix(2) {
             let i = hit.index
             var pair = [i]
@@ -335,19 +340,16 @@ extension TaskContext {
         return evidence
     }
 
-    /// The recent window may contain several very large progress pairs
-    /// and one compact exchange with the actual decision. Keep roles and
-    /// caveats together even when the query paraphrases the decision.
-    static func compactPairs(_ recent: [Message]) -> Set<UUID> {
-        guard recent.count > 2, recent.contains(where: { $0.text.utf8.count > 2048 }) else { return [] }
-        var space = 2400
+    /// Trim whole, answer-heavy exchanges before spending the same space on
+    /// several shorter decisions. The last pair keeps its normal position for
+    /// immediate follow-ups. Direct evidence always wins over this soft order.
+    static func longAnswers(_ recent: [Message]) -> Set<UUID> {
+        guard recent.count > 2 else { return [] }
         var ids = Set<UUID>()
-        for i in stride(from: recent.count - 2, through: 0, by: -2) {
-            let size = recent[i].text.utf8.count + recent[i + 1].text.utf8.count
-            if size <= min(space, 1200) {
-                ids.insert(recent[i].id)
-                space -= size
-            }
+        for i in stride(from: 0, to: recent.count - 2, by: 2) {
+            let user = recent[i], answer = recent[i+1]
+            guard user.role == .user, answer.role == .assistant else { return [] }
+            if answer.text.utf8.count > max(256, 2 * user.text.utf8.count) { ids.insert(user.id) }
         }
         return ids
     }
