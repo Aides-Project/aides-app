@@ -94,6 +94,9 @@ extension Run {
                    created: createdAt, updated: updatedAt, status: status)
         result.hasOperations = hadComponentReview == true || operationSeal != nil || editSeal != nil ||
             (status == .waiting && ["componentApproval", "componentUnknown"].contains(error)) ? true : nil
+        if editSeal != nil {
+            result.projectEditReview = status == .waiting && error == "projectEditApproval"
+        }
         result.projectEditAccessNeeded = projectEditAccessNeeded
         return result
     }
@@ -120,6 +123,7 @@ extension RunSummary {
         var result = RunSummary(replyID: id, chat: event.chatID, input: event.originMessageID, model: modelID,
                           created: createdAt, updated: updatedAt, status: status)
         result.hasOperations = hasOperations
+        result.projectEditReview = projectEditReview
         result.projectEditAccessNeeded = projectEditAccessNeeded
         return result
     }
