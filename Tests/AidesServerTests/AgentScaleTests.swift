@@ -869,3 +869,49 @@ extension AgentScaleTests {
         try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
     }
 }
+
+extension AgentScaleTests {
+    @Test func siblingReadCannotClearGap() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(1, enabled: 1, perPackage: 2, on: f, paged: true)
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        try await store.update { state in
+            let id = try #require(state.components.datasets.keys.first)
+            state.components.datasets[id]?.records["rows"] = [.object(["id": .string("r1")])]
+            state.revise()
+        }
+        let claim = try await chat.submit("Check both Item 0000 and Item 0001 on Catalog 0.", peer: true)
+        let state = await latest()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        var loop = AgentLoop()
+        func proposal(_ handle: String, _ limit: Int) -> String {
+            #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":\#(limit)}}]}"#
+        }
+        _ = try turn.plan(.lookup, model: f.model)
+        let handles = turn.offers.filter { $0.op == "read_operation" }.map(\.handle)
+        try #require(handles.count == 2)
+        // A valid integer of the wrong size reaches the adapter but cannot
+        // produce a usable page. No automatic retry should follow.
+        let bad = try await turn.evaluate(proposal(handles[0], 501), latest: latest)
+        #expect(loop.observe(bad) == .gap)
+        _ = try turn.plan(.lookup, model: f.model)
+        let sibling = try await turn.evaluate(proposal(handles[1], 1), latest: latest)
+        #expect(sibling.missing == 1 && !sibling.adjusted)
+        #expect(loop.observe(sibling) == .gap)
+        #expect(!loop.finished)
+        #expect((await latest()).agentReceipts(claim.run.id).count == 1)
+        let page = try turn.plan(.lookup, model: f.model)
+        #expect(try page.input.reviewableText().contains("Missing evidence"))
+        let fixed = try await turn.evaluate(proposal(handles[0], 1), latest: latest)
+        #expect(fixed.missing == 0 && fixed.adjusted)
+        #expect(loop.observe(fixed) == .adjusted)
+        #expect(loop.finished)
+        #expect((await latest()).agentReceipts(claim.run.id).count == 2)
+    }
+}
