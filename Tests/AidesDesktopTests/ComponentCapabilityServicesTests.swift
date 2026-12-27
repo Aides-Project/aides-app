@@ -58,6 +58,15 @@ struct ComponentCapabilityServicesTests {
         #expect(mixed.limit(entry: "absent") == nil)
         #expect(mixed.serviceLimit != nil)
         #expect(Services(["one": .connect]).serviceLimit == nil)
-        #expect(Services(["one": .approval, "two": .approval]).serviceLimit == Services.Access.approval.limit)
+    }
+
+    @Test func approvalNoticeIsScopedToNewConnectionsOnly() {
+        let overview = ccText("New connections are awaiting service approval.", "新连接仍在等待服务方批准。")
+        let mixed = ccText("Some new connections are awaiting service approval.", "部分新连接仍在等待服务方批准。")
+        let waiting = Services(["one": .approval, "two": .approval])
+        #expect(Services(["one": .approval]).serviceLimit == overview)
+        #expect(waiting.serviceLimit == overview)
+        #expect(waiting.limit(entry: "one") == ccText("Waiting for service approval", "等待服务方批准"))
+        #expect(Services(["one": .approval, "two": .connect]).serviceLimit == mixed)
     }
 }
