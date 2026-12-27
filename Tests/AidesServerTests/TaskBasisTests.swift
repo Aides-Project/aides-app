@@ -186,12 +186,21 @@ extension ComponentTests {
         let original = try #require(f.state.bindings?.first)
         let doc = LibraryDocument(binding: original.id, name: "Private.md", digest: "digest", version: 1)
         f.state.documents = [doc] // No file exists. Freezing the directory must not try to open it.
-        let task = try f.add("Check")
+        var generic = f
+        let plain = try generic.add("Check")
+        #expect(generic.state.context.requests[plain.id]?.basis?.allows(doc) == false)
+        let task = try f.add("Check the library")
         let basis = try #require(f.state.context.requests[task.id]?.basis)
         #expect(basis.allows(original, package: installed))
         #expect(basis.allows(doc))
         #expect(!basis.allows(LibraryDocument(id: doc.id, binding: doc.binding, name: doc.name, digest: doc.digest, version: doc.version)))
         #expect(!basis.allows(LibraryDocument(binding: doc.binding, name: "Added.md", digest: "new", version: 1)))
+        var ambiguous = f
+        ambiguous.state.documents?.append(LibraryDocument(binding:doc.binding,name:"PRIVATE.md",digest:"new", version:1))
+        let requested = try ambiguous.add("Open Private.md")
+        #expect(ambiguous.state.context.requests[requested.id]?.basis?.documents.isEmpty == true)
+        let unique = try f.add("Open Private.md")
+        #expect(f.state.context.requests[unique.id]?.basis?.allows(doc) == true)
         var off = original
         off.enabled = false
         try f.state.bind(off)
