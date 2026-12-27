@@ -167,7 +167,7 @@ struct ComponentActivationSection: View {
         .sheet(item: $source) { selection in
             ComponentBindingEditor(workspace: workspace, client: client, revision: selection.revision,
                 item: item, entry: selection.entry, draft: selection.draft,
-                activation: selection.editor(client: client, item: item, target: target, intent: proposed, confirm: save))
+                activation: selection.editor(client: client, item: item, target: target, intent: proposed, pending: pending, confirm: save))
                 .buttonStyle(.desktopFlat)
                 .managementSheetSize()
         }
@@ -329,13 +329,18 @@ struct ComponentActivationSection: View {
     }
 
     @ViewBuilder private var reviewChanges: some View {
-        let changes = rows.filter { ($0.text("status") == "ready" && !$0.flag("unchanged")) || $0.flag("shouldDisable") }
+        let changes = ComponentActivationReceiptImpact.changing(rows)
         VStack(alignment: .leading, spacing: 6) {
             if let area = workspace.state.areas.first(where: { $0.id == client.area }) {
                 SettingsDetail(L10n.text("Area"), value: area.name)
             }
             if !workspace.isLocalMode {
                 SettingsDetail(L10n.text("Workspace host"), value: workspace.componentHostName)
+            }
+            if let notice = ComponentActivationReceiptImpact.notice(preview: changes, item: item, client: client, pending: pending) {
+                Text(verbatim: notice).foregroundStyle(DesktopWarning())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("activation-unconfirmed-impact")
             }
             ForEach(changes, id: \.activationKey) { row in
                 changeImpact(row)

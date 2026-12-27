@@ -64,10 +64,14 @@ enum ComponentActivationCopy {
     }
 
     @MainActor static func confirmation(_ rows: [ComponentJSON], item: ComponentJSON,
-                                        workspace: Workspace, client: ComponentClient, source: ComponentJSON) -> String {
+                                        workspace: Workspace, client: ComponentClient, source: ComponentJSON,
+                                        pending: [ComponentJSON]?) -> String {
         let area = workspace.state.areas.first { $0.id == client.area }?.name ?? ""
         var lines = [area, workspace.componentHostName, item.componentName,
                      client.bindingSource(source, workspace: workspace), effects(rows.filter { !$0.flag("unchanged") })]
+        if let notice = ComponentActivationReceiptImpact.notice(preview: rows, item: item, client: client, pending: pending) {
+            lines.append(notice)
+        }
         for row in rows where !row.flag("unchanged") {
             lines.append(title(row, item: item))
             lines.append(status(row))

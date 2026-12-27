@@ -128,7 +128,7 @@ final class ComponentActivationSource: Identifiable {
     }
 
     func editor(client: ComponentClient, item: ComponentJSON, target: ComponentSetupTarget, intent: ComponentJSON,
-                confirm: @escaping @MainActor (ComponentActivationReview) async throws -> Void) -> ComponentSourceReview {
+                pending: [ComponentJSON]?, confirm: @escaping @MainActor (ComponentActivationReview) async throws -> Void) -> ComponentSourceReview {
         ComponentSourceReview(requested: requested, preview: { [self] value, files, directory in
             cancel()
             let nonce = serial
@@ -143,7 +143,8 @@ final class ComponentActivationSource: Identifiable {
                       let row = rows.first(where: { $0.activationKey == selected.activationKey }),
                       row.text("status") == "ready", Set(row.strings("operations")) == Set(selected.strings("operations"))
                 else { throw ComponentActivationError.selection }
-                let summary = ComponentActivationCopy.confirmation(rows, item: item, workspace: workspace, client: client, source: selected)
+                let summary = ComponentActivationCopy.confirmation(rows, item: item, workspace: workspace, client: client,
+                                                                   source: selected, pending: pending)
                 return ComponentConfirmation(title: ccText("Enable selected access?", "启用所选权限？"),
                     summary: summary, button: ccText("Enable", "启用")) { [self] in
                     guard nonce == serial, current(client), target.valid(in: workspace), review.supported(by: client) else { throw ComponentActivationError.changed }
