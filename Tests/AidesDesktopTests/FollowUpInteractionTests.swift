@@ -220,6 +220,51 @@ struct FollowUpInteractionTests {
 
     enum TextScope: Sendable { case local, cloud, oldHost, missingRoute }
 
+    enum LateChoice: Sendable { case unchanged, replaced, reselected }
+
+    @Test(arguments: [LateChoice.unchanged, .replaced, .reselected])
+    func delayedTextReceiptConsumesOnlyItsOwnSelection(_ choice: LateChoice) async throws {
+        let peer = try FollowWindowPeer()
+        defer { peer.close() }
+        peer.state.tasks = []
+        peer.loseAcknowledgement = true
+        peer.offlineReadback = true
+        peer.contextOptions = ContextOptions(revision: 8, items: [], supportsMessageOnly: true)
+        let workspace = Workspace()
+        workspace.testingAppleRegistry = { AppleServiceRegistry([]) }
+        defer { workspace.stopTestPeer() }
+        try await ServerClient.$testSession.withValue(peer.session) {
+            let chat = peer.chat
+            try workspace.activateTestPeer(.init(state: peer.state, cursor: peer.cursor, progress: []), device: peer.device)
+            let target = try #require(ChatTurnTarget(workspace, chat: chat, model: peer.model))
+            workspace.turnSelections[chat.id] = target.messageOnlySelection(8)
+            let view = ChatTimelineFixture(workspace: workspace, chat: chat)
+            defer { view.window.close() }
+            try await view.waitForElement { $0.accessibilityIdentifier?() == "chat-message-only-review" }
+            let editor = try await type("List three colors.", in: view)
+            try pressReturn(editor)
+            try await view.settle { peer.readFailures > 0 && !workspace.isWorking }
+            workspace.error = nil
+            peer.offlineReadback = false
+            if choice != .unchanged {
+                workspace.turnSelections[chat.id] = nil
+                var replacement = target.messageOnlySelection(8)
+                if choice == .replaced {
+                    replacement = target.initialSelection(8)
+                    replacement.reference = peer.origin.id
+                }
+                workspace.turnSelections[chat.id] = replacement
+            }
+            let expected = ChatReviewBaseline(choice == .unchanged ? nil : workspace.turnSelections[chat.id])
+            workspace.state = peer.state
+            try await view.press("chat-submission-resolve")
+            try await view.settle { workspace.pendingSubmission(in: chat.id) == nil && editor.string.isEmpty }
+            #expect(expected.matches(workspace.turnSelections[chat.id]))
+            #expect(peer.initialPaths == ["/api/v1/chats/" + chat.id.uuidString + "/message-only"])
+            #expect(peer.attempts.isEmpty)
+        }
+    }
+
     @Test func hostRestartPreservesOnlyTheTextRestriction() async throws {
         let peer = try FollowWindowPeer()
         defer { peer.close() }
