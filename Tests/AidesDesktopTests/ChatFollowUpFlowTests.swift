@@ -138,6 +138,56 @@ struct ChatFollowUpFlowTests {
         #expect(drafts.preview(for:chatID,in:state,progress:nil) == nil)
     }
 
+    @Test func waitingQueueHasNoRunningOrDetachedProgressWhenItsParentFinishes() {
+        var (chat, state) = fixture()
+        let waiting = Message("Check again",role:.user)
+        let child = UUID()
+        state.tasks[0].status = .completed
+        chat.messages += [Message("Finished",role:.assistant,id:task),waiting]
+        var next = RunSummary(title:"Queued",chatID:chatID,id:child,inputMessageID:waiting.id)
+        next.status = .queued
+        state.tasks.append(next)
+        state.chatFollowUps = [ChatFollowUp(id:waiting.id,chatID:chatID,taskID:task,originMessageID:origin.id,
+                                           attemptID:attempt,mode:.queue,text:waiting.text,sequence:1,
+                                           status:.queued,queuedTaskID:child)]
+        let snapshot = ChatFollowUpFlow(chat:chat,state:state)
+        #expect(snapshot.visibleMessages(in:chat.messages).last?.id == task)
+        let tasks = snapshot.visibleTasks(in:state.tasks)
+        for ledger in [nil,[:],[child:waiting.id]] as [[UUID:UUID]?] {
+            let rows = ChatReplyRows(chat:chat,tasks:tasks,origins:ledger)
+            #expect(rows.byOrigin[waiting.id] == nil)
+            #expect(!rows.hasDetachedPending)
+        }
+    }
+
+    @Test @MainActor func firstReceiptOfNextTurnNotifiesEvenAfterSeveralEarlierReceipts() {
+        var (chat,state) = fixture()
+        let past = Message(origin.text,role:.user)
+        let oldTask = UUID()
+        chat.messages.insert(contentsOf:[past,Message("Earlier delivery",role:.assistant,id:oldTask)],at:0)
+        var done = RunSummary(title:"Earlier",chatID:chatID,id:oldTask,inputMessageID:past.id)
+        done.status = .completed
+        state.tasks.insert(done,at:0)
+        let request = entry(1,status:.received)
+        state.chatFollowUps = (1...2).map { ordinal in
+            ChatFollowUp(id:UUID(),chatID:chatID,taskID:oldTask,originMessageID:past.id,
+                         attemptID:attempt,mode:.steer,text:request.text,sequence:ordinal,
+                         status:.applied,queuedTaskID:nil)
+        }
+        func tail() -> ChatReplyTail {
+            ChatReplyTail(chat.messages.last,followUps:ChatFollowUpFlow(chat:chat,state:state).tail)
+        }
+        let prior = tail()
+        state.chatFollowUps.append(request)
+        let first = tail()
+        #expect(first.id == prior.id && first.text == prior.text)
+        #expect(first.hasUpdate(since:prior))
+        state.chatFollowUps.reverse()
+        #expect(!tail().hasUpdate(since:first))
+        state.chatFollowUps.removeAll { $0.id == request.id }
+        #expect(!tail().hasUpdate(since:first))
+    }
+
     @Test func restoredAttemptNeverShowsItsPredecessorsPreviewWithoutAJournal() {
         let (_, state) = fixture()
         var drafts = ReplyDrafts()
