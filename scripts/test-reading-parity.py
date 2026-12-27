@@ -330,11 +330,11 @@ def policy_race(clients, project_id, folder, model):
     chat = uid()
     a("/chats", dict(id=chat, projectID=project_id, title="Approval revisions", role="task"))
     policy, messages = f"/chats/{chat}/approval", f"/chats/{chat}/messages"
-    file = folder / "docs/policy.md"
+    file = folder / "docs/daily.md"
     prior = b"Heading\r\nbefore\r\nUnrelated text\r\n"
     file.write_bytes(prior)
     initial = stamp(file)
-    prompt = "Please replace before in docs/policy.md with after."
+    prompt = "Please replace before in docs/daily.md with after."
 
     def version(state):
         return next(row for row in state["threads"] if row["id"] == chat)["approval"]["version"]
@@ -350,6 +350,16 @@ def policy_race(clients, project_id, folder, model):
     verify(clients, path, b(path))
     assert file.read_bytes() == prior.replace(b"before", b"after")
     print("PASS stale explicit review and missing policy refused without enqueue. Fresh project default wrote once.")
+    protected = folder / "docs/policy.md"
+    protected.write_bytes(prior)
+    pending = send(a, c, chat, model, prompt.replace("daily.md", "policy.md"),
+                   expected="waiting", expectedApproval=current)
+    choice = decide(c(pending))
+    assert protected.read_bytes() == prior
+    b(pending + "/decision", choice)
+    wait(c, pending.split("/")[2])
+    assert protected.read_bytes() == prior.replace(b"before", b"after")
+    print("PASS protected file still requires review under the same project default.")
 
 
 def approval(clients, proxy, folder, chat, model):
