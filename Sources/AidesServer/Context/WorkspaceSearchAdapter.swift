@@ -120,7 +120,17 @@ struct WorkspaceReadBasis: Codable, Sendable {
         for adapter in WorkspaceAdapters.all {
             if let selectedKinds, adapter.kinds.isDisjoint(with: selectedKinds) { continue }
             if !recall && (adapter.kinds.contains(.memory) || adapter.kinds.contains(.message)) { continue }
-            entries[Self.name(adapter)] = try adapter.freeze(in: state)
+            var frozen = try adapter.freeze(in: state)
+            if selectedKinds == nil, adapter.kinds.contains(.message), state.disabledMemory?.isEmpty == false {
+                for chat in state.app.chats where frozen["chat/\(chat.id)"] != nil {
+                    guard let owner = try? state.resolve(chat),
+                          owner.path.allSatisfy({ state.disabledMemory?.contains($0) != true }) else {
+                        frozen["chat/\(chat.id)"] = nil
+                        continue
+                    }
+                }
+            }
+            entries[Self.name(adapter)] = frozen
         }
         grants = entries
         // An explicit selection or owner handoff may need frozen references
@@ -145,9 +155,9 @@ struct WorkspaceReadBasis: Codable, Sendable {
             return note.eligible && note.source == nil && note.modelContentLevel == .ordinary
         }
         let otherChats = recall && state.runs.contains { run in
-            run.chatID != scope?.chatID && run.status == .completed &&
-            state.context.traces[run.id]?.restricted == false &&
-            state.app.chats.contains { $0.id == run.chatID && $0.archivedAt == nil }
+            run.chatID != scope?.chatID && run.status == .completed && memory?["chat/\(run.chatID)"] != nil &&
+            state.includesOriginal(run.inputMessageID, through:state.app.revision) &&
+            state.context.traces[run.id]?.restricted == false
         }
         searchable = business || searchableNote || otherChats
     }

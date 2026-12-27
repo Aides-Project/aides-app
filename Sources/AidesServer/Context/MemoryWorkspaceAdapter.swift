@@ -117,6 +117,12 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
         if source.kind == .memory {
             return (access.state.context.notes[source.id]?.revision ?? .max) <= request.cutoff
         }
+        if source.kind == .message, let id = source.chat, access.state.disabledMemory?.isEmpty == false,
+           request.selection?.workspaceSources?.contains(source) != true {
+            let origin = ResolvedScope(workspaceID:source.workspace,areaID:source.area,projectID:source.project,
+                                       chatID:id,revision:0)
+            guard origin.path.allSatisfy({ access.state.disabledMemory?.contains($0) != true }) else { return false }
+        }
         return source.version <= request.cutoff
     }
 
