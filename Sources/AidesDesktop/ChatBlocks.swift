@@ -280,7 +280,8 @@ private struct ChatBlockSlot: View {
                         VStack(alignment: .leading, spacing: 4) {
                             let pages = ChatGallerySequence.items(from: block, in: message)
                             ForEach(pages.isEmpty ? [block] : pages) { ChatBlockFallback(block: $0) }
-                            Text(scope.session == nil ? L10n.text("Offline") : L10n.text("Unavailable"))
+                            Text(scope.session == nil ? ccText("Check the workspace connection.", "请检查工作区连接。") :
+                                ccText("Content unavailable. Check access or expiry.", "内容不可用，请检查权限或有效期。"))
                                 .desktopUIFont(.caption)
                                 .foregroundStyle(.secondary)
                         }

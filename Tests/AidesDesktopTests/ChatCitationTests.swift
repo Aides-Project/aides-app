@@ -43,11 +43,12 @@ struct ChatCitationTests {
             let row = ContextCitation(id: "R2", kind: .reference, location: .init(UUID(), position: position), label: label)
             return ChatCitation.caption(row, chinese: chinese)
         }
-        #expect(title("p. 9 L7–12 · 5", "Sample · p. 9 L7–12 · 5") == "Sample · p. 9 · L7–12")
-        #expect(title("p. 9 L7–12 · 5", chinese: true) == "Sample · 第 9 页 · 第 7–12 行")
-        #expect(title("L1–1 · 1") == "Sample · L1")
-        #expect(title("records:sum:2:7") == "Sample · Column 3")
-        #expect(title("records:count:2:all", chinese: true) == "Sample · 第 3 列")
+        #expect(title("p. 9 L7–12 · 5", "Sample · p. 9 L7–12 · 5") == "Sample\np. 9, L7–12")
+        #expect(title("p. 9 L7–12 · 5", chinese: true) == "Sample\n第 9 页第 7–12 行")
+        #expect(title("L1–1 · 1") == "Sample\nL1")
+        #expect(title("records:sum:2:7") == "Sample\nColumn 3")
+        #expect(title("records:count:2:all", chinese: true) == "Sample\n第 3 列")
+        #expect(title("L1–1 · 1", "Sample · Original") == "Sample · Original\nL1")
         #expect(title("operation/path/1/internal") == "Sample")
         #expect(title("other", "spoof\u{202e}title") == "Source")
     }

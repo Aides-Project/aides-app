@@ -229,29 +229,45 @@ struct ChatTurnBar: View {
                         Button(L10n.text("Review sources")) { review(nil) }.disabled(target == nil)
                         Button(L10n.text("Clear")) { workspace.turnSelections[chat.id] = nil }
                     }.desktopUIFont(.callout)
-                } else { ProgressView().controlSize(.small) }
+                } else if sources.failure == nil { ProgressView().controlSize(.small) }
             }
             if let failure = sources.failure {
                 HStack {
-                    Text(failure).lineLimit(2).help(failure)
+                    Text(failure).fixedSize(horizontal: false, vertical: true)
                     if scope != nil {
                         Button(L10n.text("Retry")) { sources.retry += 1 }
                     }
-                    Button(L10n.text("Clear")) { sources.failure = nil; sources.mention = nil; document = nil }
+                    if sources.mention == nil && document == nil && selection != nil && !scoped {
+                        Button(ccText("Clear sources", "清除来源")) {
+                            workspace.turnSelections[chat.id] = nil
+                            sources.failure = nil
+                        }
+                    } else {
+                        Button(L10n.text("Close")) {
+                            sources.failure = nil
+                            sources.mention = nil
+                            document = nil
+                            if selection != nil && !scoped { sources.retry += 1 }
+                        }
+                    }
                 }.foregroundStyle(DesktopSecondary()).desktopUIFont(.callout)
             } else if let incoming, scoped, let target, let options = sources.options,
                       let offer = incoming.currentOffer(for:target,options:options) {
                 VStack(alignment:.leading,spacing:6) {
-                    Text(offer.text("details")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).textSelection(.enabled)
                     Text(offer.text("label")).desktopUIFont(.callout,weight:.medium)
+                    Text(offer.text("details")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).textSelection(.enabled)
                     ScrollView {
                         Text(offer.text("preview")).desktopContentFont().textSelection(.enabled)
                             .frame(maxWidth:.infinity,alignment:.leading)
                     }.frame(maxHeight:125)
-                    HStack {
+                    if !target.route.kind.isLocal {
+                        Label(ccText("Cloud model \(target.route.model)", "云端模型 \(target.route.model)"),
+                              systemImage: "cloud").desktopUIFont(.callout)
+                    }
+                    SettingsActions {
                         if selection?.canvasSummary == nil && selection?.analysisDocuments == nil &&
                             selection?.workspaceSources == nil && (target.route.kind.isLocal || offer.flag("eligible")) {
-                            Button(target.route.kind.isLocal ? L10n.text("Use in a Chat") : L10n.text("Send this record to the cloud model once")) {
+                            Button(target.route.kind.isLocal ? L10n.text("Use in a Chat") : ccText("Allow once with the next message", "允许随下一条消息发送一次")) {
                                 guard ChatSession(workspace) == target.session, target.route.available(in:workspace.state),
                                       target.revision == workspace.state.revision, valid else { return }
                                 var choice = selection ?? target.initialSelection(options.revision)
@@ -340,7 +356,7 @@ struct ChatTurnBar: View {
                     }.accessibilityLabel(L10n.text("Remove workspace reference"))
                 }
                 ForEach(selection.chips(in: items)) { item in
-                    let prefix = selection.analysisDocuments?.firstIndex(of: item.id).map { "\($0 + 1) · " } ?? ""
+                    let prefix = selection.analysisDocuments?.firstIndex(of: item.id).map { "\($0 + 1). " } ?? ""
                     chip(prefix + item.displayTitle, icon: item.kind == .skill ? "sparkles" : "doc.text", id: item.id)
                 }
                 if selection.analysisDocuments != nil {

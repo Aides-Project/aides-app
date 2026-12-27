@@ -33,14 +33,14 @@ struct ChatCitation: Equatable {
         if let match = location.wholeMatch(of: /(?:p\. ([1-9][0-9]{0,6}) )?L([1-9][0-9]{0,8})–([1-9][0-9]{0,8}) · [1-9][0-9]{0,5}/) {
             let suffix = " · " + location
             let name = label.hasSuffix(suffix) ? String(label.dropLast(suffix.count)) : label
-            let page = match.1.map { chinese ? "第 \($0) 页 · " : "p. \($0) · " } ?? ""
+            let page = match.1.map { chinese ? "第 \($0) 页" : "p. \($0), " } ?? ""
             let range = match.2 == match.3 ? String(match.2) : "\(match.2)–\(match.3)"
             let lines = chinese ? "第 \(range) 行" : "L\(range)"
-            return name + " · " + page + lines
+            return name + "\n" + page + lines
         }
         if let match = location.wholeMatch(of: /records:(?:rows|count|sum|group):([0-9]{1,8}):(?:[0-9]+|all|none)/),
            let column = Int(match.1) {
-            return label + (chinese ? " · 第 \(column + 1) 列" : " · Column \(column + 1)")
+            return label + (chinese ? "\n第 \(column + 1) 列" : "\nColumn \(column + 1)")
         }
         return label
     }
@@ -120,6 +120,8 @@ private struct ChatSourcePanel: View {
     @Environment(\.dismiss) private var dismiss
     @ViewState private var result: (ContextCitation, ChatSourceEvidence)?
     @ViewState private var failed = false
+    @ViewState private var readFailed = false
+    @ViewState private var retry = 0
 
     private var current: Bool { scope.session != nil && scope == ChatSourceScope(workspace, scope.message) }
 
@@ -133,6 +135,10 @@ private struct ChatSourcePanel: View {
                         .frame(maxWidth: 720, alignment: .leading)
                         .frame(maxWidth: .infinity)
                 }
+            } else if readFailed && current {
+                Text(ccText("Couldn’t verify this source. Check access and the connection.",
+                            "无法核验此来源，请检查权限与连接。")).foregroundStyle(.secondary)
+                Button(L10n.text("Retry")) { retry += 1 }.buttonStyle(.desktopFlat)
             } else if failed || !current {
                 Text(L10n.text("This source is no longer available.")).foregroundStyle(.secondary)
             } else {
@@ -143,7 +149,7 @@ private struct ChatSourcePanel: View {
         .padding(16)
         .privacySensitive()
         .accessibilityIdentifier("chat-source-panel")
-        .task { await load() }
+        .task(id: retry) { await load() }
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemClockDidChange)) { _ in
             if let feed = result?.1.feed, feed.expires <= .now { expire() }
         }
@@ -157,14 +163,20 @@ private struct ChatSourcePanel: View {
             Text(verbatim: ChatCitation.caption(source, chinese: chinese))
                 .desktopUIFont(.headline).fixedSize(horizontal: false, vertical: true)
             if let feed = evidence.feed, feed.expires > .now {
-                Text(verbatim: "RSS · " + feed.domain).foregroundStyle(.secondary)
+                SettingsActions {
+                    Text(verbatim: "RSS")
+                    Text(verbatim: feed.domain)
+                }.foregroundStyle(.secondary)
                 ForEach(Array(feed.articles.enumerated()), id: \.offset) { _, article in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: article.title).desktopContentFont()
-                        let date = article.published.map {
-                            " · " + $0.formatted(.dateTime.locale(L10n.locale).year().month().day().hour().minute())
-                        } ?? ""
-                        Text(verbatim: article.domain + date).foregroundStyle(.secondary).desktopUIFont(.callout)
+                        SettingsActions {
+                            if article.domain != feed.domain { Text(verbatim: article.domain) }
+                            if let date = article.published {
+                                Text(verbatim: date.formatted(.dateTime.locale(L10n.locale).year().month().day().hour().minute()))
+                            }
+                        }
+                        .foregroundStyle(.secondary).desktopUIFont(.callout)
                     }
                 }
             } else if source.location.position.hasPrefix("operation/") {
@@ -187,6 +199,7 @@ private struct ChatSourcePanel: View {
     }
 
     private func load() async {
+        readFailed = false
         do {
             guard current else { return }
             let client = try workspace.authenticated()
@@ -208,7 +221,7 @@ private struct ChatSourcePanel: View {
                 expire()
             }
         } catch {
-            if !Task.isCancelled { expire() }
+            if !Task.isCancelled { result = nil; readFailed = true }
         }
     }
 }

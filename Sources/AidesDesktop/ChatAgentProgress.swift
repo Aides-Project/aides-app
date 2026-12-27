@@ -14,6 +14,10 @@ struct ChatAgentProgress: View {
     let event: TaskProgress?
     @ViewState private var disclosed: Bool?
 
+    static func summary(_ succeeded: Int) -> String {
+        ccText("\(succeeded) of 2 document analyses completed", "已完成 \(succeeded) / 2 项文档分析")
+    }
+
     var body: some View {
         if let event, event.workspaceID == workspace.currentWorkspaceID,
            event.taskID == task.id, event.status == task.status,
@@ -29,7 +33,7 @@ struct ChatAgentProgress: View {
                 }
                 .padding(.vertical, 3)
             } label: {
-                Label(ccText("\(succeeded) of 2 document agents finished", "已完成 \(succeeded) / 2 项文档分析"), systemImage: "person.2")
+                Label(Self.summary(succeeded), systemImage: "person.2")
                     .fixedSize(horizontal: false, vertical: true)
             }
             .desktopUIFont(.callout)
