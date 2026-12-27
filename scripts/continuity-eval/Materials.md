@@ -36,3 +36,5 @@ python3 -B "$driver" observe "$OUT/reading.json" --out "$OUT/observer.json"
 - 既有配对接纳和派发验证会检查实际文本和图片字节与已审阅材料一致。脚本输出不包含像素、语音或原媒体路径。媒体时长或格式不符合要求时 `readFailed`，实际视觉传输在无视觉后端时标为 `imageTransportUnavailable`，不要据此推断模型看到了图像。
 
 文字观察可用 `observe --materials`。它单独把已组装的合成文字交给本机系统模型，不附答案或额外回答格式。仅观察有文字且没有图片的输入，最多生成 144 个 token。firstMS 为开始请求到该系统模型首次返回非空文本的毫秒数。ms 含观察进程启动到退出。产品模型和界面延迟另测。不要把这种模式与原有短编号的 24 token 评分混用。
+
+两档共用首次组装，在各自的拟合和发送前复核环节单独计时。sharedAssembly 为共用耗时，fitValidation 只计本档，assembly 为两者之和，不计另一档的导出和检查。score 仅接受 export 的短编号结果。材料观察按版本、覆盖范围、所需原句、禁用内容和实际回答另核，超时或无输出不算正确。

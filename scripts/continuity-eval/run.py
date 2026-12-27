@@ -172,6 +172,9 @@ def score(args):
     key = load(args.key)
     runs = load(args.responses)
     exports = [load(p) for p in args.exports]
+    if runs.get("observation") or any("coverage" in s or "evidence" in s
+                                      for x in exports for s in x["samples"]):
+        raise SystemExit("score accepts only identifier answers from export. Review materials coverage, evidence and responses separately.")
     assert runs["revisions"] == [x["revision"] for x in exports]
     assert all(x["cases"] == runs["corpus"] for x in exports)
     samples = {(i, s["id"], s["window"]): s for i, x in enumerate(exports) for s in x["samples"]}

@@ -139,9 +139,12 @@ struct OfflineMaterialsProbe {
                 var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run,
                                                     model: model, registry: registry, base: base)
                 var plan = try session.plan(.reply, model: model)
+                let shared = elapsed(start)
+                sample.timing["sharedAssembly"] = shared
                 let original = plan
                 let offset = output.count
                 for window in ["normal", "small"] {
+                    let fit = Date()
                     sample.window = window
                     if window == "small" {
                         var small = model
@@ -151,13 +154,18 @@ struct OfflineMaterialsProbe {
                         if !budget.accommodates(plan.input) {
                             var failed = Sample(id: row.id, window: window, status: "cannotFit")
                             failed.timing = sample.timing
+                            let elapsedFit = elapsed(fit)
+                            failed.timing["fitValidation"] = elapsedFit
+                            failed.timing["assembly"] = shared + elapsedFit
                             failed.coverage = sample.coverage
                             output.append(failed)
                             continue
                         }
                     }
                     try DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry).validate(state)
-                    sample.timing["assembly"] = elapsed(start)
+                    let elapsedFit = elapsed(fit)
+                    sample.timing["fitValidation"] = elapsedFit
+                    sample.timing["assembly"] = shared + elapsedFit
                     sample.text = try plan.input.reviewableText()
                     sample.evidence = plan.input.attachments.compactMap(\.text)
                     sample.images = plan.input.images.count
