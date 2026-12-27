@@ -228,8 +228,15 @@ enum LookupScope: String, Codable, Sendable {
         let direct = RecallPolicy.direct(original)
         let text = direct.lowercased()
         let veto = #"(?:禁止|不(?:允许|要|可|准|得|用|必|希望|需要|是让)|没有让|请勿|(?<!分)别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
-        let exclusive = #"(?:只|仅)(?:用|以|凭|使用|根据|依据|按|看|基于)(?:下文|我?(?:发的?|这|本)(?:一?[条轮]|则)的?(?:消息|信息|提供|内容))"# +
-            #"|\b(?:(?:use only|only use|based (?:solely|only) on|using only) (?:this|the current) (?:message|prompt)|use this (?:question|message|prompt) alone)\b"#
+        // The user can put the source before or after its restriction.
+        // Keep the two close: asking for "only a number" is an output format.
+        let current = #"(?:this|(?:the|my) (?:current|present)) (?:message|prompt|turn|request|question)\b"#
+        let here = #"(?:下文|我?(?:发的?|这|本|当前这?)(?:一?[条轮]|则)?的?(?:消息|信息|输入|请求|提问|提供|内容))"#
+        let exclusive = #"(?:[只仅](?:用|以|凭|使用|根据|依据|按|看|基于)|单凭|限(?:定|制)?[在于])\s*\#(here)|\#(here)(?:是|作?为)唯一(?:依据|来源)"# +
+            #"|\b(?:only|just|solely|strictly|exclusively|nothing but|\#(RecallPolicy.limitAnswer)) (?:what i (?:wrote|said) )?(?:(?:use|using|from|in|on|within) )?\#(current)"# +
+            #"|\b\#(current) (?:alone|only|(?:as|is) (?:the |your )?(?:sole|only) source)\b"#
+        let rejectsLimit = #"(?:\#(veto)|\b(?:did not|didn['’]t) (?:ask|tell) you to )"# +
+            #"(?:只|仅|单凭|限[制定]|\#(RecallPolicy.limitAnswer)|(?:(?:use|read|rely|depend|base \w+) )?(?:only|solely|exclusively|just|on \#(current) alone|\#(current) alone))"#
         let lookup = #"(?:查[询找阅看]?|核对|对照|检索|搜索|打开|读取?|访问|\b(?:look(?:ing)?|search(?:ing)?|check(?:ing)?|verif(?:y|ying)|consult(?:ing)?|open(?:ing)?|read(?:ing)?|pull|inspect|access(?:ing)?)\b)"#
         let use = #"(?:使用|用|调(?:用)?|执行|\b(?:us(?:e|ing)|call(?:ing)?|invok(?:e|ing)|run(?:ning)?)\b)"#
         let assets = #"(?:资料库|知识库|文件|文档|材料|附件|\b(?:library|files?|documents?|attachments?)\b)"#
@@ -254,7 +261,7 @@ enum LookupScope: String, Codable, Sendable {
             // sentence is the object of the question, not its only source.
             if has(clause, exclusive) || (has(clause,limited) &&
                 (has(clause,namesOnly) || (has(clause,supplied) && RecallPolicy(clause) != .selectedOnly))),
-               !has(clause,veto + #"(?:只|仅|use only|only use|\#(RecallPolicy.limitAnswer))"#) {
+               !has(clause,rejectsLimit) {
                 self = .messageOnly
                 return
             }
