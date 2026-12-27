@@ -109,6 +109,24 @@ struct FollowUpInteractionTests {
                 #expect(restored.string == draft)
                 #expect(peer.workspace.state.chats[0].messages.count == peer.chat.messages.count)
                 #expect(peer.cancellations.isEmpty)
+                try await wait {
+                    element(in:host) {
+                        $0.accessibilityIdentifier?() == "chat-draft-retarget" && $0.accessibilityPerformPress?() == true
+                    }
+                }
+                try await wait { !element(in:host) { $0.accessibilityIdentifier?() == "chat-draft-retarget" } }
+                #expect(peer.attempts.isEmpty && restored.string == draft)
+                try pressReturn(restored)
+                try await wait { restored.string.isEmpty && !peer.workspace.isWorking }
+                if change == .finished {
+                    #expect(peer.attempts.isEmpty)
+                    #expect(peer.workspace.state.chats[0].messages.last?.text == draft)
+                } else {
+                    let recipient = try #require(peer.state.tasks.last)
+                    #expect(peer.attempts.map(\.taskID) == [recipient.id])
+                    #expect(peer.attempts.first?.attemptID == recipient.followUpAttemptID)
+                    #expect(peer.attempts.first?.originMessageID == recipient.inputMessageID)
+                }
             }
             return
         }

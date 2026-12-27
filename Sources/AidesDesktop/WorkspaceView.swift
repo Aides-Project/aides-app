@@ -26,6 +26,7 @@ struct WorkspaceView: View {
     @ViewState private var areaSession: AreaSession?
     @ViewState private var documentRequest: ChatDocumentRequest?
     @ViewState private var drafts: [UUID: String] = [:]
+    @ViewState private var draftDestinations: [UUID: ChatView.DraftDestination] = [:]
     @ViewState private var draftAttachments: [UUID: [ChatFileAttachment]] = [:]
     @ViewState private var unsentChats: [DraftChatLocation: Chat] = [.home: DraftChatLocation.home.makeChat()]
     @ViewState private var createdChatIDs: [UUID: UUID] = [:]
@@ -217,6 +218,9 @@ struct WorkspaceView: View {
             id = current.id
         }
         let before = drafts[id] ?? ""
+        if before.trimmed.isEmpty {
+            draftDestinations[id] = .init(ChatFollowUpTarget.firstUnfinished(in: id, state: workspace.state))
+        }
         drafts[id] = before + (before.isEmpty || before.hasSuffix("\n") ? "" : "\n") + example
         showsComponents = false
     }
@@ -595,6 +599,7 @@ struct WorkspaceView: View {
         }
         .onChange(of: workspace.workspaceResetRevision) {
             drafts.removeAll()
+            draftDestinations.removeAll()
             draftAttachments.removeAll()
             unsentChats = [.home: DraftChatLocation.home.makeChat()]
             createdChatIDs.removeAll()
@@ -750,8 +755,12 @@ struct WorkspaceView: View {
                                    draftID: pendingChat.id, approval: approval),
               workspace.workspaceResetRevision == revision else { return }
         let latest = drafts.removeValue(forKey: pendingChat.id) ?? message
+        let intended = draftDestinations.removeValue(forKey: pendingChat.id)
         let files = draftAttachments.removeValue(forKey: pendingChat.id) ?? attachments
-        if latest.trimmed != message { drafts[id] = latest }
+        if latest.trimmed != message {
+            drafts[id] = latest
+            draftDestinations[id] = intended
+        }
         if files.map(\.id) != attachments.map(\.id) { draftAttachments[id] = files }
         createdChatIDs.removeValue(forKey: pendingChat.id)
         unsentChats[destination] = destination.makeChat()
@@ -1018,11 +1027,15 @@ struct WorkspaceView: View {
         }
         return ChatView(
             workspace: workspace, chat: chat,
-            draft: Binding(get: { drafts[chat.id, default: ""] }, set: { drafts[chat.id] = $0 }),
+            draft: Binding(get: { drafts[chat.id, default: ""] }, set: {
+                drafts[chat.id] = $0
+                if $0.isEmpty { draftDestinations[chat.id] = nil }
+            }),
             draftAttachments: Binding(
                 get: { draftAttachments[chat.id, default: []] }, set: { draftAttachments[chat.id] = $0 }
             ),
             composition: composition,
+            draftDestination: Binding(get: { draftDestinations[chat.id] }, set: { draftDestinations[chat.id] = $0 }),
             manageModels: { setup in
                 guard !showsSettings, ChatSession(workspace) != nil else { return }
                 openSettings(.models)

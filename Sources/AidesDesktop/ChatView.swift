@@ -8,6 +8,8 @@ struct ChatView: View {
     @Binding var draft: String
     @Binding var draftAttachments: [ChatFileAttachment]
     let composition: Composition?
+    var draftDestination: Binding<DraftDestination?>? = nil
+    @ViewState private var localDestination: DraftDestination?
     var manageModels: (ChatModelSetup) -> Void = { _ in }
     var documentRequest: Binding<ChatDocumentRequest?> = .constant(nil)
     var chatJump: Binding<ChatMessageJump?> = .constant(nil)
@@ -96,6 +98,35 @@ struct ChatView: View {
 
     private var pendingReply: RunSummary? {
         ChatFollowUpTarget.firstUnfinished(in: chat.id, state: workspace.state)
+    }
+
+    /// Retain the intended recipient with the draft. A new attempt at the
+    /// same task still requires review. No permission travels with the text.
+    struct DraftDestination: Equatable {
+        let task, origin, attempt, model: UUID?
+
+        init(_ reply: RunSummary?) {
+            task = reply?.id
+            origin = reply?.inputMessageID
+            attempt = reply?.followUpAttemptID
+            model = reply?.modelID
+        }
+    }
+
+    private var destination: Binding<DraftDestination?> { draftDestination ?? $localDestination }
+
+    private var draftNeedsReview: Bool {
+        guard let intended = destination.wrappedValue, !draft.trimmed.isEmpty else { return false }
+        return intended != DraftDestination(pendingReply)
+    }
+
+    private var composerText: Binding<String> {
+        let shown = DraftDestination(pendingReply)
+        return Binding(get: { draft }, set: { text in
+            if text.trimmed.isEmpty { destination.wrappedValue = nil }
+            else if draft.trimmed.isEmpty || destination.wrappedValue == nil { destination.wrappedValue = shown }
+            draft = text
+        })
     }
 
     var body: some View {
@@ -457,6 +488,8 @@ struct ChatView: View {
                 recovery(for: delivery, target: target)
             } else if let initial = interruptedSubmission {
                 initialMessageNotice(request: initial.request, receipt: initial.receipt)
+            } else if draftNeedsReview && (idle || active != nil) {
+                changedDestination(DraftDestination(active))
             } else {
                 if let rejectedFollowUp {
                     let offer = rejectedFollowUp.target == target ? rejectedFollowUp.offer : nil
@@ -479,7 +512,7 @@ struct ChatView: View {
                 }
             }
             ChatComposerInput(
-                text: $draft, placeholder: target == nil ? L10n.text("Message Aides ...") : mode.placeholder,
+                text: composerText, placeholder: target == nil ? L10n.text("Message Aides ...") : mode.placeholder,
                 fontSize: typography.contentSize, send: { submit(mode) },
                 sendAlternate: { submit(mode.other) }, focus: editor,
                 sources: active == nil && turnTarget != nil ? sources : nil,
@@ -538,6 +571,22 @@ struct ChatView: View {
         guard let model else { return L10n.text("Send") }
         return model.kind.isLocal ? L10n.text("Send to local model \(model.localPickerName)") :
             L10n.text("Send this message and approved context to \(model.name) in the cloud once")
+    }
+
+    private func changedDestination(_ shown: DraftDestination) -> some View {
+        HStack {
+            Text(verbatim: ccText("The task changed while you were drafting.", "起草时任务已变化，请确认发送目标。"))
+            Button(shown.task == nil ? ccText("Use as a new message", "改为新消息") :
+                       ccText("Use the current task", "改为当前任务")) {
+                guard shown == DraftDestination(pendingReply) else { return }
+                destination.wrappedValue = shown
+            }
+            .desktopLink()
+            .disabled(workspace.isWorking || ChatSession(workspace) == nil)
+            .accessibilityIdentifier("chat-draft-retarget")
+        }
+        .desktopUIFont(.callout)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // With no active task or known receipt, keep the ordinary retry path:
@@ -805,13 +854,13 @@ struct ChatView: View {
 
     private var canSendDraft: Bool {
         workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil &&
-            workspace.pendingFollowUps[chat.id] == nil && interruptedSubmission == nil &&
+            workspace.pendingFollowUps[chat.id] == nil && interruptedSubmission == nil && !draftNeedsReview &&
             !workspace.isWorking && pendingReply == nil && !sendingFollowUp && !isPickingFiles && !draft.trimmed.isEmpty &&
             modelPrompt == .ready && contextReady && attachmentWarning == nil && !staleProjectCheck
     }
 
     private func canSendFollowUp(retryID: UUID?) -> Bool {
-        workspace.pendingFollowUps[chat.id]?.id == retryID && interruptedSubmission == nil &&
+        workspace.pendingFollowUps[chat.id]?.id == retryID && interruptedSubmission == nil && !draftNeedsReview &&
             !sendingFollowUp && !workspace.isWorking && ChatSession(workspace) != nil &&
             plainTextOnly && !draft.trimmed.isEmpty
     }
