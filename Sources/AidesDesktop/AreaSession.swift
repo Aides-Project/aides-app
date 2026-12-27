@@ -68,6 +68,7 @@ struct AreaSubscription: ViewModifier {
                 do { try await Task.sleep(for: .seconds(max(0, date.timeIntervalSinceNow))) } catch { return }
                 active.inbox?.discardExpired()
             }
+            .background { ActivityServiceReader(workspace: workspace, area: active?.scope.id, inbox: active?.inbox) }
             .onDisappear { lease?.invalidate() }
     }
 

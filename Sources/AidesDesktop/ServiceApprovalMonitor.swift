@@ -68,6 +68,68 @@ final class ServiceApprovalMonitor {
     }
 }
 
+/// Chat and Activity can be mounted at once. Share a single, metadata-only
+/// poll per authenticated session and run. Never store or broadcast prompt text.
+@MainActor
+final class PendingServiceQuestions {
+    static let shared = PendingServiceQuestions()
+    struct Key: Hashable { let session: ChatSession; let run: UUID }
+    typealias Update = Result<ServiceApprovalState, ServerError>
+    private struct Lease {
+        var listeners: [UUID: AsyncStream<Update>.Continuation] = [:]
+        var task: Task<Void, Never>?
+    }
+    private var leases: [Key: Lease] = [:]
+
+    func watch(_ key: Key, client: ServerClient, receive: (Update) async -> Bool) async {
+        await watch(key, read: {
+            try await client.get(["tasks", key.run.uuidString, "service-approval"],
+                                 query: [URLQueryItem(name: "pending", value: "1")])
+        }, receive: receive)
+    }
+
+    func watch(_ key: Key, read: @escaping @MainActor () async throws -> ServiceApprovalState,
+               receive: (Update) async -> Bool) async {
+        let token = UUID()
+        let (stream, listener) = AsyncStream.makeStream(of: Update.self, bufferingPolicy: .bufferingNewest(1))
+        leases[key, default: Lease()].listeners[token] = listener
+        defer {
+            listener.finish()
+            leases[key]?.listeners[token] = nil
+            if leases[key]?.listeners.isEmpty == true {
+                leases.removeValue(forKey: key)?.task?.cancel()
+            }
+        }
+        if leases[key]?.task == nil {
+            leases[key]?.task = Task {
+                while !Task.isCancelled {
+                    let update: Update
+                    do {
+                        let state = try await read()
+                        var metadata = ServiceApprovalState(prompt: nil)
+                        if let question = ServiceQuestion(state) {
+                            metadata.promptID = question.id
+                            metadata.operationID = question.operation
+                            metadata.originDevice = question.devices.origin
+                            metadata.executionDevice = question.devices.executor
+                            metadata.approver = question.devices.approver
+                        }
+                        update = .success(metadata)
+                    } catch {
+                        update = .failure(error as? ServerError ?? .invalidResponse)
+                    }
+                    guard !Task.isCancelled, let lease = leases[key] else { return }
+                    for observer in lease.listeners.values { observer.yield(update) }
+                    do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+                }
+            }
+        }
+        for await update in stream {
+            guard !Task.isCancelled, await receive(update) else { break }
+        }
+    }
+}
+
 struct ServiceApprovalMonitorView: View {
     let workspace: Workspace
     let session: ChatSession
@@ -94,13 +156,11 @@ struct ServiceApprovalMonitorView: View {
                 workspace.state.tasks.contains { $0.id == run.id && $0.chatID == run.chatID &&
                     $0.inputMessageID == run.inputMessageID && $0.status == .running }
             }
-            while await monitor.refresh(current: current, lookup: {
-                try await client.get(route, query: [URLQueryItem(name: "pending", value: "1")])
-            }, request: { id, answer in
-                if let answer { return try await client.post(route, body: answer) }
-                return try await client.get(route, query: [URLQueryItem(name: "promptID", value: id.uuidString)])
-            }) {
-                do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            await PendingServiceQuestions.shared.watch(.init(session: session, run: run.id), client: client) { update in
+                await monitor.refresh(current: current, lookup: { try update.get() }) { id, answer in
+                    if let answer { return try await client.post(route, body: answer) }
+                    return try await client.get(route, query: [URLQueryItem(name: "promptID", value: id.uuidString)])
+                }
             }
         }
     }

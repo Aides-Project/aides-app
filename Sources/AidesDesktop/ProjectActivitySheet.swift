@@ -54,6 +54,8 @@ struct ProjectActivitySheet: View {
             }
         }
         .desktopUIFont(.body)
+        .buttonStyle(.desktopFlat)
+        .background { ActivityServiceReader(workspace: workspace, area: current?.areaID, inbox: inbox) }
         .padding(24)
         .frame(minWidth: 420, idealWidth: 640, maxWidth: 800, minHeight: 320, idealHeight: 510, maxHeight: 760,
                alignment: .topLeading)

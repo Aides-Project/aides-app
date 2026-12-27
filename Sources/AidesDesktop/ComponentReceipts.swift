@@ -33,6 +33,15 @@ final class ComponentReceiptInbox {
     private let epoch: UUID
     private var snapshot: [Item] = []
     private var inspection = UUID()
+    private(set) var hasRead = false
+    private var submitted = Set<UUID>()
+    private var pendingQuestions = Set<UUID>()
+    var servicePending: Set<UUID> { isCurrent ? pendingQuestions : [] }
+
+    func serviceQuestion(_ run: UUID, pending: Bool) {
+        guard isCurrent, pendingQuestions.contains(run) != pending else { return }
+        if pending { pendingQuestions.insert(run) } else { pendingQuestions.remove(run) }
+    }
     private var opened: Review?
     var reviewing: Review? {
         guard let opened, items.contains(opened.item) else { return nil }
@@ -95,7 +104,9 @@ final class ComponentReceiptInbox {
                 return page.items("projects").isEmpty || project.map { page.strings("projects").contains($0.uuidString) } == true
             }
             let response = try await client.request(client.catalog?.flag("activity") == true ? "activity" : "receipts", query)
+            guard isCurrent, !Task.isCancelled else { return }
             guard let rows = response["items"]?.arrayValue else { throw ServerError.invalidResponse }
+            hasRead = true
             let bindings = Dictionary(client.bindings.map { ($0.fieldID, $0) }, uniquingKeysWith: { first, _ in first })
             recent = response.items("recent").compactMap { row in
                 guard row.text("area") == area.uuidString, ["ok", "denied", "failed", "cancelled"].contains(row.text("status")),
@@ -128,7 +139,10 @@ final class ComponentReceiptInbox {
                 let devices = DecisionDevices(row)
                 guard !info.needsReview, row["needsReview"] == nil || row["needsReview"]?.boolValue != nil,
                       !row.flag("needsReview") || devices.origin != nil else { return nil }
-                return Item(id: id, status: status, operation: row.text("operation"), summary: row.appleGatewayNotice ?? row.text("summary"),
+                // A stale waiting snapshot after an interrupted POST is not
+                // permission to submit the same decision a second time.
+                let unconfirmed = status == .waiting && submitted.contains(id)
+                return Item(id: id, status: unconfirmed ? .unknown : status, operation: row.text("operation"), summary: row.appleGatewayNotice ?? row.text("summary"),
                             detail: row.flag("needsReview") ? nil : row["review"], binding: page,
                             source: client.botReviewSource(info.label, binding: page, operation: row.text("operation")),
                             timestamp: row["timestamp"]?.intValue.map { Date(timeIntervalSince1970: Double($0)) },
@@ -137,6 +151,8 @@ final class ComponentReceiptInbox {
                             modelRunning: status == .unknown && row.flag("modelRunning"))
             }
         } catch {
+            guard isCurrent, !Task.isCancelled else { return }
+            hasRead = false
             recent = []
             automations = []
             snapshot = []
@@ -207,6 +223,7 @@ final class ComponentReceiptInbox {
     }
 
     private func submit(_ item: Item, fields: ComponentClient.Payload) async {
+        guard item.modelRunning || submitted.insert(item.id).inserted else { return }
         busy = true
         defer { busy = false }
         opened = nil
@@ -215,16 +232,35 @@ final class ComponentReceiptInbox {
         do {
             let response = try await client.pageRequest("approve", binding: item.binding, fields: fields)
             switch response.text("status") {
-            case "ok", "denied", "cancelled", "failed": break
+            case "ok", "denied", "cancelled", "failed":
+                if client.catalog?.flag("activity") != true {
+                    message = Self.resultLabel(response)
+                }
             case "unknown": message = L10n.text("Check the destination before taking further action. Aides will not send this again.")
             default: throw ServerError.invalidResponse
             }
             if let notice = response.appleGatewayNotice { message = notice }
         } catch {
-            if !Task.isCancelled { message = Self.failure(error) }
+            if !Task.isCancelled {
+                message = L10n.text("Check the destination before taking further action. Aides will not send this again.")
+            }
         }
         // Even after an ambiguous delivery we only read current receipts.
         await read()
+        if isCurrent, history.contains(where: { $0.fieldID == item.id.uuidString }) {
+            message = nil
+        }
+    }
+
+    static func resultLabel(_ row: ComponentJSON) -> String {
+        if let notice = row.appleGatewayNotice { return notice }
+        switch row.text("status") {
+        case "ok": return L10n.text("Completed")
+        case "failed": return L10n.text("Failed")
+        case "cancelled": return L10n.text("Cancelled")
+        case "denied": return L10n.text("Denied")
+        default: return L10n.text("Result unknown")
+        }
     }
 }
 
@@ -234,13 +270,14 @@ struct ComponentApprovalSheet: View {
     let detail: ComponentJSON?
     var devices: [String] = []
     var presenter: WorkspacePresentation? = nil
+    var expires: Date? = nil
     var cancelEffect: ReviewCancelEffect = .deny
     let decide: (Bool?) -> Void
     @ViewState private var submission = ReviewSubmission()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Label(L10n.text("Aides · Review operation"), systemImage: "checkmark.shield")
+            Label(ccText("Review operation", "复核操作"), systemImage: "checkmark.shield")
                 .desktopUIFont(.body, weight: .semibold)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.vertical, 14)
@@ -249,10 +286,11 @@ struct ComponentApprovalSheet: View {
                 VStack(alignment: .leading, spacing: 12) {
                     reviewField("Source", source)
                     DecisionLabels(lines: devices)
+                    if let expires { ActivityExpiry(date: expires) }
                     Divider()
                     if let fields = OperationReview(summary: summary, detail: detail) {
                         reviewField("Operation", fields.operation)
-                        reviewField("Effects", fields.effects.map(OperationReview.label).joined(separator: " · "))
+                        reviewField("Effects", fields.effects.map(OperationReview.label).joined(separator: "\n"))
                         reviewField("Destination", fields.destination)
                         reviewField("Account", fields.account)
                         if !fields.account.isEmpty && !devices.isEmpty {
@@ -260,13 +298,14 @@ struct ComponentApprovalSheet: View {
                                 .desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
                         }
                         reviewField("Resources", fields.resources.joined(separator: "\n"))
+                        Divider()
                         reviewField("Content", fields.arguments == "{}" ? L10n.text("No additional parameters") : fields.arguments)
                         DisclosureGroup(L10n.text("Original request summary")) {
-                            Text(summary).desktopCodeFont().fixedSize(horizontal: false, vertical: true)
+                            Text(verbatim: summary).desktopCodeFont().fixedSize(horizontal: false, vertical: true)
                         }
                     } else {
                         Text(L10n.text("Operation, effects, destination and content")).desktopUIFont(.headline)
-                        Text(summary).fixedSize(horizontal: false, vertical: true)
+                        Text(verbatim: summary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -322,6 +361,38 @@ struct ComponentApprovalSheet: View {
     }
 }
 
+struct ActivityExpiry: View {
+    let date: Date
+    var body: some View {
+        Text(L10n.text("Expires at \(date.formatted(.dateTime.month().day().hour().minute().second().locale(L10n.locale)))"))
+            .desktopUIFont(.callout)
+    }
+}
+
+enum ActivitySection: CaseIterable {
+    case verify, review, running, history
+
+    static func section(_ item: ComponentReceiptInbox.Item) -> Self {
+        guard item.needsAttention else { return .running }
+        return item.status == .waiting ? .review : .verify
+    }
+
+    static func section(_ row: AreaRunFeed.Row, servicePending: Set<UUID>) -> Self {
+        if row.unknown { return .verify }
+        if row.needsAttention(servicePending: servicePending) { return .review }
+        return row.summary.isPendingReply ? .running : .history
+    }
+
+    var title: String {
+        switch self {
+        case .verify: ccText("Check the result", "需核对结果")
+        case .review: ccText("Needs attention", "待处理")
+        case .running: L10n.text("In progress")
+        case .history: L10n.text("Chats")
+        }
+    }
+}
+
 struct ComponentReceipts: View {
     @ViewState private var presenter = WorkspacePresentation()
     let workspace: Workspace
@@ -333,94 +404,56 @@ struct ComponentReceipts: View {
         let rows = inbox?.items ?? []
         let history = inbox?.history ?? []
         let rules = inbox?.rules ?? []
+        let pending = inbox?.servicePending ?? []
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 PageHeading(L10n.text("Activity"), description: inbox?.project == nil
                     ? L10n.text("Requests, decisions and results in this Area across workspace devices.")
                     : L10n.text("Requests, decisions and results in this project across workspace devices."))
-                if inbox?.busy == true { ProgressView().controlSize(.small) }
+                if inbox?.busy == true || inbox == nil && !workspace.isPreview { ProgressView().controlSize(.small) }
                 Button { Task { await inbox?.reload() } } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.labelStyle(.iconOnly).disabled(inbox?.busy != false)
+                }
+                .labelStyle(.iconOnly).buttonStyle(DesktopIconButtonStyle())
+                .help(L10n.text("Reload")).disabled(inbox?.busy != false)
             }
             if let message = inbox?.message {
-                Text(message).foregroundStyle(DesktopWarning()).textSelection(.enabled)
-            } else if rows.isEmpty && feed.rows.isEmpty && history.isEmpty && rules.isEmpty && inbox?.busy != true {
+                Text(verbatim: message).foregroundStyle(DesktopWarning()).textSelection(.enabled)
+            } else if rows.isEmpty && feed.rows.isEmpty && history.isEmpty && rules.isEmpty &&
+                        inbox?.busy != true && (workspace.isPreview || inbox?.hasRead == true) {
                 Text(L10n.text("No activity to show.")).foregroundStyle(ReviewSecondary())
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(rows) { row in
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Text(row.operation).desktopUIFont(.headline)
-                                Spacer()
-                                if row.status == .waiting {
-                                    Label(L10n.text("Pending approval"), systemImage: "clock")
-                                    Button(L10n.text("Review…")) { Task { await inbox?.inspect(row) } }
-                                        .disabled(inbox?.busy == true)
-                                        .accessibilityIdentifier("review-component-request")
-                                } else if row.modelRunning {
-                                    Label(L10n.text("In progress"), systemImage: "clock")
-                                    Button(L10n.text("Cancel run")) { Task { await inbox?.cancelModel(row) } }
-                                        .disabled(inbox?.busy == true)
-                                } else {
-                                    Label(L10n.text("Result unknown"), systemImage: "questionmark.circle").foregroundStyle(DesktopWarning())
-                                }
-                            }
-                            DecisionLabels(lines: row.devices.labels(in: workspace))
-                            Text(row.source).desktopUIFont(.caption).foregroundStyle(ReviewSecondary())
-                            Text(row.summary).textSelection(.enabled).lineLimit(row.status == .waiting ? 4 : nil)
-                            if row.status == .unknown && !row.modelRunning {
-                                Text(L10n.text("Check the destination before taking further action. Aides will not send this again."))
-                                    .foregroundStyle(ReviewSecondary())
-                            }
-                        }.padding(16).background(.primary.opacity(0.045), in: .rect(cornerRadius: 12))
-                    }
-                    if !feed.rows.isEmpty {
-                        Text(L10n.text("Chats")).desktopUIFont(.headline)
-                        ForEach(feed.rows) { row in
-                            Button { openChat(row.chat.id) } label: {
-                                HStack {
-                                    Text(chatTitle(row.chat)).lineLimit(2)
-                                    Spacer()
-                                    ActivityTaskStatus(workspace: workspace, row: row)
-                                    Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-                                }.frame(minHeight: 26).contentShape(.rect)
-                            }.buttonStyle(.plain)
+                    ForEach(ActivitySection.allCases, id: \.self) { section in
+                        let items = rows.filter { ActivitySection.section($0) == section }
+                        let runs = feed.rows.filter { ActivitySection.section($0, servicePending: pending) == section }
+                        if !items.isEmpty || !runs.isEmpty {
+                            Text(section.title).desktopUIFont(.headline).accessibilityAddTraits(.isHeader)
+                            ForEach(items) { receipt($0) }
+                            ForEach(runs) { chat($0, section: section) }
                         }
                     }
                     if !rules.isEmpty {
-                        Text(L10n.text("Automations")).desktopUIFont(.headline)
+                        Text(L10n.text("Automations")).desktopUIFont(.headline).accessibilityAddTraits(.isHeader)
                         ForEach(rules, id: \.fieldID) { row in
                             LabeledContent(row.fieldName, value: L10n.lookup(row.text("status").capitalized))
                         }
                     }
                     if !history.isEmpty {
-                        Text(L10n.text("Recent operations")).desktopUIFont(.headline)
-                        ForEach(history, id: \.fieldID) { row in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text(row.text("source") + " · " + row.text("operation"))
-                                    Spacer()
-                                    if let time = row["timestamp"]?.intValue {
-                                        Text(Date(timeIntervalSince1970: Double(time)), format: .dateTime.month().day().hour().minute())
-                                            .desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
-                                    }
-                                    Text(row.appleGatewayNotice ?? (row.text("status") == "ok" ? L10n.text("Completed") : L10n.lookup(row.text("status").capitalized)))
-                                }
-                                DecisionLabels(lines: DecisionDevices(row).labels(in: workspace))
-                            }
-                        }
+                        Text(L10n.text("Recent operations")).desktopUIFont(.headline).accessibilityAddTraits(.isHeader)
+                        ForEach(history, id: \.fieldID) { result($0) }
                     }
                 }.padding(4)
             }
         }
         .desktopUIFont(.body)
+        .buttonStyle(.desktopFlat)
         .background { WorkspaceWindowAnchor(owner: presenter).allowsHitTesting(false).accessibilityHidden(true) }
         .sheet(item: Binding(get: { inbox?.reviewing }, set: { if $0 == nil { inbox?.dismiss() } })) { review in
             ComponentApprovalSheet(source: review.item.source, summary: review.summary, detail: review.detail,
-                devices: review.item.devices.labels(in: workspace, reviewing: true), presenter: presenter, cancelEffect: .leavePending) { choice in
+                devices: review.item.devices.labels(in: workspace, reviewing: true), presenter: presenter,
+                expires: review.item.expires, cancelEffect: .leavePending) { choice in
                 guard let choice else { inbox?.dismiss(); return }
                 Task { await inbox?.decide(review.item, allow: choice, review: review) }
             }
@@ -428,41 +461,111 @@ struct ComponentReceipts: View {
         }
         .onDisappear { inbox?.dismiss() }
     }
-}
 
-/// The Area feed can signal a provider question while another chat is open.
-/// Poll only visible running operations and never load the underlying text.
-private struct ActivityTaskStatus: View {
-    @Environment(\.desktopPalette) private var palette
-    let workspace: Workspace
-    let row: AreaRunFeed.Row
-    @ViewState private var pending = false
-
-    private var session: ChatSession? {
-        guard row.summary.status == .running, row.summary.hasOperations == true, !workspace.isPreview else { return nil }
-        return ChatSession(workspace)
-    }
-
-    var body: some View {
-        Text(pending && session != nil ? L10n.text("Pending approval") : row.title)
-            .foregroundStyle(row.needsAttention || pending ? palette.warning : palette.secondary.color)
-            .task(id: session) {
-                pending = false
-                guard let session, let client = try? workspace.authenticated() else { return }
-                while !Task.isCancelled {
-                    do {
-                        let result: ServiceApprovalState = try await client.get(
-                            ["tasks", row.id.uuidString, "service-approval"],
-                            query: [URLQueryItem(name: "pending", value: "1")])
-                        guard !Task.isCancelled, self.session == session else { return }
-                        pending = ServiceQuestion(result) != nil
-                    } catch {
-                        guard !Task.isCancelled else { return }
-                        pending = false
-                        if case ServerError.response(404, _) = error { return }
-                    }
-                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+    private func receipt(_ row: ComponentReceiptInbox.Item) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: row.operation).desktopUIFont(.body, weight: .medium)
+            Text(verbatim: row.source).desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
+            if row.status == .waiting {
+                if let date = row.expires { ActivityExpiry(date: date) }
+            } else if !row.modelRunning {
+                Label(L10n.text("Check the destination before taking further action. Aides will not send this again."),
+                      systemImage: "questionmark.circle").foregroundStyle(DesktopWarning())
+            }
+            DecisionLabels(lines: row.devices.labels(in: workspace))
+            if row.status == .waiting {
+                Button(L10n.text("Review…")) { Task { await inbox?.inspect(row) } }
+                    .buttonStyle(.desktopFlatProminent)
+                    .disabled(inbox?.busy == true)
+                    .accessibilityIdentifier("review-component-request")
+                    .accessibilityValue(Text(verbatim: row.operation))
+            } else if row.modelRunning {
+                Button(L10n.text("Cancel run")) { Task { await inbox?.cancelModel(row) } }
+                    .disabled(inbox?.busy == true)
+            } else {
+                Button(ccText("Check status", "核对状态")) { Task { await inbox?.reload() } }
+                    .disabled(inbox?.busy == true)
+                    .accessibilityIdentifier("check-receipt-status")
+            }
+            if row.status == .unknown {
+                DisclosureGroup(ccText("Receipt ID", "回执编号")) {
+                    Text(verbatim: row.id.uuidString).desktopCodeFont().textSelection(.enabled)
+                }
+            } else if row.summary != row.operation && !row.needsReview {
+                DisclosureGroup(L10n.text("Original request summary")) {
+                    Text(verbatim: row.summary).textSelection(.enabled)
                 }
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 4)
+    }
+
+    private func chat(_ row: AreaRunFeed.Row, section: ActivitySection) -> some View {
+        Button { openChat(row.chat.id) } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: chatTitle(row.chat)).lineLimit(2)
+                    if section != .running {
+                        Text(section == .review && row.summary.status == .running ? L10n.text("Pending approval") : row.title)
+                            .desktopUIFont(.callout)
+                            .foregroundStyle(section == .verify ? AnyShapeStyle(DesktopWarning()) : AnyShapeStyle(ReviewSecondary()))
+                    }
+                }
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+            }.frame(minHeight: 26).contentShape(.rect)
+        }.buttonStyle(.plain)
+    }
+
+    private func result(_ row: ComponentJSON) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: row.text("operation")).desktopUIFont(.body, weight: .medium)
+            Text(verbatim: row.text("source")).desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
+            Text(verbatim: ComponentReceiptInbox.resultLabel(row))
+            if let time = row["timestamp"]?.intValue {
+                Text(Date(timeIntervalSince1970: Double(time)), format: .dateTime.month().day().hour().minute())
+                    .desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
+            }
+            DecisionLabels(lines: DecisionDevices(row).labels(in: workspace))
+        }
+    }
+}
+
+/// The Area lease survives navigation. Project activity only observes its
+/// own running tasks while the corresponding project sheet is open.
+struct ActivityServiceReader: View {
+    let workspace: Workspace
+    let area: UUID?
+    let inbox: ComponentReceiptInbox?
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        if let area, let inbox, inbox.isCurrent, phase == .active, !workspace.isPreview,
+           let session = ChatSession(workspace) {
+            let feed = AreaRunFeed(workspace: workspace, area: area, project: inbox.project)
+            let running = feed.rows.filter { $0.summary.status == .running && $0.summary.hasOperations == true }
+            ZStack {
+                ForEach(running) { row in
+                    Color.clear.task(id: session) {
+                        guard let client = try? workspace.authenticated() else { return }
+                        await PendingServiceQuestions.shared.watch(.init(session: session, run: row.id), client: client) { update in
+                            guard !Task.isCancelled, inbox.isCurrent, ChatSession(workspace) == session else { return false }
+                            switch update {
+                            case .success(let state):
+                                inbox.serviceQuestion(row.id, pending: ServiceQuestion(state) != nil)
+                            case .failure(let error):
+                                inbox.serviceQuestion(row.id, pending: false)
+                                if case .response(404, _) = error { return false }
+                            }
+                            return true
+                        }
+                    }
+                    .onDisappear { inbox.serviceQuestion(row.id, pending: false) }
+                }
+            }
+            .id(ObjectIdentifier(inbox))
+            .allowsHitTesting(false).accessibilityHidden(true)
+        }
     }
 }
