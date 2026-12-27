@@ -80,10 +80,18 @@ package struct WidgetPresentation: Sendable, Equatable {
     }
 
     package var messageKeys: Set<String> {
-        Set(rows.flatMap { row in
-            [row.title, row.value, row.detail].compactMap { $0.map { String($0.dropFirst(ComponentMessages.marker.count)) } }
-        })
+        var keys = Set<String>()
+        for row in rows {
+            for case let token? in [row.title, row.value, row.detail] {
+                keys.insert(String(token.dropFirst(ComponentMessages.marker.count)))
+            }
+        }
+        return keys
     }
+
+    private static let forbiddenPrefixes = [ComponentMessages.marker,"$state.","$row.","$data.","$result."]
+    private static let blanks = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}"))
+    private static let markup = CharacterSet(charactersIn: "{}<>")
 
     /// Check every supplied translation, including languages other than the
     /// current UI language. Missing optional translations fall back to English.
@@ -93,11 +101,11 @@ package struct WidgetPresentation: Sendable, Equatable {
             for table in locales.values {
                 guard let value = table[key] else { continue }
                 guard let text = value.stringValue, text.utf8.count <= 256,
-                      !text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}"))).isEmpty,
+                      !text.trimmingCharacters(in: Self.blanks).isEmpty,
                       !text.utf8.contains(where: { $0 < 32 || $0 == 127 }),
-                      text.rangeOfCharacter(from: CharacterSet(charactersIn: "{}<>")) == nil,
+                      text.rangeOfCharacter(from: Self.markup) == nil,
                       !text.contains("://"),
-                      ![ComponentMessages.marker,"$state.","$row.","$data.","$result."].contains(where: text.hasPrefix)
+                      !Self.forbiddenPrefixes.contains(where: { text.utf8.starts(with: $0.utf8) })
                 else { throw Self.invalid }
             }
         }

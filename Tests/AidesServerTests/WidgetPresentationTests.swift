@@ -54,6 +54,16 @@ struct WidgetPresentationTests {
         #expect(throws: StorageError.self) { try PackageContract(files: archive).validate() }
     }
 
+    @Test func combiningCharactersCannotDisguiseExpressionPrefixes() throws {
+        let page = try #require(corpus()["page"])
+        let sample = try #require(try WidgetPresentation.parse(page))
+        for prefix in ["@l10n:", "$state.", "$row.", "$data.", "$result."] {
+            let fields: [String:CJ] = ["sample.event": .string(prefix + "\u{301}title"),
+                                      "sample.time": .string("09:30"), "sample.room": .string("North")]
+            #expect(throws: StorageError.self) { try sample.validate(locales: ["en": .object(fields)]) }
+        }
+    }
+
     @Test func useBoundedStaticRowsOnlyOnNegotiatedPeers() throws {
         let page = try #require(corpus()["page"])
         let sample = try #require(try WidgetPresentation.parse(page))
