@@ -26,8 +26,44 @@ extension ComponentManagementTests {
             for dark in [false, true] {
                 localization.language = dark ? .simplifiedChinese : .english
                 try await exerciseCards(dark: dark, folder: folder)
+                try await exerciseInput(dark: dark, folder: folder)
             }
         }
+    }
+
+    private func exerciseInput(dark: Bool, folder: URL) async throws {
+        let item = try #require(ManagementHost().packages.last)
+        var requests = 0
+        let card = AreaComponentCard(item: item, mode: .candidate(added: false, busy: false, enabled: true) {
+            requests += 1
+        })
+        .frame(width: 344)
+        .environment(\.appearsActive, true)
+        .environment(\.colorScheme, dark ? .dark : .light)
+        let surface = CardWindow(card, dark: dark, folder: folder, size: NSSize(width: 380, height: 220))
+        defer { surface.window.close() }
+        let window = surface.window
+        let id = "add-" + item.fieldID
+        try await surface.wait("keyboard candidate") { surface.button(id) != nil }
+        let control = try #require(surface.button(id))
+        let frame = try #require(control.accessibilityFrame?())
+        let first = try #require(window.contentView?.nextValidKeyView)
+        try #require(window.makeFirstResponder(nil))
+        try await surface.capture("card-rest")
+        try surface.click(frame)
+        #expect(requests == 0)
+        try #require(window.makeFirstResponder(first))
+        try await surface.capture("card-keyboard")
+        let focused = try #require(surface.button(id))
+        #expect(focused.accessibilityFrame?() == frame)
+        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49))
+        window.sendEvent(key)
+        #expect(requests == 1)
+        try surface.click(frame)
+        try await Task.sleep(for: .milliseconds(140))
+        #expect(requests == 2)
     }
 
     private func exerciseCards(dark: Bool, folder: URL) async throws {
@@ -178,15 +214,19 @@ private extension ManagementHost {
     }
 }
 
+private final class CardHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 @MainActor private struct CardWindow {
     let window: NSWindow
     let folder: URL
     let suffix: String
 
-    init(_ content: some View, dark: Bool, folder: URL) {
+    init(_ content: some View, dark: Bool, folder: URL, size: NSSize = NSSize(width: 820, height: 610)) {
         self.folder = folder
         suffix = dark ? "-zh-dark" : "-en-light"
-        let bounds = NSRect(x: 0, y: 0, width: 820, height: 610)
+        let bounds = NSRect(origin: .zero, size: size)
         let typography = DesktopTypography(ui: 15)
         let root = content
             .frame(width: bounds.width, height: bounds.height)
@@ -195,7 +235,7 @@ private extension ManagementHost {
             .font(typography.uiFont(.body))
         window = NSWindow(contentRect: bounds, styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        window.contentView = NSHostingView(rootView: root)
+        window.contentView = CardHostingView(rootView: root)
         window.isReleasedWhenClosed = false
         window.alphaValue = 0
         window.orderBack(nil)
@@ -252,6 +292,16 @@ private extension ManagementHost {
                 throw ServerError.invalidResponse
             }
             try await Task.sleep(for: .milliseconds(80))
+        }
+    }
+
+    func click(_ frame: NSRect) throws {
+        let point = window.convertPoint(fromScreen: .init(x: frame.midX, y: frame.midY))
+        for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            window.sendEvent(event)
         }
     }
 
