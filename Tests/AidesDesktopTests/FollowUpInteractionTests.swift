@@ -352,8 +352,17 @@ struct FollowUpInteractionTests {
                 try await view.settle(sourceLocation: location) {
                     panel.layoutSubtreeIfNeeded()
                     _ = panel.accessibilityHitTest(view.window.convertPoint(toScreen: .init(x: 20, y: 20)))
-                    return element(in: panel) {
-                        $0.accessibilityIdentifier?() == id && (!press || $0.accessibilityPerformPress?() == true)
+                    return element(in: panel) { item in
+                        guard item.accessibilityIdentifier?() == id else { return false }
+                        guard press else { return true }
+                        // NSSwitch can return false after delivering the event.
+                        // Press once and check the committed selection below.
+                        if let toggle = item as? NSSwitch {
+                            guard toggle.isEnabled, toggle.state == .off else { return false }
+                            _ = toggle.accessibilityPerformPress()
+                            return true
+                        }
+                        return item.accessibilityPerformPress?() == true
                     }
                 }
             }
