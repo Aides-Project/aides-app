@@ -326,3 +326,42 @@ extension HomeAgentDesktopTests {
         #expect(place.takeOffset() == nil)
     }
 }
+
+extension HomeAgentDesktopTests {
+    @Test @MainActor func answerItemLinksMatchOnlyOneCurrentVersion() {
+        var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 4)
+        let first = HomeAgentItem(id: "a", version: "v1", kind: .approval)
+        let next = HomeAgentItem(id: "a", version: "v2", kind: .approval)
+        let other = HomeAgentItem(id: "b", version: "v1", kind: .waiting)
+        var turn = HomeAgentConversation.Turn(question: "What is pending?", answer: "An approval.")
+        turn.itemVersions = [first.version, ""]
+        snapshot.items = [first]
+        #expect(turn.citedItems(in: snapshot) == [first])
+        snapshot.items = [next]
+        #expect(turn.citedItems(in: snapshot).isEmpty)
+        snapshot.items = [first, other]
+        #expect(turn.citedItems(in: snapshot).isEmpty)
+        snapshot.items = []
+        snapshot.snoozed = [first]
+        #expect(turn.citedItems(in: snapshot).isEmpty)
+    }
+
+    @Test @MainActor func movingAnEventShowsBothTimesAndExplainsTheActualApprovalDeadline() {
+        let calendar = Calendar.current
+        let start = calendar.startOfDay(for: .now)
+        var item = HomeAgentItem(id: "meeting", version: "earlier", kind: .meeting)
+        item.previousEventDate = start.addingTimeInterval(17 * 3600)
+        item.eventDate = start.addingTimeInterval(15 * 3600)
+        item.expiresAt = start.addingTimeInterval(14 * 3600)
+        let chat = Chat(title: "Pitch slides", role: .task)
+        item.chatID = chat.id
+        var state = AppState()
+        state.chats = [chat]
+        #expect(item.title.contains(HomeAgentCopy.time(start.addingTimeInterval(17 * 3600))))
+        #expect(item.title.contains(HomeAgentCopy.time(start.addingTimeInterval(15 * 3600))))
+        #expect(item.impact(in: state).contains(chat.title))
+        #expect(item.impact(in: state).contains(HomeAgentCopy.time(start.addingTimeInterval(14 * 3600))))
+        state.chats.removeAll()
+        #expect(!item.impact(in: state).contains(chat.title))
+    }
+}
