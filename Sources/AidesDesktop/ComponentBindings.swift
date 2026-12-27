@@ -473,6 +473,7 @@ struct ComponentBindingEditor: View {
         directorySelected || draft.hasUnsavedAccess(from: original, files: fileChoices, remote: !workspace.isLocalMode)
     }
     @ViewState private var choosingFolder: Task<Void, Never>?
+    @ViewState private var panelOwner = WorkspacePresentation()
     @ViewState private var directory: URL?
     @ViewState private var remoteDirectory: ReadyResource?
     private var directorySelected: Bool { directory != nil || remoteDirectory != nil }
@@ -1252,6 +1253,7 @@ struct ComponentBindingEditor: View {
             if !gitAccess && requiresDirectory {
                 if workspace.isLocalMode {
                     Button(directory?.lastPathComponent ?? L10n.text("Choose folder…")) {
+                        guard let parent = panelOwner.window else { return }
                         let panel = NSOpenPanel()
                         panel.canChooseDirectories = true
                         panel.canChooseFiles = false
@@ -1261,13 +1263,15 @@ struct ComponentBindingEditor: View {
                         let connection = workspace.connectionRevision
                         choosingFolder = Task {
                             defer { choosingFolder = nil }
-                            guard let session, await SourcePanel.choose(panel), session == ChatSession(workspace),
+                            guard let session, panelOwner.window === parent, await SourcePanel.choose(panel, in: parent),
+                                  panelOwner.window === parent, session == ChatSession(workspace),
                                   workspace.connectionRevision == connection, !scopeChanged, workspace.isLocalMode,
                                   let url = panel.url else { return }
                             directory = url
                             put("revokeDirectory", nil)
                         }
                     }
+                    .background { WorkspaceWindowAnchor(owner: panelOwner).allowsHitTesting(false) }
                     if let directory { Text(directory.path).textSelection(.enabled).desktopUIFont(.caption) }
                 } else {
                     ResourceChoiceButton(workspace:workspace,title:L10n.text("Choose folder…")) {

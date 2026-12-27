@@ -214,13 +214,13 @@ struct ResourceChoiceButton: View {
         defer {
             if !consumed { workspace.cancelResource(id: id, target: target, session: session) }
         }
-        guard current(), NSApp.keyWindow === parent, let prompt = ResourcePrompt(reply, host: target)
+        guard current(), owner.window === parent, NSApp.keyWindow === parent, let prompt = ResourcePrompt(reply, host: target)
         else { throw ServerError.invalidResponse }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.message = try ProjectEditAccess.selection(reply["access"]).selectionSummary
-        guard await SourcePanel.choose(panel), let url = panel.url else { return }
+        guard await SourcePanel.choose(panel, in: parent), let url = panel.url else { return }
         guard current(), owner.window === parent else { throw CancellationError() }
         var staged: URL?
         defer { if let staged { try? FileManager.default.removeItem(at: staged) } }
@@ -422,6 +422,7 @@ struct HostResourceRequests: View {
     @ViewState private var prompts = [ResourcePrompt]()
     @ViewState private var checked = false
     @ViewState private var operation: Task<Void, Never>?
+    @ViewState private var panelOwner = WorkspacePresentation()
     @ViewState private var busy: UUID?
     @ViewState private var failure: String?
     @ViewState private var refresh = UUID()
@@ -461,6 +462,7 @@ struct HostResourceRequests: View {
             } header: {
                 DesktopSectionHeader(L10n.text("Resource requests"))
             }
+            .background { WorkspaceWindowAnchor(owner: panelOwner).allowsHitTesting(false) }
             .preference(key: SettingsBusyKey.self, value: busy != nil)
             .onDisappear { invalidate() }
             .onChange(of: session) { invalidate() }
@@ -507,7 +509,7 @@ struct HostResourceRequests: View {
 
     private func handle(_ prompt: ResourcePrompt, session: ChatSession, select: Bool) {
         guard busy == nil, self.session == session, session.device == prompt.target else { return }
-        let parent = NSApp.keyWindow
+        let parent = panelOwner.window
         busy = prompt.id
         failure = nil
         operation = Task {
@@ -540,10 +542,10 @@ struct HostResourceRequests: View {
                     panel.canChooseDirectories = prompt.folder
                     if prompt.metric, let type = UTType(filenameExtension:"xlsx") { panel.allowedContentTypes = [type] }
                     let root = workspace.isLocalMode ? try await workspace.componentHandoff().appending(path:"Context") : nil
-                    guard self.session == session, busy == prompt.id, NSApp.keyWindow === parent else { throw CancellationError() }
-                    guard await SourcePanel.choose(panel), let url = panel.url else { return }
+                    guard self.session == session, busy == prompt.id, panelOwner.window === parent, NSApp.keyWindow === parent else { throw CancellationError() }
+                    guard await SourcePanel.choose(panel, in: parent), let url = panel.url else { return }
                     try Task.checkCancellation()
-                    guard self.session == session, busy == prompt.id else { throw CancellationError() }
+                    guard self.session == session, busy == prompt.id, panelOwner.window === parent else { throw CancellationError() }
                     if let root {
                         let token = UUID()
                         staged = try prompt.stage(url,ticket:token,root:root)
