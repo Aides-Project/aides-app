@@ -1,11 +1,115 @@
 // Installed exclusively by the opt-in driver in a synthetic, isolated test root.
 import AidesCore
 import AidesExecution
+import Darwin
 import Foundation
 import FoundationModels
 import Testing
 import Vapor
 @testable import AidesServer
+
+// The normal test launcher belongs to Xcode. MLXRuntime requires mlx.metallib
+// next to the executable, so run the same filtered test with a private launcher.
+private struct MLXExperiment {
+    struct Options: Decodable {
+        let directory: String
+        let revision: String
+        let window: Int
+    }
+
+    let catalog: URL
+    let artifact: LocalModelArtifact
+    let window: Int
+
+    static func relaunchIfNeeded(in root: URL) throws -> Bool {
+        let executable = try #require(Bundle.main.executableURL).resolvingSymlinksInPath()
+        let helper = root.appending(path: "swiftpm-testing-helper")
+        if executable.path == helper.path { return false }
+        guard executable.lastPathComponent == helper.lastPathComponent,
+              CommandLine.arguments.contains("--test-bundle-path"),
+              CommandLine.arguments.contains(where: { $0.contains("OfflinePlanningProbe") })
+        else { throw StorageError("MLX planning requires the filtered macOS SwiftPM testing helper.") }
+        try FileManager.default.copyItem(at: executable, to: helper)
+        let process = Process()
+        process.executableURL = helper
+        process.arguments = Array(CommandLine.arguments.dropFirst())
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationReason == .exit, process.terminationStatus == 0 else {
+            throw StorageError("The private MLX test runner failed.")
+        }
+        return true
+    }
+
+    init(options: Options, root: URL) throws {
+        let source = URL(fileURLWithPath: options.directory, isDirectory: true)
+        let matching = LocalModelCatalog.artifacts.values.filter { $0.revision == options.revision }
+        guard matching.count == 1, let item = matching.first,
+              (512...item.variant.contextLength).contains(options.window),
+              LocalModelDownload.isComplete(item, in: source) else {
+            throw StorageError("Use a complete Aides model snapshot and a supported context length.")
+        }
+        window = options.window
+        artifact = item
+        // restoreProfiles() maintains installation state. Never point it at
+        // the original cache. Clone only the pinned files, once per corpus.
+        catalog = root.appending(path: "catalog", directoryHint: .isDirectory)
+        let destination = catalog.appending(path: item.variant.id, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        for name in item.files.map(\.name) + [".aides-ready"] {
+            let from = source.appending(path: name).path
+            let to = destination.appending(path: name).path
+            guard clonefile(from, to, UInt32(CLONE_NOFOLLOW_ANY)) == 0 else {
+                throw StorageError("A same-volume APFS clone is required. No copy fallback.")
+            }
+        }
+        guard LocalModelDownload.isComplete(item, in: destination) else {
+            throw StorageError("The private model snapshot is incomplete.")
+        }
+        try LocalModelDownload.verifyReviewer(item, in: destination)
+    }
+
+    func gateway(_ f: OperationFixture) async throws -> (ModelProfile, ModelGateway) {
+        let store = f.service.store
+        let variant = artifact.variant
+        let profile = ModelProfile(id: f.model.id, name: artifact.modelName, kind: .mlx, endpoint: "",
+            model: variant.id, supportsVision: variant.acceptsImages, contextLength: window)
+        try await store.update { state in
+            state.app.models = [profile]
+            state.revise()
+        }
+        let local = LocalModelLibrary(directory: catalog, store: store, artifacts: [variant.id: artifact],
+            transfer: { _, _, _, _ in throw StorageError("The planning probe is offline.") })
+        try await local.restoreProfiles()
+        let model = try #require(await store.snapshot().app.models.first { $0.id == profile.id && $0.canRun })
+        let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
+                                   localModels: local, client: ModelClient())
+        return (model, gateway)
+    }
+
+    // Replay only the input corpus. Seed turns need the exact same frozen
+    // target and window as the question. They never invoke the local model.
+    func seed(_ pair: [String], file: ChatFileAttachment?, chat: ContinuityConversation,
+              model: ModelProfile) async throws {
+        let claim = try await chat.submit(pair[0], file: file)
+        let store = chat.service.store
+        let state = await store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: { state }, work: claim.run, model: model,
+                                         registry: chat.registry, base: base)
+        let plan = try turn.plan(.reply, model: model)
+        let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: chat.registry)
+        let result = CallResult(id: UUID(), output: .init(text: pair[1], inputTokens: nil, outputTokens: nil))
+        try await store.update { live in
+            try policy.validate(live)
+            try policy.validateMaterial(live)
+            try live.reserveCall(result.id, for: claim, purpose: .reply, modelID: model.id)
+            live.context.calls[result.id]?.dispatchedAt = .now
+            try live.completeReply(claim, model: model, result: result, trace: plan.trace)
+        }
+    }
+}
 
 struct OfflinePlanningProbe {
     struct Row: Decodable, Sendable {
