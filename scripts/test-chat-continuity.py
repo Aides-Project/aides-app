@@ -52,15 +52,16 @@ def exercise(server, task_state=False):
             failed.append((name, deltas))
     fixture["require"](not failed, f"Continuity failures: {failed}")
     if task_state:
-        exercise_task(server, clients, model)
+        for prefix in ("中间进度", "过程记录"):
+            exercise_task(server, clients, model, prefix)
 
 
-def exercise_task(server, clients, model):
+def exercise_task(server, clients, model, prefix):
     chat = str(uuid.uuid4()).upper()
     clients[0].post("/chats", {"id": chat, "title": "Synthetic", "role": "task"})
     opening = "任务：订做布袋。\n颜色：月白\n数量：八只\n" + "背景材料。" * 90 + "\n限制：仅准备样稿，未经确认禁止发出。"
     correction = "更正：数量改为十只，其他不变。"
-    turns = [opening] + ["中间进度 " + str(i) + " " + c * 880 for i, c in enumerate("一二三四五六七八九十甲乙丙丁戊己庚辛壬癸")]
+    turns = [opening] + [prefix + " " + str(i) + " " + c * 880 for i, c in enumerate("一二三四五六七八九十甲乙丙丁戊己庚辛壬癸")]
     turns.insert(9, correction)
     turns += ["继续。", "往下。"]
     start = time.monotonic()
@@ -79,7 +80,13 @@ def exercise_task(server, clients, model):
             originals = [client.request("GET", f'/context/source/{task}/{s["id"]}')["text"] for s in sources]
             fixture["require"](originals == [opening, correction], "Lost original after restart")
             print("task", i + 1, "bytes", trace["estimatedBytes"], "sources", len(originals))
-    print("task elapsed", round(time.monotonic() - start, 3), "seconds")
+    print(prefix, "elapsed", round(time.monotonic() - start, 3), "seconds")
+    client = clients[1]
+    lookup = client.post(f"/chats/{chat}/messages", {"modelID": model, "text": "查找工作区里的记录。"})["tasks"][-1]["id"]
+    fixture["wait_for_task"](client, lookup, "completed")
+    trace = client.request("GET", "/context/trace/" + lookup)
+    fixture["require"](trace["calls"] > 1, "Explicit workspace lookup skipped")
+    print(prefix, "explicit lookup calls", trace["calls"])
 
 
 if __name__ == "__main__":

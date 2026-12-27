@@ -81,6 +81,19 @@ struct WorkspaceLookupTests {
         }
     }
 
+    @Test func mentionsDoNotRequestWorkspaceReads() async throws {
+        for text in ["过程记录：完成接缝处理。", "计划分两步。", "按原安排继续。", "My plan is to test fabric.", "Our records are complete."] {
+            let f = try await Fixture(text)
+            let turn = try await f.turn()
+            #expect(!turn.needsLookup, "unexpected lookup for \(text)")
+        }
+        for text in ["查阅工作区里的资料", "我有哪些会议", "找一下上次资料", "财务报销", "What is my schedule?", "Find our invoices"] {
+            let f = try await Fixture(text)
+            let turn = try await f.turn()
+            #expect(turn.needsLookup, "missing lookup for \(text)")
+        }
+    }
+
     private func handles(in text: String) -> [String] {
         // The actual provider text carries escaped newlines inside JSON.
         text.matches(of: /w[0-9a-f]{12}/).map { String($0.output) }
