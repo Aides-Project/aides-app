@@ -6,10 +6,12 @@ import Foundation
 /// arbitrary groups of reads continue to require every dependency.
 enum GitHubInspection {
     static func split(_ operation: CJ, binding: ComponentBinding, package: InstalledComponent) -> Bool {
-        guard package.manifest.id == "github", binding.entry == "repository",
+        guard package.manifest.id == "github", binding.kind == .connector, binding.entry == "repository",
+              let entry = package.manifest.connectors?.first(where: { $0.id == binding.entry }),
+              let root = ComponentConnectorPaths.Root(entry: entry.entry),
               operation["id"] == .string("inspect"), operation["connection"] == .string("account"),
               operation["execution"]?["adapter"] == .string("javascript"),
-              operation["execution"]?["script"] == .string("connector/scripts/inspect.js"),
+              operation["execution"]?["script"] == .string(root.scripts + "inspect.js"),
               operation["execution"]?["reads"]?.strings == ["checks","comments"],
               operation["input"]?["properties"]?["headSource"] != nil,
               let required = operation["output"]?["required"]?.strings,

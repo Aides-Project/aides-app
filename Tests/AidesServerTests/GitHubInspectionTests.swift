@@ -41,6 +41,48 @@ struct GitHubInspectionTests {
         Bundle(for:InspectionRunner.self).bundleURL.deletingLastPathComponent().appending(path:"AidesComponentRunner")
     }
 
+    @Test(arguments: ["connector", "connectors"])
+    func splitRequiresExactPackageRelativePathAndBothReadDescriptors(root: String) throws {
+        let path = root + "/repository.json"
+        let minimum = root == "connector" ? "0.8.3" : HostCapability.widgetsAndConnectorsMinimum
+        let manifest = #"""
+        {"schemaVersion":1,"id":"github","name":"GitHub","version":"1.0.0","minAidesVersion":"\#(minimum)",
+         "connectors":[{"id":"repository","name":"Repository","entry":"\#(path)"}]}
+        """#
+        let model = try JSONDecoder().decode(ComponentManifest.self, from: Data(manifest.utf8))
+        let binding = ComponentBinding(area: UUID(), component: "fixture", kind: .connector, entry: "repository")
+        func child(_ id: String, suffix: String) -> CJ {
+            let pages = CJ.array([.string("page"), .string("per_page")])
+            return .object(["id": .string(id), "connection": .string("account"), "availability": .array([.string("script")]),
+                            "effects": .array([.string("read"), .string("outbound")]),
+                            "execution": .object(["adapter": .string("http"), "method": .string("GET"),
+                                "url": .string("https://api.github.com/repos/{owner}/{repo}/" + suffix),
+                                "pagination": pages, "query": pages])])
+        }
+        let checks = child("checks", suffix: "commits/{sha}/check-runs")
+        let comments = child("comments", suffix: "issues/{number}/comments")
+        func split(_ script: String, children: [CJ]) -> Bool {
+            let required = ["checksStatus","commentsStatus","checksPages","commentsPages"].map(CJ.string)
+            let operation = CJ.object(["id": .string("inspect"), "connection": .string("account"),
+                "input": .object(["properties": .object(["headSource": .object([:])])]),
+                "output": .object(["required": .array(required)]),
+                "execution": .object(["adapter": .string("javascript"), "script": .string(script),
+                                       "reads": .array([.string("checks"), .string("comments")])])])
+            let package = InstalledComponent(manifest: model, source: "test", hashes: [:],
+                definitions: [path: .object(["operations": .array(children + [operation])])])
+            return GitHubInspection.split(operation, binding: binding, package: package)
+        }
+        let expected = root + "/scripts/inspect.js"
+        #expect(split(expected, children: [checks, comments]))
+        #expect(!split(expected, children: [comments]))
+        #expect(!split(expected, children: [checks, child("comments", suffix: "wrong")]))
+        let other = root == "connector" ? "connectors" : "connector"
+        for bad in [other + "/scripts/inspect.js", "inspect.js", root + "/scripts/sub/inspect.js",
+                    root + "/scripts/other.js", root + "/scripts/../scripts/inspect.js"] {
+            #expect(!split(bad, children: [checks, comments]))
+        }
+    }
+
     @Test func onlyTypedFailuresAreCatchableAndDataCannotForgeErrors() async throws {
         var client = ComponentAdapterHost()
         client.testRunnerURL = runner()
