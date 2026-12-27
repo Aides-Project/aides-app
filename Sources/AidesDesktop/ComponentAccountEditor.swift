@@ -305,7 +305,16 @@ struct ComponentAccountEditor: View {
         let choices = client.connections.filter {
             $0["installation"] == replacing["installation"] && $0["entry"] == replacing["entry"]
         }
-        return ComponentConfiguration.choiceLabel(replacing, in: choices)
+        return client.sourceAccountTitle(replacing, in: choices)
+    }
+
+    private func recoveryName(_ id: UUID) -> String {
+        guard let name = reauthorizationLabel, !name.trimmed.isEmpty else { return id.accountTag }
+        let target = ComponentJSON.object(["id": .string(id.uuidString), "name": .string(name)])
+        let peers = client.connections.filter {
+            $0.fieldID != id.uuidString && $0["installation"] == item["id"] && $0["entry"] == entry["id"]
+        }
+        return ComponentConfiguration.choiceLabel(target, in: peers + [target])
     }
 
     private var dirty: Bool {
@@ -467,7 +476,7 @@ struct ComponentAccountEditor: View {
                         replacing == nil ? L10n.text("Connect account") : L10n.text("Replace credential"))
                 }
                 if let reauthorizeConnection {
-                    let name = reauthorizationLabel.flatMap { $0.trimmed.isEmpty ? nil : $0 } ?? reauthorizeConnection.accountTag
+                    let name = recoveryName(reauthorizeConnection)
                     Text(L10n.text("Sign in with the account for connection \(name). Review its permissions before continuing."))
                         .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
                 } else if !identities.isEmpty {
@@ -493,7 +502,8 @@ struct ComponentAccountEditor: View {
                         Text(notice).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     }
                     ServiceAccountForm(source:serviceSource,profile:profile,replacing:replacing,
-                        scopes:browserRequired ? oauthScopes : manualScopes,draft:$draft,secret:$secret)
+                        scopes:browserRequired ? oauthScopes : manualScopes,draft:$draft,secret:$secret,
+                        replacementLabel: replacementLabel)
                     if GroupSourceConsent.isHealth(entry.fieldID) {
                         HealthSourceConsent(entry: entry.fieldID, scopes: draft.scopes, accepted: $draft.healthDisplayConsent)
                     }
