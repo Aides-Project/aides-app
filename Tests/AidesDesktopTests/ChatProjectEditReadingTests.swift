@@ -5,10 +5,10 @@ import Testing
 
 struct ChatProjectEditReadingTests {
     private func item(_ i: Int, status: ProjectEditStatus = .verified, reason: String? = nil,
-                      undone: Bool = false, added: Int? = 1, removed: Int? = 1) -> ProjectEditFile {
+                      undone: Bool = false, added: Int? = 1, removed: Int? = 1, expires: Date? = nil) -> ProjectEditFile {
         .init(id: UUID(), operation: UUID(), order: i, kind: .modify, name: "dir/duplicate.txt",
               destination: nil, status: status, reason: reason, added: added, removed: removed, undone: undone,
-              canUndo: !undone, canRedo: undone, expires: nil, action: .apply)
+              canUndo: !undone, canRedo: undone, expires: expires, action: .apply)
     }
 
     @Test func verifyNetCountsWithoutGroupingByPath() {
@@ -22,6 +22,14 @@ struct ChatProjectEditReadingTests {
         #expect(EditReading([item(1, reason: "unchanged")]).files.isEmpty)
         #expect(EditReading(rows + [item(8, added: nil, removed: nil)]).totals == nil)
         #expect(EditReading([item(1, reason: "conflict")]).conflicts == 1)
+    }
+
+    @Test func unknownResultExpiresAtTheServerBoundary() {
+        let expiry = Date.now
+        let row = item(0, status: .unknown, expires: expiry)
+        #expect(EditReading.offersDiff(row, now: expiry.addingTimeInterval(-1)))
+        #expect(!EditReading.offersDiff(row, now: expiry))
+        #expect(!EditReading.offersDiff(item(1, status: .unknown)))
     }
 
     @Test(arguments: [0, 1, 3, 4, 7]) func independentRowsAndWholeTurn(_ count: Int) {

@@ -13,7 +13,8 @@ struct ChatProjectEditSummary: View {
         self.workspace = workspace
         run = message.id
         turn = message.turnIdentity
-        chatID = chat.id
+        chatID = message.turnIdentity != nil && message.role == .assistant && message.handoff == nil &&
+            message.privateReplyExpiry == nil ? chat.id : nil
     }
 
     init(workspace: Workspace, task: RunSummary) {
@@ -286,8 +287,10 @@ private struct EditSummaryCard: View {
                 if file.status == .unknown {
                     ChatProjectEditOriginal(workspace: workspace, results: results, file: file, refresh: refresh)
                 }
-                ChatProjectEditDiff(workspace: workspace, results: results, file: file, refresh: refresh)
-                    .id(results.revision)
+                if EditReading.offersDiff(file) {
+                    ChatProjectEditDiff(workspace: workspace, results: results, file: file, refresh: refresh)
+                        .id(results.revision)
+                }
             }
         }
     }

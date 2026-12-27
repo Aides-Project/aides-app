@@ -68,13 +68,20 @@ struct EditReading {
             }
         }
         if unknown > 0 {
-            parts.append(ccText("Checking \(unknown) results", "正在核对 \(unknown) 项修改结果"))
+            parts.append(ccText(unknown == 1 ? "1 unverified result" : "\(unknown) unverified results",
+                                "\(unknown) 项结果待核实"))
         }
         let other = incomplete - pending - unknown
         if other > 0 {
             parts.append(ccText("\(other) incomplete", "\(other) 项未完成"))
         }
         return parts.joined(separator: ccText(", ", "，"))
+    }
+
+    static func offersDiff(_ file: ProjectEditFile, now: Date = .now) -> Bool {
+        guard file.directoryPaths == nil else { return false }
+        if file.status == .unknown { return (file.expires ?? .distantPast) > now }
+        return true
     }
 
     static func status(_ file: ProjectEditFile) -> String? {

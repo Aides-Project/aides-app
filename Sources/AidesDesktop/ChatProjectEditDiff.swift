@@ -26,7 +26,7 @@ struct ChatProjectEditDiff: View {
 
     private var request: Request? {
         guard let scope = EditReadScope(workspace, run: results.run), scope.matches(results),
-              results.files.contains(file) else { return nil }
+              results.files.contains(file), EditReading.offersDiff(file) else { return nil }
         return .init(scope: scope, state: workspace.state.revision, revision: results.revision,
                      file: file.id, offset: cursor.offset)
     }
