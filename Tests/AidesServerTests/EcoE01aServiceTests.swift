@@ -171,3 +171,70 @@ extension EcoE01aServiceTests {
         #expect(row.version != changed.version)
     }
 }
+
+private actor CalendarSelectionPeer {
+    private(set) var writes = 0
+    let stale: Bool
+    init(stale: Bool) { self.stale = stale }
+
+    func run(_ name: String, _ args: [String:CJ]) throws -> CJ {
+        guard let selector = args["calendarId"]?.stringValue,
+              [CalendarPeer.resource, "other@example.test"].contains(selector) else { throw ComponentAdapterError.denied }
+        var event = CalendarPeer.event.objectValue ?? [:]
+        let day = writes == 0 ? "2027-01-06" : "2027-01-08"
+        event["start"] = .object(["dateTime":.string(day + "T09:00:00+09:00"), "timeZone":.string("Asia/Tokyo")])
+        event["end"] = .object(["dateTime":.string(day + "T10:00:00+09:00"), "timeZone":.string("Asia/Tokyo")])
+        event["updated"] = .string(writes > 0 || (name == "get_event" && stale) ?
+            "2026-12-20T11:00:00Z" : "2026-12-19T11:00:00Z")
+        if name == "list_events" {
+            #expect(args["startTime"] == .string("2027-01-04T00:00:00+09:00"))
+            return .object(["events":.array([.object(event)]), "accessRole":.string("writer")])
+        }
+        #expect(args["eventId"] == .string("review_1") && selector == CalendarPeer.resource)
+        if name == "get_event" { return .object(event) }
+        guard name == "update_event" else { throw ComponentAdapterError.denied }
+        #expect(args["startTime"] == .string("2027-01-08T09:00:00+09:00"))
+        #expect(args["timeZone"] == .string("Asia/Tokyo"))
+        writes += 1
+        return .object(["id":.string("review_1")])
+    }
+}
+
+extension EcoE01aServiceTests {
+    @Test(arguments: ["reordered", "otherCalendar", "otherBinding", "stale", "readOnly"])
+    func agentRechecksSameNamedCalendarEvent(_ mode: String) async throws {
+        let peer = CalendarSelectionPeer(stale: mode == "stale")
+        let primary = CalendarPeer.resource
+        let other = "other@example.test"
+        let week: CJ = .object(["start":.string("2027-01-04T00:00:00+09:00"),
+                                "end":.string("2027-01-11T00:00:00+09:00")])
+        func service(_ selector: String, _ operation: String, _ input: CJ, _ binding: String) throws -> GoogleCalendarService {
+            try GoogleCalendarService(selector: selector, input: input, agent: true, operation: operation,
+                binding: binding, canWrite: mode != "readOnly", send: { _,_,_,_ in throw ComponentAdapterError.denied },
+                tool: { try await peer.run($0, $1) })
+        }
+        var rows = [String:CJ]()
+        for selector in mode == "reordered" ? [other, primary] : [primary, other] {
+            let page = try await service(selector, "events", week, "A").run()
+            let item = try #require(page["items"]?.arrayValue?.first)
+            #expect(item["resource"] == .string(selector) && item["zone"] == .string("Asia/Tokyo"))
+            rows[selector] = item
+        }
+        #expect(rows[primary]?["version"] != rows[other]?["version"])
+        let row = try #require(rows[mode == "otherCalendar" ? other : primary])
+        let proposal: CJ = .object(["id":try #require(row["id"]), "version":try #require(row["version"]),
+            "scope":.string("single"), "title":.string("Design"), "guests":.int(0), "notify":.string("all"),
+            "previousStart":try #require(row["start"]), "previousEnd":try #require(row["end"]),
+            "start":.string("2027-01-08T09:00:00+09:00"), "end":.string("2027-01-08T10:00:00+09:00")])
+        let change = try service(primary, "move", proposal, mode == "otherBinding" ? "B" : "A")
+        if mode == "reordered" {
+            let result = try await change.run()
+            #expect(result["status"] == .string("verified") && result["resource"] == .string(primary))
+            #expect(await peer.writes == 1)
+        } else {
+            await #expect(throws: mode == "readOnly" ? ComponentAdapterError.denied : .conflict) { try await change.run() }
+            #expect(await peer.writes == 0)
+        }
+    }
+}
+
