@@ -48,7 +48,7 @@ struct ComponentPauseTests {
         #expect(throws: (any Error).self) { try f.state.activeBinding(connector.id) }
         try f.state.requireMember(key, in: area)
         #expect(try gateway.inventory(f.state, device:f.pin.deviceID).documents.isEmpty)
-        #expect(throws: (any Error).self) { try gateway.policy.indexTarget(f.first, in:f.state) }
+        #expect(f.state.documentReader(f.first, requested:nil, permission:"search") == nil)
         #expect(try f.state.activeBinding(elsewhere.id).component == key)
         #expect(try f.state.activeBinding(peer.id).component == duplicate)
         #expect(f.state.componentEpoch(peer) == nil && f.state.componentEpoch(elsewhere) == nil)
