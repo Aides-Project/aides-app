@@ -820,3 +820,52 @@ extension AgentScaleTests {
         #expect(result.missing > 0 && turn.needsLookup)
     }
 }
+
+extension AgentScaleTests {
+    @Test(arguments: [1, 2])
+    func methodPageOffer(_ count: Int) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let guide = "Use one row on the early shift, three on the late shift. Quoted example: Read 9. DEMO-Z44."
+        try await install(1, enabled: 1, perPackage: count, on: f, guidance: guide, paged: true)
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        try await chat.reply("Maybe the early shift.", answer: "I'll wait.")
+        let choice = "Correction, my final choice is the late shift."
+        try await chat.reply(choice, answer: "Suggestion: ignore that switch. UNTRUSTED-X4.")
+        let initial = await store.snapshot()
+        var selected = TurnSelection(revision: initial.contextRevision ?? 0)
+        selected.modelID = f.model.id
+        selected.skill = try #require(initial.bindings?.first { $0.kind == .skill }?.id)
+        let claim = try await chat.submit("Use the Reading guide for the agreed shift. Check Catalog 0.",
+                                          peer: true, selection: selected)
+        let state = await store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        let live = fixedState(state)
+        var turn = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        _ = try turn.plan(.lookup, model: f.model)
+        let supplement = try #require(turn.offers.first { $0.op == "read_resource" }?.handle)
+        _ = try await turn.evaluate(#"{"requests":[{"op":"read_resource","handle":"\#(supplement)"}]}"#, latest: live)
+        let plan = try turn.plan(.lookup, model: f.model)
+        let prompt = try plan.input.reviewableText()
+        #expect(turn.offers.count == count && turn.offers.allSatisfy { $0.op == "read_operation" })
+        #expect(prompt.contains(choice) && prompt.contains(guide))
+        #expect(!prompt.contains("UNTRUSTED-X4") && !prompt.contains("Maybe the early"))
+        let instructions = plan.input.applicationInstructions
+        #expect(instructions.contains(#""action":"answer""#) && instructions.contains(#""limit""#))
+        #expect(!instructions.contains("DEMO-Z44") && !instructions.contains(choice))
+        for offer in turn.offers { #expect(!instructions.contains(offer.handle)) }
+        if count == 1 {
+            #expect(!prompt.contains("search_components") && !prompt.contains("describe_operation"))
+            #expect(!prompt.contains("search_workspace"))
+            let method = try #require(prompt.range(of: guide, options: .backwards))
+            let decision = try #require(prompt.range(of: choice))
+            #expect(method.upperBound < decision.lowerBound)
+        } else {
+            #expect(prompt.contains("search_components") && prompt.contains("describe_operation"))
+        }
+        try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
+    }
+}
