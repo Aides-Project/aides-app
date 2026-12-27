@@ -93,11 +93,23 @@ final class ChatSidebarResizeView: NSView {
         NSRect(x: bounds.midX - thickness / 2, y: bounds.minY, width: thickness, height: bounds.height).fill()
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        trackBounds()
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
+        trackBounds()
+    }
+
+    // SwiftUI hosts can leave NSView unclipped. visibleRect may span the whole
+    // window, so bind both hover and release checks to the actual 12 pt grip.
+    private func trackBounds() {
+        guard tracking?.rect != bounds else { return }
         if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [
-            .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect
+        let area = NSTrackingArea(rect: bounds, options: [
+            .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow
         ], owner: self, userInfo: nil)
         addTrackingArea(area)
         tracking = area
@@ -146,7 +158,7 @@ final class ChatSidebarResizeView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         guard let divider, let press else { return }
-        finish(inside: visibleRect.contains(convert(event.locationInWindow, from: nil)))
+        finish(inside: bounds.intersection(visibleRect).contains(convert(event.locationInWindow, from: nil)))
         guard press.moved else { return }
         let proposed = press.proposed(at: event.locationInWindow)
         if divider.size.snapsClosed(at: proposed) {
