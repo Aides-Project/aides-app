@@ -59,7 +59,8 @@ struct RemoteProjectTool: Sendable {
 extension RemoteProjectTool {
     /// Only a newly prepared proposal can reach .apply. On restart, a pending
     /// journal entry requires manual review even if it had been routine.
-    func perform(_ commands: [ProjectToolEdit]?) async throws -> ProjectEditPlan? {
+    func perform(_ commands: [ProjectToolEdit]?, step: Int = 0) async throws -> ProjectEditPlan? {
+        guard step == 0, commands?.contains(where: \.forceReview) != true else { throw ProjectIO.changed }
         let response: RemoteDiskPlan
         let batch: RemoteProjectToolBatch?
         if let commands {

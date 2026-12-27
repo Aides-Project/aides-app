@@ -9,11 +9,11 @@ extension OperationGateway {
         let state = await store.snapshot()
         if let intent = state.context.requests[claim.run.id]?.editIntent,
            state.editFolders?[intent.project]?.remoteSelection != nil {
-            guard step == 0, operation == (try ProjectToolEdit.operation(run: claim.run.id, step: step)) else { throw ProjectIO.changed }
+            guard operation == (try ProjectToolEdit.operation(run: claim.run.id, step: step)) else { throw ProjectIO.changed }
             let scope = try toolScope(claim, model, state)
             let tool = RemoteProjectTool(gateway: self, store: store, claim: claim, model: model,
                                          grant: scope.grant, intent: scope.intent)
-            return try await tool.perform(commands)
+            return try await tool.perform(commands, step: step)
         }
         return try await store.applyRunEdits(self, claim: claim, model: model, operation: operation, commands: commands, step: step)
     }
