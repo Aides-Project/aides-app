@@ -41,6 +41,7 @@ EQ05|GET projects/:id/edit-folder|route|-|Project settings|project and edit gran
 EQ05|POST projects/:id/edit-folder|route|-|Project settings|scoped edit grant and expected revision|member|explicit|server|versioned grant or removal|no implicit selection or stale ticket|ProjectEditFolderRouteTests
 EQ05|POST projects/:id/check-folder|route|-|Project settings|project and selected folder|member|target selection|server|workspace binding|new selection via resource-choices|ResourceChoiceRouteTests
 EQ05|GET tasks/:id/edit-results,tasks/:id/edit-results/:revision/:file/:offset|route|-|Turn file results|grant and live run|member|read only|server|scoped metadata and bounded diff|deny unnegotiated or superseded access|ProjectEditResultRouteTests
+EQ05|POST tasks/:id/edit-results/decision,tasks/:id/edit-results/reverse|route|-|Turn review and reversal|grant and exact revision|member|explicit|grant target|receipt|reject stale selection and altered replay|ProjectEditResultRouteTests
 EQ05|GET tasks/:id/edits|route|-|Edit history|project and run|member|read only|server|scoped edits|invalidated binding redacted|ProjectEditServiceTests
 EQ05|POST tasks/:id/edits,tasks/:id/edits/proposal|projectEdit|create modify move delete|New proposal|project and selected files|member|preview|grant target|bounded diff|reject arbitrary path or other peer ticket|ProjectEditParityTests
 EQ05|POST tasks/:id/edits/decision,tasks/:id/edits/:operation/undo|route|-|Edit review|plan and identities|member|explicit|grant target|receipt|reject replaced files|ProjectEditUndoTests

@@ -9,6 +9,18 @@ func registerProjectEditResults(_ api: RoutesBuilder, service: AidesService) {
             try await service.store.editResult(run, device: device).summary
         }
     }
+    results.post("decision") { request in
+        try await service.editResultResponse(request) { run, device in
+            let decision = try decode(ProjectEditReviewRequest.self, request)
+            return try await service.store.editResult(run, device: device, command: .decide(decision)).summary
+        }
+    }
+    results.post("reverse") { request in
+        try await service.editResultResponse(request) { run, device in
+            let reverse = try decode(ProjectEditReverseRequest.self, request)
+            return try await service.store.editResult(run, device: device, command: .reverse(reverse)).summary
+        }
+    }
     results.get(":revision", ":file", ":offset") { request in
         try await service.editResultResponse(request) { run, device in
             guard let revision = request.parameters.get("revision", as: Int.self), revision > 0,
@@ -55,8 +67,8 @@ struct ProjectEditResultResponse: Sendable {
 extension StateStore where State == ServerState {
     /// The only lease under which a result can change. Never suspend between
     /// checking a revision, validating live authority and publishing a receipt.
-    func editResult(_ run: UUID, device: UUID, page: (revision: Int, file: UUID, offset: Int)? = nil) throws
-        -> ProjectEditResultResponse {
+    func editResult(_ run: UUID, device: UUID, page: (revision: Int, file: UUID, offset: Int)? = nil,
+                    command: ProjectEditResultCommand? = nil) throws -> ProjectEditResultResponse {
         let state = snapshot()
         let gateway = OperationGateway(registry: ComponentRegistry(workspace: storageDirectory))
         let scope = try ProjectEditResultScope(run: run, device: device, state: state, gateway: gateway)
@@ -70,15 +82,21 @@ extension StateStore where State == ServerState {
             for index in batches.indices {
                 try gateway.reconcileBatch(&batches[index], state: state, journal: journal)
             }
-            if previous != batches.map(\.revision) {
-                batches.sort { $0.revision < $1.revision }
-                try update { $0.revise() }
+            batches.sort { $0.revision < $1.revision }
+            if let command {
+                try command.perform(scope, batches: batches, device: device, state: state, journal: journal, gateway: gateway)
+                batches = try journal.batches(project: grant.project).filter { $0.grant == grant }
+                guard batches.allSatisfy({ $0.plan.run != run || scope.contains($0) }) else { throw Abort(.conflict) }
             }
             // Recover a committed decision whose response and queue transition
             // were lost. No attempt to run a pending or dispatched item here.
             if scope.editable, scope.run.status == .waiting, scope.run.error == "projectEditApproval",
                let decided = batches.first(where: { scope.contains($0) && $0.action == .apply && $0.selected != nil }) {
                 try resumeRunEdits(decided)
+            } else if previous != batches.map(\.revision) {
+                // Wake other clients through the usual revision journal. No
+                // file names or file bodies belong in the sync transaction.
+                try update { $0.revise() }
             }
             let verified = try gateway.editFiles(run: run, batches: batches, device: device, state: state)
             let records = try scope.results(batches, verified: verified, state: state)
