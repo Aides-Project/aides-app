@@ -59,9 +59,8 @@ struct ComponentSetupTarget: Identifiable, Equatable {
     }
 
     func subtitle(area: String?) -> String {
-        // The selected Area already shows a localized package origin in the
-        // settings header. Only add an identifier for indistinguishable copies.
-        [area ?? source, disambiguation].compactMap { $0 }.joined(separator: " · ")
+        // Only show an identifier for otherwise indistinguishable copies.
+        [area ?? source, disambiguation].compactMap { $0 }.joined(separator: "\n")
     }
 
     init?(_ item: ComponentJSON, device: UUID?, reset: Int, alternatives: [ComponentJSON] = []) {

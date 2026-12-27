@@ -30,22 +30,29 @@ enum ComponentActivationCopy {
         }
     }
 
+    static func name(_ row: ComponentJSON, item: ComponentJSON) -> String {
+        let kind = row.text("kind")
+        let entry = item["manifest"]?.items(kind + "s").first { $0["id"] == row["entry"] }
+        return entry.map { item.displayName(kind, $0) } ?? row.text("entry")
+    }
+
     static func title(_ row: ComponentJSON, item: ComponentJSON) -> String {
         let kind = row.text("kind")
         let entry = item["manifest"]?.items(kind + "s").first { $0["id"] == row["entry"] }
         let label = L10n.lookup(kind == "view" ? "Page" : kind.capitalized)
-        return label + " · " + (entry.map { kind == "connector" ? item.sourceTitle($0) : item.displayName(kind, $0) } ?? row.text("entry"))
+        let name = entry.map { kind == "connector" ? item.sourceTitle($0) : item.displayName(kind, $0) } ?? row.text("entry")
+        return name + ccText(" (" + label + ")", "（" + label + "）")
     }
 
     static func effects(_ rows: [ComponentJSON]) -> String {
         let effects = Set(rows.flatMap { $0.items("options") }.filter { $0.flag("selected") }.flatMap { $0.strings("effects") })
-        return ComponentImpact.labels(effects.sorted()).joined(separator: " · ")
+        return ComponentImpact.labels(effects.sorted()).joined(separator: ccText(", ", "、"))
     }
 
     static func unavailable(_ row: ComponentJSON, item: ComponentJSON) -> String {
         let names = row.items("options").filter { $0.flag("selected") && !$0.flag("available") }
             .map { item.componentCopy.resolve($0.fieldName) }
-        return names.isEmpty ? "" : ccText("Unavailable actions", "不可用操作") + " · " + names.joined(separator: ", ")
+        return names.isEmpty ? "" : ccText("Unavailable actions", "不可用操作") + "\n" + names.joined(separator: ccText(", ", "、"))
     }
 
     static func status(_ row: ComponentJSON) -> String {
@@ -59,12 +66,13 @@ enum ComponentActivationCopy {
     @MainActor static func confirmation(_ rows: [ComponentJSON], item: ComponentJSON,
                                         workspace: Workspace, client: ComponentClient, source: ComponentJSON) -> String {
         let area = workspace.state.areas.first { $0.id == client.area }?.name ?? ""
-        var lines = [area + " · " + item.componentName, client.bindingSource(source, workspace: workspace), effects(rows)]
+        var lines = [area, item.componentName, client.bindingSource(source, workspace: workspace), effects(rows)]
         for row in rows where !row.flag("unchanged") {
-            lines.append(title(row, item: item) + " · " + status(row))
+            lines.append(title(row, item: item))
+            lines.append(status(row))
             lines.append(unavailable(row, item: item))
             for resource in row.items("resources") {
-                lines.append((resource.flag("create") ? ccText("New", "新建") : ccText("Use", "使用")) + " · " + resource.fieldName)
+                lines.append((resource.flag("create") ? ccText("New", "新建") : ccText("Use", "使用")) + " " + resource.fieldName)
             }
         }
         return lines.filter { !$0.isEmpty }.joined(separator: "\n")

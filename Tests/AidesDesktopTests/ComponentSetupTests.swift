@@ -92,7 +92,7 @@ extension ComponentSetupTests {
         #expect(ComponentSetupTarget(unverified, device: device, reset: 0)?.source == L10n.text("Community"))
         let other = row(UUID(), generation)
         let copy = try #require(ComponentSetupTarget.resolve(receipt, in: [local, other], device: device, reset: 0))
-        #expect(copy.subtitle(area: "Work") == "Work · " + String(instance.uuidString.prefix(8)))
+        #expect(copy.subtitle(area: "Work") == "Work\n" + String(instance.uuidString.prefix(8)))
         let samePrefix = String(instance.uuidString.dropLast()) + (instance.uuidString.last == "1" ? "2" : "1")
         let collision = other.updating("id", .string(samePrefix))
         let precise = try #require(ComponentSetupTarget.resolve(receipt, in: [local, collision], device: device, reset: 0))

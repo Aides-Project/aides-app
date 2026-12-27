@@ -355,7 +355,7 @@ extension ComponentActivationClientTests {
                     entry.updating("selected", .bool(true)).updating("available", .bool(true)).updating("name", .string("Read"))
                 ]))
                 let unavailable = ComponentActivationCopy.unavailable(restricted, item: item)
-                #expect(unavailable.hasSuffix(" · Agenda") && !unavailable.contains("Read"))
+                #expect(unavailable.hasSuffix("\nAgenda") && !unavailable.contains(" · ") && !unavailable.contains("Read"))
                 let reason = ComponentActivationCopy.reason("directory")
                 #expect(reason.contains(language == .english ? "working folder" : "工作目录"))
             }
