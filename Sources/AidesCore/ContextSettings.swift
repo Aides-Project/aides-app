@@ -161,15 +161,38 @@ public struct AccountAccessIssue: Codable, Sendable, Identifiable, Equatable {
     public let label: String
     public let status: AccountConnectionStatus
     public let credentialIssue: AccountCredentialIssue?
+    /// Optional, display-only projection of the names already present in label.
+    /// Do not parse aliases, compare names for authorization, or send these to a model.
+    public struct Names: Codable, Sendable, Equatable {
+        public let connection: String
+        public let alias: String?
+        public let source: String?
+        public let duplicate: Bool
+
+        public init(connection: String, alias: String? = nil, source: String? = nil, duplicate: Bool = false) {
+            self.connection = connection
+            self.alias = alias == connection ? nil : alias
+            self.source = source
+            self.duplicate = duplicate
+        }
+
+        public var title: String { alias.map { $0 + " (" + connection + ")" } ?? connection }
+
+        public func label(for id: UUID) -> String {
+            title + (duplicate ? " #" + String(id.uuidString.prefix(8)) : "")
+        }
+    }
+    public let names: Names?
 
     public init(id: UUID, workspace: UUID, connection: UUID, label: String, status: AccountConnectionStatus,
-                credentialIssue: AccountCredentialIssue? = nil) {
+                credentialIssue: AccountCredentialIssue? = nil, names: Names? = nil) {
         self.id = id
         self.workspace = workspace
         self.connection = connection
         self.label = label
         self.status = status
         self.credentialIssue = credentialIssue
+        self.names = names
     }
 }
 

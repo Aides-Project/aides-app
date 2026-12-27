@@ -4,16 +4,20 @@ import Foundation
 extension ServerState {
     /// Human-facing labels only. Never use a name, category, or abbreviated
     /// identifier to infer the target of an operation or a model grant.
-    func connectionLabel(_ id: UUID) -> String? {
+    private func connectionNames(_ id: UUID) -> AccountAccessIssue.Names? {
         let link = accounts.links[id]
         guard let row = components.connections[id] ?? link?.recovery?["row"], row["id"]?.uuid == id,
               row["workspace"] == nil || row["workspace"]?.uuid == workspaceID,
               let name = row["name"]?.stringValue else { return nil }
         let identity = link.flatMap { accounts.identities[$0.account] }
-        var parts = [name]
-        if let alias = identity?.name, alias != name { parts.insert(alias, at: 0) }
-        if accounts.links.count > 1 { parts.append(String(id.uuidString.prefix(8))) }
-        return parts.joined(separator: " · ")
+        return .init(connection: name, alias: identity?.name)
+    }
+
+    func connectionLabel(_ id: UUID) -> String? {
+        guard let names = connectionNames(id) else { return nil }
+        let duplicate = accounts.links.keys.contains { $0 != id && connectionNames($0)?.title == names.title }
+        return AccountAccessIssue.Names(connection: names.connection, alias: names.alias,
+                                        duplicate: duplicate).label(for: id)
     }
 
     /// Project only the reason for an inactive grant. The chat chooser and
@@ -31,10 +35,15 @@ extension ServerState {
     /// settings and the credential projection used by pre-Accounts clients.
     func accountAccess(_ visible: Set<UUID>) -> CJ {
         var access = [String:CJ]()
-        for id in visible {
-            guard let label = connectionLabel(id) else { continue }
+        let rows = visible.compactMap { id in connectionNames(id).map { (id, $0) } }
+        let groups = Dictionary(grouping: rows) { $0.1.title }
+        for (id, row) in rows {
+            let names = AccountAccessIssue.Names(connection: row.connection, alias: row.alias,
+                                                 duplicate: (groups[row.title]?.count ?? 0) > 1)
             let status = accountState(id)
-            var fields: [String:CJ] = ["label":.string(label),"status":.string(status.rawValue)]
+            var fields: [String:CJ] = ["label": .string(names.label(for: id)), "status": .string(status.rawValue),
+                                      "connectionName": .string(names.connection), "duplicate": .bool(names.duplicate)]
+            fields["alias"] = names.alias.map(CJ.string)
             if let issue = credentialIssue(id, status:status) { fields["credentialIssue"] = .string(issue.rawValue) }
             if status == .active {
                 fields["expiresAt"] = components.connections[id]?["expiresAt"]
@@ -79,7 +88,7 @@ extension ServerState {
             (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID })) &&
             members.contains(binding.component) && bindingInTime(binding.id) {
             guard let settings = components.settings[binding.id], let id = settings["connection"]?.uuid,
-                  let label = connectionLabel(id), let package = installed?[binding.component],
+                  let names = connectionNames(id), let package = installed?[binding.component],
                   let row = components.connections[id] ?? accounts.links[id]?.recovery?["row"],
                   row["installation"]?.text == binding.component, row["entry"]?.text == binding.entry,
                   let operations = package.definition(binding)?["operations"]?.arrayValue,
@@ -92,8 +101,12 @@ extension ServerState {
             guard (binding.enabled || retired), status != .active ||
                     (!binding.enabled && accounts.links[id]?.recovery?["replacement"] != nil) else { continue }
             let name = settings["name"]?.stringValue ?? package.manifest.name
-            issues.append(.init(id:binding.id,workspace:workspaceID,connection:id,
-                                label:name + " · " + label,status:status,credentialIssue:credentialIssue(id,status:status)))
+            let duplicate = accounts.links.keys.contains { $0 != id && connectionNames($0)?.title == names.title }
+            let display = AccountAccessIssue.Names(connection: names.connection, alias: names.alias,
+                                                   source: name, duplicate: duplicate)
+            let label = name == display.title ? display.label(for: id) : name + "\n" + display.label(for: id)
+            issues.append(.init(id: binding.id, workspace: workspaceID, connection: id, label: label,
+                                status: status, credentialIssue: credentialIssue(id, status: status), names: display))
         }
         return issues
     }
