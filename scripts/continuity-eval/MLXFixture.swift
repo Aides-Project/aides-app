@@ -1,0 +1,77 @@
+// The normal test launcher belongs to Xcode. MLXRuntime requires mlx.metallib
+// next to the executable, so run the same filtered test with a private launcher.
+private struct MLXExperiment {
+    struct Options: Decodable {
+        let directory: String
+        let revision: String
+        let window: Int
+    }
+
+    let catalog: URL
+    let artifact: LocalModelArtifact
+    let window: Int
+
+    static func relaunchIfNeeded(in root: URL, probe: String) throws -> Bool {
+        let executable = try #require(Bundle.main.executableURL).resolvingSymlinksInPath()
+        let helper = root.appending(path: "swiftpm-testing-helper")
+        if executable.path == helper.path { return false }
+        guard executable.lastPathComponent == helper.lastPathComponent,
+              CommandLine.arguments.contains("--test-bundle-path"),
+              CommandLine.arguments.contains(where: { $0.contains(probe) })
+        else { throw StorageError("MLX evaluation requires the filtered macOS SwiftPM testing helper.") }
+        try FileManager.default.copyItem(at: executable, to: helper)
+        let process = Process()
+        process.executableURL = helper
+        process.arguments = Array(CommandLine.arguments.dropFirst())
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationReason == .exit, process.terminationStatus == 0 else {
+            throw StorageError("The private MLX test runner failed.")
+        }
+        return true
+    }
+
+    // Foundation may shorten /private/var to /var even after resolving
+    // symlinks. Canonicalize directories only, never the pinned leaf.
+    private static func physicalDirectory(_ directory: URL) throws -> String {
+        guard let path = realpath(directory.path, nil) else {
+            throw StorageError("Cannot resolve the MLX snapshot directory.")
+        }
+        defer { free(path) }
+        return String(cString: path)
+    }
+
+    init(options: Options, root: URL) throws {
+        let source = URL(fileURLWithPath: options.directory, isDirectory: true)
+        let matching = LocalModelCatalog.artifacts.values.filter { $0.revision == options.revision }
+        guard let capacity = try root.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity,
+              capacity >= 4 * 1024 * 1024 * 1024 else {
+            throw StorageError("Less than 4 GiB free for the private MLX snapshot.")
+        }
+        guard matching.count == 1, let item = matching.first,
+              (512...item.variant.contextLength).contains(options.window),
+              LocalModelDownload.isComplete(item, in: source) else {
+            throw StorageError("Use a complete Aides model snapshot and a supported context length.")
+        }
+        window = options.window
+        artifact = item
+        // restoreProfiles() maintains installation state. Never point it at
+        // the original cache. Clone only the pinned files, once per corpus.
+        catalog = root.appending(path: "catalog", directoryHint: .isDirectory)
+        let destination = catalog.appending(path: item.variant.id, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        let origin = try Self.physicalDirectory(source)
+        let target = try Self.physicalDirectory(destination)
+        for name in item.files.map(\.name) + [".aides-ready"] {
+            let from = origin + "/" + name
+            let to = target + "/" + name
+            guard clonefile(from, to, UInt32(CLONE_NOFOLLOW_ANY)) == 0 else {
+                throw StorageError("A same-volume APFS clone is required (errno \(errno)). No copy fallback.")
+            }
+        }
+        guard LocalModelDownload.isComplete(item, in: destination) else {
+            throw StorageError("The private model snapshot is incomplete.")
+        }
+        try LocalModelDownload.verifyReviewer(item, in: destination)
+    }
+}

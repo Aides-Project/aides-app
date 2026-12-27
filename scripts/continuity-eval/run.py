@@ -74,19 +74,7 @@ def mlx_options(args, repo):
     return dict(directory=str(model), revision=marker.read_text(), window=window)
 
 
-def export(args):
-    planning = args.mode == "plan"
-    probe = "OfflinePlanningProbe" if planning else "OfflineContinuityExport"
-    src = (HERE / ("Planning.swift" if planning else "Export.swift")).read_text()
-    materials = args.mode == "materials"
-    if materials:
-        probe = "OfflineMaterialsProbe"
-        src = (HERE / "Materials.swift").read_text()
-        if args.classic:
-            src = re.sub(r"// BEGIN NEW.*?// END NEW", "", src, flags=re.S)
-        elif args.preview_window is not None and not 512 <= args.preview_window <= 262144:
-            raise SystemExit("Preview window outside supported range.")
-        src = src.replace("__PREVIEW_WINDOW__", str(args.preview_window or "nil"))
+def isolated_repo(args):
     repo = args.repo.resolve()
     if args.archive_revision:
         roots = {Path("/private/tmp")}
@@ -107,7 +95,48 @@ def export(args):
         path = repo / child
         if not path.exists() or path.resolve() != path:
             raise SystemExit("Missing or redirected Aides package path: " + child)
+    return repo, revision
+
+
+def run_probe(args, repo, directory, probe, src, mlx=None):
     lock = args.lock.resolve(strict=True)
+    target = repo / "Tests/AidesServerTests" / (probe + ".swift")
+    if "// INCLUDE MLX FIXTURE" in src:
+        src = src.replace("// INCLUDE MLX FIXTURE", (HERE / "MLXFixture.swift").read_text())
+    environment = dict(os.environ, AIDES_ENABLE_MLX="0")
+    if mlx:
+        save(directory / "mlx.json", mlx)
+        (directory / "mlx.metallib").symlink_to(args.mlx_metal.resolve(strict=True))
+        environment.update(AIDES_ENABLE_MLX="1", GIT_ALLOW_PROTOCOL="file",
+                           HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+    body = src.replace("__SYNTHETIC_DIRECTORY__", json.dumps(str(directory), ensure_ascii=False))
+    with target.open("x") as output:
+        identity = os.fstat(output.fileno())
+        output.write(body)
+    try:
+        subprocess.run([lock, "swift", "test", "--disable-automatic-resolution", "-j", "6",
+                        "--no-parallel", "--filter", probe], cwd=repo, check=True,
+                       env=environment)
+    finally:
+        if (target.is_file() and not target.is_symlink() and os.path.samestat(identity, target.stat())
+                and target.read_text() == body):
+            target.unlink()
+
+
+def export(args):
+    planning = args.mode == "plan"
+    probe = "OfflinePlanningProbe" if planning else "OfflineContinuityExport"
+    src = (HERE / ("Planning.swift" if planning else "Export.swift")).read_text()
+    materials = args.mode == "materials"
+    if materials:
+        probe = "OfflineMaterialsProbe"
+        src = (HERE / "Materials.swift").read_text()
+        if args.classic:
+            src = re.sub(r"// BEGIN NEW.*?// END NEW", "", src, flags=re.S)
+        elif args.preview_window is not None and not 512 <= args.preview_window <= 262144:
+            raise SystemExit("Preview window outside supported range.")
+        src = src.replace("__PREVIEW_WINDOW__", str(args.preview_window or "nil"))
+    repo, revision = isolated_repo(args)
     mlx = mlx_options(args, repo) if planning else None
     cases = load(args.cases)
     if materials:
@@ -125,7 +154,6 @@ def export(args):
     else:
         cases = [expand(row) for row in cases]
     assert len(set(row["id"] for row in cases)) == len(cases)
-    target = repo / "Tests/AidesServerTests" / (probe + ".swift")
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         save(directory / "input.json", cases)
@@ -133,35 +161,18 @@ def export(args):
             save(directory / "root.json", str(fixtures))
         if planning and args.script:
             save(directory / "script.json", load(args.script))
-        environment = dict(os.environ, AIDES_ENABLE_MLX="0")
+        run_probe(args, repo, directory, probe, src, mlx)
+        samples = load(directory / "samples.json")
+        assert len(samples) == len(cases) * (1 if planning else 2)
+        extra = {} if not planning else {"mode": "script" if args.script else "device",
+                "date": time.strftime("%Y-%m-%d %H:%M:%S %Z"), "os": platform.mac_ver()[0]}
         if mlx:
-            save(directory / "mlx.json", mlx)
-            (directory / "mlx.metallib").symlink_to(args.mlx_metal.resolve(strict=True))
-            environment.update(AIDES_ENABLE_MLX="1", GIT_ALLOW_PROTOCOL="file",
-                               HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
-        body = src.replace("__SYNTHETIC_DIRECTORY__", json.dumps(tmp, ensure_ascii=False))
-        with target.open("x") as output:
-            identity = os.fstat(output.fileno())
-            output.write(body)
-        try:
-            subprocess.run([lock, "swift", "test", "--disable-automatic-resolution", "-j", "6",
-                            "--no-parallel", "--filter", probe], cwd=repo, check=True,
-                           env=environment)
-            samples = load(directory / "samples.json")
-            assert len(samples) == len(cases) * (1 if planning else 2)
-            extra = {} if not planning else {"mode": "script" if args.script else "device",
-                    "date": time.strftime("%Y-%m-%d %H:%M:%S %Z"), "os": platform.mac_ver()[0]}
-            if mlx:
-                extra.update(mode="mlx", modelRevision=mlx["revision"], contextLength=mlx["window"])
-            if materials and not args.classic:
-                extra["previewWindow"] = args.preview_window
-            save(args.out, {**extra, "cases": hashlib.sha256((directory / "input.json").read_bytes()).hexdigest(),
-                            "revision": revision, "revisionSource": "declared" if args.archive_revision else "git",
-                            "samples": samples})
-        finally:
-            if (target.is_file() and not target.is_symlink() and os.path.samestat(identity, target.stat())
-                    and target.read_text() == body):
-                target.unlink()
+            extra.update(mode="mlx", modelRevision=mlx["revision"], contextLength=mlx["window"])
+        if materials and not args.classic:
+            extra["previewWindow"] = args.preview_window
+        save(args.out, {**extra, "cases": hashlib.sha256((directory / "input.json").read_bytes()).hexdigest(),
+                        "revision": revision, "revisionSource": "declared" if args.archive_revision else "git",
+                        "samples": samples})
 
 
 def call(binary, text, *, materials=False):
