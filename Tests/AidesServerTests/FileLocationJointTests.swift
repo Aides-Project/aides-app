@@ -331,6 +331,8 @@ struct FileLocationJointTests {
                 "requestID":.id(UUID()),"presentationVersion":.int(4),"readOnly":.bool(true),
                 "hostCapabilities":HostCapability.advertisement,"input":.object([:])]),device:remote,delivery:delivery)
         }
+        await #expect(throws: ComponentAdapterError.denied) { try await recent() }
+        try await placeFirstBoundWidget(widget, on: f.service, as: remote)
         #expect(try await recent()["data"]?["items"]?.list.isEmpty == false)
         await #expect(throws:(any Error).self) { try await recent("browse") }
         for paused in [true,false] {
