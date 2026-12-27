@@ -113,8 +113,13 @@ package enum MaterialVision {
     }
 
     struct Row {
-        let text: String
-        let position: String
+        let cells: [Line]
+        var text: String { cells.map(\.value).joined(separator:" | ") }
+        // Coordinates stay in local review metadata. A real field can
+        // itself be "x793", so never parse or strip the displayed string.
+        var position: String {
+            cells.map { "\(Int($0.box.minX)),\(Int($0.box.midY))" }.joined(separator:" | ")
+        }
     }
 
     static func rows(_ lines: [Line]) -> [String] { grouped(lines).map(\.text) }
@@ -127,12 +132,6 @@ package enum MaterialVision {
                 rows[rows.count-1].append(line)
             } else { rows.append([line]) }
         }
-        return rows.map { row in
-            let cells = row.sorted { $0.box.minX < $1.box.minX }
-            // Coordinates are local review metadata. Never strip tokens
-            // from OCR content: a real field can itself be "x793".
-            let position = cells.map { "\(Int($0.box.minX)),\(Int($0.box.midY))" }.joined(separator:" | ")
-            return Row(text:cells.map(\.value).joined(separator:" | "),position:position)
-        }
+        return rows.map { Row(cells:$0.sorted { $0.box.minX < $1.box.minX }) }
     }
 }

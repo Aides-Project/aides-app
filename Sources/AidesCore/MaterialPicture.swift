@@ -45,8 +45,15 @@ extension SelectedMaterial {
         let budget = try options.previewBytes(images:options.pixels ? 1 : 0)
         let values = rows.map(\.text)
         let shown: [Int]
+        var groups: [MaterialVision.Row]?
         if let focused = try matchingRows(values,options:options,budget:budget) {
             shown = focused.indices
+            if focused.missing == 0,
+               let records = matchingColumns(shown.map { rows[$0] },options:options),
+               records.reduce(0,{ $0 + $1.text.utf8.count + 2 }) <= budget {
+                groups = records
+                result.coverage.append("Only matching column groups with their original headings are shown. Review the full table to see other columns.")
+            }
             if focused.missing > 0 {
                 result.coverage.append("No exact OCR match for \(focused.missing) requested identifiers. Do not guess. Try a closer crop or review the full table.")
             }
@@ -57,11 +64,12 @@ extension SelectedMaterial {
         } else {
             shown = try selectedRows(values,query:options.query,budget:budget)
         }
-        result.text = shown.map { rows[$0].text }
-        result.locations = shown.enumerated().map { "\($0.offset+1) · " + rows[$0.element].position }
-        if result.text.count < rows.count {
+        let selected = groups ?? shown.map { rows[$0] }
+        result.text = selected.map(\.text)
+        result.locations = selected.enumerated().map { "\($0.offset+1) · " + $0.element.position }
+        if shown.count < rows.count || groups != nil {
             result.notice = .shortened
-            result.coverage.append("OCR excerpts only. \(result.text.count)/\(rows.count) detected rows. Other rows omitted.")
+            result.coverage.append("OCR excerpts only. \(shown.count)/\(rows.count) detected rows. Other rows omitted.")
         }
         if options.pixels {
             let encode = Date()
@@ -80,16 +88,8 @@ extension SelectedMaterial {
         let query = options.query
         guard query.range(of:#"全[表部页]|整[表页张]|所有|汇总|合计|总[数额计]|平均|统计|最[大小高低]|排序|图形|形状|颜色|色彩|\b(?:all|every|whole|entire|full|summari[sz]e|sum|count|total|average|highest|lowest|max(?:imum)?|min(?:imum)?|statistics|sort|shape|colou?r)\b"#,
                           options:[.regularExpression,.caseInsensitive]) == nil else { return nil }
-        func keys(_ string: String) -> Set<String> {
-            let text = string.precomposedStringWithCompatibilityMapping.uppercased()
-            let tokens = text.matches(of:/[A-Z0-9]+(?:[-_][A-Z0-9]+)*/)
-            return Set(tokens.compactMap {
-                let value = $0.output
-                guard (3...40).contains(value.utf8.count), value.contains(where:\.isLetter),
-                      value.contains(where:\.isNumber) else { return nil }
-                return String(value)
-            })
-        }
+        guard query.range(of:#"除.+外|排除|忽略|其[余他]|以外|不要|不含|别看|\b(?:except|excluding|exclude|other than|ignore|without|omit|not|rest)\b"#,
+                          options:[.regularExpression,.caseInsensitive]) == nil else { return nil }
         let wanted = keys(query)
         guard (1...3).contains(wanted.count) else { return nil }
         var records = Set<Int>(), hits = Set<Int>(), missing = wanted
@@ -114,6 +114,50 @@ extension SelectedMaterial {
         }
         guard selected.reduce(0,{ $0 + values[$1].utf8.count + 2 }) <= budget else { throw narrow }
         return (selected.sorted(), missing.count)
+    }
+
+    private static func keys(_ string: String) -> Set<String> {
+        let text = string.precomposedStringWithCompatibilityMapping.uppercased()
+        return Set(text.matches(of:/[A-Z0-9]+(?:[-_][A-Z0-9]+)*/).compactMap {
+            let value = $0.output
+            guard (3...40).contains(value.utf8.count), value.contains(where:\.isLetter),
+                  value.contains(where:\.isNumber) else { return nil }
+            return String(value)
+        })
+    }
+
+    /// Only called on the already selected original rows. Columns come
+    /// directly from Vision cells, never a delimiter in recognized text.
+    static func matchingColumns(_ rows:[MaterialVision.Row], options:MaterialOptions) -> [MaterialVision.Row]? {
+        let wanted = keys(options.query)
+        guard !wanted.isEmpty, options.query.range(of:#"对比|比较|对照|相邻|前后|上下行|\b(?:compare|comparison|difference|adjacent|nearby|neighbou?ring|preceding|following)\b"#,
+              options:[.regularExpression,.caseInsensitive]) == nil,
+              let first = rows.firstIndex(where: { !keys($0.text).isDisjoint(with:wanted) }), first > 0 else { return nil }
+        let header = rows[first-1].cells
+        let labels = header.map { $0.value.precomposedStringWithCompatibilityMapping.lowercased() }
+        guard let name = labels.first, !name.isEmpty,
+              let width = labels.dropFirst().firstIndex(of:name), width >= 2,
+              labels.count.isMultiple(of:width), Set(labels.prefix(width)).count == width else { return nil }
+        let starts = stride(from:0,to:labels.count,by:width)
+        guard starts.allSatisfy({ labels[$0..<($0+width)].elementsEqual(labels.prefix(width)) }) else { return nil }
+        var found = Set<String>(), result = Array(rows.prefix(first-1))
+        for row in rows[first...] {
+            guard row.cells.count == labels.count else { return nil }
+            let before = found.count
+            for start in starts {
+                let range = start..<(start+width)
+                let cells = row.cells[range]
+                let key = row.cells[start].value.precomposedStringWithCompatibilityMapping.uppercased()
+                guard keys(key) == [key], cells.dropFirst().allSatisfy({ keys($0.value).isEmpty }) else { return nil }
+                if wanted.contains(key) {
+                    guard found.insert(key).inserted else { return nil }
+                    result.append(.init(cells:Array(header[range])))
+                    result.append(.init(cells:Array(cells)))
+                }
+            }
+            guard found.count > before else { return nil }
+        }
+        return found == wanted ? result : nil
     }
 
     static func selectedRows(_ rows:[String], query:String, budget:Int) throws -> [Int] {

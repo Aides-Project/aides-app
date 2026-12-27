@@ -5,6 +5,30 @@ import Testing
 @testable import AidesCore
 
 struct MaterialMediaTests {
+    @Test func repeatedColumnHeadingsMustAlignWithDistinctRecordKeys() throws {
+        func row(_ text: String, _ y: Int) -> MaterialVision.Row {
+            .init(cells:text.split(separator:" ").enumerated().map { n, value in
+                .init(value:String(value),box:CGRect(x:n*75,y:y,width:40,height:16))
+            })
+        }
+        let header = row("Tag Floor Change(°C) TAG Floor Change(°C)",0)
+        let first = row("AB3 west +8.00 TB2 east −2.60",30)
+        let next = row("DE5 west -2.00 VN3 south +5.00",60)
+        let options = MaterialOptions(query:"Values for TB2 and DE5?")
+        let result = try #require(SelectedMaterial.matchingColumns([header,first,next], options:options))
+        #expect(result.map(\.text) == ["TAG | Floor | Change(°C)", "TB2 | east | −2.60",
+                                      "Tag | Floor | Change(°C)", "DE5 | west | -2.00"])
+        #expect(result[1].position == "225,38 | 300,38 | 375,38")
+        for bad in [row("TB2 east +3.00 VN3 north 4.50",60),
+                    row("DE5 west -2.00 VN3 south",60),
+                    row("DE5 west -2.00 south VN3 +5.00",60)] {
+            #expect(SelectedMaterial.matchingColumns([header,first,bad], options:options) == nil)
+        }
+        #expect(SelectedMaterial.matchingColumns([row("Tag Floor Delta Zone Floor Delta",0),first,next],
+                                                   options:options) == nil)
+        #expect(SelectedMaterial.matchingColumns([header,first,next],options:.init(query:"Compare TB2 and DE5")) == nil)
+    }
+
     @Test func focusedTableKeepsSignedRowsAndDuplicateKeysInSourceOrder() throws {
         var rows = ["Unit: kg | Key | Delta"] + (1...80).map { "record | AY\($0) | −3.05" }
         rows[5] = "record | AY49 | +4.40"
