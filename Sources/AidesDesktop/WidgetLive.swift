@@ -33,7 +33,9 @@ struct WidgetLive: View {
                 .help(model.accessibilityLabel)
             if let openDay, model.state == .normal, let list = controls.first,
                WidgetDaySelection.supports(page.content), let response = data["remaining"], !response.flag("partial") {
-                dayMenu(projection, list: list, response: response, select: openDay)
+                dayAction(projection, list: list, response: response, select: openDay)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("widget-open-record")
             }
             if let perform, model.state == .normal || model.state == .empty {
                 let buttons = projection.buttons
@@ -61,20 +63,27 @@ struct WidgetLive: View {
         }
     }
 
-    private func dayMenu(_ projection: WidgetLiveProjection, list: ComponentJSON, response: ComponentJSON,
-                         select: @escaping (ComponentJSON) -> Void) -> some View {
+    @ViewBuilder private func dayAction(_ projection: WidgetLiveProjection, list: ComponentJSON, response: ComponentJSON,
+                                        select: @escaping (ComponentJSON) -> Void) -> some View {
         let items = ComponentPage.rows(response)
-        return DesktopActionMenu(ccText("Open record", "打开记录")) {
-            ForEach(items.indices, id: \.self) { index in
-                let row = items[index]
-                if let label = projection.records(list, .array([row]), limit: 1).first {
-                    Button { select(row) } label: {
-                        Text(verbatim: label.title + "  " + label.value)
+        let title = ccText("Open record", "打开记录")
+        if items.count == 1, let row = items.first {
+            Button { select(row) } label: { Text(verbatim: title) }
+                .buttonStyle(.desktopFlat)
+        } else if items.count > 1 {
+            DesktopActionMenu(title) {
+                ForEach(items.indices, id: \.self) { index in
+                    let row = items[index]
+                    if let label = projection.records(list, .array([row]), limit: 1).first {
+                        Button { select(row) } label: {
+                            Text(verbatim: label.title + "  " + label.value)
+                        }
                     }
                 }
             }
+            // Discard a pending choice when a refresh replaces or reorders records.
+            .id(items.map { $0.text("dayKey") })
         }
-        .controlSize(.small)
     }
 }
 
