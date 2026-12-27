@@ -124,12 +124,23 @@ private struct WidgetGridCards<Content: View>: View {
                         .allowsHitTesting(drag == nil)
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: lifted)
                         .offset(x: frame.minX, y: frame.minY)
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.17), value: visibleItem.position)
-                        .transition(.opacity.animation(.easeOut(duration: reduceMotion ? 0.08 : 0.16)))
+                        .animation(slide(drag), value: visibleItem.position)
+                        // Recycling rows during a scroll is not a new placement.
+                        .transition(drag == nil ? .opacity.animation(.easeOut(duration: reduceMotion ? 0.08 : 0.16)) : .identity)
                 }
             }
         }
         .frame(width: geometry.width, height: geometry.height(rows: drag?.rows ?? grid.rows), alignment: .topLeading)
+    }
+
+    private func slide(_ drag: WidgetGridDrag?) -> Animation? {
+        guard !reduceMotion else { return nil }
+        // A swap far from the source should not fly across offscreen rows.
+        if let drag, let start = drag.item.position,
+           abs(start.row - drag.target.row) > 2 || abs(start.column - drag.target.column) > 2 {
+            return nil
+        }
+        return .easeOut(duration: 0.17)
     }
 
     private func outline(_ frame: CGRect, target: Bool) -> some View {
