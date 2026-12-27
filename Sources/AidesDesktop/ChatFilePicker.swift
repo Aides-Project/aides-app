@@ -16,7 +16,7 @@ enum ChatFilePicker {
         panel.canCreateDirectories = false
         panel.title = L10n.text("Attach images or files")
         panel.prompt = L10n.text("Attach")
-        panel.message = L10n.text("Review pages or lines from PDFs and long text. Folders share immediate names only.")
+        panel.message = L10n.text("Review selected pages, lines, image regions or media times. Folders share immediate names only.")
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
@@ -35,15 +35,24 @@ enum ChatFilePicker {
         guard existing.count + urls.count <= ChatFileAttachment.maximumCount else { throw ChatAttachmentError.count }
         var result = existing
         var excerpts = Set<UUID>()
+        var warnings = [UUID: MaterialReview.Notice]()
+        var photosOnly = Set<Int>()
         for url in urls {
             guard current(), parent.isVisible, !Task.isCancelled else { return nil }
             if try await Task.detached(priority: .userInitiated, operation: { try SelectedMaterial.needsReview(url) }).value {
-                guard let options = await chooseRange(url, query: query, supportsImages: supportsImages,
+                guard let selection = try await chooseRange(url, query: query, supportsImages: supportsImages,
                                                       contextLength:contextLength, existing:result, parent:parent),
-                      current(), parent.isVisible, !Task.isCancelled,
-                      let review = try await prepare(url, options: options, parent: parent) else { return nil }
-                excerpts.formUnion(review.files.map(\.id))
-                result += review.files
+                      current(), parent.isVisible, !Task.isCancelled else { return nil }
+                switch selection {
+                case .photo:
+                    photosOnly.insert(result.count)
+                    result.append(try await Task.detached(priority:.userInitiated) { try ChatFileSnapshot.read(url) }.value)
+                case .review(let options):
+                    guard let review = try await prepare(url, options: options, parent: parent) else { return nil }
+                    excerpts.formUnion(review.files.map(\.id))
+                    for file in review.files { warnings[file.id] = review.notice }
+                    result += review.files
+                }
             } else {
                 result.append(try await Task.detached(priority: .userInitiated) { try ChatFileSnapshot.read(url) }.value)
             }
@@ -55,13 +64,19 @@ enum ChatFilePicker {
                 try ChatFileAttachment.fittingImages(files, after: existing.count)
             }.value
         }
+        for index in photosOnly.sorted() {
+            let item = result[index]
+            guard item.image != nil, current(), !Task.isCancelled, parent.isVisible, parent.attachedSheet == nil,
+                  await approveOCR(name:item.name,text:L10n.text("Only the resized image will be sent. No text recognition."),
+                                   parent:parent,contentSize:contentSize,excerpt:true,photos:[item]) else { return nil }
+        }
         if !excerpts.isEmpty {
             try ChatFileAttachment.validate(result)
             for file in result where excerpts.contains(file.id) {
                 guard let text = file.text else { continue }
                 guard current(), !Task.isCancelled, parent.isVisible, parent.attachedSheet == nil,
                       await approveOCR(name: file.name, text: text, parent: parent, contentSize: contentSize,
-                                       excerpt: true, photos: result.dropFirst(existing.count).filter {
+                                       excerpt: true, notice:warnings[file.id], photos: result.dropFirst(existing.count).filter {
                                            file.reviewGroup != nil && $0.reviewGroup == file.reviewGroup && $0.image != nil
                                        })
                 else { return nil }
@@ -123,11 +138,18 @@ enum ChatFilePicker {
     }
 
     private static func approveOCR(name: String, text: String, parent: NSWindow, contentSize: CGFloat,
-                                   excerpt: Bool = false, photos: [ChatFileAttachment] = []) async -> Bool {
+                                   excerpt: Bool = false, notice: MaterialReview.Notice? = nil,
+                                   photos: [ChatFileAttachment] = []) async -> Bool {
         let alert = NSAlert()
         alert.messageText = excerpt ? L10n.text("Review selected excerpts") : L10n.text("Review recognized text")
-        if excerpt && text.split(separator:"\n").dropFirst().first?.hasPrefix("Line excerpts only.") == true {
+        switch notice {
+        case .shortened:
             alert.messageText = L10n.text("Review the shortened selection. Some lines are omitted.")
+        case .noVoice:
+            alert.messageText = L10n.text("Transcription unavailable. Select an installed language or add an SRT or WebVTT transcript.")
+        case .noText:
+            alert.messageText = L10n.text("No text was recognized. Try a smaller region or a model that can read images.")
+        case nil: break
         }
         alert.informativeText = name + "\n" + (excerpt
             ? L10n.text("Check the included range and any images. Only reviewed excerpts and selected images go to the local model. Recognition may miss details.")
@@ -207,32 +229,73 @@ enum ChatFilePicker {
         return Set(choices.compactMap { $0.1.state == .on ? $0.0 : nil })
     }
 
+    private enum Selection { case photo, review(MaterialOptions) }
+
     private static func chooseRange(_ url: URL, query: String, supportsImages: Bool,
                                     contextLength: Int?, existing: [ChatFileAttachment],
-                                    parent: NSWindow) async -> MaterialOptions? {
-        let pdf = url.pathExtension.lowercased() == "pdf"
+                                    parent: NSWindow) async throws -> Selection? {
+        let kind = SelectedMaterial.kind(url)
         let alert = NSAlert()
         alert.messageText = url.lastPathComponent
-        alert.informativeText = pdf
-            ? L10n.text("Choose up to 12 pages, for example 3,5-7. For a search preview, leave this blank and use your draft question.")
-            : L10n.text("Choose up to 200 lines, for example 3,5-7. Leave blank to search using your draft question.")
         let range = NSTextField()
-        range.placeholderString = pdf ? L10n.text("PDF pages") : L10n.text("Line numbers")
+        switch kind {
+        case .pdf:
+            alert.informativeText = L10n.text("Choose up to 12 pages, for example 3,5-7. For a search preview, leave this blank and use your draft question.")
+            range.placeholderString = L10n.text("PDF pages")
+        case .text:
+            alert.informativeText = L10n.text("Choose up to 200 lines, for example 3,5-7. Leave blank to search using your draft question.")
+            range.placeholderString = L10n.text("Line numbers")
+        case .image:
+            alert.informativeText = L10n.text("Read the upright image or enter a region in pixels from the top left. Only the first frame is read.")
+            range.placeholderString = L10n.text("Left, top, width, height")
+        case .subtitles:
+            alert.informativeText = L10n.text("Choose a time or range for the selected transcript. Leave blank to use your draft.")
+            range.placeholderString = L10n.text("Time, e.g. 01:05 or 00:42-01:18")
+        case .audio,.video:
+            alert.informativeText = L10n.text("Choose up to two minutes. A single time includes nearby speech and subtitles within six seconds. Leave blank to sample or use a time in your draft. Transcription uses installed languages only.")
+            range.placeholderString = L10n.text("Time, e.g. 01:05 or 00:42-01:18")
+        }
         range.setAccessibilityLabel(range.placeholderString)
         range.widthAnchor.constraint(equalToConstant: 340).isActive = true
-        let photos = NSButton(checkboxWithTitle: L10n.text("Also include images of these pages (up to three)"), target: nil, action: nil)
+        let title = kind == .video ? L10n.text("Include up to three sampled frames") :
+            L10n.text("Also include images of these pages (up to three)")
+        let photos = NSButton(checkboxWithTitle:title, target:nil, action:nil)
         photos.state = .off
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.addArrangedSubview(range)
-        if supportsImages && pdf { stack.addArrangedSubview(photos) }
+        if supportsImages && (kind == .pdf || kind == .video) { stack.addArrangedSubview(photos) }
+        let image = NSPopUpButton()
+        if supportsImages && kind == .image {
+            image.addItems(withTitles:[L10n.text("Recognized text only"),L10n.text("Image and recognized text"),
+                                       L10n.text("Whole image only, no recognition")])
+            image.setAccessibilityLabel(L10n.text("Image content to send"))
+            stack.addArrangedSubview(image)
+        }
+        let language = NSPopUpButton()
+        if kind == .audio || kind == .video {
+            language.addItems(withTitles:[L10n.text("Transcribe English"),L10n.text("Transcribe Mandarin")])
+            if kind == .video { language.addItem(withTitle:L10n.text("Skip audio")) }
+            language.setAccessibilityLabel(L10n.text("Audio transcription"))
+            if Locale.current.language.languageCode?.identifier == "zh" { language.selectItem(at:1) }
+            stack.addArrangedSubview(language)
+        }
         stack.setFrameSize(stack.fittingSize)
         alert.accessoryView = stack
         alert.window.initialFirstResponder = range
         guard await confirm(alert, in: parent, action: L10n.text("Review excerpts")) else { return nil }
-        return MaterialOptions(query: query, range: range.stringValue, pixels: supportsImages && pdf && photos.state == .on,
-                               contextLength:contextLength,existing:existing)
+        if supportsImages && kind == .image && image.indexOfSelectedItem == 2 {
+            // Never turn an explicit crop into consent for the whole photo.
+            guard range.stringValue.isEmpty else {
+                throw StorageError("Clear the region for a whole image, or choose to include recognized text.")
+            }
+            return .photo
+        }
+        let pixels = supportsImages && (photos.state == .on || image.indexOfSelectedItem == 1)
+        let locale = language.indexOfSelectedItem == 1 ? "zh-CN" : language.indexOfSelectedItem == 0 ? "en-US" : ""
+        return .review(MaterialOptions(query:query, range:range.stringValue, pixels:pixels, language:locale,
+                                      contextLength:contextLength, existing:existing))
     }
 
     private static func prepare(_ url: URL, options: MaterialOptions, parent: NSWindow) async throws -> MaterialReview? {
@@ -245,9 +308,28 @@ enum ChatFilePicker {
         progress.startAnimation(nil)
         alert.accessoryView = progress
         alert.addButton(withTitle: L10n.text("Cancel")).keyEquivalent = "\u{1b}"
-        let job = Task.detached(priority: .userInitiated) { try await SelectedMaterial.read(url, options: options) }
+        let (events,updates) = AsyncStream<MaterialOptions.Stage>.makeStream(bufferingPolicy:.bufferingNewest(1))
+        let display = Task { @MainActor in
+            for await phase in events {
+                if Task.isCancelled { return }
+                alert.messageText = switch phase {
+                case .image: L10n.text("Reading the selected image region…")
+                case .text: L10n.text("Selecting text and checking coverage…")
+                case .captions: L10n.text("Reading time-coded subtitles…")
+                case .speech: L10n.text("Transcribing on this Mac…")
+                case .frames: L10n.text("Checking selected video frames…")
+                }
+            }
+        }
+        let job = Task.detached(priority: .userInitiated) {
+            var request = options
+            request.progress = { updates.yield($0) }
+            return try await SelectedMaterial.read(url, options: request)
+        }
         alert.beginSheetModal(for: parent) { _ in job.cancel() }
         defer {
+            updates.finish()
+            display.cancel()
             progress.stopAnimation(nil)
             if alert.window.sheetParent === parent { parent.endSheet(alert.window) }
         }
