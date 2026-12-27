@@ -109,6 +109,36 @@ struct AutomationMigrationTests {
         }
     }
 
+    @Test func interruptedSummaryRemainsUnknownAndCannotSpendAnotherSlotOnRecovery() async throws {
+        let f = try await Fixture()
+        defer { f.dispose() }
+        var state = await f.service.store.snapshot()
+        let model = ModelProfile(name: "Summary", kind: .mock, endpoint: "", model: "context-fixture")
+        state.app.models.append(model)
+        var request = f.request
+        request["model"] = .id(model.id)
+        try state.editAutomation(.object(request), device: f.creator.id)
+        let id = try #require(state.components.rules.keys.first)
+        _ = try state.enqueueAutomation(.object(["action": .string("runRule"), "rule": .id(id),
+            "requestID": .id(UUID())]), device: f.host.id, now: .now)
+        var claimed = try #require(try state.claimAutomation(id, now: .now))
+        let event = try #require(claimed.current)
+        let call = UUID()
+        claimed.call = call
+        claimed.modelCalls = 1
+        state.components.rules[id] = try .encoding(claimed)
+        state.components.receipts[call] = .object(["source": .string("automationSummary"), "event": .id(event),
+            "model": .id(model.id), "rule": .id(id), "status": .string("dispatching")])
+        try state.disablePausedRules(in: f.binding.area, installations: nil, now: .now)
+        try state.recoverAutomations()
+        try state.finishAutomation(id, event: event, result: .string("late"))
+        let stopped = try state.automation(#require(state.components.rules[id]))
+        #expect(!stopped.enabled && stopped.current == nil && stopped.result == nil)
+        #expect(stopped.call == call && stopped.spent == 1 && stopped.modelCalls == 1)
+        #expect(state.components.receipts[call]?["status"] == .string("unknown"))
+        #expect(state.components.receipts[call]?["event"] == .id(event))
+    }
+
     @Test func oldNotificationCannotBeClaimedOrRecreatedInResumeSecond() async throws {
         let f = try await Fixture()
         defer { f.dispose() }

@@ -38,6 +38,12 @@ extension ServerState {
             key = "external-" + LocalImport.digest(Data(external.utf8))
         default: throw Abort(.badRequest)
         }
+        if rule.requiresEventVersion == true && payload["ruleVersion"] == nil {
+            guard rule.events.contains(where: { $0.key == key }) else {
+                throw Abort(.conflict, reason: "Reload the rule before sending an event.")
+            }
+            return .object(["status": .string("duplicate")])
+        }
         if rule.isSync(in: self), rule.current != nil || !rule.pending.isEmpty {
             return .object(["status": .string("duplicate")])
         }

@@ -183,7 +183,10 @@ struct AutomationTests {
         #expect(resumed.components.rules[data]?["dataRevision"]?.intValue == resumed.components.datasets[f.dataset]?.revision)
         #expect(resumed.components.rules.values.allSatisfy { $0["spent"] == .int(0) })
         #expect(try await f.service.triggerAutomation(event,device:f.device.id)["status"] == .string("duplicate"))
-        let fresh = CJ.object(["action":.string("event"), "rule":.id(external), "eventID":.string("fresh")])
+        let delayed = CJ.object(["action": .string("event"), "rule": .id(external), "eventID": .string("delayed")])
+        await #expect(throws: (any Error).self) { try await f.service.triggerAutomation(delayed, device: f.device.id) }
+        let fresh = CJ.object(["action": .string("event"), "rule": .id(external), "eventID": .string("fresh"),
+                               "ruleVersion": .int(3)])
         _ = try await f.service.triggerAutomation(fresh, device:f.device.id)
         try await f.tick(f.service)
         #expect(await f.service.store.snapshot().components.rules[external]?["status"] == .string("completed"))

@@ -49,6 +49,9 @@ struct AutomationRule: Codable, Sendable {
         let operations: [String]
     }
     var previousSelection: PreviousSelection?
+    // Persist even after the old source comparison is consumed. Unversioned
+    // producer requests may have been deferred since before the migration.
+    var requiresEventVersion: Bool?
     let dataset: UUID?
     var network: Bool?
     var etag: String?
@@ -478,7 +481,16 @@ extension ServerState {
                operations.contains(rule.operation), rule.previousSelection == nil {
                 rule.previousSelection = .init(generation: source.generation, operations: operations)
             }
+            if let call = rule.call, var receipt = components.receipts[call]?.objectValue,
+               receipt["source"] == .string("automationSummary"), receipt["rule"] == .id(id),
+               receipt["status"] == .string("dispatching") {
+                // Summary calls have no binding on their receipt, so the
+                // normal binding retirement pass cannot identify them.
+                receipt["status"] = .string("unknown")
+                components.receipts[call] = .object(receipt)
+            }
             try rule.stop(at: now)
+            rule.requiresEventVersion = true
             components.sync?[id] = nil
             components.rules[id] = try .encoding(rule)
         }
