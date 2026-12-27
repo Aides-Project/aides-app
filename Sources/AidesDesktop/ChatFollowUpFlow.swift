@@ -111,7 +111,7 @@ struct ChatFollowUpSegments: View {
             ForEach(entries) { entry in
                 VStack(alignment:.leading, spacing:metrics.actionsGap) {
                     if let event = entry.progress, event.hasStep || event.status == .waiting {
-                        milestone(L10n.text(event.headline), icon:"clock")
+                        milestone(Self.historicalTitle(for:event), icon:"clock")
                             .accessibilityIdentifier("chat-steer-step-" + entry.id.uuidString)
                     }
                     ChatQuestionLayout(metrics:metrics) {
@@ -156,6 +156,15 @@ struct ChatFollowUpSegments: View {
         }
         .frame(maxWidth:.infinity,alignment:.leading)
         .padding(.top,metrics.replyGap)
+    }
+
+    static func historicalTitle(for event: TaskProgress) -> String {
+        // The ledger uses the same generic interruption for approval and
+        // recovery. Only the live review or a host answer names the reason.
+        if event.status == .waiting, event.reason == nil || event.reason == .interrupted {
+            return ccText("Task was waiting", "当时正在等待处理")
+        }
+        return L10n.text(event.headline)
     }
 
     private func status(_ entry: ChatFollowUp) -> String {

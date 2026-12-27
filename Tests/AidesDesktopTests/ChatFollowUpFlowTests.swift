@@ -163,6 +163,20 @@ struct ChatFollowUpFlowTests {
         #expect(foreign.byOrigin[origin.id]?.first?.answer == nil)
     }
 
+    @Test @MainActor func waitingHistoryDoesNotAssumeAnInterruptionOrHideSpecificWarnings() {
+        for reason: ProgressReason? in [nil,.interrupted,.approvalChanged,.invalidCheckpoint] {
+            let event = TaskProgress(workspaceID:workspace,taskID:task,chatID:chatID,originMessageID:origin.id,
+                                     attemptID:attempt,sequence:7,status:.waiting,phase:.waiting,
+                                     verified:0,missing:0,reason:reason,date:.now)
+            let title = ChatFollowUpSegments.historicalTitle(for:event)
+            if reason == nil || reason == .interrupted {
+                #expect(title == ccText("Task was waiting","当时正在等待处理"))
+            } else {
+                #expect(title == L10n.text(event.headline))
+            }
+        }
+    }
+
     @Test func sameGenerationCannotRegressOrReplaceAlreadyStreamedContent() {
         let (_, state) = fixture()
         let stream = UUID()
