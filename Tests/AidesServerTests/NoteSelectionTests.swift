@@ -34,8 +34,8 @@ struct NoteSelectionTests {
         let registry = ComponentRegistry(workspace: service.host.directory, testImports: true)
         let area = try #require(fixture.chat.areaID)
         let archive = try ComponentArchive.unpack(bytes)
+        try await service.installFixtureArchive(archive, as: fixture.owner)
         let (workspace, generation, source, target) = try await service.store.update { state in
-            try registry.install(archive, state: &state)
             let package = try #require(state.installed?.values.first(where: { $0.manifest.id == "notes" }))
             try registry.verifyContents(package)
             let key = package.storageKey

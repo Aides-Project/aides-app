@@ -19,7 +19,7 @@ struct ContactDraftTests {
         let archives = try [#require(Self.contacts), #require(MailStatisticsTests.path)].map { path in
             try ComponentArchive.unpack(Data(contentsOf: URL(filePath: path)))
         }
-        let (installation, source, proof) = try await service.store.update { state in
+        try await service.store.update { state in
             var board = DeviceBoard()
             board.host = f.owner
             board.profiles = [f.owner, f.peer].map { id in
@@ -28,7 +28,9 @@ struct ContactDraftTests {
                 return profile
             }
             state.devices = board
-            for archive in archives { try registry.install(archive, state: &state) }
+        }
+        for archive in archives { try await service.installFixtureArchive(archive, as: f.owner) }
+        let (installation, source, proof) = try await service.store.update { state in
             let items = try #require(state.installed)
             state.components.areaMembers = [area: Array(items.keys)]
             let contacts = try #require(items.values.first(where: { $0.manifest.id == "contacts" }))
