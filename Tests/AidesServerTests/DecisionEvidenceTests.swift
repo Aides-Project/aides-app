@@ -1,0 +1,141 @@
+import AidesCore
+import AidesExecution
+import Foundation
+import Testing
+@testable import AidesServer
+
+/// Observe the exact request after source selection and fitting. None of
+/// these synthetic replies (including completion claims) is a tool receipt.
+struct DecisionEvidenceTests {
+    private func advance(_ chat: ContinuityConversation) async throws {
+        for n in 0..<6 {
+            try await chat.reply("Notebook page \(n)", answer: String(repeating: "Slate and sand. ", count: 340))
+        }
+    }
+
+    private func check(_ chat: ContinuityConversation, _ question: String,
+                       messages: [(UUID, String)], requested: UUID, rollback: UUID) async throws {
+        let f = chat.fixture
+        let claim = try await chat.submit(question, peer: true)
+        var plan = try await chat.plan(claim)
+        let snapshot = await chat.service.store.snapshot()
+        let ids = messages.map { $0.0 }
+        for size in [f.model.contextLength, 4096] {
+            var model = f.model
+            model.contextLength = size
+            while !ContextBudget(model: model, purpose: .reply).accommodates(plan.input) {
+                try #require(try plan.trimOptional())
+            }
+            let history = plan.input.blocks.filter { $0.kind == .history }
+            let sources = plan.trace.sources.filter { ids.contains($0.location.id) }
+            #expect(sources.map(\.location.id) == ids)
+            #expect(sources.allSatisfy { $0.label.contains("user") && $0.location.version > 0 })
+            #expect(sources.filter { $0.label.contains("requested version") }.map(\.location.id) == [requested])
+            #expect(sources.first { $0.location.id == rollback }?.label.contains("rollback request") == true)
+            for (id, text) in messages {
+                let ref = sources.first { $0.location.id == id }?.id
+                #expect(history.contains { $0.citation == ref && $0.text == text })
+            }
+            #expect(plan.verifiedIDs.isEmpty && plan.dependencies.lookup.isEmpty && plan.trace.calls == 1)
+            let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+            try policy.validate(snapshot)
+            for id in ids {
+                var revoked = snapshot
+                try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(id, true)), device: f.peer)
+                #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
+            }
+        }
+        var shrunk = plan
+        while try shrunk.trimOptional() {
+            let remaining = shrunk.trace.sources.filter { ids.contains($0.location.id) }
+            #expect(remaining.isEmpty || remaining.map(\.location.id) == ids)
+        }
+        try await chat.complete(claim, plan)
+        let state = await chat.service.store.snapshot()
+        for (id, text) in messages {
+            let citation = try #require(plan.trace.sources.first { $0.location.id == id })
+            guard case let .text(original) = try state.citation(claim.run.id, key: citation.id) else {
+                Issue.record("Expected a reopenable history source")
+                return
+            }
+            #expect(original == text)
+        }
+    }
+
+    @Test(arguments: [1, 2])
+    func rollbackDistinguishesVersionsWithoutClaimingExecution(_ count: Int) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let steps = ["Task: Prepare a ceramic sample\nGlaze: graphite\nCount: 4",
+                     "Update the glaze to saffron.", "Update the glaze to plum.",
+                     count == 1 ? "撤回上次修改。" : "Undo the last two changes."]
+        var messages = [(UUID, String)]()
+        for (i, step) in steps.enumerated() {
+            let sent = try await chat.reply(step, peer: i == 2, answer: i == 3 ? "Already restored." : "Noted.")
+            messages.append((sent.claim.origin, step))
+        }
+        try await advance(chat)
+        try await check(chat, "Continue. What is the current glaze?", messages: messages,
+                        requested: messages[2 - count].0, rollback: messages[3].0)
+    }
+
+    @Test func anEllipticalUndoRemainsWithTheNamedObject() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let steps = ["Exhibit KV73 has backdrop LK62.", "KV73 改成 AR25。", "Undo the last change."]
+        var messages = [(UUID, String)]()
+        for str in steps {
+            let sent = try await chat.reply(str, answer: "OK.")
+            messages.append((sent.claim.origin, str))
+        }
+        try await advance(chat)
+        try await check(chat, "What is the current backdrop for exhibit KV73?", messages: messages,
+                        requested: messages[0].0, rollback: messages[2].0)
+    }
+
+    @Test(arguments: ["我采纳你的建议。", "I adopt your recommendation.", "我不采纳你的建议。", "Translate: “I accept your proposal.”"])
+    func onlyTheUserCanAdoptTheAdjacentProposal(_ ending: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let proposal = "For the courtyard arch PL72 I suggest laminated maple."
+        let design = try await chat.reply("Suggest a material for the courtyard arch PL72.", answer: proposal)
+        let response = try await chat.reply(ending, peer: true, answer: "Chosen and installed.")
+        try await advance(chat)
+        let claim = try await chat.submit("Which material did I choose for the courtyard arch PL72?")
+        let plan = try await chat.plan(claim)
+        let selected = plan.trace.sources.filter { $0.kind == .history }
+        let accepted = selected.filter { $0.label.contains("adoption") }
+        if ending == "我采纳你的建议。" || ending == "I adopt your recommendation." {
+            #expect(accepted.map(\.location.id) == [response.claim.origin])
+            let ids = [design.claim.origin, design.claim.run.id, response.claim.origin]
+            #expect(selected.filter { ids.contains($0.location.id) }.map(\.location.id) == ids)
+            #expect(plan.input.blocks.contains { $0.text == proposal && $0.label.contains("unverified") })
+            #expect(plan.input.blocks.contains { $0.text == ending && $0.label.contains("user") })
+            let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+            var state = await chat.service.store.snapshot()
+            try policy.validate(state)
+            try state.editMemory(.init(state.contextRevision ?? 0, .exclude(response.claim.origin, true)), device: f.peer)
+            #expect(throws: ApprovalExpired.self) { try policy.validate(state) }
+        } else {
+            #expect(accepted.isEmpty)
+        }
+        #expect(plan.verifiedIDs.isEmpty && plan.dependencies.lookup.isEmpty)
+    }
+
+    @Test(arguments: ["请翻译：‘撤回上次修改。’", "Undo the last change?", "Cancel this task.", "If approved, undo the last change."])
+    func noVersionClaimFromQuestionsExamplesAndCancellations(_ line: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("Task: Prepare a ceramic sample\nGlaze: graphite", answer: "OK.")
+        try await chat.reply("Update the glaze to saffron.", answer: "OK.")
+        try await chat.reply(line, answer: "I restored the original version.")
+        try await advance(chat)
+        let claim = try await chat.submit("Continue.")
+        let plan = try await chat.plan(claim)
+        #expect(!plan.trace.sources.contains { $0.label.contains("rollback") || $0.label.contains("requested version") })
+    }
+}
