@@ -14,7 +14,7 @@ struct AnalyticsComparison: View {
            item["manifest"]?.fieldID == "website-analytics", item.canJoinArea, client.areaEnabled,
            client.project == nil, client.chatProject == nil {
             let choices = AnalyticsChoice.candidates(client, item: item)
-            HStack {
+            NativeReportLine {
                 Button { presented = true } label: {
                     Label(ccText("Compare periods", "比较两个周期"), systemImage: "chart.bar.xaxis")
                 }
@@ -22,16 +22,23 @@ struct AnalyticsComparison: View {
                 .accessibilityIdentifier("website-comparison")
                 Button(ccText("Manage sources…", "管理来源…"), action: configure)
             }
+            .buttonStyle(.desktopFlat)
             .sheet(isPresented: $presented) {
                 AnalyticsComparisonSheet(client: client, item: item, choices: choices) { presented = false }
             }
             .onChange(of: choices) { presented = false }
+            if choices.isEmpty {
+                Text(ccText("Check report access for a property or site in Manage sources.",
+                            "请在管理来源中核对属性或站点的报表权限。"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            }
         }
     }
 }
 
 extension AnalyticsChoice {
     @MainActor static func candidates(_ client: ComponentClient, item: ComponentJSON) -> [Self] {
+        guard client.areaEnabled, !client.isPaused(item) else { return [] }
         var choices = [Self]()
         for page in client.pages("view") where page["installation"] == item["id"] {
             guard let connector = client.bindings.first(where: { $0["id"] == page["connector"] }),
@@ -41,12 +48,17 @@ extension AnalyticsChoice {
                   let policy = ComponentDataPurposeSelection(connector: definition, draft: connector),
                   let op = policy.operations.first(where: { $0.fieldID == "report" }),
                   policy.limit(for: op).contains(.display) else { continue }
-            let title = client.pagePresentation(page).sourceSummary
+            guard !client.pagePresentation(page).needsReview,
+                  let account = client.connections.first(where: { $0["id"] == connector["connection"] }),
+                  account["serviceOperations"] == nil || account.strings("serviceOperations").contains("report"),
+                  connector["availableOperations"] == nil || connector.strings("availableOperations").contains("report")
+            else { continue }
+            let title = client.reportAccount(account)
             for resource in policy.resources where policy.choices(for: resource).contains(.display) {
                 if let configured = page["configuration"]?["resource"],
                    configured.stringValue?.utf8.elementsEqual(resource.utf8) != true { continue }
                 choices.append(Self(page: page, connector: connector, resource: resource,
-                                    label: [resource, title].filter { !$0.isEmpty }.joined(separator: " · "),
+                                    label: "\(resource) (\(title))",
                                     accountExpiry: client.accountExpiry(for: connector)))
             }
         }
@@ -84,25 +96,29 @@ private struct AnalyticsComparisonSheet: View {
                 Button(L10n.text("Done"), action: finish).keyboardShortcut(.cancelAction)
             }
             if current {
-                Text(ccText("Choose one source or pair a property with a site. Sessions and clicks measure different events. Each period uses the source’s own time zone.",
-                            "可单选来源，或手动配对属性和站点。会话与点击是两种独立指标，日期均按各自来源的时区计算。"))
-                    .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
-                picker("GA4", source: "ga4", value: $property)
-                picker("Search Console", source: "searchconsole", value: $site)
-                ViewThatFits(in: .horizontal) {
-                    HStack { filters }
-                    VStack(alignment: .leading) { filters }
-                }
-                if let message { Text(verbatim: message).foregroundStyle(DesktopSecondary()) }
                 ScrollView {
-                    if let value = report?.visible(at: .now) {
-                        AnalyticsComparisonResult(report: value)
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(ccText("Choose one source or pair a property with a site. Sessions and clicks measure different events. Each period uses the source’s own time zone.",
+                                    "可单选来源，或手动配对属性和站点。会话与点击是两种独立指标，日期均按各自来源的时区计算。"))
+                            .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
+                        picker("GA4", source: "ga4", value: $property)
+                        picker("Search Console", source: "searchconsole", value: $site)
+                        ViewThatFits(in: .horizontal) {
+                            HStack { filters }
+                            VStack(alignment: .leading) { filters }
+                        }
+                        if let message { Text(verbatim: message).foregroundStyle(DesktopSecondary()) }
+                        if let value = report?.visible(at: .now) {
+                            AnalyticsComparisonResult(report: value)
+                        }
                     }
                 }
             } else {
                 Text(ccText("Access changed. Reopen the comparison.", "访问权限已变更，请重新打开比较。"))
             }
         }
+        .buttonStyle(.desktopFlat)
+        .privacySensitive()
         .padding(20)
         .frame(minWidth: 440, idealWidth: 720, minHeight: 420, idealHeight: 520, alignment: .topLeading)
         .onChange(of: property) { clear() }
@@ -131,6 +147,7 @@ private struct AnalyticsComparisonSheet: View {
                    in: (CivilDate.calendar.date(byAdding: .day, value: -365, to: Date.now) ?? .now)...Date.now,
                    displayedComponents: .date).fixedSize()
         Button(ccText("Run report", "运行报表")) { clear(); ticket = UUID() }
+            .buttonStyle(.desktopFlatProminent)
             .disabled(loading || selected.isEmpty)
         if loading { ProgressView().controlSize(.small) }
     }
@@ -143,8 +160,12 @@ private struct AnalyticsComparisonSheet: View {
     }
 
     private func load(_ key: UUID) async {
-        guard ticket == key, !selected.isEmpty, current, let workspace = client.catalog?["workspaceID"],
-              let area = client.area, let generation = item["generation"] else { return }
+        guard ticket == key, !selected.isEmpty, current else { return }
+        guard let workspace = client.catalog?["workspaceID"], let area = client.area, let generation = item["generation"] else {
+            clear()
+            message = ccText("Reload the source and reopen the comparison.", "请重新载入来源后再打开比较。")
+            return
+        }
         loading = true
         let sources = selected.reduce(into: [String:ComponentJSON]()) { $0[$1.source] = $1.selection }
         do {
@@ -157,12 +178,16 @@ private struct AnalyticsComparisonSheet: View {
             try Task.checkCancellation()
             guard key == ticket, current else { return }
             loading = false
-            if let display = AnalyticsComparisonDisplay(result, selected: selected) {
-                let seconds = display.expires.timeIntervalSinceNow
-                if seconds > 0 {
-                    report = display
-                    try await Task.sleep(for: .seconds(seconds))
-                }
+            guard let display = AnalyticsComparisonDisplay(result, selected: selected) else {
+                clear()
+                message = ccText("Could not verify the report. Check source access and try again.",
+                                 "无法核验报表。请检查来源权限后重试。")
+                return
+            }
+            let seconds = display.expires.timeIntervalSinceNow
+            if seconds > 0 {
+                report = display
+                try await Task.sleep(for: .seconds(seconds))
             }
             guard key == ticket, !Task.isCancelled else { return }
             clear()

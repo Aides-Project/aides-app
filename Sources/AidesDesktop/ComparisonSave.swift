@@ -25,7 +25,12 @@ struct ComparisonSave: View {
             .buttonStyle(.desktopFlat)
             .disabled(saved || !context.allowsSaving || panel != nil || saving != nil)
             .accessibilityIdentifier("component-comparison-export")
-            if failed {
+            if !saved && !context.allowsSaving {
+                Text(context.active ? ccText("Allow storage for all sources before exporting.",
+                                             "导出前请为全部来源允许存储。") :
+                     ccText("Access changed. Reload the report.", "权限已变更，请重新载入报表。"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            } else if failed {
                 Text(L10n.text("CSV unavailable. Check storage access, reload the report and choose a new file name."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             }

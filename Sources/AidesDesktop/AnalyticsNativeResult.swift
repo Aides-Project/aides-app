@@ -17,17 +17,23 @@ struct AnalyticsNativeResult: View {
     var body: some View {
         VStack(alignment:.leading,spacing:10) {
             Divider()
-            Text(verbatim:text("Fetched","获取时间") + " · " + value.text("fetched"))
-                .foregroundStyle(DesktopSecondary()).desktopUIFont(.caption)
             if receipt.hasPeriods {
                 Text(verbatim:value.text("resource")).textSelection(.enabled)
-                Text(verbatim:scope + " · " + value.text("timeZone")).foregroundStyle(DesktopSecondary())
+                NativeReportLine {
+                    Text(verbatim: scope)
+                    Text(verbatim: value.text("timeZone"))
+                }.foregroundStyle(DesktopSecondary())
                 if let query = value["keyword"]?.stringValue {
-                    Text(verbatim:text("Exact query","完全匹配的关键词") + " · " + query)
+                    NativeReportLine {
+                        Text(text("Exact query","完全匹配的关键词"))
+                        Text(verbatim: query)
+                    }
                 }
-                ViewThatFits(in:.horizontal) {
-                    HStack(alignment:.top,spacing:20) { periods }.fixedSize(horizontal:true,vertical:false)
-                    VStack(alignment:.leading,spacing:10) { periods }
+                if receipt.status != "empty" {
+                    ViewThatFits(in:.horizontal) {
+                        HStack(alignment:.top,spacing:20) { periods }.fixedSize(horizontal:true,vertical:false)
+                        VStack(alignment:.leading,spacing:10) { periods }
+                    }
                 }
                 change
             }
@@ -42,14 +48,17 @@ struct AnalyticsNativeResult: View {
                 Text(text("Only top rows are shown. Both totals are queried separately.",
                           "下方仅显示主要行，两期总量分别查询。")).foregroundStyle(DesktopSecondary())
             }
+            Text(verbatim: text("Fetched ", "获取时间 ") + value.text("fetched"))
+                .foregroundStyle(DesktopSecondary()).desktopUIFont(.caption)
             if let index = receipt.page {
-                HStack {
+                NativeReportLine {
                     if index > 1 { Button(text("Previous page","上一页")) { turn(index-1) } }
                     Text(text("Page \(index)","第 \(index) 页")).monospacedDigit()
                     if let next = receipt.next { Button(text("Next page","下一页")) { turn(next) } }
                 }
-                if receipt.rows.isEmpty && receipt.status != "empty" {
-                    Text(text("No detail rows on this page.","本页没有明细行。")).foregroundStyle(DesktopSecondary())
+                if receipt.rows.isEmpty && receipt.status == "ok" {
+                    Text(receipt.request.listing ? text("No resources on this page.", "本页没有资源。") :
+                         text("No detail rows on this page.","本页没有明细行。")).foregroundStyle(DesktopSecondary())
                 }
             }
             if let node = page.resultNode(for:receipt.request.name) {
@@ -72,8 +81,12 @@ struct AnalyticsNativeResult: View {
     private var notice: String? {
         switch receipt.status {
         case "ok": nil
+        case "empty" where receipt.request.listing && (receipt.page ?? 1) > 1:
+            text("No resources on this page.", "本页没有资源。")
         case "empty" where receipt.request.listing: text("No accessible resources in this account.","此账号暂无可访问资源。")
         case "empty": text("No measurements for these periods.","这两个周期没有实测值。")
+        case "partial" where receipt.request.listing:
+            text("Only some resources were returned.", "仅返回部分资源。")
         case "partial": text("Incomplete results. Try an earlier end date.","结果不完整，请尝试更早的截止日期。")
         case "offline": text("Offline. Check your connection.","当前离线，请检查连接。")
         case "rateLimited": text("Rate limited.","已触及频率限制。")

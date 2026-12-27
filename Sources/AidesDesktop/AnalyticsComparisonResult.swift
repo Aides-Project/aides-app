@@ -30,21 +30,24 @@ struct AnalyticsComparisonResult: View {
 
     @ViewBuilder private var columns: some View {
         if let ga = report["columns"]?["ga4"] {
-            column(ga, title: ccText("GA4 · Google organic sessions", "GA4 · Google 自然搜索会话数"))
+            column(ga, source: "GA4", title: ccText("Google organic sessions", "Google 自然搜索会话数"))
         }
         if let sc = report["columns"]?["searchconsole"] {
-            column(sc, title: ccText("Search Console · Final clicks", "Search Console · 已定稿点击数"))
+            column(sc, source: "Search Console", title: ccText("Final clicks", "已定稿点击数"))
         }
     }
 
-    private func column(_ row: ComponentJSON, title: String) -> some View {
+    private func column(_ row: ComponentJSON, source: String, title: String) -> some View {
         VStack(alignment: .leading, spacing: 7) {
+            Text(verbatim: source).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             Text(title).desktopUIFont(.headline).accessibilityAddTraits(.isHeader)
             if let resource = row["resource"]?.stringValue {
-                Text(verbatim: resource).lineLimit(2).truncationMode(.middle).help(resource)
+                Text(verbatim: resource).fixedSize(horizontal: false, vertical: true)
                 Text(verbatim: row.text("timeZone")).foregroundStyle(DesktopSecondary())
-                period(row, key: "previous", title: ccText("Previous", "前期"))
-                period(row, key: "current", title: ccText("Current", "本期"))
+                if row.text("status") != "empty" {
+                    period(row, key: "current", title: ccText("Current", "本期"))
+                    period(row, key: "previous", title: ccText("Previous", "前期"))
+                }
                 if let delta = row["delta"]?.intValue {
                     let amount = delta.formatted(.number.sign(strategy: .always()).locale(L10n.locale))
                     if case let .number(change) = row["change"] {

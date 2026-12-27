@@ -64,9 +64,11 @@ struct AnalyticsNativePanel: View {
             } else { ProgressView().controlSize(.small) }
         }
         .frame(maxWidth:.infinity,alignment:.leading)
+        .buttonStyle(.desktopFlat)
         .privacySensitive()
         .id(reload)
         .task(id:ChatSession(workspace)) { await loadPage() }
+        .onChange(of:client.epoch) { reload = UUID() }
         .onChange(of:session?.current) { if $1 == false { session?.close(); reviewing = nil } }
         .onDisappear { session?.close(); session = nil; reviewing = nil }
     }
@@ -170,7 +172,7 @@ struct AnalyticsNativeControls: View {
                 get:{ !session.fields.text("endDate").isEmpty },set:{ enabled in
                     let day = CivilDate.calendar.date(byAdding:.day,value:-3,to:.now) ?? .now
                     session.set("endDate",to:enabled ? CivilDate.key(day) : "")
-                }))
+                })).toggleStyle(.switch)
             if let date = CivilDate.parse(session.fields.text("endDate")) {
                 DatePicker(text("Through","截至"),selection:Binding(get:{ date },
                     set:{ session.set("endDate",to:CivilDate.key($0)) }),displayedComponents:.date)
@@ -196,6 +198,9 @@ struct AnalyticsNativeControls: View {
                     }
                     Button(text("Clear query","清除关键词")) { session.set("keyword",to:"") }
                 }
+                Text(text("Running details sends the query to Google Search Console.",
+                          "查询明细时会将关键词发送到 Google Search Console。"))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 button("details")
             }
         }

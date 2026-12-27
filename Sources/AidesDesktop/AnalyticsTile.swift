@@ -73,8 +73,9 @@ struct AnalyticsTile: View {
                 Text(ExternalServiceState.offline.message).foregroundStyle(DesktopSecondary())
             } else if let grant {
                 let ga = grant.source == "ga4"
-                Text(verbatim: ga ? label("GA4 · google / organic sessions", "GA4 · google / organic 会话数")
-                     : label("Search Console · Final web clicks", "Search Console · 已定稿的网页搜索点击数"))
+                Text(verbatim: grant.resource).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                Text(verbatim: ga ? label("GA4 organic Google sessions", "GA4 的 Google 自然搜索会话数")
+                     : label("Final Search Console web clicks", "Search Console 已定稿的网页搜索点击数"))
                     .desktopUIFont(.callout)
                 if let report = grant.report(in: session) {
                     AnalyticsTileSummary(report: report, chinese: copy.controlLanguage == .simplifiedChinese)
@@ -94,9 +95,12 @@ struct AnalyticsTile: View {
                     let days = label("Two \(grant.days)-day periods", "连续两期，每期 \(grant.days) 天")
                     let end = ga ? label("Through yesterday in property time", "按属性时区截至昨天")
                                  : label("Through three days ago in Pacific time", "按太平洋时间截至三天前")
-                    Text(verbatim: days + " · " + end).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    NativeReportLine {
+                        Text(verbatim: days)
+                        Text(verbatim: end)
+                    }.desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
-                HStack {
+                NativeReportLine {
                     if !session.busy {
                         Button(copy.message("tile.check") ?? label("Check trend", "查看趋势")) { read(grant) }
                             .accessibilityIdentifier("analytics-read-" + grant.source)
@@ -122,6 +126,7 @@ struct AnalyticsTile: View {
                 }
             }
         }
+        .buttonStyle(.desktopFlat)
         .privacySensitive()
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
@@ -165,7 +170,9 @@ struct AnalyticsTileSummary: View {
                     let percent = fraction.formatted(.percent.precision(.fractionLength(1)).locale(locale))
                     Text(verbatim: change + "  (" + percent + ")").monospacedDigit()
                 } else {
-                    Text(verbatim: change + (chinese ? " · 基期为零，无法计算变化率。" : " · Zero baseline. No percentage."))
+                    Text(verbatim: change).monospacedDigit()
+                    Text(chinese ? "基期为零，无法计算变化率。" : "Zero baseline. No percentage.")
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 }
             } else if report.partial {
                 Text(chinese ? "数据不完整，未计算变化。" : "Incomplete data. Change unavailable.").foregroundStyle(DesktopWarning())
