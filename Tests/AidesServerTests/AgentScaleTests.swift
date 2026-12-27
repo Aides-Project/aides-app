@@ -94,8 +94,8 @@ struct AgentScaleTests {
         _ = try await turn.evaluate(query,latest:latest)
         let next = try turn.plan(.lookup,model:f.model).input.reviewableText()
         #expect(next.contains("Item 0008") && next.contains("Item 0999") && next.contains("Next offset 16"))
-        let match = try #require(next.range(of:"o[0-9]+-[0-9A-Fa-f]{8} Catalog 9 · Item 0999",options:.regularExpression))
-        let key = try #require(next[match].split(separator:" ").first)
+        let key = try #require(turn.offers.first { $0.name.contains("Catalog 9 · Item 0999") }?.handle)
+        #expect(next.contains(#""handle":"\#(key)""#))
         let expand = #"{"requests":[{"op":"describe_operation","handle":"\#(key)"}]}"#
         _ = try await turn.evaluate(expand,latest:latest)
         let last = try turn.plan(.lookup,model:f.model).input.blocks.map(\.text).joined(separator:" ")
@@ -333,14 +333,17 @@ extension AgentScaleTests {
         let state = await f.service.store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        // This fixture uses the deterministic first-attempt storage handle so
+        // the negative request can target the real, deliberately unlisted operation.
         var turn = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
-            registry: chat.registry, base: base, componentStore: f.service.store, componentHost: f.service.host)
+            registry: chat.registry, base: base, componentStore: f.service.store)
         if turn.needsLookup {
             let prompt = try turn.plan(.lookup, model: f.model).input.reviewableText()
             #expect(!prompt.contains("one-time") && !prompt.contains("Use two rows."))
-            let handle = try #require(prompt.range(of: #"o1-[0-9A-Fa-f]{8}"#, options: .regularExpression))
+            #expect(!turn.offers.contains { $0.op == "read_operation" || $0.op == "invoke_operation" })
+            let handle = try #require(turn.catalog.operations.first?.handle)
             for op in ["read_operation", "invoke_operation"] {
-                let command = #"{"requests":[{"op":"\#(op)","handle":"\#(prompt[handle])","input":{"limit":3}}]}"#
+                let command = #"{"requests":[{"op":"\#(op)","handle":"\#(handle)","input":{"limit":3}}]}"#
                 #expect(try Lookup.parse(command).count == 1)
                 await #expect(throws: LookupFailure.self) { try await turn.evaluate(command, latest: fixedState(state)) }
             }
@@ -349,7 +352,8 @@ extension AgentScaleTests {
         let reply = try turn.plan(.reply, model: f.model)
         #expect(turn.reads == 0 && turn.verifiedCount == 0)
         #expect(!reply.input.blocks.contains { $0.kind == .reference })
-        #expect(reply.input.applicationInstructions.contains("prerequisite"))
+        if turn.calls > 0 { #expect(reply.input.applicationInstructions.contains("prerequisite")) }
+        else { #expect(pin.basis?.operationGrants == nil) }
     }
 
     @Test(arguments: [
@@ -394,9 +398,13 @@ extension AgentScaleTests {
             registry: chat.registry, base: base, componentStore: f.service.store, componentHost: f.service.host)
         let prompt = try turn.plan(.lookup, model: f.model).input.reviewableText()
         for id in [1, 0] {
-            let match = try #require(prompt.range(of: #"o[0-9]+-[0-9A-Fa-f]{8} Catalog "# + String(id),
-                                                 options: .regularExpression))
-            let handle = try #require(prompt[match].split(separator: " ").first)
+            let prefix = "Catalog \(id) ·"
+            let issued = turn.offers.first { $0.name.hasPrefix(prefix) }?.handle
+            #expect((issued != nil) == (id == 0))
+            let entry = try #require(turn.catalog.operations.first { $0.title.hasPrefix(prefix) })
+            let allowed = try #require(turn.offers.first { $0.name.hasPrefix("Catalog 0 ·") }?.handle)
+            let handle = entry.handle + String(allowed.suffix(9))
+            #expect(prompt.contains(#""handle":"\#(handle)""#) == (id == 0))
             let command = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{}}]}"#
             if id == 1 {
                 await #expect(throws: LookupFailure.self) { try await turn.evaluate(command, latest: fixedState(state)) }
@@ -431,22 +439,26 @@ extension AgentScaleTests {
         let state = await f.service.store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        // This fixture uses the deterministic first-attempt storage handle so
+        // the negative request can target the real, deliberately unlisted operation.
         var turn = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
-            registry: chat.registry, base: base, componentStore: f.service.store, componentHost: f.service.host)
+            registry: chat.registry, base: base, componentStore: f.service.store)
         let plan = try turn.plan(.lookup, model: f.model)
         let prompt = try plan.input.reviewableText()
         #expect(prompt.contains("H3M") == method)
         #expect(!plan.input.applicationInstructions.contains("H3M"))
-        let match = try #require(prompt.range(of: #"o[0-9]+-[0-9A-Fa-f]{8} Catalog 0"#, options: .regularExpression))
-        let handle = try #require(prompt[match].split(separator: " ").first)
-        let allowed = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{}}]}"#
+        let target = try #require(turn.catalog.operations.first { $0.title.hasPrefix("Catalog 0 ·") })
         if method {
-            await #expect(throws: LookupFailure.self) { try await turn.evaluate(allowed, latest: fixedState(state)) }
+            #expect(!turn.offers.contains { $0.op == "read_operation" })
+            let hidden = #"{"requests":[{"op":"read_operation","handle":"\#(target.handle)","input":{}}]}"#
+            await #expect(throws: LookupFailure.self) { try await turn.evaluate(hidden, latest: fixedState(state)) }
             let supplement = #"{"requests":[{"op":"read_resource","handle":"a1"}]}"#
             _ = try await turn.evaluate(supplement, latest: fixedState(state))
             let after = try turn.plan(.lookup, model: f.model)
             #expect(try after.input.reviewableText().components(separatedBy: "H3M").count == 3)
         }
+        let handle = try #require(turn.offers.first { $0.name.hasPrefix("Catalog 0 ·") }?.handle)
+        let allowed = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{}}]}"#
         _ = try await turn.evaluate(allowed, latest: fixedState(state))
         let count = method ? 2 : 1
         #expect(turn.reads == count && turn.verifiedCount == 1)
