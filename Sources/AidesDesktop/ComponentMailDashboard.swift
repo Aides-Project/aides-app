@@ -68,8 +68,11 @@ extension ComponentClient {
     func pageDestination(_ target: String, from original: ComponentJSON) -> String? {
         let views = pages("view")
         guard let id = ComponentPage.destination(target,from:original,in:views) else { return nil }
-        guard let mail = mailWidget(original) else { return id }
-        guard target == mail.provider, let current = try? visibleWidget(matching:original),
+        guard original.text("kind") == "widget" else { return id }
+        guard let current = try? visibleWidget(matching: original),
+              catalog?.strings("unavailablePages").contains(current.fieldID) != true else { return nil }
+        guard let mail = mailWidget(current) else { return id }
+        guard target == mail.provider,
               let connector = bindings.first(where:{ $0["id"] == current["connector"] }),
               let account = mail.account(for:connector,client:self),
               let view = views.first(where:{ $0.fieldID == id }),
