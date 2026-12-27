@@ -26,6 +26,12 @@ actor AgentRuntime {
     }
 
     func run() async -> WorkStatus {
+        await HistoryClassification.$current.withValue(HistoryClassification()) {
+            await performAttempt()
+        }
+    }
+
+    private func performAttempt() async -> WorkStatus {
         await notifications.begin(claim.owner, chatID: claim.chatID, origin: claim.origin)
         let outcome: WorkStatus
         do {

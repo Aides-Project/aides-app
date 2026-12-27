@@ -264,8 +264,8 @@ struct ChatHistory {
             }
             // Exclude both sides of the exchange before ranking or truncation.
             guard included else { continue }
-            let userLevel = CloudBoundary.classify(user.text)
-            let answerLevel = next.map { $0.role == .assistant ? CloudBoundary.classify($0.text) : .ordinary } ?? .ordinary
+            let userLevel = HistoryClassification.level(user.text)
+            let answerLevel = next.map { $0.role == .assistant ? HistoryClassification.level($0.text) : .ordinary } ?? .ordinary
             let level = max(userLevel, answerLevel)
             guard level != .credential, local || level == .ordinary else { continue }
             if let task = byUser[user.id] {
