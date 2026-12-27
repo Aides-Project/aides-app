@@ -43,9 +43,10 @@ extension ProjectEditDirective {
 
         var scope = Self()
         scope.requiresReview = text.hasEditPattern(#"询问|先问|问我|确认|复核|批准|审核|审批|批量|重构|全部|所有|\b(?:ask|confirm|confirmation|approval|approve|review|all|every|bulk|refactor)\b"#)
-        let separated = text.editReplacing(#"\.(?=\s|$)|[。;；!！，]|,\s*(?=(?:please |then |only |directly )?(?:edit|modify|update|change|create|delete|move|rename|add|remove|fix|write)\b)|\s+(?:and then|and|then)\s+(?=(?:please |only |directly )?(?:edit|modify|update|change|create|delete|move|rename|add|remove|fix|write)\b)|(?:并且|并|然后|再)(?=(?:请|直接)?(?:修改|编辑|创建|新建|删除|移动|更新|调整|修复))"#, "。")
+        let separated = text.editReplacing(#"\.(?=\s|$)|[。;；!！，]|,\s*(?=[把将])|,\s*(?=(?:please |then |only |directly )?(?:edit|modify|update|change|create|delete|move|rename|add|remove|fix|write|replace)\b)|\s+(?:and then|and|then)\s+(?=(?:please |only |directly )?(?:edit|modify|update|change|create|delete|move|rename|add|remove|fix|write|replace)\b)|(?:并且|并|然后|再)(?=(?:请|直接)?(?:修改|编辑|创建|新建|删除|移动|更新|调整|修复))"#, "。")
         var reserved: [String] = []
         var imperatives = 0
+        var hasReplacement = false
         let clauses = separated.split(separator: "。")
         guard clauses.count <= 128 else { return nil }
         for rawClause in clauses {
@@ -60,7 +61,18 @@ extension ProjectEditDirective {
             }
             guard !clause.hasEditPattern(#"只读|read[\s\p{Pd}]*only"#) else { return nil }
             if Self.companion(clause) { continue }
-            guard scope.accept(clause), scope.changes.count + scope.discovery.count <= 64 else { return nil }
+            // A replacement clause contributes content, never another
+            // filename. Quoted values are already single placeholders.
+            if imperatives > 0, clause.hasEditPattern(#"^(?:replace\s+|[把将])"#) {
+                let literal = #"(?:[\p{L}\d_-]{1,128}|…)"#
+                guard !hasReplacement, scope.changes.count == 1, scope.changes.first?.kind == .modify,
+                      scope.discovery.isEmpty, !scope.followsProposal,
+                      clause.hasEditPattern(#"^(?:replace\s+\#(literal)\s+with\s+\#(literal)|[把将]\s*\#(literal)\s*(?:改为|改成|替换为|替换成)\s*\#(literal))$"#)
+                else { return nil }
+                hasReplacement = true
+                continue
+            }
+            guard !hasReplacement, scope.accept(clause), scope.changes.count + scope.discovery.count <= 64 else { return nil }
             imperatives += 1
         }
         guard imperatives > 0,

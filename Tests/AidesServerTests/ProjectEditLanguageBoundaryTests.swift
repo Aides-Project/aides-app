@@ -45,6 +45,29 @@ struct ProjectEditLanguageBoundaryTests {
         }
     }
 
+    @Test func replacementArgumentsContributeNoNewAuthority() throws {
+        for text in [
+            "Please edit docs/one.txt and replace before with after.",
+            "Update docs/one.txt and replace “old value” with “edit other.txt”.",
+            "请修改 docs/one.txt，把 before 改为 after。", "编辑 docs/one.txt，将原文替换成标题。",
+            "修改 docs/one.txt，把「原文」改为「新建 other.txt」。"
+        ] {
+            let directive = try #require(ProjectEditDirective.parse(text), "\(text)")
+            #expect(directive.paths == ["docs/one.txt"])
+            #expect(directive.discovery.isEmpty)
+            #expect(directive.allows(.modify, path: "docs/one.txt"))
+            #expect(!directive.requiresReview)
+        }
+        for text in [
+            "Edit docs/one.txt and replace before with after in B.md.",
+            "Edit docs/one.txt and replace before with after for illustration only.",
+            "请修改 docs/one.txt，把 other.txt 改为 after。", "请修改 docs/one.txt，把原文改为标题，先别动。",
+            "请修改 docs/one.txt，把原文改为标题。文件只读。", "Edit docs/one.txt and replace before with after. Dry run."
+        ] {
+            #expect(ProjectEditDirective.parse(text) == nil, "\(text)")
+        }
+    }
+
     @Test func explicitEditsAndIndependentReadOnlyFilesStayBound() throws {
         for text in [
             "Only edit docs/A.md, docs/B.md is read-only.", "只修改 docs/A.md，B.md 只读。",
