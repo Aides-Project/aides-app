@@ -58,13 +58,7 @@ package struct ProjectEditAccess: Codable, Equatable, Sendable {
     }
 
     private static func isRelative(_ path: String) -> Bool {
-        guard !path.isEmpty, path.utf8.count < 4096 else { return false }
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-        return parts.allSatisfy { part in
-            let name = String(part)
-            return (try? ComponentFilePin.validate(name)) != nil && Self.fold(name) != "check.sh" &&
-                !name.unicodeScalars.contains { "⁄∕⧸⧵／＼﹨".unicodeScalars.contains($0) }
-        }
+        (try? ProjectRelativePath(path)) != nil
     }
 }
 

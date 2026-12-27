@@ -129,6 +129,8 @@ extension OperationGateway {
 
     private func preview(run: UUID, scope: ProjectEditScope, requester: UUID, inputs: [ProjectEditInput],
                          pins: [UUID: ComponentFilePin], state: ServerState) throws -> ProjectEditRecord {
+        guard inputs.allSatisfy({ scope.allows($0.kind, path: $0.name, destination: $0.destination) })
+        else { throw ProjectIO.changed }
         let drafts = try ProjectEditCandidates.resolve(run: run, items: inputs, state: state)
         guard Set(drafts.keys) == Set(inputs.filter(\.model).map(\.id)),
               drafts.values.allSatisfy({ $0.utf8.count <= ProjectEditChoice.fileLimit && !$0.utf8.contains(0) })

@@ -98,12 +98,27 @@ struct ProjectEditScope {
     let policy: UUID?
     let grant: ProjectGrant
     let root: ComponentFilePin
+    let editBinding: ProjectEditBinding?
+
+    func allows(_ kind: ProjectEditKind, path: String, destination: String?) -> Bool {
+        editBinding?.access.allows(kind, path: path, destination: destination) ?? true
+    }
+
+    // Keep the old wire seal byte-for-byte when there has never been a
+    // separate edit grant. Every explicit change invalidates earlier plans.
+    func grantSeal() throws -> String {
+        let original = try TaskBasis.fingerprint(grant)
+        guard let editBinding else { return original }
+        return try TaskBasis.fingerprint([original, editBinding.revision.uuidString])
+    }
 
     func record(_ plan: ProjectEditPlan, requester: UUID, pins: [UUID: ComponentFilePin]) throws -> ProjectEditRecord {
-        guard let chat = scope.chat, let origin = scope.origin else { throw ProjectIO.changed }
+        guard let chat = scope.chat, let origin = scope.origin,
+              plan.items.allSatisfy({ allows($0.kind, path: $0.name, destination: $0.destination) })
+        else { throw ProjectIO.changed }
         var record = try ProjectEditRecord(plan: plan, root: root, pins: pins, workspace: scope.workspace,
             area: grant.area, chat: chat, origin: origin, binding: grant.binding.id, requester: requester,
-            grant: TaskBasis.fingerprint(grant), policy: policy)
+            grant: grantSeal(), policy: policy)
         record.plan.fingerprint = try record.proposalSeal()
         return record
     }
@@ -148,18 +163,38 @@ extension Policy {
         }
         try state.requireArea(area)
         try grant.validateHost(in: state)
+        let editBinding: ProjectEditBinding?
+        if state.editRevisions?[project] != nil || state.editFolders?[project] != nil {
+            let live = try editGrant(project: project, device: device, state: state, workspace: workspace)
+            guard live.grantor == grant.grantor, live.binding.access.mode != .readOnly,
+                  live.root.identity == "\(grant.root.device):\(grant.root.inode):\(grant.root.generation)" else {
+                throw ProjectIO.changed
+            }
+            editBinding = live.binding
+        } else {
+            editBinding = nil
+        }
         try grant.recheck()
         let root = try ComponentFilePin.choose(URL(fileURLWithPath: grant.path, isDirectory: true), directory: true)
         guard root.identity == "\(grant.root.device):\(grant.root.inode):\(grant.root.generation)" else {
             throw ProjectIO.changed
         }
         try ProjectEditScope.outsideWorkspace(root, workspace: workspace)
+        scope.area = area
+        scope.project = project
+        scope.chat = chat.id
+        scope.run = id
+        scope.origin = run.inputMessageID
+        let result = ProjectEditScope(scope: scope, policy: chat.approval?.version, grant: grant,
+                                      root: root, editBinding: editBinding)
         if let record {
             guard record.workspace == scope.workspace, record.area == area, record.chat == chat.id,
                   record.origin == run.inputMessageID, record.plan.run == id, record.plan.project == project,
                   record.binding == grant.binding.id, record.plan.device == grant.grantor,
                   record.root == root, record.policy == chat.approval?.version,
-                  record.grant == (try TaskBasis.fingerprint(grant)), record.plan.recoveryExpires > .now else {
+                  record.grant == (try result.grantSeal()), record.plan.recoveryExpires > .now,
+                  record.plan.items.allSatisfy({ result.allows($0.kind, path: $0.name, destination: $0.destination) })
+            else {
                 throw ProjectIO.changed
             }
             try state.requirePairedDevice(record.requester)
@@ -171,12 +206,7 @@ extension Policy {
                 else { throw ProjectIO.changed }
             }
         }
-        scope.area = area
-        scope.project = project
-        scope.chat = chat.id
-        scope.run = id
-        scope.origin = run.inputMessageID
-        return ProjectEditScope(scope: scope, policy: chat.approval?.version, grant: grant, root: root)
+        return result
     }
 }
 

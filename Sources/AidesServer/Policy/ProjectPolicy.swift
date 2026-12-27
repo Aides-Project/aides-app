@@ -134,3 +134,36 @@ extension Policy {
         }
     }
 }
+
+extension Policy {
+    /// The requester can be any active paired client. The selected execution
+    /// host must independently retain the original verified directory.
+    func editGrant(project: UUID, device: UUID, state: ServerState, workspace: URL,
+                   revision: UUID? = nil) throws -> ProjectEditGrant {
+        _ = try page(device, in: state)
+        guard let grant = state.editFolders?[project], grant.project == project,
+              grant.binding.revision == state.editRevisions?[project],
+              revision == nil || revision == grant.binding.revision else { throw ProjectIO.changed }
+        try grant.validate(in: state, workspace: workspace)
+        return grant
+    }
+
+    /// A ceiling on an already admitted request. The runtime must separately
+    /// prove its original user intent, live attempt, versions and recoverability.
+    func editRule(grant: ProjectEditGrant, setting: ApprovalSetting?, items: [ProjectEditItem],
+                  prior: [ProjectEditItem] = [], risk: ProjectEditRisk) throws -> OperationRule {
+        let access = grant.binding.access
+        try access.validate()
+        guard grant.binding.version == ProjectEditBinding.currentVersion,
+              grant.binding.target == grant.grantor, risk != .blocked,
+              items.allSatisfy({ access.allows($0.kind, path: $0.name, destination: $0.destination) })
+        else { return .blocked }
+        let size = ProjectEditBudget.classify(items, prior: prior)
+        guard size != .blocked else { return .blocked }
+        // ProjectAuthority.mode includes a legacy default of .ask. Only an
+        // explicit review setting can tighten a user's separate direct grant.
+        guard access.mode == .direct, setting?.mode != .ask, risk == .ordinary, size == .ordinary,
+              items.allSatisfy({ $0.kind == .create || $0.kind == .modify }) else { return .human }
+        return .routine
+    }
+}
