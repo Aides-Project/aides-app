@@ -2,6 +2,38 @@ import AidesCore
 import AppKit
 import SwiftUI
 
+extension ComponentPage {
+    /// Only a completed, visible collection can establish that there are no rows.
+    /// Option dictionaries and other metadata often arrive before the first page.
+    func primaryListEmpty(data: [String:ComponentJSON], fields: ComponentJSON) -> Bool {
+        var lists = Set<String>()
+        var hasLists = false
+        func collect(_ nodes: [ComponentJSON], visible: Bool) {
+            for node in nodes {
+                let shown = visible && (node["visibleWhen"] == nil || fields.flag(node.text("visibleWhen")))
+                if ["list", "table", "calendar"].contains(node.text("type")) {
+                    hasLists = true
+                    if shown { lists.insert(node.text("source")) }
+                } else {
+                    collect(node.items("children"), visible: shown)
+                }
+            }
+        }
+        collect(controls, visible: true)
+        let ids = hasLists ? lists : Set(sources.map(\.fieldID))
+        return !ids.isEmpty && ids.allSatisfy { id in
+            guard let source = sources.first(where: { $0.fieldID == id }), let value = data[id],
+                  !value.flag("partial"), ["", "ok", "success", "empty"].contains(value.text("status"))
+            else { return false }
+            // PageReadBatch supplies an empty placeholder before a search starts.
+            if let query = source["input"]?["query"]?.stringValue, query.hasPrefix("$state."),
+               fields.text(String(query.dropFirst(7))).trimmed.isEmpty { return false }
+            if let array = value.arrayValue ?? value["items"]?.arrayValue { return array.isEmpty }
+            return value.text("status") == "empty" && value["items"] == nil
+        }
+    }
+}
+
 struct PresentationRows: View {
     @Environment(\.desktopPalette) private var palette
     @Environment(\.componentMessages) private var messages
@@ -75,21 +107,14 @@ struct PresentationRows: View {
                     DesktopClearSearch(text: $search) { searchFocused = true }
                 }.desktopInput(.search)
                     .onChange(of:search) { page = 0; choose(nil) }
-                HStack {
-                    sortPicker
-                    Spacer()
-                    if filtered.count > pageSize {
-                        Button { page -= 1; choose(nil) } label: {
-                            Label(L10n.text("Previous page"),systemImage:"chevron.left")
-                        }.labelStyle(.iconOnly).disabled(page == 0)
-                        Text("\(page+1) / \((filtered.count + pageSize - 1) / pageSize)").monospacedDigit()
-                        Button { page += 1; choose(nil) } label: {
-                            Label(L10n.text("Next page"),systemImage:"chevron.right")
-                        }.labelStyle(.iconOnly).disabled((page+1)*pageSize >= filtered.count)
+                if filtered.count > pageSize {
+                    ViewThatFits(in: .horizontal) {
+                        HStack { sortPicker; Spacer(); pager(filtered.count) }.fixedSize()
+                        VStack(alignment: .leading) { sortPicker; pager(filtered.count) }
                     }
-                }.buttonStyle(.desktopFlat)
+                } else { sortPicker }
             }
-            if wide && !rows.isEmpty {
+            if wide && !matches.isEmpty {
                 HStack(spacing:10) {
                     ForEach(visible,id:\.key) { field in
                         Text(field.label).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
@@ -99,7 +124,10 @@ struct PresentationRows: View {
                     if let action { Button(action) {}.buttonStyle(.desktopFlat).hidden() }
                 }.padding(.horizontal,8).accessibilityHidden(true)
             }
-            if matches.isEmpty && !search.isEmpty { Text((messages?.message("ui.no_results") ?? L10n.text("No results"))).foregroundStyle(DesktopSecondary()) }
+            if filtered.isEmpty && !rows.isEmpty && !search.isEmpty {
+                Text(ccText("No records match this filter.", "没有符合此筛选条件的记录。"))
+                    .foregroundStyle(DesktopSecondary())
+            }
             LazyVStack(alignment:.leading,spacing:0) {
                 ForEach(matches,id:\.self) { index in
                     let item = rows[index]
@@ -158,6 +186,15 @@ struct PresentationRows: View {
         }
     }
 
+    private func pager(_ count: Int) -> some View {
+        HStack(spacing: 8) {
+            Button(L10n.text("Previous page")) { page -= 1; choose(nil) }.disabled(page == 0)
+            Text("\(page+1) / \((count + pageSize - 1) / pageSize)").monospacedDigit()
+            Button(L10n.text("Next page")) { page += 1; choose(nil) }
+                .disabled((page+1)*pageSize >= count)
+        }.buttonStyle(.desktopFlat)
+    }
+
     private var sortPicker: some View {
         let selection = Binding(get: { sort }, set: { key in
             descending = sort == key && !descending
@@ -183,12 +220,13 @@ struct PresentationRows: View {
 
     /// Compact rows have no shared column headers. Omit a secondary label
     /// only when its formatted value is blank, keeping explicit placeholders.
-    static func compactDetails(_ item: ComponentJSON, columns: [PageColumn]) -> String {
-        columns.lazy.filter { !$0.detailOnly }.dropFirst().compactMap { field -> String? in
+    static func compactDetails(_ item: ComponentJSON, columns: [PageColumn]) -> [String] {
+        let values = columns.lazy.filter { !$0.detailOnly }.dropFirst().compactMap { field -> String? in
             let value = field.display(item[field.key])
             guard !value.trimmed.isEmpty else { return nil }
             return field.label + " " + value
-        }.joined(separator:"  ·  ")
+        }
+        return Array(values.prefix(2))
     }
 
     @ViewBuilder private func cells(_ item: ComponentJSON) -> some View {
@@ -204,9 +242,9 @@ struct PresentationRows: View {
                     Text(first.display(item[first.key])).fontWeight(.medium).lineLimit(2)
                 }
                 let more = Self.compactDetails(item,columns:columns)
-                if !more.isEmpty {
-                    Text(more).desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).monospacedDigit()
-                        .lineLimit(3).fixedSize(horizontal:false,vertical:true)
+                ForEach(more.indices, id: \.self) { index in
+                    Text(verbatim:more[index]).desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).monospacedDigit()
+                        .lineLimit(2).fixedSize(horizontal:false,vertical:true)
                 }
             }.frame(maxWidth:.infinity,alignment:.leading)
         }
@@ -228,8 +266,11 @@ struct PresentationResult: View {
         let items = ComponentPage.rows(node["itemsKey"] == nil ? result : result[node.text("itemsKey")])
         VStack(alignment:.leading,spacing:10) {
             if !title.isEmpty { Text(title).desktopUIFont(.headline) }
-            if result.flag("partial") { Text(L10n.text("Some results are incomplete.")).foregroundStyle(DesktopWarning()) }
-            if items.isEmpty { Text((messages?.message("ui.no_results") ?? L10n.text("No results"))).foregroundStyle(DesktopSecondary()) }
+            if let issue = Self.notice(result: result, itemsKey: node["itemsKey"]?.stringValue) {
+                Text(issue.message).foregroundStyle(DesktopWarning())
+            } else if items.isEmpty {
+                Text(messages?.message("ui.no_results") ?? L10n.text("No results")).foregroundStyle(DesktopSecondary())
+            }
             ForEach(items.indices,id:\.self) { index in
                 let item = items[index]
                 if index > 0 { Divider() }
@@ -251,6 +292,17 @@ struct PresentationResult: View {
         }
         .padding(14).frame(maxWidth:.infinity,alignment:.leading)
         .background(palette.shade.color,in:RoundedRectangle(cornerRadius:10))
+    }
+
+    static func notice(result: ComponentJSON, itemsKey: String?) -> ExternalServiceState? {
+        let key = itemsKey ?? "items"
+        if (itemsKey != nil || result[key] != nil), ComponentPage.rows(result[key]).isEmpty {
+            if let issue = ExternalServiceState.notice(result) { return issue }
+            if result[key]?.arrayValue == nil || !["", "ok", "success", "empty"].contains(result.text("status")) {
+                return .unavailable
+            }
+        }
+        return result.flag("partial") ? .partial : nil
     }
 
     @ViewBuilder private func field(_ column: PageColumn, value: String) -> some View {

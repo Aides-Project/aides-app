@@ -6,7 +6,7 @@ import Foundation
 enum ExternalServiceState: String, CaseIterable, Error {
     case notConfigured, notApproved, signInRequired, expired, insufficientPermissions
     case healthNotLinked, adminConsentRequired, organizationPolicy, noResources, partial, rateLimited
-    case unavailable, offline, intervention, unknownResult, paused, disconnected, credentialUnavailable
+    case unavailable, offline, timedOut, intervention, unknownResult, paused, disconnected, credentialUnavailable
 
     static func resolve(_ value: String) -> Self? {
         switch value {
@@ -14,6 +14,7 @@ enum ExternalServiceState: String, CaseIterable, Error {
         case "missingReview": .notApproved
         case "reauthorizationRequired", "unauthorized": .signInRequired
         case "restricted", "denied", "forbidden": .insufficientPermissions
+        case "timeout": .timedOut
         case "unknown": .unknownResult
         case "confirmationRequired", "actionRequired": .intervention
         default: Self(rawValue: value)
@@ -23,13 +24,15 @@ enum ExternalServiceState: String, CaseIterable, Error {
     static func classify(_ error: Error) -> Self? {
         switch error {
         case let state as Self: state
+        case ServerError.response(408, _), ServerError.response(504, _): .timedOut
         case ServerError.response(429, _): .rateLimited
         case ServerError.response(403, _): .insufficientPermissions
         case ServerError.response(401, _): .signInRequired
         case let network as URLError:
             switch network.code {
             case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost,
-                 .cannotFindHost, .dnsLookupFailed, .timedOut: .offline
+                 .cannotFindHost, .dnsLookupFailed: .offline
+            case .timedOut: .timedOut
             default: nil
             }
         default: nil
@@ -81,6 +84,7 @@ enum ExternalServiceState: String, CaseIterable, Error {
         case .partial: L10n.text("Some results are incomplete.")
         case .rateLimited: L10n.text("The service is limiting requests. Wait before trying again.")
         case .unavailable: L10n.text("Operation unavailable.")
+        case .timedOut: ccText("The request timed out. Check for a result before trying again.", "请求超时。请先核实结果，再决定是否重试。")
         case .offline: L10n.text("The connection is offline. Reconnect and reload.")
         case .intervention: L10n.text("Review the pending request before continuing.")
         case .unknownResult: L10n.text("Delivery is unconfirmed. Check the destination before retrying.")
