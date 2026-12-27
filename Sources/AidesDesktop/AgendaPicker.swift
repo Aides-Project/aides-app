@@ -95,6 +95,7 @@ private struct AgendaSheet: View {
                 Text(L10n.text("Review access")).foregroundStyle(DesktopSecondary())
             }
         }
+        .buttonStyle(.desktopFlat)
         .padding(20)
         .frame(minWidth: 440, idealWidth: 650, minHeight: 400, idealHeight: 570, alignment: .topLeading)
         .accessibilityIdentifier("agenda-sheet")
@@ -120,7 +121,6 @@ private struct AgendaSheet: View {
 }
 
 private struct AgendaRows: View {
-    @Environment(\.desktopPalette) private var palette
     let client: ComponentClient
     let sources: [AgendaSource]
     let day: Date
@@ -141,7 +141,7 @@ private struct AgendaRows: View {
                 ForEach(sources) { source in
                     sourceStatus(source).task(id: retries[source.id]) { await load(source, week: week) }
                 }
-                if grouped.isEmpty && rows.count == sources.count {
+                if grouped.isEmpty && notices.isEmpty && rows.count == sources.count {
                     Text(L10n.text("No matching items in the loaded sources.")).foregroundStyle(DesktopSecondary())
                 }
                 LazyVStack(alignment: .leading, spacing: 10) {
@@ -168,7 +168,7 @@ private struct AgendaRows: View {
     private func sourceStatus(_ source: AgendaSource) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Button(source.label) { open(source) }.buttonStyle(.link).tint(palette.link)
+                Button(source.label) { open(source) }.desktopLink()
                 Spacer()
                 if rows[source.id] == nil && notices[source.id] == nil {
                     ProgressView().controlSize(.small)
@@ -178,7 +178,7 @@ private struct AgendaRows: View {
                         notices[source.id] = nil
                         retries[source.id, default: 0] += 1
                     }
-                    .accessibilityLabel(L10n.text("Reload") + " · " + source.label)
+                    .accessibilityLabel(L10n.text("Reload") + ", " + source.label)
                 }
             }
             if let notice = notices[source.id] {

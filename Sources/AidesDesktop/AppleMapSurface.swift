@@ -87,8 +87,11 @@ struct AppleMapSurface: View {
                 let distance = Measurement(value:meters,unit:UnitLength.meters)
                     .formatted(.measurement(width:.abbreviated,usage:.road))
                 let duration = Duration.seconds(seconds).formatted(.units(allowed:[.hours,.minutes,.seconds],width:.abbreviated,maximumUnitCount:2))
-                Label(L10n.text("Estimated route · \(distance) · \(duration)"),systemImage:"clock")
-                    .desktopUIFont(.body,weight:.medium)
+                VStack(alignment: .leading, spacing: 3) {
+                    Label(ccText("Estimated route", "预计路线"), systemImage: "clock").desktopUIFont(.body, weight: .medium)
+                    Text(verbatim: distance).monospacedDigit()
+                    Text(verbatim: duration).monospacedDigit()
+                }.accessibilityElement(children: .combine)
             }
             ForEach(places.indices,id:\.self) { index in
                 let place = places[index]
@@ -101,7 +104,8 @@ struct AppleMapSurface: View {
                     if let choose {
                         Button(chooseLabel ?? L10n.text("Choose point")) { choose(place.point) }
                             .buttonStyle(.desktopFlat)
-                            .accessibilityLabel(L10n.text("Choose \(place.name) · \(place.address) · \(place.point.label)"))
+                            .accessibilityLabel([chooseLabel ?? L10n.text("Choose point"), place.name, place.address, place.point.label]
+                                .filter { !$0.isEmpty }.joined(separator: ", "))
                     }
                 }.accessibilityElement(children:.contain)
             }
@@ -137,7 +141,8 @@ struct ChatMapSurface: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
-            Label(L10n.text("Apple Maps · \(device)"),systemImage:"map").desktopUIFont(.headline)
+            Label(L10n.text("Apple Maps"),systemImage:"map").desktopUIFont(.headline)
+            ReviewField(title: L10n.text("Execution Mac"), value: device)
             switch card.projection {
             case .places(let rows):
                 AppleMapSurface(places:rows,route:nil)

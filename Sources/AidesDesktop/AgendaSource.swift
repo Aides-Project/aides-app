@@ -83,7 +83,7 @@ struct AgendaSource: Identifiable, Equatable {
             let apple = connector["apple"]?["label"]?.stringValue
             let name = provider.service ?? client.entryTitle(page)
             return Self(epoch: client.epoch, binding: page, connector: connector, provider: provider,
-                        readable: readable, label: [name, apple, summary].compactMap { $0 }.joined(separator: " · "))
+                        readable: readable, label: [name, apple, summary].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
         }
         return sources.first?.binding == selected ? sources : []
     }
@@ -146,6 +146,7 @@ struct AgendaSource: Identifiable, Equatable {
                 guard ids.insert(Data(row.fieldID.utf8)).inserted else { incomplete = true; continue }
                 if !row.flag("deleted") && !row.flag("cancelled") { rows.append(row) }
             }
+            incomplete = incomplete || data.flag("partial") || data.text("status") == "partial"
             let next: Int?
             switch provider {
             case .tasks, .calendar:
@@ -165,8 +166,7 @@ struct AgendaSource: Identifiable, Equatable {
                 next = value == -1 ? nil : value
             }
             guard let next else {
-                let partial = revision == nil && (data.flag("partial") || data.text("status") == "partial")
-                return Result(items: rows, partial: incomplete || partial)
+                return Result(items: rows, partial: incomplete)
             }
             guard next > offset, next <= 10_000, rows.count < 2_000 else { break }
             offset = next

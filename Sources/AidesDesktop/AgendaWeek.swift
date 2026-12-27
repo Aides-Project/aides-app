@@ -78,7 +78,7 @@ struct AgendaWeek {
             if overdue { detail.append(L10n.text("Overdue")) }
             if plan != nil { detail.append(L10n.text("Planned for \(scheduled)")) }
             detail.append(due != nil ? L10n.text("Deadline \(deadline)") : L10n.text("No deadline"))
-            return [entry(day, sort: day, detail: detail.joined(separator: " · "), completed: completed)]
+            return [entry(day, sort: day, detail: detail.joined(separator: "\n"), completed: completed)]
         }
 
         if source.provider == .calendar {

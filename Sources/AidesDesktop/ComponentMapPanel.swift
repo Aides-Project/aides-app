@@ -15,16 +15,17 @@ struct ComponentMapPanel: View {
             HStack {
                 Text(verbatim:title).desktopUIFont(.title2,weight:.semibold)
                 Spacer()
+                ComponentSourceButton(workspace: workspace, client: client, binding: binding)
                 Button { restart = UUID() } label: {
                     Label(L10n.text("Reload"),systemImage:"arrow.clockwise")
-                }.buttonStyle(.plain).labelStyle(.iconOnly).help(L10n.text("Reload"))
+                }.buttonStyle(DesktopIconButtonStyle()).labelStyle(.iconOnly).help(L10n.text("Reload"))
                     .disabled(session?.locked == true && session?.current == true)
             }
             if ChatSession(workspace) == nil {
                 Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
             } else if let session, session.current {
                 let device = workspace.deviceLabel(session.target)
-                Text(L10n.text("Apple Maps · \(device)")).desktopUIFont(.headline)
+                ReviewField(title: L10n.text("Execution Mac"), value: device)
                 Text(L10n.text("Requests use the selected Mac. This Mac displays the Apple map."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 ComponentMapForm(workspace:workspace,session:session)
@@ -44,7 +45,10 @@ struct ComponentMapPanel: View {
         session?.close()
         session = nil
         problem = nil
-        guard let context = ChatSession(workspace), let device = context.device else { return }
+        guard let context = ChatSession(workspace), let device = context.device else {
+            problem = L10n.text("Device unavailable. Check access and reconnect.")
+            return
+        }
         let epoch = client.epoch
         do {
             let response = try await client.pageRequest("page",binding:binding)
@@ -63,7 +67,7 @@ struct ComponentMapPanel: View {
             }
             session = next
         } catch {
-            if !Task.isCancelled { problem = L10n.error(error.localizedDescription) }
+            if !Task.isCancelled { problem = AppleBindingSummary.loadFailure(error) }
         }
     }
 }
@@ -127,8 +131,12 @@ struct ComponentMapForm: View {
                 HStack { manualFields }
                 VStack(alignment:.leading) { manualFields }
             }
-            if let point = draft.from { Text(L10n.text("Start · \(point.label)")).monospacedDigit() }
-            if let point = draft.to { Text(L10n.text("Destination · \(point.label)")).monospacedDigit() }
+            if !latitude.trimmed.isEmpty && !longitude.trimmed.isEmpty && entered == nil {
+                Text(L10n.text("Enter latitude from −90 to 90 and longitude from −180 to 180."))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            }
+            if let point = draft.from { ReviewField(title: L10n.text("Route start"), value: point.label).monospacedDigit() }
+            if let point = draft.to { ReviewField(title: L10n.text("Destination"), value: point.label).monospacedDigit() }
             if routes {
                 DesktopPicker(L10n.text("Travel mode"), selection: $session.draft.mode, options: [
                     .init("walking", label("walking", "Walking")),
