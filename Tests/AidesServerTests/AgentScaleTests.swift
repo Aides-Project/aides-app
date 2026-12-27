@@ -138,6 +138,12 @@ struct AgentScaleTests {
             #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":\#(count)}}]}"#
         }
         let live = fixedState(state)
+        let evidence = try turn.evidence()
+        var resumed = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, recovering: true, componentStore: store, componentHost: f.service.host)
+        try await resumed.restore(evidence, latest: live)
+        #expect(resumed.readConstraint == turn.readConstraint)
+        #expect(resumed.readConstraint?.contains("at most \(limit)") == true)
         await #expect(throws: LookupFailure.self) { try await turn.evaluate(read(limit + 1), latest: live) }
         #expect(turn.reads == 0)
         _ = try await turn.evaluate(read(limit), latest: live)
