@@ -54,45 +54,9 @@ struct HealthTile: View {
         let available = choices
         let face = HealthTileFace(online: online, foreground: foreground, choices: available, session: session)
         let model = face.model(title: dashboardTitle ?? title, size: size, presentation: presentation)
-        WidgetFace(model: model, open: online && destination != nil ? open : nil) {
-            ComponentSourceButton(workspace: workspace, client: client, binding: binding)
-            switch face {
-            case .hidden:
-                if let first = available.first {
-                    DesktopActionMenu(ccText("Metric", "指标")) {
-                        Section {
-                            ForEach(available) { option in
-                                if let metric = HealthTileSession.Metric(rawValue: option.metric) {
-                                    Button(metric.name) { show(option, metric: metric) }
-                                        .accessibilityIdentifier("health-tile-" + metric.rawValue)
-                                }
-                            }
-                        } header: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(verbatim: first.label)
-                                Text(HealthTileFace.disclosure)
-                            }
-                        }
-                    }
-                    .controlSize(.small)
-                    .disabled(!foreground)
-                    .accessibilityLabel(ccText("Show one metric", "显示单项指标"))
-                    .accessibilityIdentifier("health-tile-select")
-                }
-            case let .reading(option, metric, result, _):
-                if result == .timedOut {
-                    let retry = ccText("Try again", "重试")
-                    Button(retry, systemImage: "arrow.clockwise") { show(option, metric: metric) }
-                        .help(retry)
-                        .accessibilityIdentifier("health-tile-retry")
-                }
-                let action = actionTitle(result)
-                Button(action, systemImage: hideIcon(result)) { session.clear() }
-                    .help(action)
-                    .accessibilityIdentifier("health-tile-hide")
-            case .offline, .setup:
-                EmptyView()
-            }
+        let navigateToReading: (() -> Void)? = online && destination != nil ? { self.open() } : nil
+        WidgetFace(model: model, open: navigateToReading) {
+            readingControls(face, available: available)
         }
         .onScrollVisibilityChange(threshold:0.01) { shown in
             visible = shown
@@ -101,6 +65,48 @@ struct HealthTile: View {
         .onChange(of:available) { session.clear() }
         .onChange(of:client.widgetRevision) { session.clear() }
         .healthPrivacy(workspace:workspace,client:client,binding:binding,expires:session.deadline) { session.clear() }
+    }
+
+    @ViewBuilder
+    private func readingControls(_ face: HealthTileFace, available: [HealthReviewChoice]) -> some View {
+        ComponentSourceButton(workspace: workspace, client: client, binding: binding)
+        switch face {
+        case .hidden:
+            if let first = available.first {
+                DesktopActionMenu(ccText("Metric", "指标")) {
+                    Section {
+                        ForEach(available) { option in
+                            if let metric = HealthTileSession.Metric(rawValue: option.metric) {
+                                Button(metric.name) { show(option, metric: metric) }
+                                    .accessibilityIdentifier("health-tile-" + metric.rawValue)
+                            }
+                        }
+                    } header: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: first.label)
+                            Text(HealthTileFace.disclosure)
+                        }
+                    }
+                }
+                .controlSize(.small)
+                .disabled(!foreground)
+                .accessibilityLabel(ccText("Show one metric", "显示单项指标"))
+                .accessibilityIdentifier("health-tile-select")
+            }
+        case let .reading(option, metric, result, _):
+            if result == .timedOut {
+                let retry = ccText("Try again", "重试")
+                Button(retry, systemImage: "arrow.clockwise") { show(option, metric: metric) }
+                    .help(retry)
+                    .accessibilityIdentifier("health-tile-retry")
+            }
+            let action = actionTitle(result)
+            Button(action, systemImage: hideIcon(result)) { session.clear() }
+                .help(action)
+                .accessibilityIdentifier("health-tile-hide")
+        case .offline, .setup:
+            EmptyView()
+        }
     }
 
     private func show(_ option: HealthReviewChoice, metric: HealthTileSession.Metric) {
