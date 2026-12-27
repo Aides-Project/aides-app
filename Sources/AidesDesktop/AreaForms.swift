@@ -329,7 +329,8 @@ struct NewProjectSheet: View {
         CreationEditor(title: L10n.text("New Project"), height: 220, workspace: workspace, changed: !name.isEmpty,
                        submitting: submitting, valid: valid, create: create) {
             if let area {
-                Label(area.name, systemImage: area.icon.displaySymbol).foregroundStyle(palette.secondary.color)
+                Label(SidebarName.area(area, in: workspace.state.areas), systemImage: area.icon.displaySymbol)
+                    .foregroundStyle(palette.secondary.color).fixedSize(horizontal: false, vertical: true)
                 DesktopEditableValue(L10n.text("Name"), value: name, initiallyEditing: true, onRevert: { [old = name] in name = old }) {
                     TextField(L10n.text("Name"), text: $name)
                         .labelsHidden().desktopInput(.name)

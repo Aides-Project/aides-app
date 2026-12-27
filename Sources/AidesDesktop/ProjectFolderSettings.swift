@@ -31,12 +31,16 @@ struct LinuxPreparationNote: View {
 struct ProjectNeedsArea: View {
     let workspace: Workspace
     let projectID: UUID
-    @ViewState private var destination: Area?
+    @ViewState private var destination: SidebarProjectAssignment?
+    @ViewState private var creating = false
+    @ViewState private var created: SidebarProjectAssignment?
     @ViewState private var submitting = false
 
     private var unassigned: Project? {
         workspace.state.projects.first { $0.id == projectID && $0.areaID == nil }
     }
+
+    private var busy: Bool { submitting || workspace.isWorking || ChatSession(workspace) == nil }
 
     var body: some View {
         ScrollView {
@@ -44,18 +48,25 @@ struct ProjectNeedsArea: View {
                 ContentUnavailableView {
                     Label(L10n.text("Choose an Area for this project"), systemImage: "folder.badge.questionmark")
                 } description: {
-                    Text(verbatim: project.name)
+                    Text(verbatim: SidebarName.project(project, in: workspace.state.projects))
                 } actions: {
                     if workspace.state.areas.isEmpty {
-                        Text(L10n.text("Create an Area and reopen project settings."))
+                        Button(L10n.text("New Area")) { creating = true }
+                            .buttonStyle(.desktopFlatProminent)
+                            .disabled(busy)
+                            .accessibilityIdentifier("project-new-area")
                     } else {
                         let areas = workspace.state.areas.sorted { $0.sortOrder < $1.sortOrder }
                         DesktopPicker(L10n.text("Choose an Area"), selection: Binding(
-                            get: { destination?.id },
-                            set: { id in destination = areas.first { $0.id == id } }
-                        ), options: areas.map { DesktopOption(Optional($0.id), $0.name, systemImage: $0.icon.displaySymbol) },
-                           showsLabel: false)
-                        .disabled(submitting || workspace.isWorking || ChatSession(workspace) == nil)
+                            get: { destination?.area },
+                            set: { id in
+                                guard let id, !busy else { return }
+                                destination = SidebarProjectAssignment(project: project, area: id, workspace: workspace)
+                            }
+                        ), options: areas.map {
+                            DesktopOption(Optional($0.id), SidebarName.area($0, in: areas), systemImage: $0.icon.displaySymbol)
+                        }, showsLabel: false)
+                        .disabled(busy)
                     }
                     if let error = workspace.error { Text(L10n.error(error)).foregroundStyle(DesktopWarning()) }
                 }
@@ -63,23 +74,38 @@ struct ProjectNeedsArea: View {
                 ContentUnavailableView(L10n.text("Unavailable"), systemImage: "folder.badge.questionmark")
             }
         }
-        .preference(key: SettingsBusyKey.self, value: submitting || destination != nil)
-        .onChange(of: ChatSession(workspace)) { destination = nil }
+        .preference(key: SettingsBusyKey.self, value: submitting || destination != nil || creating)
+        .onChange(of: ChatSession(workspace)) { destination = nil; created = nil; creating = false }
+        .sheet(isPresented: $creating, onDismiss: {
+            defer { created = nil }
+            if let created, created.current(in: workspace) { destination = created }
+        }) {
+            NewAreaSheet(workspace: workspace) { id in
+                guard let project = unassigned else { return }
+                created = SidebarProjectAssignment(project: project, area: id, workspace: workspace)
+            }
+        }
         .alert(L10n.text("Assign to This Area"), isPresented: Binding(
-            get: { destination != nil }, set: { if !$0 { destination = nil } }), presenting: destination) { area in
+            get: { destination != nil }, set: { if !$0 { destination = nil } }), presenting: destination) { request in
             Button(L10n.text("Assign to This Area")) {
-                guard !submitting, let session = ChatSession(workspace) else { return }
+                guard !busy, request.project == projectID, request.current(in: workspace) else { return }
                 submitting = true
                 Task {
                     defer { submitting = false }
-                    guard session == ChatSession(workspace), !workspace.isWorking, unassigned != nil,
-                          workspace.state.areas.contains(where: { $0.id == area.id && $0.name == area.name }) else { return }
-                    await workspace.adoptProject(projectID, into: area.id)
+                    guard !workspace.isWorking, request.current(in: workspace) else { return }
+                    await workspace.adoptProject(request.project, into: request.area)
                 }
             }
+            .disabled(busy || !request.current(in: workspace))
             Button(L10n.text("Cancel"), role: .cancel) {}.keyboardShortcut(.defaultAction)
-        } message: { area in
-            Text(L10n.text("Assign \(unassigned?.name ?? "") and its chats to \(area.name)?"))
+        } message: { request in
+            if request.current(in: workspace) {
+                Text(L10n.text("Assign \(request.projectName) and its chats to \(request.areaName)?") + "\n\n" +
+                     ccText("The Area’s instructions and component permissions will apply. You can’t move this project to another Area.",
+                            "该领域的指令和组件权限将适用。分配后无法将项目改到其他领域。"))
+            } else {
+                Text(ccText("The project or workspace changed. Cancel and check again.", "项目或工作区已变化，请取消并重新核对。"))
+            }
         }
     }
 }
