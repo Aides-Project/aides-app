@@ -20,7 +20,7 @@ struct HubSpotNativePanel: View {
         VStack(alignment:.leading,spacing:10) {
             Text(verbatim:label("Portal ","门户 ") + access.portal).desktopUIFont(.headline)
             Text(verbatim:access.accountLabel)
-                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).lineLimit(2).help(access.accountLabel)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
             ViewThatFits(in:.horizontal) {
                 HStack { roots }.fixedSize()
                 VStack(alignment:.leading) { roots }
@@ -55,6 +55,7 @@ struct HubSpotNativePanel: View {
         }
         .frame(maxWidth:.infinity,alignment:.leading)
         .fixedSize(horizontal:false,vertical:true)
+        .buttonStyle(.desktopFlat)
         .privacySensitive()
     }
 
@@ -81,7 +82,7 @@ struct HubSpotNativePanel: View {
     private func picker(_ selection: HubSpotNativeSelection, _ title: String) -> some View {
         DesktopPicker(title, selection: $picked, options: [
             DesktopOption("", selection.read.name == "stages" ? label("All stages","全部阶段") : label("Choose…","请选择…"))
-        ] + selection.rows.map { DesktopOption($0.fieldID, $0.fieldID + " · " + $0.text("title")) })
+        ] + NativeReportLabel.options(selection.rows))
         .accessibilityIdentifier("hubspot-select-" + selection.read.name)
     }
 
@@ -96,7 +97,7 @@ struct HubSpotNativePanel: View {
             field(label("Owner ID (optional)","负责人 ID（选填）"),text:$owner,key:"owner")
             if !validOwner { note("Enter a numeric owner ID.","请输入数字形式的负责人 ID。") }
             if access.allowed.contains("deals") {
-                note("Expected close · UTC · YYYY-MM-DD (optional)","预计成交日 · UTC · YYYY-MM-DD（选填）")
+                note("Expected close date (optional, YYYY-MM-DD in UTC)","预计成交日（选填，按 UTC 填写 YYYY-MM-DD）")
                 HStack {
                     field(label("From","开始"),text:$start,key:"start")
                     field(label("Through","结束"),text:$end,key:"end")
@@ -143,10 +144,15 @@ struct HubSpotNativePanel: View {
             let parts = [label("Pipeline ","销售管道 ") + read.input.text("pipeline"),
                          read.input.text("stage").isEmpty ? "" : label("Stage ","阶段 ") + read.input.text("stage"),
                          read.input.text("owner").isEmpty ? "" : label("Owner ","负责人 ") + read.input.text("owner")]
-            Text(verbatim:parts.filter { !$0.isEmpty }.joined(separator:" · ")).desktopUIFont(.callout)
+            NativeReportLine {
+                ForEach(parts.filter { !$0.isEmpty }, id: \.self) { part in Text(verbatim: part) }
+            }.desktopUIFont(.callout)
         }
         if result["start"] != nil {
-            Text(verbatim:"UTC · " + result.text("start") + " – " + result.text("end")).desktopUIFont(.callout)
+            Text(verbatim:result.text("start") + " – " + result.text("end") + " UTC").desktopUIFont(.callout)
+        }
+        if result.text("status") == "empty" {
+            note("No matching records on this page.", "本页没有符合条件的记录。")
         }
         if result.text("status") == "unknown" || selection.rows.contains(where:{ $0.text("followup") == "unknown" }) {
             Text(label("Insufficient visibility. Missing records cannot rule out prior contact or planned follow-up.",
@@ -158,7 +164,7 @@ struct HubSpotNativePanel: View {
                 .foregroundStyle(DesktopWarning())
         }
         if read.input["page"] != nil {
-            HStack {
+            NativeReportLine {
                 if let back = selection.turn(to:read.page-1) { send(back,label("Previous","上一页")) }
                 Text(verbatim:label("Page ","第 ") + String(read.page) + label(""," 页"))
                 if let next = selection.turn(to:read.page+1) { send(next,label("Next","下一页")) }

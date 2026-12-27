@@ -33,7 +33,8 @@ struct ShopNativePanel: View {
             if access.allowed.contains("orders") {
                 DisclosureGroup(label("Recent orders","近期订单")) {
                     VStack(alignment:.leading) {
-                        TextField(label("Days · 1–60 UTC","天数 · 1–60 天，UTC"),text:$days)
+                        Text(label("Days to include (1–60, UTC)","查询天数（1–60 天，UTC）"))
+                        TextField(label("Days","天数"),text:$days)
                             .desktopInput().accessibilityIdentifier("shop-days")
                         if let read = ShopNativeRead.first("orders",shop:access.shop,days:days) {
                             send(read,label("Read orders","读取订单"))
@@ -46,7 +47,7 @@ struct ShopNativePanel: View {
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if widget && selection == nil && access.allowed.contains("low") {
-                Text(verbatim:label("Widget location · ","小组件地点 · ") + fields.text("location"))
+                Text(verbatim:label("Widget location #","小组件地点 #") + fields.text("location"))
                 threshold(fields.text("location"))
             }
             if let selection {
@@ -64,6 +65,7 @@ struct ShopNativePanel: View {
         .onChange(of:selection?.result) { selected = "" }
         .frame(maxWidth:.infinity,alignment:.leading)
         .fixedSize(horizontal:false,vertical:true)
+        .buttonStyle(.desktopFlat)
         .privacySensitive()
     }
 
@@ -115,22 +117,29 @@ struct ShopNativePanel: View {
         let result = selection.result, input = selection.read.input, key = selection.read.name
         Text(verbatim:title(key)).desktopUIFont(.headline)
         if key == "orders" {
-            Text(verbatim:"UTC · " + utc(result.text("from")) + " – " + utc(result.text("to")))
+            if result["from"] != nil, result["to"] != nil {
+                Text(verbatim:utc(result.text("from")) + " – " + utc(result.text("to")) + " UTC")
+            }
             if selection.rows.contains(where:{ $0["payment"] == nil }) {
                 Text(label("A missing payment status is unknown.","缺失的付款状态为未知。"))
             }
         } else {
-            if key == "variants" { Text(verbatim:label("Product · ","商品 · ") + input.text("product")) }
+            if key == "variants" { Text(verbatim:label("Product #","商品 #") + input.text("product")) }
             if key == "levels" {
-                Text(verbatim:label("Inventory item · ","库存项 · ") + input.text("item"))
+                Text(verbatim:label("Inventory item #","库存项 #") + input.text("item"))
                 if result["tracked"] == .bool(false) { Text(label("Not tracked","未追踪")) }
             }
             if key == "low" {
-                Text(verbatim:result.text("warehouse") + " · " + input.text("location") +
-                     label(" · Available < "," · 可售 < ") + (input["threshold"]?.printable ?? "—"))
+                NativeReportLine {
+                    if let warehouse = result["warehouse"]?.stringValue { Text(verbatim: warehouse) }
+                    Text(verbatim:label("Location #","地点 #") + input.text("location"))
+                    Text(verbatim:label("Available < ","可售 < ") + (input["threshold"]?.printable ?? "—"))
+                }
             }
-            Text(verbatim:label("Checked at ","查询时间 ") + utc(result.text("asOf")) + " UTC")
-                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            if !result.text("asOf").isEmpty {
+                Text(verbatim:label("Checked at ","查询时间 ") + utc(result.text("asOf")) + " UTC")
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            }
         }
         if selection.ready {
             if result.text("status") == "partial" || selection.read.page == 10 {
@@ -141,21 +150,28 @@ struct ShopNativePanel: View {
                 let checked = label("Checked ","已查 ") + (result["checked"]?.printable ?? "—")
                 let unknown = label("Unknown ","未知 ") + (result["unknown"]?.printable ?? "—")
                 let untracked = label("Untracked ","未追踪 ") + (result["untracked"]?.printable ?? "—")
-                Text(verbatim:[checked,unknown,untracked].joined(separator:" · ")).desktopUIFont(.callout)
+                NativeReportLine {
+                    if result["checked"] != nil { Text(verbatim:checked) }
+                    if result["unknown"] != nil { Text(verbatim:unknown) }
+                    if result["untracked"] != nil { Text(verbatim:untracked) }
+                }.desktopUIFont(.callout)
             }
-            if selection.rows.isEmpty {
+            if selection.rows.isEmpty && result.text("status") != "partial" {
                 Text(label("No matches on this page. Missing counts are unknown.","本页无匹配项。缺失数量为未知。"))
             }
         } else if result.text("status") == "rateLimited" {
-            Text(verbatim:label("Rate limited. Retry after (seconds) · ","已限流。请等待以下秒数再试 · ") +
-                 (result["retryAfter"]?.printable ?? "—"))
+            if let wait = result["retryAfter"]?.intValue {
+                Text(label("Rate limited. Try again after \(wait) seconds.", "已限流，请在 \(wait) 秒后重试。"))
+            } else {
+                Text(label("Rate limited. Try again later.", "已限流，请稍后重试。"))
+            }
         } else {
             Text(label("Offline. Reconnect before retrying.","离线。请重新连接后再试。"))
         }
     }
 
     private func pagination(_ selection: ShopNativeSelection) -> some View {
-        HStack {
+        NativeReportLine {
             let page = selection.read.page
             if let read = selection.turn(to:page-1) { send(read,label("Previous","上一页")) }
             Text(verbatim:label("Page ","第 ") + String(page) + label(""," 页"))
@@ -168,18 +184,21 @@ struct ShopNativePanel: View {
         let key = selection.read.name
         DesktopPicker(title(key == "low" ? "variants" : key), selection: $selected, options: [
             DesktopOption("", label("Choose…","请选择…"))
-        ] + selection.rows.map { DesktopOption($0.fieldID, $0.text("title") + " · " + $0.fieldID) })
+        ] + NativeReportLabel.options(selection.rows))
         .accessibilityIdentifier("shop-select-" + key)
         if let row = selection.rows.first(where:{ $0.fieldID == selected }) {
             if ["variants","inventory","low"].contains(key) {
-                Text(verbatim:label("Inventory item · ","库存项 · ") + row.text("item"))
+                Text(verbatim:label("Inventory item #","库存项 #") + row.text("item"))
                 if !row.flag("tracked") { Text(label("Not tracked","未追踪")) }
             }
             if key == "levels" {
                 let unknown = label("Unknown","未知")
                 let available = label("Available ","可售 ") + (row["available"]?.printable ?? unknown)
                 let onHand = label("On hand ","在手 ") + (row["onHand"]?.printable ?? unknown)
-                Text(verbatim:available + " · " + onHand)
+                NativeReportLine {
+                    Text(verbatim: available)
+                    Text(verbatim: onHand)
+                }
             }
             if row["active"] == .bool(false) {
                 Text(label("Inactive location or stock level","地点或库存记录已停用"))

@@ -64,11 +64,13 @@ struct HubSpotTile: View {
                     ProgressView().controlSize(.small)
                 } else if let failure = session.failure {
                     Text(verbatim:failure).foregroundStyle(DesktopWarning())
-                    Text(verbatim:copy.message("tile.error") ?? login).foregroundStyle(DesktopSecondary())
+                    Text(label("Open the portal to check due tasks.", "请打开此门户核对到期任务。"))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 } else {
-                    Text(verbatim:login).foregroundStyle(DesktopSecondary())
+                    Text(label("Refresh the due count in the HubSpot view.", "请在 HubSpot 页面刷新到期任务数。"))
+                        .foregroundStyle(DesktopSecondary())
                 }
-                Button(label("Open HubSpot", "打开 HubSpot")) { open(grant) }
+                Button(label("Open HubSpot view", "打开 HubSpot 页面")) { open(grant) }
                     .buttonStyle(.desktopFlat)
                     .accessibilityIdentifier("hubspot-tile-open")
                     .accessibilityHint(label("Review tasks in this portal.", "在此门户中核对任务。"))
@@ -117,9 +119,11 @@ struct HubSpotTile: View {
                 if partial {
                     Text(ExternalServiceState.partial.message).foregroundStyle(DesktopWarning())
                 }
-                Text(verbatim:label("Updated \(time) · Valid for up to 60 seconds",
-                                    "更新于 \(time) · 最长有效期 60 秒"))
-                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                let until = receipt.deadline.formatted(.dateTime.locale(L10n.locale).hour().minute().second())
+                NativeReportLine {
+                    Text(label("Updated \(time)", "更新于 \(time)"))
+                    Text(label("Hidden at \(until)", "将于 \(until) 隐藏"))
+                }.desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             .accessibilityElement(children:.combine)
         case .unknown:

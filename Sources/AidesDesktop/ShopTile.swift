@@ -63,14 +63,8 @@ struct ShopTile: View {
         let deadline = session.deadline
         VStack(alignment:.leading,spacing:10) {
             HStack(alignment:.firstTextBaseline) {
-                let heading = Text(verbatim:title).desktopUIFont(.title3,weight:.semibold)
+                Text(verbatim:title).desktopUIFont(.title3,weight:.semibold)
                     .frame(maxWidth:.infinity,alignment:.leading)
-                if let grant, client.pageDestination("shopify",from:binding) != nil {
-                    Button { open(grant) } label: { heading }
-                        .buttonStyle(.plain)
-                        .help(label("Open the same location and threshold", "按相同地点和阈值打开详情"))
-                        .accessibilityIdentifier("shopify-tile-open")
-                } else { heading }
                 ComponentSourceButton(workspace:workspace,client:client,binding:binding)
             }
             if !online {
@@ -113,11 +107,15 @@ struct ShopTile: View {
 
     @ViewBuilder private func controls(_ grant: ShopTileAccess) -> some View {
         let filter = grant.filter
-        Text(verbatim:filter.shop + " · " + grant.accountLabel).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-        Text(verbatim:label("Location #\(filter.location) · Available < \(filter.threshold)",
-                            "地点 #\(filter.location) · 可售少于 \(filter.threshold) 件"))
-            .desktopUIFont(.callout).monospacedDigit()
-        HStack {
+        NativeReportLine {
+            Text(verbatim:filter.shop)
+            Text(verbatim:grant.accountLabel)
+        }.desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+        NativeReportLine {
+            Text(label("Location #\(filter.location)","地点 #\(filter.location)"))
+            Text(label("Available < \(filter.threshold)","可售少于 \(filter.threshold) 件"))
+        }.desktopUIFont(.callout).monospacedDigit()
+        NativeReportLine {
             Button(label("Check first page", "检查第一页")) {
                 guard grant == access else { return }
                 clear()
@@ -129,6 +127,10 @@ struct ShopTile: View {
             if session.busy || session.snapshot != nil {
                 Button(session.busy ? L10n.text("Cancel") : label("Hide", "隐藏")) { clear() }
                     .accessibilityIdentifier("shopify-tile-clear")
+            }
+            if client.pageDestination("shopify",from:binding) != nil {
+                Button(label("Open this stock filter","打开此库存筛选")) { open(grant) }
+                    .accessibilityIdentifier("shopify-tile-open")
             }
         }.buttonStyle(.desktopFlat)
     }
@@ -150,12 +152,15 @@ struct ShopTile: View {
     @ViewBuilder private func rows(_ stock: ShopTileStock) -> some View {
         let time = stock.asOf.formatted(.dateTime.locale(L10n.locale).month().day().hour().minute())
         Text(verbatim:stock.warehouse).desktopUIFont(.headline)
-        Text(verbatim:label("Updated \(time) · Checked \(stock.checked)", "更新于 \(time) · 已检查 \(stock.checked) 项"))
-            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+        NativeReportLine {
+            Text(label("Updated \(time)", "更新于 \(time)"))
+            Text(label("Checked \(stock.checked)", "已检查 \(stock.checked) 项"))
+        }.desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         if stock.unknown > 0 || stock.untracked > 0 {
-            Text(label("Missing quantities \(stock.unknown) · Untracked \(stock.untracked)",
-                       "数量缺失 \(stock.unknown) 项 · 未追踪 \(stock.untracked) 项"))
-                .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+            NativeReportLine {
+                if stock.unknown > 0 { Text(label("Missing quantities \(stock.unknown)", "数量缺失 \(stock.unknown) 项")) }
+                if stock.untracked > 0 { Text(label("Untracked \(stock.untracked)", "未追踪 \(stock.untracked) 项")) }
+            }.desktopUIFont(.caption).foregroundStyle(DesktopWarning())
         }
         if stock.variants.isEmpty {
             Text(label("No measured matches on this page.", "本页没有可确认的低库存项。")).foregroundStyle(DesktopSecondary())
@@ -164,8 +169,10 @@ struct ShopTile: View {
         ForEach(stock.variants.prefix(limit)) { row in
             VStack(alignment:.leading,spacing:2) {
                 Text(verbatim:row.title).lineLimit(2)
-                Text(verbatim:"#\(row.id) · " + label("Available \(row.available)", "可售 \(row.available) 件"))
-                    .monospacedDigit().foregroundStyle(DesktopSecondary()).desktopUIFont(.caption)
+                NativeReportLine {
+                    Text(label("Available \(row.available)", "可售 \(row.available) 件"))
+                    Text(verbatim:"#\(row.id)")
+                }.monospacedDigit().foregroundStyle(DesktopSecondary()).desktopUIFont(.caption)
             }
             .accessibilityElement(children:.combine)
         }

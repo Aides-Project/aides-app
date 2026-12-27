@@ -15,6 +15,15 @@ struct NativeReportLine<Content: View>: View {
 }
 
 enum NativeReportLabel {
+    @MainActor static func options(_ rows: [ComponentJSON]) -> [DesktopOption<String>] {
+        let counts = Dictionary(grouping: rows, by: { $0.text("title") })
+        return rows.map { row in
+            let title = row.text("title")
+            let name = Self.name(title, id: row.fieldID, duplicates: (counts[title]?.count ?? 0) > 1)
+            return DesktopOption(row.fieldID, name)
+        }
+    }
+
     /// A resource ID can be the only name. Use it also for ambiguous choices,
     /// never as the identity of the picker selection.
     static func name(_ title: String, id: String, duplicates: Bool) -> String {
