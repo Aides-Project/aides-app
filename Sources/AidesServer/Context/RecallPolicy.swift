@@ -117,6 +117,8 @@ enum RecallPolicy: String, Codable, Sendable {
 
     var excludesHistory: Bool { self == .excluded || self == .selectedOnly }
 
+    fileprivate static let limitAnswer = #"(?:restrict|confine|limit) (?:yourself|(?:the|your) (?:answer|response|reply)) to"#
+
     static func direct(_ text: String, preservingNames: Bool = false) -> String {
         let quotes = #"(?m)^\s*>[^\n]*|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|(?<![A-Za-z])'(?:[^']|(?<=[A-Za-z])'(?=[A-Za-z]))*'|\x60[^\x60]*\x60"#
         guard preservingNames, text.contains(".") else {
@@ -140,7 +142,7 @@ enum RecallPolicy: String, Codable, Sendable {
     /// only exclusion checks and never adds a positive request to read.
     static func vetoText(_ direct: String) -> String {
         direct.replacingOccurrences(
-            of:#"(?:不要|请勿|别|不必)忽略|\b(?:do not|don['’]t|never|not to) (?:ignore|disregard)\b"#,
+            of:#"(?:不要|请勿|别|不必|不需要|无需)(?:忽略|避开|排除)|\b(?:do not|don['’]t|never|not to) (?:ignore|disregard|exclude|leave out|leave(?= [^.!?,\n]{1,40} out\b))\b"#,
             with:" ",options:[.regularExpression,.caseInsensitive])
     }
 
@@ -150,36 +152,41 @@ enum RecallPolicy: String, Codable, Sendable {
         }
         let memory = #"(?:记忆|过去的?信息|以前的记录|\b(?:memor(?:y|ies)|(?:(?:my|saved) notes?|saved facts?)|(?:prior|earlier|previous|past) (?:information|context|notes?))\b)"#
         let veto = #"(?:不要|不许|不用|不必|禁止|请勿|别|无需|忽略|不使用|\b(?:do not|don['’]t|never|without|no|ignore)\b)"#
-        let attached = #"(?:我?(?:刚{1,2})?(?:发|上传|附|提供)的|所附)\s*"#
+        let attached = #"(?:(?:我|此处)?(?:刚[才刚]?)?(?:发|上传|附上?|提供)的|所附|随信)\s*"#
         let material = #"\s*(?:\#(attached)pdfs?\b|(?:\#(attached))?(?:(?:这[份个些张]|本次|本|以下)\s*)?(?:(?:所选|选[择中])的?(?:材料|资料|附件|文档|文件)|附件|文档|文件)(?!名))"#
-        let english = #"(?:documents?|files?|attachments?|attached pdfs?|selection|selected (?:material|sources?))\b"#
+        let english = #"(?:documents?|(?:text )?files?|attachments?|attached pdfs?|selection|selected (?:material|sources?))\b"#
+        // An exception narrows the source only when the rest are expressly
+        // excluded. Merely mentioning another document is not a selection.
+        let except = #"除\#(material)(?:以)?外[，,\s]*\#(veto)(?:再)?(?:参考|使用|读|看)(?:任何|其他|其余)(?:资料|材料|来源|文档|文件)"#
         let only = #"(?:只|仅)(?:能|可)?(?:限于?|以|用|使用|从|按|根据|依据|概括|看|查看|读|总结|参考|分析|核对|基于)"# + material +
-            #"|以"# + material + #"\s*(?:作)?为唯一(?:来源|依据)|\b(?:(?:only|just|solely|exclusively)\s+(?:(?:use|using|from|in|on|summarize|analyze|the|this|my|these|attached|selected)\s+){0,5}"# +
-            english + #"|"# + english + #"\s+(?:only|alone|in isolation|as (?:the )?(?:sole|only) source)\b)"#
+            #"|以\#(material)\s*(?:作)?为唯一(?:来源|依据)|\#(except)"# +
+            #"|\b(?:(?:only|just|solely|exclusively|\#(Self.limitAnswer))\s+(?:(?:use|using|from|in|on|summarize|analyze|the|this|my|these|attached|enclosed|selected)\s+){0,5}"# +
+            english + #"|"# + english + #"\s+(?:only|alone|in isolation|(?:as|is) (?:the )?(?:sole|only) (?:permitted )?source)\b)"#
         let compare = #"(?:结合|沿用|对照|根据|参照)(?:本?项目的?|我[们的]*)?(?:记忆|上次|之前|以往|已保存)|\b(?:using|use|apply|against|with|compare to)\s+(?:(?:my|our|the|project)\s+)*(?:saved|prior|previous|last|memor(?:y|ies))\b"#
         let direct = Self.direct(text)
         let explicit = Self.vetoText(direct)
         // Apply the exclusion to the whole chat only when the chat itself
         // is the object, not a topic within it or a quoted instruction.
         // The user may put the object before the prohibition in Chinese.
-        let prior = #"(?:以上|前面|之前|上次|先前|以前|过去)"#
+        let prior = #"(?:以上|前面|之前|上次|先前|以前|过去|此前|早先)"#
         let turns = #"(?:prior|earlier|previous|past) (?:messages?|chats?|conversations?|turns?)"#
         let discussion = #"(?:what|anything) (?:I|we) (?:said|wrote|discussed) (?:earlier|previously|before)"#
-        let conversation = #"(?:上文|(?:聊天|对话)(?:记录|历史)|历史记录|(?:历史|\#(prior))的?(?:(?:任何|所有|全部)的?)?(?:聊天|对话|消息)|\#(prior)说过的(?:内容|话)|\b(?:history|\#(turns)|\#(discussion))\b)"#
-        let negative = "(?:" + veto + #"|不参考|忘掉|\b(?:disregard|use nothing from)\b)"#
+        let discussionZH = #"\#(prior)(?:说|聊)过的(?:任何|所有|全部)?(?:内容|话|事)"#
+        let conversation = #"(?:上文|(?:聊天|对话)(?:记录|历史)|历史记录|(?:历史|\#(prior))的?(?:(?:任何|所有|全部)的?)?(?:聊天|对话|消息)|\#(discussionZH)|\b(?:history|\#(turns)|\#(discussion))\b)"#
+        let negative = "(?:" + veto + #"|不(?:参考|看|引用)|忘掉|排除|\b(?:disregard|exclude|leave out|use nothing from)\b)"#
         // Bare 历史 must be the complete object, not the beginning of a
         // subject like 历史课 or the suffix of an unrelated topic's history.
         let action = #"(?:再)?(?:参考|使用|考虑|查看|结合|查阅?|搜索)?"#
         let history = negative + action + #"\s*历史(?=\s*(?:[，。！？,;；.!?\n]|$))"#
-        let whole = history + #"|\bleave (?:the |our )?\#(turns) out\b|"# +
+        let whole = history + #"|\bleave (?:all |any )?(?:the |our )?\#(turns) out\b|"# +
             negative + #"[^，。！？,;；.!?\n]{0,40}"# + conversation +
             #"(?:(?:中|里)?的?(?:任何|所有|全部)的?(?:内容|信息|消息|记录))?"# +
             #"(?!\s*(?:中|里|关于|的|(?:提[及到]|所述)的(?!(?:全部|任何|所有))|\b(?:about|regarding|on|containing|that|which)\b))|"# +
-            conversation + #"(?:都|全部)?\s*"# + negative + action
+            conversation + #"(?:都|全部|一律)?\s*"# + negative + action
         // Scope belongs to a direct positive clause. "Do not only use
         // the attachment" is a comparison, not a restriction.
         let affirmative = direct.replacingOccurrences(
-            of:veto + #"\s*(?:仅仅|仅|只|(?:use |read |look at )?(?:only|just))"#,
+            of:veto + #"\s*(?:仅仅|仅|只|\#(Self.limitAnswer)|(?:use |read |look at )?(?:only|just))"#,
             with:" ",options:[.regularExpression,.caseInsensitive])
         let help = #"^\s*(?:(?:请问)?(?:如何|怎样|怎么)\s*(?:只|仅)|how (?:can|do|would) (?:i|we) (?:use only|only use)\b)"#
         if matches(only,in:affirmative) && !matches(help,in:affirmative) {
@@ -210,7 +217,9 @@ enum LookupScope: String, Codable, Sendable {
     static func fileSubject(_ text: String) -> String? {
         let direct = RecallPolicy.direct(text).lowercased()
         let pattern = #"(?:^|[，,。；;!！?？\n]|\.\s+)\s*(?:请|please )?(?:(?:只|仅)(?:查看|读取?|打开)|(?:only (?:read|open)|(?:read|open) only) (?:the )?)\s*"#
-        guard let start = direct.range(of:pattern,options:.regularExpression) else { return nil }
+        // "Read only the attached file" is not the title of a library copy.
+        guard let start = direct.range(of:pattern,options:.regularExpression),
+              RecallPolicy(text) != .selectedOnly else { return nil }
         let subject = direct[start.upperBound...].prefix { !"，,。；;!！?？\n".contains($0) }
         return String(subject.prefix(128)).components(separatedBy:". ")[0].trimmingCharacters(in:.whitespaces)
     }
@@ -219,7 +228,8 @@ enum LookupScope: String, Codable, Sendable {
         let direct = RecallPolicy.direct(original)
         let text = direct.lowercased()
         let veto = #"(?:禁止|不(?:允许|要|可|准|得|用|必|希望|需要|是让)|没有让|请勿|(?<!分)别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
-        let exclusive = #"(?:只|仅)(?:用|以|使用|根据|依据|按|看|基于)(?:下文|我?(?:发的?|这|本)(?:一?[条轮]|则)的?(?:消息|信息|提供|内容))|\b(?:use only|only use|based (?:solely|only) on|using only) (?:this|the current) (?:message|prompt)\b"#
+        let exclusive = #"(?:只|仅)(?:用|以|凭|使用|根据|依据|按|看|基于)(?:下文|我?(?:发的?|这|本)(?:一?[条轮]|则)的?(?:消息|信息|提供|内容))"# +
+            #"|\b(?:(?:use only|only use|based (?:solely|only) on|using only) (?:this|the current) (?:message|prompt)|use this (?:question|message|prompt) alone)\b"#
         let lookup = #"(?:查[询找阅看]?|核对|对照|检索|搜索|打开|读取?|访问|\b(?:look(?:ing)?|search(?:ing)?|check(?:ing)?|verif(?:y|ying)|consult(?:ing)?|open(?:ing)?|read(?:ing)?|pull|inspect|access(?:ing)?)\b)"#
         let use = #"(?:使用|用|调(?:用)?|执行|\b(?:us(?:e|ing)|call(?:ing)?|invok(?:e|ing)|run(?:ning)?)\b)"#
         let assets = #"(?:资料库|知识库|文件|文档|材料|附件|\b(?:library|files?|documents?|attachments?)\b)"#
@@ -231,7 +241,7 @@ enum LookupScope: String, Codable, Sendable {
         // Separate what the user supplies from positive instructions to
         // consult another source. A question mark in quoted input is inert.
         let supplied = #"(?:当前|这|本|下|以[下上])(?:一?段|一?条|一?句|一?行)?(?:文字|文本|段落|内容|消息|话|记录)|本段|\b(?:this|these|current|following|below) (?:message|information|facts?|passage|text|line)|\b(?:text|passage|line) (?:below|above|i (?:am )?past)"#
-        let limited = #"(?:只|仅|按本|根据本|\b(?:only|solely|strictly|restrict yourself to|nothing else)\b)"#
+        let limited = #"(?:只|仅|按本|根据本|\b(?:only|solely|strictly|\#(RecallPolicy.limitAnswer)|nothing else)\b)"#
         // A request to reason from names alone restricts the whole reply.
         // Merely describing one other name as an example does not.
         let namesOnly = #"(?:只|仅)(?:按|看|用|凭|依据|根据|以|使用)(?:这些|现有的?)?(?:文件|文档)名|\b(?:(?:use|using|from|on) (?:only |solely )?(?:the |these )?file ?names?|file ?names? only)\b"#
@@ -244,7 +254,7 @@ enum LookupScope: String, Codable, Sendable {
             // sentence is the object of the question, not its only source.
             if has(clause, exclusive) || (has(clause,limited) &&
                 (has(clause,namesOnly) || (has(clause,supplied) && RecallPolicy(clause) != .selectedOnly))),
-               !has(clause,veto + #"(?:只|仅|use only|only use)"#) {
+               !has(clause,veto + #"(?:只|仅|use only|only use|\#(RecallPolicy.limitAnswer))"#) {
                 self = .messageOnly
                 return
             }
@@ -252,7 +262,7 @@ enum LookupScope: String, Codable, Sendable {
             // or an unrelated directive in the next clause.
             if let stop = clause.range(of:veto,options:.regularExpression) {
                 let object = String(clause[stop.upperBound...].prefix(60))
-                if has(object,#"^(?:忽略|ignore\b|disregard\b)"#), !has(RecallPolicy.vetoText(clause),veto) { continue }
+                if !has(RecallPolicy.vetoText(clause),veto) { continue }
                 // “If you have no record…” requires a verified premise. It
                 // does not prohibit a search. Retain any independent veto.
                 if clause[stop].trimmingCharacters(in:.whitespaces) == "no",
@@ -279,14 +289,14 @@ enum LookupScope: String, Codable, Sendable {
         else if !read && vetoedSource && !methods && (selectedMethod || has(text,#"指南|方法|\b(?:guide|method)\b"#)) {
             self = .noTools
         }
+        else if !files && !methods, direct != original || vetoedSource, selectedOnly || RecallPolicy(original) == .selectedOnly {
+            // A quotation or an exclusion of other sources must not turn
+            // the one permitted attachment into a conflicting source.
+            self = .noDiscovery
+        }
         else if !read && vetoedSource && asksEarlier { self = .noDocuments }
         else if !read && (vetoedSource || has(text,#"^\s*(?:假设|假如|想象|imagine\b|suppose\b)|\bas plain text\b"#)) {
             self = .messageOnly
-        }
-        else if direct != original, !files && !methods, selectedOnly || RecallPolicy(original) == .selectedOnly {
-            // A quotation cannot start discovery. A review of a selected
-            // document may itself quote text, without excluding the document.
-            self = .noDiscovery
         }
         else if !read, direct != original, has(text,#"润色|译|解释|改写|原文|\b(?:rewrite|summarize|edit|translate|rephrase|quote)\b"#) {
             self = .messageOnly

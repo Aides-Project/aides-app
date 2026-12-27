@@ -162,7 +162,10 @@ struct TurnSourceBoundaryTests {
         let samples = try JSONDecoder().decode(Samples.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
         try #require(!samples.cases.isEmpty)
         func replay(_ row: [String], missing: Bool) async throws {
-            try #require(row.count == 3 && ["zh", "en"].contains(row[1]))
+            guard row.count == 3, ["zh", "en"].contains(row[1]) else {
+                Issue.record("Expected a case ID, language and prompt in each scope row.")
+                return
+            }
             let label = row[0]
             let file = label.hasPrefix("file")
             let keep = label.hasPrefix("keep")
