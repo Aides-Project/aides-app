@@ -73,6 +73,7 @@ struct ChatMessageBlocks: View {
     let chat: Chat
     let message: Message
     let presentation: MessagePresentation
+    var results: ChatReplyResultSlot? = nil
     @Environment(\.desktopTypography) private var typography
 
     var body: some View {
@@ -84,23 +85,29 @@ struct ChatMessageBlocks: View {
     }
 
     private var blocks: some View {
-        ChatReadingStack(metrics: ChatReadingMetrics(typography)) {
-            ForEach(ChatGallerySequence.rows(presentation.blocks)) { block in
-                if block.kind == "markdown", let source = block.text, !source.isEmpty, block.artifact == nil {
-                    ChatMarkdownView(source: source)
-                        .id(ChatBlockScope(workspace, chat, message, block))
-                } else if let kind = ChatBlockKind(rawValue: block.kind), kind != .markdown {
-                    let scope = ChatBlockScope(workspace, chat, message, block)
-                    ChatBlockSlot(workspace: workspace, chat: chat, message: message,
-                                  block: block, kind: kind, scope: scope)
-                        .id(scope)
-                } else {
-                    ChatBlockFallback(block: block)
-                        .chatReadingEdges(first: .paragraph, last: .paragraph)
-                }
-            }
+        let rows = ChatGallerySequence.rows(presentation.blocks)
+        let boundary = ChatReplyResultSlot.boundary(in: rows)
+        return ChatReadingStack(metrics: ChatReadingMetrics(typography)) {
+            ForEach(rows.prefix(boundary)) { row($0) }
+            if let results { results }
+            ForEach(rows.dropFirst(boundary)) { row($0) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func row(_ block: MessageBlock) -> some View {
+        if block.kind == "markdown", let source = block.text, !source.isEmpty, block.artifact == nil {
+            ChatMarkdownView(source: source)
+                .id(ChatBlockScope(workspace, chat, message, block))
+        } else if let kind = ChatBlockKind(rawValue: block.kind), kind != .markdown {
+            let scope = ChatBlockScope(workspace, chat, message, block)
+            ChatBlockSlot(workspace: workspace, chat: chat, message: message,
+                          block: block, kind: kind, scope: scope)
+                .id(scope)
+        } else {
+            ChatBlockFallback(block: block)
+                .chatReadingEdges(first: .paragraph, last: .paragraph)
+        }
     }
 }
 
