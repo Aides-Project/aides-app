@@ -7,6 +7,10 @@ struct ComponentLogPanel: View {
     let binding: ComponentJSON
     let alias: String
     let navigate: (String) -> Bool
+    @Environment(\.desktopPalette) private var palette
+    @Environment(\.dashboardWidgetSize) private var widgetSize
+    @Environment(\.dashboardWidgetPresentation) private var widgetPresentation
+    @Environment(\.dashboardWidgetTitle) private var widgetTitle
     private var hostLabel: String { workspace.deviceLabel(workspace.files.board.host) }
     @ViewState var reader = ComponentLogReader()
     @ViewState private var onScreen = false
@@ -45,7 +49,7 @@ struct ComponentLogPanel: View {
         return ComponentCopy(tables: package?["locales"]?.objectValue ?? [:], preferences: client.componentPreferences)
     }
     private var heading: some View {
-        Text(verbatim: alias).desktopUIFont(widget ? .title3 : .title2, weight: .semibold)
+        Text(verbatim: alias).desktopUIFont(.title2, weight: .semibold)
             .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(.rect)
     }
@@ -53,12 +57,104 @@ struct ComponentLogPanel: View {
     var body: some View {
         let active = session
         let token = reader.ticket
+        Group {
+            if widget {
+                logWidget(active)
+            } else {
+                logView(active)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(widget ? "log-summary" : "log-viewer")
+        .background { MonitorWindowVisibility { onScreen = $0 }.allowsHitTesting(false).accessibilityHidden(true) }
+        .onScrollVisibilityChange(threshold: 0.001) { inViewport = $0 }
+        .onChange(of: active, initial: true) { _, next in reader.reset(next) }
+        .task(id: token) {
+            await reader.run(token, client: client, binding: binding, current: { session })
+        }
+        .onChange(of: pairedRead) { approved = nil }
+        .onDisappear { approved = nil; reader.reset() }
+    }
+
+    private func logWidget(_ active: ComponentLogSession?) -> some View {
+        let consent = active == nil ? pairedRead : nil
+        let model = Self.widgetFace(
+            title: widgetTitle ?? alias, size: widgetSize, presentation: widgetPresentation, messages: messages,
+            binding: binding, reader: reader, active: active, connected: connected,
+            consentHost: consent == nil ? nil : hostLabel
+        )
+        return WidgetFace(model: model, open: openView(active)) {
+            ComponentSourceButton(workspace: workspace, client: client, binding: binding, deviceLabel: hostLabel)
+            if let consent {
+                let prompt = L10n.text("View redacted logs on this device")
+                Button(ccText("View here", "在此查看")) {
+                    guard consent == pairedRead else { return }
+                    approved = consent
+                }
+                .desktopUIFont(.callout, weight: .medium)
+                .foregroundStyle(palette.link)
+                .help(prompt).accessibilityLabel(prompt).accessibilityIdentifier("logs-paired-read")
+            } else {
+                Button { reader.reset(session) } label: {
+                    Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
+                        .frame(minWidth: 20, minHeight: 20).contentShape(.rect)
+                }
+                .help(L10n.text("Reload")).disabled(active == nil || reader.busy)
+                .accessibilityIdentifier("log-reload")
+            }
+        }
+    }
+
+    private func openView(_ active: ComponentLogSession?) -> (() -> Void)? {
+        guard let active, reader.session == active, let target = reader.page?.content["target"]?.stringValue,
+              client.pageDestination(target, from: binding) != nil else { return nil }
+        return {
+            guard session == active, reader.session == active,
+                  reader.page?.content["target"]?.stringValue == target,
+                  client.pageDestination(target, from: binding) != nil else { return }
+            _ = navigate(target)
+        }
+    }
+
+    static func widgetFace(title: String, size: WidgetGridSize, presentation: WidgetPresentation?,
+                           messages: ComponentCopy, binding: ComponentJSON, reader: ComponentLogReader,
+                           active: ComponentLogSession?, connected: Bool, consentHost: String?) -> WidgetFaceModel {
+        func status(_ state: WidgetFaceState, _ message: String? = nil) -> WidgetFaceModel {
+            WidgetFaceModel(title: title, size: size, state: state, message: message, presentation: presentation)
+        }
+        guard connected else { return status(.offline, ccText("Check the workspace connection.", "请检查工作区连接。")) }
+        if let consentHost {
+            return status(.setup, ccText("Redacted logs from", "脱敏日志来源") + "\n" + consentHost)
+        }
+        guard binding["connector"] != nil else { return status(.empty, messages.message("widget.empty")) }
+        guard let active, active.widget else { return status(.denied, L10n.text("Check the binding")) }
+        guard reader.failure == nil else { return status(.error, messages.message("widget.error")) }
+        // Check the lease before reading the summary, even in the frame before onChange resets it.
+        guard reader.session == active, reader.page != nil else { return status(.loading) }
+        guard let row = reader.summary?.items("items").first,
+              let count = row["errors"]?.intValue, let timestamp = row["asOf"]?.stringValue,
+              let window = try? ComponentLogReader.window(in: binding) else {
+            return status(.error, messages.message("widget.error"))
+        }
+        let windowLabel = messages.message("ui.log.window") ?? "Recent lines"
+        let timeLabel = messages.message("widget.time") ?? "Sampled at (UTC)"
+        let limit = presentation?.maxRows(for: size) ?? WidgetPresentation.rowLimit(for: size)
+        // The reader has already normalized the sample to a UTC ISO 8601 instant.
+        let sample = String(timestamp.prefix(16)).replacingOccurrences(of: "T", with: " ") + "Z"
+        let countLabel = limit == 1 ? ccText("Errors + fatal", "错误与致命错误") :
+            (messages.message("widget.count") ?? "Errors and fatal events")
+        let context = limit == 1 ? sample : (limit == 2 ? "\(windowLabel) \(window)" : nil)
+        return WidgetFaceModel(title: title, size: size, rows: [
+            .init(title: countLabel, value: String(count), detail: context),
+            .init(title: timeLabel, value: timestamp),
+            .init(title: windowLabel, value: String(window))
+        ], presentation: presentation)
+    }
+
+    private func logView(_ active: ComponentLogSession?) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                if widget, active != nil, reader.session == active, let target = reader.page?.content["target"]?.stringValue,
-                   client.pageDestination(target, from: binding) != nil {
-                    Button { _ = navigate(target) } label: { heading }.help(L10n.text("Open view"))
-                } else { heading }
+                heading
                 if reader.busy { ProgressView().controlSize(.small) }
                 ComponentSourceButton(workspace: workspace, client: client, binding: binding,
                                       deviceLabel: hostLabel)
@@ -69,25 +165,15 @@ struct ComponentLogPanel: View {
             }.buttonStyle(.plain)
             if let active {
                 if let failure = reader.failure {
-                    let message = failure == .unavailable ? messages.message(widget ? "widget.error" : "view.error")
+                    let message = failure == .unavailable ? messages.message("view.error")
                         : messages.message("ui.log." + failure.rawValue)
                     Text(verbatim: message ?? L10n.text("Check the binding")).foregroundStyle(DesktopWarning())
                         .fixedSize(horizontal: false, vertical: true)
                 } else if reader.session == active, reader.page != nil {
-                    if widget, let row = reader.summary?.items("items").first,
-                       let window = try? ComponentLogReader.window(in: binding) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(verbatim: row["errors"]?.printable ?? "").desktopUIFont(.largeTitle, weight: .semibold)
-                            Text(messages.message("widget.count") ?? "Errors and fatal events").desktopUIFont(.body)
-                            NativePanelFact(messages.message("ui.log.window") ?? "Recent lines", String(window))
-                            NativePanelFact(messages.message("widget.time") ?? "Sampled at (UTC)", row.text("asOf"))
-                        }.accessibilityElement(children: .combine)
-                    } else if !widget {
-                        Label(hostLabel, systemImage: "desktopcomputer")
-                            .desktopUIFont(.callout)
-                        ComponentLogControls(reader: reader, messages: messages, current: { session })
-                            .environment(\.layoutDirection, messages.direction)
-                    }
+                    Label(hostLabel, systemImage: "desktopcomputer")
+                        .desktopUIFont(.callout)
+                    ComponentLogControls(reader: reader, messages: messages, current: { session })
+                        .environment(\.layoutDirection, messages.direction)
                 }
             } else if onScreen && inViewport {
                 if let pairedRead, pairedRead != approved {
@@ -102,16 +188,6 @@ struct ComponentLogPanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .buttonStyle(.desktopFlat)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(widget ? "log-summary" : "log-viewer")
-        .background { MonitorWindowVisibility { onScreen = $0 }.allowsHitTesting(false).accessibilityHidden(true) }
-        .onScrollVisibilityChange(threshold: 0.001) { inViewport = $0 }
-        .onChange(of: active, initial: true) { _, next in reader.reset(next) }
-        .task(id: token) {
-            await reader.run(token, client: client, binding: binding, current: { session })
-        }
-        .onChange(of: pairedRead) { approved = nil }
-        .onDisappear { approved = nil; reader.reset() }
     }
 }
 
