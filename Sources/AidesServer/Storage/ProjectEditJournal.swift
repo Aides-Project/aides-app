@@ -210,9 +210,28 @@ struct ProjectEditJournal {
         return try names.map(read).filter { $0.plan.recoveryExpires > .now }.sorted { $0.plan.expires < $1.plan.expires }
     }
 
+    /// Old single-directory reviews share this lease and retain their
+    /// original recovery deadline. Inspect one at a time and never project
+    /// their pins or text into a different project's review.
+    func rejectUnresolvedReviews(_ candidate: ProjectEditFootprint) throws {
+        let now = Date.now
+        for entry in try entries() where entry.expiry >= Int64(now.timeIntervalSince1970) {
+            let record = try read(entry)
+            guard record.plan.recoveryExpires > now else { continue }
+            try candidate.reject(ProjectEditFootprint(record, matching: ProjectEditFootprint.unresolved))
+        }
+    }
+
     func save(_ record: ProjectEditRecord, inserting: Bool = false) throws {
         guard record.workspace == workspace, Self.validDeadline(record) else { throw Self.failure }
-        let name = Entry(record).name
+        let entry = Entry(record)
+        let name = entry.name
+        if inserting {
+            try rejectUnresolvedOverlap(ProjectEditFootprint(record) { $0.status == .pending })
+        } else if let decision = record.decision, !decision.selected.isEmpty, try read(entry).decision == nil {
+            let ids = Set(decision.selected)
+            try rejectUnresolvedOverlap(ProjectEditFootprint(record) { ids.contains($0.id) })
+        }
         let bytes = try JSONEncoder().encode(record)
         try saveData(bytes, name: name, inserting: inserting, limit: Self.maxBytes)
     }

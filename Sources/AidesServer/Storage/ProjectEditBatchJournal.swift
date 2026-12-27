@@ -113,6 +113,22 @@ extension ProjectEditJournal {
             .map { try readBatch($0.key, $0.value) }.sorted { $0.revision < $1.revision }
     }
 
+    /// The workspace lease covers plan publication, authorization and all
+    /// subsequent dispatches. An approved selection can predate another
+    /// project's lost receipt, so test both admission points. Never include
+    /// other projects in the caller's history or reconcile their grants.
+    func rejectUnresolvedOverlap(_ candidate: ProjectEditFootprint) throws {
+        try rejectUnresolvedOverlap(candidate, index: batchIndex())
+    }
+
+    private func rejectUnresolvedOverlap(_ candidate: ProjectEditFootprint, index: BatchIndex) throws {
+        for (id, entry) in index.entries where !entry.unresolved.isEmpty {
+            let batch = try readBatch(id, entry)
+            try candidate.reject(ProjectEditFootprint(batch, matching: ProjectEditFootprint.unresolved))
+        }
+        try rejectUnresolvedReviews(candidate)
+    }
+
     func nextEditOrder() throws -> Int {
         var index = try batchIndex()
         guard index.order < Int.max else { throw Self.batchError }
@@ -131,6 +147,10 @@ extension ProjectEditJournal {
             guard previous.revision == batch.revision else { throw Self.batchError }
             let saved = try readBatch(id, previous)
             try validateUpdate(batch, from: saved, index: &index)
+            if saved.selected == nil, let selected = batch.selected, !selected.isEmpty {
+                let ids = Set(selected)
+                try rejectUnresolvedOverlap(ProjectEditFootprint(batch) { ids.contains($0.id) }, index: index)
+            }
         } else {
             let ids = [id] + batch.plan.items.map(\.id)
             guard batch.revision == 0, batch.receipts.isEmpty,
@@ -139,6 +159,9 @@ extension ProjectEditJournal {
                   Set(ids).count == ids.count, index.used.isDisjoint(with: ids),
                   index.used.count + ids.count <= Self.identifierLimit,
                   index.entries.count < Self.batchLimit else { throw Self.batchError }
+            if !batch.plan.items.isEmpty {
+                try rejectUnresolvedOverlap(ProjectEditFootprint(batch) { _ in true }, index: index)
+            }
             index.used.formUnion(ids)
         }
 

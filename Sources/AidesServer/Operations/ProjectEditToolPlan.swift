@@ -148,27 +148,3 @@ extension ProjectEditTarget {
         }
     }
 }
-
-extension ProjectEditBatch {
-    /// A lost receipt is not permission to replace another writer's output.
-    func rejectUnresolvedOverlap(_ history: [ProjectEditBatch]) throws {
-        let keys = Set(targets.values.map(\.path.key) + destinations.values.map(\.path.key))
-        let directoryRoots = try targets.values.compactMap { target in
-            try target.directoryPaths?.first.map { try ProjectRelativePath($0).key }
-        }
-        for other in history where other.grant.root.identity == grant.root.identity && other.plan.id != plan.id {
-            for item in other.plan.items where item.status == .unknown || item.status == .dispatched {
-                for path in [item.name, item.destination].compactMap({ $0 }) {
-                    let key = try ProjectRelativePath(path).key
-                    guard !keys.contains(key), !directoryRoots.contains(where: { key == $0 || key.hasPrefix($0 + "/") })
-                    else { throw ProjectIO.uncertain }
-                }
-                if let first = item.directoryPaths?.first {
-                    let root = try ProjectRelativePath(first).key
-                    guard !keys.contains(where: { $0 == root || $0.hasPrefix(root + "/") })
-                    else { throw ProjectIO.uncertain }
-                }
-            }
-        }
-    }
-}
