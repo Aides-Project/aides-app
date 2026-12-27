@@ -18,7 +18,8 @@ struct MaterialMediaTests {
         #expect(partial?.indices == [0,5,49] && partial?.missing == 1)
         for options in [MaterialOptions(query:"AY49",focusRows:false), .init(query:"AY49",pixels:true),
                         .init(query:"AY49",range:"0,0,200,300"),.init(query:"What colour is AY49?"),
-                        .init(query:"Full table including AY49"), .init(query:"整张表包括 AY49 的合计？"),.init(query:"Show all records after AY49")] {
+                        .init(query:"Full table including AY49"), .init(query:"整张表包括 AY49 的合计？"),.init(query:"Show all records after AY49"),
+                        .init(query:"除 AY49 外列出其余记录"), .init(query:"Records other than AY49"), .init(query:"Ignore AY49, show the rest.")] {
             #expect(try SelectedMaterial.matchingRows(rows, options:options, budget:500) == nil)
         }
         #expect(throws:StorageError.self) {
@@ -143,7 +144,8 @@ struct MaterialMediaTests {
         }
         for draft in ["不要看 8–10 秒","ignore seconds 8–10","8–10 and 18–20 seconds",
                       "8-10秒或14秒","use ‘8–10 seconds’", "8 and 10 seconds", "from 8 minutes to 10 seconds",
-                      "8-10-12 seconds", "only at second 8", "只看第 8 秒", "只看八到十秒。", "从八到 10 秒", "7 sec. to 10 sec."] {
+                      "8-10-12 seconds", "only at second 8", "只看第 8 秒", "只看八到十秒。", "从八到 10 秒", "7 sec. to 10 sec.",
+                      "只看1分8–10秒","1 分 8 到 10 秒", "1 min 8-10 seconds", "1m 8–10s", "一分8-10秒"] {
             #expect(throws: (any Error).self) { try MaterialTime.selection("",question:draft) }
             #expect(try MaterialTime.selection("8-10",question:draft) == expected)
         }
