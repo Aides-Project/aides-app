@@ -310,11 +310,17 @@ extension TaskContext {
             let user = window[i][0], answer = window[i][1]
             guard answer.text.utf8.count <= 768, answer.text != user.text else { continue }
             keep(user)
-            keep(answer, position: "task/pair")
-            if i + 1 < window.endIndex, !noise.contains(i + 1) {
-                let next = window[i + 1][0]
-                if history.order[answer.id].map({ $0 + 1 }) == history.order[next.id],
-                   Self.adjacentResponse(answer, reply: next) { keep(next) }
+            let acknowledgement = ServerState.isAcknowledgement(answer.text)
+            if !acknowledgement { keep(answer, position: "task/pair") }
+            // Only skip a short run of repeated, low-information headings.
+            // Unlike a direct response to a proposal, a separated statement
+            // must have an object in common with the original user text.
+            if let j = ((i + 1)..<min(i + 5, window.endIndex)).first(where: { !noise.contains($0) }) {
+                let next = window[j][0]
+                guard history.order[answer.id].map({ $0 + 2 * (j - i) - 1 }) == history.order[next.id],
+                      Self.adjacentResponse(answer, reply: next) else { continue }
+                if (j == i + 1 && !acknowledgement) || HistoryQuery(user.text).score(next.text) >= 2 ||
+                    HistoryQuery.repeatsSubject(user.text, in: next.text) { keep(next) }
             }
         }
         // A later user message may have depended directly on this exchange

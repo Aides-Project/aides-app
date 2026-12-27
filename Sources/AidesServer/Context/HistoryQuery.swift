@@ -55,6 +55,24 @@ struct HistoryQuery {
         return score(text, matches: &ignored)
     }
 
+    /// Weak evidence only for the first short follow-up to a matched pair.
+    /// Require a word (or the same final ideograph in distinct phrases) to
+    /// occur twice in the original. Do not fold identifiers in general search.
+    static func repeatsSubject(_ original: String, in response: String) -> Bool {
+        let next = response.lowercased()
+        let words = Set(next.split(whereSeparator: { !$0.isLetter }))
+        var seen = Set<Substring>()
+        var endings = [Character: Substring]()
+        for word in original.lowercased().split(whereSeparator: { !$0.isLetter }) {
+            if let end = word.last, end.unicodeScalars.first?.properties.isIdeographic == true {
+                if let prior = endings[end], prior != word, next.contains(end) { return true }
+                endings[end] = word
+            } else if word.count >= 4, !common.contains(String(word)), !seen.insert(word).inserted,
+                      words.contains(word) || words.contains(Substring(String(word) + "s")) { return true }
+        }
+        return false
+    }
+
     func score(_ text: String, matches: inout [String]) -> Int {
         guard !terms.isEmpty || literal.count == 1 else { return 0 }
         let folded = text.lowercased()
