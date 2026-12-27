@@ -39,6 +39,7 @@ struct ChatHistory {
     // A local reply may need a short user correction even when the answer
     // to it depended on older evidence. Keep this view out of search tools.
     let revisionOriginals: [Message]
+    let linkedProposal: (request: Message, answer: Message, decision: UUID)?
     /// Bounded exact-code matches among original user messages whose
     /// assistant reply depended on other sources. Never in the tool catalog.
     let keyed: KeyedHistory?
@@ -68,6 +69,10 @@ struct ChatHistory {
         if location.position == "task/revision" {
             guard let original = revisionOriginals.first(where: { $0.id == location.id }) else { return nil }
             return (original, nil)
+        }
+        if location.position == "task/proposal" {
+            guard let link = linkedProposal, link.answer.id == location.id else { return nil }
+            return (link.answer, link.decision)
         }
         if location.position == "task/key" {
             guard pair.derived, let user = keyed?.originals.first(where:{ $0.id == location.id }) else { return nil }
@@ -397,7 +402,12 @@ struct ChatHistory {
            chat.messages[index].id == work.inputMessageID, chat.messages[index].text.utf8.count <= 512,
            chat.messages[index].text.contains(where: { "?？".contains($0) }) {
             revisionOriginals = Self.revisionOriginals(in: turns[start...].suffix(256), localPairs: pairs, restricted: restricted)
-        } else { revisionOriginals = [] }
+            linkedProposal = Self.proposal(for: chat.messages[index].text, originals: revisionOriginals,
+                                           turns: uninterrupted, grants: pairs)
+        } else {
+            revisionOriginals = []
+            linkedProposal = nil
+        }
         recent = turns.suffix(count).flatMap { $0 }
         // Explicit reads never use the final reply's task-only exception.
         earlier = local ? legacy.filter { state.context.forgotten[$0.id] == nil } + turns.dropLast(count).filter { pair in

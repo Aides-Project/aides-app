@@ -241,6 +241,42 @@ enum LocalHistoryHint {
 }
 
 extension ChatHistory {
+    // Link only the two most recent compact originals in the same scope.
+    // An assistant can describe a proposal, never supply a new identifier
+    // on its own. The selection still has to be relevant independently.
+    static func proposal(for question: String, originals: [Message], turns: ArraySlice<[Message]>,
+                         grants: [UUID: LocalPair]) -> (Message, Message, UUID)? {
+        guard originals.count >= 2 else { return nil }
+        let decision = originals[0], request = originals[1]
+        guard let prior = grants[request.id], let selected = grants[decision.id],
+              turns.indices.contains(prior.slot), turns.indices.contains(selected.slot),
+              (1...6).contains(selected.slot - prior.slot),
+              decision.text.lowercased().contains(/(?:^|[.。!！])\s*(?:(?:我|我们)?(?:采纳|接受)你的建议|(?:let['’]s go with|(?:i|we) (?:accept|adopt)) your (?:suggestion|recommendation|proposal)\b)/),
+              RecallPolicy.direct(decision.text) == decision.text,
+              RecallPolicy.direct(request.text) == request.text,
+              !TaskContext.historical(question) else { return nil }
+        let answer = turns[prior.slot][1]
+        guard TaskContext.adjacentResponse(answer, reply: decision),
+              RecallPolicy.direct(answer.text) == answer.text else { return nil }
+        let keys = HistoryQuery(request.text).identifiers
+        guard keys.count == 1, HistoryQuery(answer.text).identifiers == keys else { return nil }
+        let query = HistoryQuery(String(question.prefix { !"?？".contains($0) }))
+        var asked = [String](), proposed = [String]()
+        _ = query.score(request.text, matches: &asked)
+        _ = query.score(answer.text, matches: &proposed)
+        guard proposed.count >= 3, Set(asked).intersection(proposed).count >= 2,
+              turns.endIndex - prior.slot <= TaskContext.limit else { return nil }
+        // A long answer may have taken an intervening revision out of
+        // the compact pool. Never jump over a competing reference.
+        for i in (prior.slot + 1)..<turns.endIndex where i != selected.slot {
+            let text = turns[i][0].text
+            var hits = [String]()
+            _ = query.score(text, matches: &hits)
+            guard hits.count < 2, !TaskContext.amendment(text) else { return nil }
+        }
+        return (request, answer, decision.id)
+    }
+
     /// The suffix already ends at a gap or revocation. Only short statements
     /// in the same task are considered, never an assistant's generated text.
     static func revisionOriginals(in tail: ArraySlice<[Message]>, localPairs: [UUID: LocalPair],

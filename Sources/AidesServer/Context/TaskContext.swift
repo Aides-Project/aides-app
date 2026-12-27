@@ -522,7 +522,7 @@ extension TaskContext {
     /// An unnamed amendment has no keyword of its own. Only use a
     /// direct reference or an elliptical replacement in the next
     /// verified user turn. Preserve the entire line, including negation.
-    private static func amendment(_ text: String) -> Bool {
+    static func amendment(_ text: String) -> Bool {
         guard text.utf8.count <= 240, !startsScope(text),
               !matches(text,#"^\s*(?:[“「『">]|如果|假设|(?:if|suppose|example|quote)\b)"#) else { return false }
         return matches(text,#"^\s*(?:(?:请|就)?(?:改[用成为]|换[成为]|采用|用(?:前|后)者)|(?:correction|(?:scratch|change|move|replace|cancel|use) (?:that|it|this)|use [^.!?]{1,48} instead)\b)"#) ||

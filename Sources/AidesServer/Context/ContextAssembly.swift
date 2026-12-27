@@ -135,6 +135,24 @@ extension TurnSession {
                 }
                 if !gap, key == nil {
                     task.retainMatchedExchange(question, in: history, recent: recentIDs, ranked: ranked)
+                    // Complete a selected decision only as a group. All
+                    // three originals share the existing task budget and
+                    // fitting priority, but keep their own roles and links.
+                    if let link = history.linkedProposal, !recentIDs.contains(link.request.id),
+                       task.retained.contains(link.decision) || task.quotes.contains(where: { $0.original.id == link.decision }) {
+                        let included = Set(task.quotes.map(\.original.id))
+                        let extra = [link.request, link.answer].filter { !included.contains($0.id) }
+                        let size = task.quotes.reduce(0) { $0 + $1.text.utf8.count } +
+                            extra.reduce(0) { $0 + $1.text.utf8.count }
+                        if task.quotes.count + extra.count <= 6, size <= TaskContext.budget,
+                           !extra.contains(where: { task.suppressed.contains($0.id) }) {
+                            for message in extra {
+                                task.suppressed.insert(message.id)
+                                task.quotes.append(.init(original: message, text: message.text, score: 9,
+                                    position: message.role == .assistant ? "task/proposal" : "task/revision"))
+                            }
+                        }
+                    }
                 }
                 retained = task.retained
                 if !gap, recent.count >= 4, task.quotes.isEmpty, ranked.isEmpty {
