@@ -36,8 +36,10 @@ struct SteeringSnapshot: Sendable, Equatable {
                                  text: text, direct: direct, cloudModel: item.cloudModel,
                                  cloudPreferenceRevision: item.cloudPreferenceRevision))
             let limits = Self.restrictions(direct)
-            noLookup = noLookup || limits.noLookup
-            readOnly = readOnly || limits.readOnly
+            // A combined answer may reuse already verified evidence, but
+            // cannot reopen lookup or authorize another action on recovery.
+            noLookup = noLookup || limits.noLookup || item.questionDelivery == .combined
+            readOnly = readOnly || noLookup || limits.readOnly
         }
     }
 
@@ -126,11 +128,12 @@ extension ServerState {
            let answer = progress.answer(to: question ?? latest.display.text, approval: pendingApproval) {
             context.requests[run.id]?.followUps?[latest.display.sequence - 1].display.answer = answer
         } else if question != nil {
-            latest.independentQuestion = true
-            guard !request.hasQuestion, latest.display.status == .received, hasQuestionCapacity(latest) else {
+            latest.questionDelivery = .separate
+            guard !request.hasQuestion, latest.display.status == .received,
+                  let delivery = availableQuestionDelivery(latest) else {
                 throw Abort(.conflict, reason: "Queue the separate question or send it when this task finishes.")
             }
-            context.requests[run.id]?.followUps?[latest.display.sequence - 1].independentQuestion = true
+            context.requests[run.id]?.followUps?[latest.display.sequence - 1].questionDelivery = delivery
             return
         }
         guard run.status == .waiting, request.needsNewApproval != true,

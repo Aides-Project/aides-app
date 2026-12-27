@@ -6,7 +6,16 @@ import Foundation
 /// on the same local task using a reply slot, with no history or tools.
 struct SideQuestionPending: Error {}
 
+enum QuestionDelivery { case separate, combined }
+
 extension RunFollowUp {
+    /// Absence means ordinary steering. An explicit false records that the
+    /// full question and amendment belong to a single replacement reply.
+    var questionDelivery: QuestionDelivery? {
+        get { independentQuestion.map { $0 ? .separate : .combined } }
+        set { independentQuestion = newValue.map { $0 == .separate } }
+    }
+
     /// Bind the delivered answer to the exact user text, request, run,
     /// sequence and call receipt. Live progress is a separate projection.
     func verifiedSideDigest() throws -> String {
@@ -58,19 +67,30 @@ extension ServerState {
     /// Normally one slot is needed for each answer. The serial worker may
     /// instead keep an unchanged main result already in flight, but only
     /// within its live attempt. A restart loses that in-memory result.
-    func hasQuestionCapacity(_ item: RunFollowUp) -> Bool {
+    func availableQuestionDelivery(_ item: RunFollowUp) -> QuestionDelivery? {
         let id = item.display.taskID
-        if hasReplySlot(id, reserving: 1) { return true }
-        guard hasReplySlot(id), item.steeringText == nil, let pin = context.requests[id],
+        guard item.questionDelivery == .separate, item.questionText != nil else { return nil }
+        if hasReplySlot(id, reserving: 1) { return .separate }
+        guard hasReplySlot(id), let pin = context.requests[id],
               let attempt = pin.attemptID, attempt == item.display.attemptID,
               runs.contains(where: { $0.id == id && $0.status == .running }),
               pin.followUps?.contains(where: {
                   $0.display.id != item.display.id && $0.display.mode == .steer && $0.display.status == .received
-              }) != true else { return false }
-        return context.calls.values.contains {
-            $0.taskID == id && $0.attemptID == attempt && $0.modelID == pin.modelID &&
-                $0.purpose == .reply && $0.dispatchedAt != nil && $0.receivedAt == nil
-        }
+              }) != true,
+              let main = context.calls.values.first(where: {
+                  $0.taskID == id && $0.attemptID == attempt && $0.modelID == pin.modelID &&
+                      $0.purpose == .reply && $0.dispatchedAt != nil && $0.receivedAt == nil
+              }) else { return nil }
+        if item.steeringText == nil { return .separate }
+        // The original result is now stale. Only a host-identified plain
+        // local answer can use the last slot for both parts, never an
+        // operation, another question, or a dedicated presentation format.
+        guard main.allowsCombinedQuestion == true, !pin.hasQuestion,
+              pin.projectWork == nil, pin.editIntent == nil, pin.editBlock == nil,
+              pin.deviceTurn?.target == nil, pin.deviceTurn?.action == nil,
+              pin.handoffDigest == nil, pin.sensitiveReply == nil, context.mail[id] == nil
+        else { return nil }
+        return .combined
     }
 }
 
@@ -78,7 +98,7 @@ extension ContextRequest {
     var pendingQuestion: RunFollowUp? {
         followUps?.first { $0.independentQuestion == true && $0.display.status == .received && $0.sideReplyID == nil }
     }
-    var hasQuestion: Bool { followUps?.contains { $0.independentQuestion == true } == true }
+    var hasQuestion: Bool { followUps?.contains { $0.questionDelivery != nil } == true }
 }
 
 private enum SideAnswer {
@@ -138,7 +158,7 @@ extension ModelGateway {
         // After a restart, an uncertain handoff has already spent its slot.
         // Never replay it at the expense of the original task.
         let state = await store.snapshot()
-        let canSend = item.sideDispatchID == nil && state.hasQuestionCapacity(item)
+        let canSend = item.sideDispatchID == nil && state.availableQuestionDelivery(item) == .separate
         do { result = canSend ? try await invoke(policy) : nil }
         catch is ObsoleteAttempt { throw ObsoleteAttempt() }
         catch is ApprovalExpired { throw ApprovalExpired(StorageError("The question's approval changed.")) }
