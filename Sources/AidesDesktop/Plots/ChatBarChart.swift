@@ -35,18 +35,17 @@ struct ChatBarChart: View {
         let unit = chart.unit.map { " " + $0 } ?? ""
         if let selected, let group = plot.category[selected], let value = chart.points[selected].y {
             let point = chart.points[selected]
-            let net = plot.stacked ? (chinese ? " · 净合计 " : " · Net ") + number(plot.groups[group].total) + unit : ""
-            let label = [point.label, point.series].compactMap { $0 }.joined(separator: " · ")
-            return number(value) + unit + net + "\n" + label
+            let net = plot.stacked ? (chinese ? "净合计 " : "Net ") + number(plot.groups[group].total) + unit : nil
+            return [number(value) + unit, context.pointName(point.label, series: point.series), net]
+                .compactMap { $0 }.joined(separator: "\n")
         }
         if plot.stacked, let top = plot.groups.max(by: { $0.total < $1.total }) {
-            return (chinese ? "最高净合计 " : "Highest net total ") + number(top.total) + unit + " · " + top.label
+            return (chinese ? "最高净合计 " : "Highest net total ") + number(top.total) + unit + "\n" + top.label
         }
         let low = plot.groups.lazy.flatMap(\.bars).map(\.value).min() ?? 0
         let high = plot.groups.lazy.flatMap(\.bars).map(\.value).max() ?? 0
-        let axes = [chart.xLabel, chart.yLabel].compactMap { $0 }.joined(separator: " / ")
-        return (chinese ? "范围 " : "Range ") + number(low) + " – " + number(high) + unit
-            + (axes.isEmpty ? "" : " · " + axes)
+        let range = (chinese ? "范围 " : "Range ") + number(low) + " – " + number(high) + unit
+        return [range, context.axes].compactMap { $0 }.joined(separator: "\n")
     }
 
     var body: some View {
@@ -59,7 +58,7 @@ struct ChatBarChart: View {
                 .frame(height: max(195, typography.uiSize * (context.isExpanded ? 26 : 16)))
                 Text(verbatim: caption)
                     .desktopUIFont(.callout, monospacedDigit: true)
-                    .lineLimit(3, reservesSpace: true)
+                    .lineLimit(3...)
                     .fixedSize(horizontal: false, vertical: true)
                     .help(caption)
                     .accessibilityHidden(true)

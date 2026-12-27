@@ -30,11 +30,11 @@ struct ChatMapChart: View {
     private var readout: String {
         if let index = hover ?? context.selection.wrappedValue,
            let pin = plot?.pins.first(where: { $0.index == index }) {
-            let prefix = context.chart.points[index].series.map { $0 + " · " } ?? ""
-            return prefix + "\(index + 1)  \(pin.name) · \(pin.coordinate.latitude)°, \(pin.coordinate.longitude)°"
+            let name = context.pointName(pin.name, series: context.chart.points[index].series) ?? pin.name
+            return "\(index + 1)  \(name)\n\(pin.coordinate.latitude)°, \(pin.coordinate.longitude)°"
         }
         let count = context.visibleIndices.count
-        return chinese ? "共 \(count) 个地点 · 北向上" : "\(count) " + (count == 1 ? "place" : "places") + " · North up"
+        return chinese ? "共 \(count) 个地点，北向上" : "\(count) " + (count == 1 ? "place" : "places") + ", north up"
     }
 
     var body: some View {
@@ -45,22 +45,24 @@ struct ChatMapChart: View {
                 }
                 .frame(height: max(210, typography.uiSize * (context.isExpanded ? 28 : 16)))
                 Text(verbatim: readout).desktopUIFont(.callout, monospacedDigit: true)
-                    .lineLimit(2, reservesSpace: true).help(readout).accessibilityHidden(true)
+                    .lineLimit(2...).help(readout).accessibilityHidden(true)
                 if route {
                     ForEach(plot.groups.indices, id: \.self) { series in
                         if let first = plot.groups[series].first {
                             let name = context.chart.points[first.index].series
                             let stops = itinerary(plot.groups[series])
-                            Text(verbatim: (name.map { $0 + " · " } ?? "") + stops)
-                                .desktopUIFont(.body).lineLimit(4).fixedSize(horizontal: false, vertical: true)
-                                .help(stops)
+                            VStack(alignment: .leading, spacing: 2) {
+                                if let name { Text(verbatim: name).desktopUIFont(.callout).foregroundStyle(.secondary) }
+                                Text(verbatim: stops).desktopUIFont(.body).fixedSize(horizontal: false, vertical: true)
+                            }
+                            .accessibilityElement(children: .combine)
                         }
                     }
                 }
                 Text(verbatim: route
-                     ? (chinese ? "离线示意图 · 按每条路线的地点顺序直线连接，不用于导航。"
-                        : "Offline map · Straight lines follow the supplied stop order. For illustration only.")
-                     : (chinese ? "离线地图 · 标记编号对应原始行。" : "Offline map · Marker numbers match source rows."))
+                     ? (chinese ? "离线示意图按给定的地点顺序直线连接，不用于导航。"
+                        : "This offline map connects stops in the supplied order with straight lines. Do not use for navigation.")
+                     : (chinese ? "离线地图上的标记编号对应原始行。" : "Marker numbers on this offline map match source rows."))
                     .desktopUIFont(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

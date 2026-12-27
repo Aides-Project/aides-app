@@ -13,6 +13,7 @@ struct ChatTimeChart: View {
     @Environment(\.desktopPalette) private var palette
     @ViewState private var offset = CGSize.zero
     @ViewState private var hover: CGPoint?
+    @ViewState private var detailHeight: CGFloat = 0
     @GestureState private var drag = CGSize.zero
     @FocusState private var focused: Bool
 
@@ -38,13 +39,14 @@ struct ChatTimeChart: View {
 
     var body: some View {
         if let plot {
+            let height = font * (context.isExpanded ? 30 : 20)
             GeometryReader { proxy in
                 let inset = min(proxy.size.width * 0.33, font * (plot.isCalendar ? 2.6 : 10))
                 let box = CGRect(x: inset, y: font * 1.8, width: max(1, proxy.size.width - inset - font * 0.6),
-                                 height: max(1, proxy.size.height - font * 6.3))
+                                 height: max(1, height - font * 6.3))
                 content(plot, box: box)
             }
-            .frame(height: font * (context.isExpanded ? 30 : 20))
+            .frame(height: height + max(0, detailHeight - font * 4.5))
             .environment(\.layoutDirection, .leftToRight)
             .onChange(of: context.resetID) { reset() }
             .onChange(of: context.visibleIndices) { reset() }
@@ -124,7 +126,8 @@ struct ChatTimeChart: View {
             }
             Text(verbatim: detail)
                 .desktopUIFont(.callout, monospacedDigit: true)
-                .lineLimit(3, reservesSpace: true).padding(.top, 5)
+                .lineLimit(3...).fixedSize(horizontal: false, vertical: true).padding(.top, 5)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { detailHeight = ceil($0) }
                 .help(detail).accessibilityHidden(true)
         }
     }
@@ -162,29 +165,32 @@ private extension ChatTimeChart {
             }
             guard let cell else {
                 let n = grid.weeksPerColumn
-                let scope = chinese ? "每列 \(n) 周，按星期取最大值" : "Peak by weekday · \(n) wk/column"
+                let scope = chinese ? "每列 \(n) 周，按星期取最大值" : "Peak by weekday (\(n) wk/column)"
                 let key = chinese ? "空框为无数据" : "Outline = no data"
-                return "\(scope) · \(plot.limits.lowerBound) – \(plot.limits.upperBound) · \(key)"
+                return "\(scope)\n\(plot.limits.lowerBound) – \(plot.limits.upperBound)\n\(key)"
             }
             let range = grid.range(cell)
             let period = date(range.lowerBound) + (range.lowerBound == range.upperBound ? "" : " – " + date(range.upperBound))
             let rows = grid.cells[cell].rows
             guard let peak = grid.cells[cell].peak, let first = rows.first else {
-                return period + (chinese ? " · 无数据" : " · No data")
+                return period + (chinese ? "\n无数据" : "\nNo data")
             }
             let row = rows.first { plot.entries[$0].index == selected } ?? first
             let observation = context.chart.points[plot.entries[row].index]
             let peakText = chinese ? "最大值 \(peak)（\(rows.count) 条）" : "Peak \(peak) (\(rows.count))"
             let stamp = instant.string(from: plot.entries[row].start)
-            return [rows.count > 1 ? "\(period) · \(peakText)" : nil, observation.series, observation.label,
-                    stamp, observation.y.map { String($0) }].compactMap { $0 }.joined(separator: " · ")
+            let name = context.pointName(observation.label, series: observation.series)
+            let value = observation.y.map { String($0) }
+            let reading = [name, value].compactMap { $0 }.joined(separator: " = ")
+            let summary = rows.count > 1 ? "\(period)  \(peakText)" : nil
+            return [reading, stamp, summary].compactMap { $0 }.joined(separator: "\n")
         }
         if let row = hovered ?? plot.entries.firstIndex(where: { $0.index == selected }) {
             let entry = plot.entries[row]
             let point = context.chart.points[entry.index]
             let finish = point.end == nil ? nil : instant.string(from: entry.end)
             let times = instant.string(from: entry.start) + (finish.map { " → " + $0 } ?? "")
-            return [point.series, point.label, times].compactMap { $0 }.joined(separator: " · ")
+            return [context.pointName(point.label, series: point.series), times].compactMap { $0 }.joined(separator: "\n")
         }
         let start = instant.string(from: plot.entries[0].start)
         let end = instant.string(from: plot.entries.map(\.end).max() ?? plot.start)

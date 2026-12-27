@@ -12,6 +12,23 @@ struct ChatChartContext {
     let resetID: Int
     let isExpanded: Bool
     let chinese: Bool
+
+    /// Keep the user-supplied point and series intact. When both are
+    /// present the series disambiguates the name, including for VoiceOver.
+    func pointName(_ label: String?, series: String?) -> String? {
+        guard let label else { return series }
+        guard let series, label != series else { return label }
+        return chinese ? "\(label)（\(series)）" : "\(label) (\(series))"
+    }
+
+    var axes: String? {
+        func axis(_ symbol: String, _ name: String?) -> String? {
+            guard let name else { return nil }
+            return name.lowercased() == symbol ? name : "\(symbol) (\(name))"
+        }
+        let names = [axis("x", chart.xLabel), axis("y", chart.yLabel)].compactMap { $0 }
+        return names.isEmpty ? nil : names.joined(separator: chinese ? "，" : ", ")
+    }
 }
 
 /// Reconcile the same original row after a zoom, resize or filter. A manual

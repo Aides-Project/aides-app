@@ -50,7 +50,7 @@ struct ChatShareChart: View {
                 }
                 Text(verbatim: readout(plot))
                     .desktopUIFont(.callout, weight: .medium, monospacedDigit: true)
-                    .lineLimit(2, reservesSpace: true).fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(2...).fixedSize(horizontal: false, vertical: true)
                     .help(readout(plot))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -91,7 +91,8 @@ struct ChatShareChart: View {
     private func description(_ row: ChatSharePlot.Row, in plot: ChatSharePlot) -> String {
         let position = chinese ? "第 \(row.id + 1) 行" : "Row \(row.id + 1)"
         let ratio = share(row, in: plot)
-        return "\(position) · \(row.label) · \(number(row.value))\(unit)" + (ratio.isEmpty ? "" : " · " + ratio)
+        let amount = number(row.value) + unit + (ratio.isEmpty ? "" : " (\(ratio))")
+        return amount + "\n" + row.label + " (\(position))"
     }
 
     private func readout(_ plot: ChatSharePlot) -> String {

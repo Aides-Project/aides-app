@@ -32,12 +32,13 @@ struct ChatTrendChart: View {
         if let index = selection, context.visibleIndices.contains(index), chart.points.indices.contains(index) {
             let row = chart.points[index]
             let y = row.y.map { String($0) + unit } ?? (chinese ? "缺失" : "Missing")
-            let parts = [row.series, row.label, row.x.map { String($0) }, y]
-            return parts.compactMap { $0 }.joined(separator: " · ")
+            let x = row.x.map { (chart.xLabel ?? "x") + " = " + String($0) }
+            let value = x.map { $0 + "   " + (chart.yLabel ?? "y") + " = " + y } ?? y
+            return [value, context.pointName(row.label, series: row.series)].compactMap { $0 }.joined(separator: "\n")
         }
         let range = String(plot.values.lowerBound) + " – " + String(plot.values.upperBound) + unit
         let gaps = plot.hasGaps ? (chinese ? "断开处为缺失数据" : "Gaps indicate missing data") : nil
-        return [chart.xLabel, chart.yLabel, range, gaps].compactMap { $0 }.joined(separator: " · ")
+        return [range, gaps, context.axes].compactMap { $0 }.joined(separator: "\n")
     }
 
     var body: some View {
@@ -50,7 +51,7 @@ struct ChatTrendChart: View {
                 .frame(height: max(190, typography.uiSize * (context.isExpanded ? 26 : 15)))
                 Text(verbatim: readout(plot))
                     .desktopUIFont(.callout, monospacedDigit: true)
-                    .lineLimit(2, reservesSpace: true)
+                    .lineLimit(2...)
                     .fixedSize(horizontal: false, vertical: true)
                     .help(readout(plot)).accessibilityHidden(true)
             }

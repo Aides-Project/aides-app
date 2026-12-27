@@ -160,7 +160,11 @@ struct PlotGraphic: View {
             }
             if !data.intersections.isEmpty {
                 let visible = data.intersections.filter(viewport.contains)
-                Label(markerLabel + " · " + viewport.markerCount(data),systemImage:"circle.circle")
+                HStack(spacing: 6) {
+                    Label(markerLabel, systemImage: "circle.circle")
+                    Text(verbatim: viewport.markerCount(data))
+                }
+                .accessibilityElement(children: .combine)
                 if (1...4).contains(visible.count) {
                     let xs = PlotViewport.labels(visible.map(\.x),minimum:6)
                     let ys = PlotViewport.labels(visible.map(\.y),minimum:6)

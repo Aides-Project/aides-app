@@ -29,13 +29,10 @@ struct ChatFunctionChart: View {
     private var summary: String {
         let count = context.visibleIndices.count
         let breaks = plot?.breakCount ?? 0
-        let axes = [context.chart.xLabel, context.chart.yLabel].compactMap { $0 }
-        var parts = axes.isEmpty ? [] : [axes.joined(separator: " / ")]
-        parts.append(context.chinese ? "\(count) 个样本" : "\(count) sample" + (count == 1 ? "" : "s"))
-        if breaks > 0 {
-            parts.append(context.chinese ? "\(breaks) 处断点" : "\(breaks) break" + (breaks == 1 ? "" : "s"))
-        }
-        return parts.joined(separator: " · ")
+        let samples = context.chinese ? "\(count) 个样本" : "\(count) sample" + (count == 1 ? "" : "s")
+        let gaps = context.chinese ? "\(breaks) 处断点" : "\(breaks) break" + (breaks == 1 ? "" : "s")
+        let statistics = breaks == 0 ? samples : samples + (context.chinese ? "，" : ", ") + gaps
+        return [context.axes, statistics].compactMap { $0 }.joined(separator: "\n")
     }
 
     private var readout: String {
@@ -43,9 +40,10 @@ struct ChatFunctionChart: View {
               context.chart.points.indices.contains(index) else { return summary }
         let point = context.chart.points[index]
         guard let x = point.x, let y = point.y else { return summary }
-        let prefix = point.series.map { $0 + " · " } ?? ""
-        return prefix + (context.chart.xLabel ?? "x") + " = " + String(x)
+        let prefix = context.pointName(point.label, series: point.series)
+        let coordinates = (context.chart.xLabel ?? "x") + " = " + String(x)
             + "   " + (context.chart.yLabel ?? "y") + " = " + String(y)
+        return [coordinates, prefix].compactMap { $0 }.joined(separator: "\n")
     }
 
     var body: some View {
@@ -57,7 +55,7 @@ struct ChatFunctionChart: View {
                 .frame(height: max(190, typography.uiSize * (context.isExpanded ? 28 : 16)))
                 Text(verbatim: readout)
                     .desktopUIFont(.callout, monospacedDigit: true)
-                    .lineLimit(2, reservesSpace: true)
+                    .lineLimit(2...)
                     .fixedSize(horizontal: false, vertical: true)
                     .help(readout)
                     .accessibilityHidden(true)
