@@ -1,7 +1,7 @@
 import Foundation
 
-/// Counts come only from the case tree of one complete XML document. A receipt
-/// carries no paths, case labels, captured output, stack traces or raw XML.
+/// Counts come only from the case tree of one complete XML document. The
+/// default summary never carries case labels, paths, output, traces or XML.
 public struct JUnitReport: Codable, Equatable, Sendable {
     public enum Status: String, Codable, Sendable {
         case complete, missing, invalid, limit, conflicting, exitMismatch
@@ -14,23 +14,76 @@ public struct JUnitReport: Codable, Equatable, Sendable {
         public let isError: Bool
     }
 
+    /// Only for an explicitly opened local import or an authorized, short-lived
+    /// test detail response. Never projected into the message or operation book.
+    package struct TestCase: Codable, Equatable, Sendable, Identifiable {
+        package enum Outcome: String, Codable, Sendable { case passed, failed, error, skipped }
+        package let id: Int
+        package let name: String?
+        package let outcome: Outcome
+        package let xmlLine: Int
+        package let sourceLine: Int?
+
+        static func allowed(_ label: String) -> Bool {
+            !label.isEmpty && label.utf8.count <= 120 &&
+            !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            label.unicodeScalars.allSatisfy {
+                CharacterSet.alphanumerics.contains($0) || " _.-()".unicodeScalars.contains($0)
+            }
+        }
+    }
+
     public let status: Status
     public let passed: Int
     public let failed: Int
     public let skipped: Int
     public let failures: [Failure]
+    package let cases: [TestCase]?
 
     static let byteLimit = 1 << 20
     static let caseLimit = 10_000
     static let failureLimit = 64
 
     fileprivate init(_ status: Status, passed: Int = 0, failed: Int = 0, skipped: Int = 0,
-                     failures: [Failure] = []) {
+                     failures: [Failure] = [], cases: [TestCase]? = nil) {
         self.status = status
         self.passed = passed
         self.failed = failed
         self.skipped = skipped
         self.failures = failures
+        self.cases = cases
+    }
+
+    package var summary: Self {
+        Self(status, passed: passed, failed: failed, skipped: skipped, failures: failures)
+    }
+
+    /// Validate the second response against the displayed summary before
+    /// attaching any labels. Ordinals disambiguate repeats and unnamed cases.
+    package func details(matching expected: Self) -> [TestCase]? {
+        guard status == .complete, summary == expected.summary,
+              let cases, (1...Self.caseLimit).contains(cases.count) else { return nil }
+        var pass = 0, skip = 0, fail = 0
+        for (index, item) in cases.enumerated() {
+            guard item.id == index + 1, (1...Self.byteLimit).contains(item.xmlLine),
+                  item.sourceLine.map({ (1...10_000_000).contains($0) }) ?? true,
+                  item.name.map(TestCase.allowed) ?? true else { return nil }
+            switch item.outcome {
+            case .passed: pass += 1
+            case .skipped: skip += 1
+            case .failed, .error:
+                if fail < Self.failureLimit {
+                    guard fail < failures.count,
+                          failures[fail] == Failure(id: item.id, xmlLine: item.xmlLine,
+                                                    sourceLine: item.sourceLine, isError: item.outcome == .error)
+                    else { return nil }
+                }
+                fail += 1
+            }
+        }
+        guard pass == passed, skip == skipped, fail == failed,
+              failures.count == min(Self.failureLimit, fail) else { return nil }
+        return cases
     }
 
     /// Pass the actual exit code only for an authorized, complete command capture.
@@ -39,11 +92,17 @@ public struct JUnitReport: Codable, Equatable, Sendable {
         parse(bytes, exitCode: exitCode, reader: JUnitReader())
     }
 
+    package static func captured(_ bytes: Data, exitCode: Int32?, permits: @escaping (String) -> Bool) -> Self {
+        guard let exitCode else { return Self(.missing) }
+        let reader = JUnitReader()
+        reader.permits = permits
+        return parse(bytes, exitCode: exitCode, reader: reader)
+    }
+
     static func imported(_ data: Data) -> LocalJUnitImport {
         let reader = JUnitReader()
-        reader.keepLocalLabels = true
-        let report = parse(data, exitCode: nil, reader: reader)
-        return LocalJUnitImport(report: report, failureLabels: report.status == .complete ? reader.labels : [:])
+        reader.permits = { _ in true }
+        return LocalJUnitImport(report: parse(data, exitCode: nil, reader: reader))
     }
 
     private static func parse(_ bytes: Data, exitCode: Int32?, reader: JUnitReader) -> Self {
@@ -74,7 +133,8 @@ public struct JUnitReport: Codable, Equatable, Sendable {
         let failed = tally.errors + tally.failures
         let inconsistent = exitCode.map { ($0 == 0) != (failed == 0) } ?? false
         return Self(inconsistent ? .exitMismatch : .complete, passed: tally.tests - tally.skipped - failed,
-                    failed: failed, skipped: tally.skipped, failures: reader.failures)
+                    failed: failed, skipped: tally.skipped, failures: reader.failures,
+                    cases: inconsistent || reader.permits == nil ? nil : reader.cases)
     }
 }
 
@@ -101,8 +161,8 @@ private final class JUnitReader: NSObject, XMLParserDelegate {
         }
     }
 
-    var keepLocalLabels = false
-    private(set) var labels: [Int: String] = [:]
+    var permits: ((String) -> Bool)?
+    private(set) var cases: [JUnitReport.TestCase] = []
     private var stack: [String] = []
     private var suites: [Suite] = []
     private var nodes = 0
@@ -136,8 +196,7 @@ private final class JUnitReader: NSObject, XMLParserDelegate {
             guard attributes["disabled"].map({ $0 == "0" }) ?? true else { return stop(parser, .conflicting) }
             suites.append(Suite(start: tally, attributes: attributes))
         case "testcase":
-            guard inSuite, let label = attributes["name"],
-                  !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return stop(parser) }
+            guard inSuite else { return stop(parser) }
             guard tally.tests < JUnitReport.caseLimit else { return stop(parser, .limit) }
             caseAttributes = attributes
             caseLine = parser.lineNumber
@@ -160,16 +219,29 @@ private final class JUnitReader: NSObject, XMLParserDelegate {
         guard stack.popLast() == name else { return stop(parser) }
         if name == "testcase" {
             guard agreesWithAttributes else { return stop(parser, .conflicting) }
+            let label = caseAttributes["name"] ?? ""
+            // A bare, uncounted empty tag is not evidence of a passing test.
+            guard !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                  outcome != nil || suites.contains(where: { $0.attributes["tests"] != nil }) else {
+                return stop(parser)
+            }
             tally.tests += 1
+            let line = caseAttributes["line"].flatMap(Int.init).flatMap { (1...10_000_000).contains($0) ? $0 : nil }
+            if let permits {
+                let result: JUnitReport.TestCase.Outcome = switch outcome {
+                case "failure": .failed
+                case "error": .error
+                case "skipped": .skipped
+                default: .passed
+                }
+                let visible = JUnitReport.TestCase.allowed(label) && permits(label)
+                cases.append(.init(id: tally.tests, name: visible ? label : nil,
+                                   outcome: result, xmlLine: caseLine, sourceLine: line))
+            }
             if outcome == "skipped" { tally.skipped += 1 }
             if outcome == "failure" || outcome == "error" {
                 if outcome == "error" { tally.errors += 1 } else { tally.failures += 1 }
                 if failures.count < JUnitReport.failureLimit {
-                    if keepLocalLabels, let label = caseAttributes["name"], label.utf8.count <= 120,
-                       label.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || " _.-()".unicodeScalars.contains($0) }) {
-                        labels[tally.tests] = label
-                    }
-                    let line = caseAttributes["line"].flatMap(Int.init).flatMap { (1...10_000_000).contains($0) ? $0 : nil }
                     failures.append(.init(id: tally.tests, xmlLine: caseLine, sourceLine: line, isError: outcome == "error"))
                 }
             }
