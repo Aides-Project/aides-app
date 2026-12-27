@@ -173,10 +173,13 @@ struct LinearAPI: Sendable {
             var name = node["name"]?.stringValue ?? ""
             if kind == "cycles" {
                 guard let number = node["number"]?.intValue else { throw ComponentAdapterError.invalid }
-                name = "#\(number) " + name + " · " + String(try node.field("startsAt").prefix(10)) + " – " + String(try node.field("endsAt").prefix(10))
+                let start = try node.field("startsAt").prefix(10)
+                let end = try node.field("endsAt").prefix(10)
+                let title = name.isEmpty ? "#\(number)" : "#\(number) \(name)"
+                name = ServiceRowText.qualified(title, by: "\(start) – \(end)")
             }
             guard !name.isEmpty else { throw ComponentAdapterError.invalid }
-            return .object(["id": .string(id), "title": .string(name), "choice": .string(name + " · " + id)])
+            return .object(["id": .string(id), "title": .string(name), "choice": .string(ServiceRowText.qualified(name, by: id))])
         }
         return try result(team, rows, next)
     }

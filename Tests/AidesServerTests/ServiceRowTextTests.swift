@@ -53,3 +53,27 @@ extension ServiceRowTextTests {
         #expect(group["top"]?.list.first?["number"] == .string("A · B"))
     }
 }
+
+extension ServiceRowTextTests {
+    @Test func distinguishesChoicesWithoutParsingTitles() throws {
+        let fixture = EcoN08AirtableTests()
+        let name = "A · B"
+        let grid = try fixture.grid("multipleRecordLinks", name: name, options: .object([
+            "linkedTableId": .string(fixture.table)
+        ]))
+        let catalog = try grid.catalog()
+        #expect(catalog[0]["choice"] == .string("\(name) (\(fixture.key))"))
+        #expect(catalog[0]["id"] == .string(fixture.key))
+        #expect(catalog[1]["choice"] == .string(fixture.hidden))
+        #expect(catalog[1]["editable"] == .bool(false))
+
+        let first = "rec00000000000001", second = "rec00000000000002"
+        let row = fixture.row(3, .array([.string(first), .string(second)]))
+        let unresolved = try grid.cells(row, linked: [first: name])
+        #expect(unresolved[0]["state"] == .string("restricted"))
+        #expect(unresolved[0]["value"] == .string(""))
+        let resolved = try grid.cells(row, linked: [first: name, second: name])
+        #expect(resolved[0]["value"] == .string("\(name) (\(first))\n\(name) (\(second))"))
+        #expect(ServiceRowText.qualified("", by: first) == first)
+    }
+}

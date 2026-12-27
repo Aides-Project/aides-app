@@ -81,7 +81,7 @@ struct OneNoteAPI: Sendable {
             if let parent, row[pages ? "parentSection" : "parentNotebook"]?["id"] != .string(parent) {
                 throw ComponentAdapterError.denied
             }
-            return .object(["id":.string(id),"label":.string(title + " · " + id)])
+            return .object(["id":.string(id),"label":.string(ServiceRowText.qualified(title, by: id))])
         }
         // Do not follow provider-supplied links. Reconstruct Graph's supported
         // $skip window from explicit user input on the next read.

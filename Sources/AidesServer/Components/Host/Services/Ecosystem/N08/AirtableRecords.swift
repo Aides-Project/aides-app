@@ -168,7 +168,7 @@ extension AirtableGrid {
                 guard writable(definition), let entries = value.arrayValue, entries.count == linkedCount(entries, linked)
                 else { return cell(label,"restricted") }
                 return cell(label,"linked",entries.compactMap { entry in
-                    linked[entry.text].map { $0 + " · " + entry.text }
+                    linked[entry.text].map { $0 == entry.text ? $0 : ServiceRowText.qualified($0, by: entry.text) }
                 }.joined(separator:"\n"))
             }
             if let text = scalar(value) { return cell(label,"returned",text) }

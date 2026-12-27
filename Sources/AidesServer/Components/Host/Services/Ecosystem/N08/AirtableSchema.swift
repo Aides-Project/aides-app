@@ -87,7 +87,7 @@ struct AirtableGrid: Sendable {
             }
             let item = try field(id)
             let options = item["options"]?["choices"]?.list.compactMap { $0["name"]?.stringValue } ?? []
-            return .object(["id":.string(id), "choice":.string(try item.field("name") + " · " + id),
+            return .object(["id":.string(id), "choice":.string(ServiceRowText.qualified(try item.field("name"), by: id)),
                             "kind":.string(try item.field("type")), "editable":.bool(writable(item)),
                             "values":.string(options.joined(separator:"\n"))])
         }
