@@ -151,7 +151,7 @@ struct ApprovalMenu: View {
                         Button(L10n.text("Project check for next message…")) {
                             choosing = false
                             proposal = ProjectCheckReview(workspace: workspace, chat: current, model: model)
-                        }.desktopLink()
+                        }.desktopLink().disabled(workspace.turnSelections[chat.id]?.messageOnly == true)
                     }
                 }
             }
@@ -309,7 +309,8 @@ private struct ProjectCheckForm: View {
     }
 
     private func add() {
-        guard !workspace.isWorking, review.available(in: workspace, chat: chat), let choice else { return }
+        guard !workspace.isWorking, workspace.turnSelections[chat.id]?.messageOnly != true,
+              review.available(in: workspace, chat: chat), let choice else { return }
         workspace.projectSelections[chat.id] = choice
         dismiss()
     }

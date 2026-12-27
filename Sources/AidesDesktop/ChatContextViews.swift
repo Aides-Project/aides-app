@@ -54,10 +54,38 @@ struct ChatContextPicker: View {
 
     private var canUse: Bool {
         guard live, !workspace.isWorking, let options else { return false }
-        return (selection.selectedOnly != true || selection.hasSelectedMaterial(attachments:attached)) &&
+        return (selection.messageOnly != true || workspace.canUseMessageOnly(in: chat.id, attached: attached)) &&
+            (selection.selectedOnly != true || selection.hasSelectedMaterial(attachments:attached)) &&
             ChatTurnSources.availableReference(selection.reference, in: workspace.state) &&
             target.accepts(selection, in: options) &&
             WorkspaceLookup.available(selection, from: target.area, in: workspace.state)
+    }
+
+    private func messageOnlySection(_ options: ContextOptions) -> some View {
+        let compatible = workspace.canUseMessageOnly(in: chat.id, attached: attached)
+        return Section {
+            if options.supportsMessageOnly == true {
+                Toggle(L10n.text("This message only"), isOn: Binding(
+                    get: { selection.messageOnly == true },
+                    set: { on in
+                        guard !on || compatible else { return }
+                        selection = on ? target.messageOnlySelection(options.revision) : target.initialSelection(options.revision)
+                        fromChat = nil
+                        search = ""
+                    }))
+                    .disabled(!compatible && selection.messageOnly != true)
+                    .accessibilityIdentifier("chat-message-only")
+                Text(compatible
+                     ? L10n.text("Use just the text of this message. Skip chat history, memory, preferences, skills and lookups. This clears other source choices for this turn.")
+                     : L10n.text("Remove attachments, device targets and project checks to use just this message."))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(L10n.text("This host cannot guarantee a reply limited to this message."))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                    .accessibilityIdentifier("chat-message-only-unavailable")
+            }
+        }
     }
 
     private func selectedMaterialSection(_ options: ContextOptions) -> some View {
@@ -118,7 +146,7 @@ struct ChatContextPicker: View {
         VStack(alignment: .leading, spacing: 10) {
             DesktopSectionHeader(L10n.text("Context for next message"))
             if let options, live {
-                if !options.items.isEmpty { searchBar }
+                if !options.items.isEmpty && selection.messageOnly != true { searchBar }
                 Form {
                     Section {
                         if let origin { Text(verbatim: origin).desktopUIFont(.body, weight: .semibold) }
@@ -140,108 +168,111 @@ struct ChatContextPicker: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    if selection.selectedOnly == true || selection.hasSelectedMaterial(attachments:attached) {
-                        selectedMaterialSection(options)
-                    }
-                    if let sources = selection.workspaceSources {
-                        Section {
-                            ForEach(sources, id: \.self) { source in
-                                WorkspaceLookupReference(workspace: workspace, source: source, chat: chat,
-                                                         targetID: selection.handoffChatID) {
-                                    selection.removeWorkspaceSource(source)
+                    if origin == nil { messageOnlySection(options) }
+                    if selection.messageOnly != true {
+                        if selection.selectedOnly == true || selection.hasSelectedMaterial(attachments:attached) {
+                            selectedMaterialSection(options)
+                        }
+                        if let sources = selection.workspaceSources {
+                            Section {
+                                ForEach(sources, id: \.self) { source in
+                                    WorkspaceLookupReference(workspace: workspace, source: source, chat: chat,
+                                                             targetID: selection.handoffChatID) {
+                                        selection.removeWorkspaceSource(source)
+                                    }
                                 }
-                            }
-                        } header: {
-                            DesktopSectionHeader(L10n.text("Workspace references"))
-                        }
-                    }
-                    if !model.kind.isLocal {
-                        Section {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(L10n.text("Only selected sources may be sent with this message. Expand a source to review it."))
-                                Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: $selection.lookup)
-                                    .disabled(selection.canvasSummary != nil || selection.selectedOnly == true)
-                            }
-                            if !preference.isEmpty {
-                                Toggle(preference, isOn: Binding(get: { selection.approvePreference == true },
-                                                                 set: { selection.approvePreference = $0 }))
-                                    .disabled(selection.selectedOnly == true)
-                            }
-                        } header: {
-                            DesktopSectionHeader(L10n.text("Cloud approval"))
-                        }
-                    }
-                    Section {
-                        let visible = ChatReviewOptions.visible(options.items, search: search, requested: requested?.id,
-                                                                approved: selection.approved)
-                        if !search.trimmed.isEmpty && !visible.contains(where: { $0.displayTitle.localizedStandardContains(search.trimmed) }) {
-                            Text(visible.isEmpty ? L10n.text("No matching sources.") :
-                                ccText("No matches. Selected sources remain visible.", "没有匹配项，仍显示已选来源。"))
-                        }
-                        ForEach(visible) { item in optionRow(item) }
-                        ForEach(options.unavailableAccounts ?? []) { issue in
-                            if issue.workspace == workspace.currentWorkspaceID {
-                                AccountAccessNotice(workspace:workspace,issue:issue,inSheet:true)
+                            } header: {
+                                DesktopSectionHeader(L10n.text("Workspace references"))
                             }
                         }
-                        if options.items.isEmpty && options.unavailableAccounts?.isEmpty != false && selection.workspaceSources == nil &&
-                            (!model.kind.isLocal || options.replyWidgets.isEmpty) {
-                            Text(L10n.text("No additional sources available."))
-                        }
-                    } header: {
-                        DesktopSectionHeader(L10n.text("Skills and references"))
-                    }
-                    if selection.selectedOnly != true && model.kind.isLocal && !options.replyWidgets.isEmpty {
-                        Section {
-                            ChatReplyWidgetPicker(selection: $selection, options: options)
-                        }
-                    }
-                    if selection.selectedOnly != true && options.supportsAnalysis(count: selection.documents.count) {
-                        Section {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Toggle(ChatAgentProgress.choice(selection.documents.count), isOn: Binding(
-                                    get: { selection.analysisDocuments != nil },
-                                    set: { selection.analysisDocuments = $0 ? selection.documents : nil }
-                                ))
-                                .toggleStyle(.switch)
-                                .disabled(!selection.permitsAnalysis(local: model.kind.isLocal))
-                                .accessibilityIdentifier("analyze-with-agents")
-                                Text(ccText(
-                                    "Select only full documents. Each agent sends your question and one document to this model, in turn. The final reply uses the documents and available analyses.",
-                                    "请只选择完整文档。每位助手会依次将你的问题和一份文档发送给此模型，最终回复会使用文档和已完成的分析。"))
-                                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                                    .fixedSize(horizontal: false, vertical: true)
-                                if !model.kind.isLocal && !selection.lookup {
-                                    Text(ccText("Allow lookup requests above for one extra request per document.",
-                                                "请在上方允许查询请求，每份文档会额外请求一次模型。"))
-                                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                                }
-                            }
-                        }
-                    }
-                    if selection.selectedOnly != true && model.kind.isLocal && selection.canvasSummary == nil && !selection.hasReportChoices {
-                        Section {
-                            let none = DesktopOption<UUID?>(nil, L10n.text("None"))
-                            let chats = workspace.state.chats.filter { $0.archivedAt == nil }
-                            DesktopPicker(L10n.text("Chat"), selection: $fromChat, options: [none] + chats.map {
-                                DesktopOption(Optional($0.id), names.title($0))
-                            })
-                            .onChange(of: fromChat) { old, _ in if old != nil { selection.reference = nil } }
-                            if let source = workspace.state.chats.first(where: { $0.id == fromChat && $0.archivedAt == nil }) {
-                                let messages = source.messages.filter { ChatTurnSources.mayReference($0) }
+                        if !model.kind.isLocal {
+                            Section {
                                 VStack(alignment: .leading, spacing: 6) {
-                                    DesktopPicker(L10n.text("Message"), selection: $selection.reference, options: [none] + messages.map {
-                                        DesktopOption(Optional($0.id), String($0.text.prefix(60)))
-                                    })
-                                    if let message = messages.first(where: { $0.id == selection.reference }) {
-                                        Text(message.text).desktopContentFont().textSelection(.enabled)
-                                        Text(L10n.text("The reply will be saved in the current chat. Access is limited to this turn."))
-                                            .foregroundStyle(DesktopSecondary())
+                                    Text(L10n.text("Only selected sources may be sent with this message. Expand a source to review it."))
+                                    Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: $selection.lookup)
+                                        .disabled(selection.canvasSummary != nil || selection.selectedOnly == true)
+                                }
+                                if !preference.isEmpty {
+                                    Toggle(preference, isOn: Binding(get: { selection.approvePreference == true },
+                                                                     set: { selection.approvePreference = $0 }))
+                                        .disabled(selection.selectedOnly == true)
+                                }
+                            } header: {
+                                DesktopSectionHeader(L10n.text("Cloud approval"))
+                            }
+                        }
+                        Section {
+                            let visible = ChatReviewOptions.visible(options.items, search: search, requested: requested?.id,
+                                                                    approved: selection.approved)
+                            if !search.trimmed.isEmpty && !visible.contains(where: { $0.displayTitle.localizedStandardContains(search.trimmed) }) {
+                                Text(visible.isEmpty ? L10n.text("No matching sources.") :
+                                    ccText("No matches. Selected sources remain visible.", "没有匹配项，仍显示已选来源。"))
+                            }
+                            ForEach(visible) { item in optionRow(item) }
+                            ForEach(options.unavailableAccounts ?? []) { issue in
+                                if issue.workspace == workspace.currentWorkspaceID {
+                                    AccountAccessNotice(workspace:workspace,issue:issue,inSheet:true)
+                                }
+                            }
+                            if options.items.isEmpty && options.unavailableAccounts?.isEmpty != false && selection.workspaceSources == nil &&
+                                (!model.kind.isLocal || options.replyWidgets.isEmpty) {
+                                Text(L10n.text("No additional sources available."))
+                            }
+                        } header: {
+                            DesktopSectionHeader(L10n.text("Skills and references"))
+                        }
+                        if selection.selectedOnly != true && model.kind.isLocal && !options.replyWidgets.isEmpty {
+                            Section {
+                                ChatReplyWidgetPicker(selection: $selection, options: options)
+                            }
+                        }
+                        if selection.selectedOnly != true && options.supportsAnalysis(count: selection.documents.count) {
+                            Section {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Toggle(ChatAgentProgress.choice(selection.documents.count), isOn: Binding(
+                                        get: { selection.analysisDocuments != nil },
+                                        set: { selection.analysisDocuments = $0 ? selection.documents : nil }
+                                    ))
+                                    .toggleStyle(.switch)
+                                    .disabled(!selection.permitsAnalysis(local: model.kind.isLocal))
+                                    .accessibilityIdentifier("analyze-with-agents")
+                                    Text(ccText(
+                                        "Select only full documents. Each agent sends your question and one document to this model, in turn. The final reply uses the documents and available analyses.",
+                                        "请只选择完整文档。每位助手会依次将你的问题和一份文档发送给此模型，最终回复会使用文档和已完成的分析。"))
+                                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    if !model.kind.isLocal && !selection.lookup {
+                                        Text(ccText("Allow lookup requests above for one extra request per document.",
+                                                    "请在上方允许查询请求，每份文档会额外请求一次模型。"))
+                                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                                     }
                                 }
                             }
-                        } header: {
-                            DesktopSectionHeader(L10n.text("Reference one message"))
+                        }
+                        if selection.selectedOnly != true && model.kind.isLocal && selection.canvasSummary == nil && !selection.hasReportChoices {
+                            Section {
+                                let none = DesktopOption<UUID?>(nil, L10n.text("None"))
+                                let chats = workspace.state.chats.filter { $0.archivedAt == nil }
+                                DesktopPicker(L10n.text("Chat"), selection: $fromChat, options: [none] + chats.map {
+                                    DesktopOption(Optional($0.id), names.title($0))
+                                })
+                                .onChange(of: fromChat) { old, _ in if old != nil { selection.reference = nil } }
+                                if let source = workspace.state.chats.first(where: { $0.id == fromChat && $0.archivedAt == nil }) {
+                                    let messages = source.messages.filter { ChatTurnSources.mayReference($0) }
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        DesktopPicker(L10n.text("Message"), selection: $selection.reference, options: [none] + messages.map {
+                                            DesktopOption(Optional($0.id), String($0.text.prefix(60)))
+                                        })
+                                        if let message = messages.first(where: { $0.id == selection.reference }) {
+                                            Text(message.text).desktopContentFont().textSelection(.enabled)
+                                            Text(L10n.text("The reply will be saved in the current chat. Access is limited to this turn."))
+                                                .foregroundStyle(DesktopSecondary())
+                                        }
+                                    }
+                                }
+                            } header: {
+                                DesktopSectionHeader(L10n.text("Reference one message"))
+                            }
                         }
                     }
                 }.formStyle(.desktopSettings)
@@ -303,6 +334,10 @@ struct ChatContextPicker: View {
                 guard !Task.isCancelled, live else { return }
                 selection = target.initialSelection(payload.revision)
                 if let old = previous {
+                    if old.messageOnly == true, payload.supportsMessageOnly != true {
+                        error = L10n.text("This host cannot guarantee a reply limited to this message.")
+                        return
+                    }
                     if target.accepts(old, in: payload),
                        ChatTurnSources.availableReference(old.reference, in: workspace.state),
                        WorkspaceLookup.available(old, from: target.area, in: workspace.state) {
@@ -320,6 +355,10 @@ struct ChatContextPicker: View {
                 }
                 preference = workspace.state.settings.preference
                 if let reference {
+                    guard selection.messageOnly != true else {
+                        error = L10n.text("Only this message cannot be combined with other sources or actions.")
+                        return
+                    }
                     guard model.kind.isLocal, !selection.hasReportChoices,
                           ChatTurnSources.availableReference(reference.id, in: workspace.state) else {
                         error = L10n.text("Review sources after a model or permission change.")
@@ -445,6 +484,7 @@ struct ChatContextPicker: View {
                 selection.remove(item.id)
                 return
             }
+            guard selection.messageOnly != true else { return }
             if selection.selectedOnly == true && item.kind != .reference && item.kind != .skill { return }
             if item.kind == .skill && model.kind.isLocal {
                 let old = selection.skill
@@ -629,6 +669,7 @@ struct UsedContext: View {
 
 extension TurnOption {
     func canChoose(local: Bool, preview: String?, selection: TurnSelection) -> Bool {
+        if selection.messageOnly == true { return false }
         if selection.selectedOnly == true && kind != .reference && kind != .skill { return false }
         if selection.hasReportChoices && !selection.approved.contains(id) {
             return local && kind == .reference && selection.documents.count < 2 && selection.analysisConnector != id

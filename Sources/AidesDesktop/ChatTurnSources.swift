@@ -62,7 +62,16 @@ struct ChatTurnTarget: Equatable {
         return selection
     }
 
+    /// Start fresh rather than carrying over a previous document, skill or grant.
+    func messageOnlySelection(_ revision: Int) -> TurnSelection {
+        var selection = initialSelection(revision)
+        selection.messageOnly = true
+        return selection
+    }
+
     func accepts(_ selection: TurnSelection, in options: ContextOptions) -> Bool {
+        guard selection.messageOnly != true ||
+                (options.supportsMessageOnly == true && selection.compatibleWithMessageOnly) else { return false }
         let approved = Set(selection.approved)
         let allowed = options.items.filter { route.kind.isLocal || $0.eligible }
         let documents = Set(allowed.filter { $0.kind == .reference }.map(\.id))
@@ -101,6 +110,7 @@ extension TurnSelection {
     mutating func useOnlyMaterial(_ on: Bool) {
         selectedOnly = on ? true : nil
         guard on else { return }
+        messageOnly = nil
         lookup = false
         approvePreference = nil
         reference = nil
@@ -130,6 +140,7 @@ extension TurnSelection {
     }
 
     mutating func includeLocal(_ item: TurnOption) {
+        guard messageOnly != true else { return }
         if analysisDocuments?.contains(item.id) == false { analysisDocuments = nil }
         if item.kind == .skill {
             if let skill { remove(skill) }
@@ -149,7 +160,8 @@ extension TurnSelection {
     }
 
     var hasChoices: Bool {
-        selectedOnly == true || hasReportChoices || workspaceSources != nil || handoffChatID != nil || !approved.isEmpty || !documents.isEmpty ||
+        messageOnly == true || selectedOnly == true || hasReportChoices || workspaceSources != nil ||
+            handoffChatID != nil || !approved.isEmpty || !documents.isEmpty ||
             skill != nil || reference != nil || record != nil || lookup || approvePreference == true
     }
 }
@@ -252,7 +264,9 @@ struct ChatTurnBar: View {
                         AccountAccessNotice(workspace:workspace,issue:issue)
                     }
                     HStack {
-                        Label(L10n.text("Review sources after a model or permission change."), systemImage: "exclamationmark.triangle")
+                        Label(selection.messageOnly == true && scoped && sources.options?.supportsMessageOnly != true
+                              ? L10n.text("This host cannot guarantee a reply limited to this message.")
+                              : L10n.text("Review sources after a model or permission change."), systemImage: "exclamationmark.triangle")
                         Button(L10n.text("Review sources")) { review(nil) }.disabled(target == nil)
                         Button(L10n.text("Clear")) { workspace.turnSelections[chat.id] = nil }
                     }.desktopUIFont(.callout)
@@ -292,7 +306,7 @@ struct ChatTurnBar: View {
                               systemImage: "cloud").desktopUIFont(.callout)
                     }
                     SettingsActions {
-                        if selection?.canvasSummary == nil && selection?.analysisDocuments == nil && selection?.hasReportChoices != true &&
+                        if selection?.messageOnly != true && selection?.canvasSummary == nil && selection?.analysisDocuments == nil && selection?.hasReportChoices != true &&
                             selection?.workspaceSources == nil && (target.route.kind.isLocal || offer.flag("eligible")) {
                             Button(target.route.kind.isLocal ? L10n.text("Use in a Chat") : ccText("Allow once with the next message", "允许随下一条消息发送一次")) {
                                 guard ChatSession(workspace) == target.session, target.route.available(in:workspace.state),
@@ -364,6 +378,10 @@ struct ChatTurnBar: View {
     private func chips(_ selection: TurnSelection, items: [TurnOption]) -> some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
+                if selection.messageOnly == true {
+                    Button(L10n.text("This message only")) { review(nil) }
+                        .accessibilityIdentifier("chat-message-only-review")
+                }
                 if selection.selectedOnly == true {
                     Button(L10n.text("Use only selected material")) { review(nil) }
                         .accessibilityIdentifier("chat-selected-only-review")
@@ -464,6 +482,10 @@ struct ChatTurnBar: View {
             guard !Task.isCancelled, requested == scope, ChatSession(workspace) == target.session else { return }
             sources.options = options
             sources.loaded = target
+            if incoming != nil, selection?.messageOnly == true {
+                sources.failure = L10n.text("Only this message cannot be combined with other sources or actions.")
+                return
+            }
             if let incoming, incoming.offer != nil, incoming.currentOffer(for:target,options:options) == nil {
                 document = nil
                 sources.failure = L10n.text("This record is no longer available. Reload to see the latest items.")
@@ -484,7 +506,7 @@ struct ChatTurnBar: View {
     }
 
     private func choose(_ item: TurnOption) {
-        guard scoped, let target, let options = sources.options, valid,
+        guard selection?.messageOnly != true, scoped, let target, let options = sources.options, valid,
               ChatSession(workspace) == target.session, target.revision == workspace.state.revision,
               target.route.available(in: workspace.state), !workspace.isWorking else { return }
         if let consent = selection?.canvasSummary, item.id != consent.documentID {

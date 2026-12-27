@@ -48,7 +48,10 @@ struct ChatView: View {
         return ChatTurnTarget(workspace, chat: chat, model: selectedModel)
     }
 
+    private var messageOnly: Bool { workspace.turnSelections[chat.id]?.messageOnly == true }
+
     private var contextReady: Bool {
+        (!messageOnly || workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty)) &&
         documentRequest.wrappedValue?.chatID != chat.id &&
             (workspace.turnSelections[chat.id]?.selectedOnly != true ||
              workspace.turnSelections[chat.id]?.hasSelectedMaterial(attachments:!draftAttachments.isEmpty) == true) &&
@@ -515,7 +518,7 @@ struct ChatView: View {
                 text: composerText, placeholder: target == nil ? L10n.text("Message Aides ...") : mode.placeholder,
                 fontSize: typography.contentSize, send: { submit(mode) },
                 sendAlternate: { submit(mode.other) }, focus: editor,
-                sources: active == nil && turnTarget != nil ? sources : nil,
+                sources: active == nil && turnTarget != nil && !messageOnly ? sources : nil,
                 presentSelection: { editor.save(); textRequest = $0 }
             )
                 .sheet(item: $textRequest, onDismiss: editor.restore) { SelectionSheet(request: $0) }
@@ -728,7 +731,7 @@ struct ChatView: View {
         .buttonStyle(ChatToolbarButtonStyle())
         .help(ccText("Attachments and devices", "附件与设备"))
         .accessibilityLabel(ccText("Attachments and devices", "附件与设备"))
-        .disabled(workspace.isWorking || isPickingFiles)
+        .disabled(workspace.isWorking || isPickingFiles || messageOnly)
         .background { WorkspaceWindowAnchor(owner: attachmentOwner).allowsHitTesting(false).accessibilityHidden(true) }
         .accessibilityIdentifier("chat-attachments")
         .onChange(of: workspace.connectionRevision) { showsFilesMenu = false }
@@ -786,7 +789,7 @@ struct ChatView: View {
     }
 
     private var canPickFiles: Bool {
-        chat.archivedAt == nil && turnTarget != nil && selectedModel?.supportsLocalFiles == true
+        !messageOnly && chat.archivedAt == nil && turnTarget != nil && selectedModel?.supportsLocalFiles == true
     }
 
     private var attachmentWarning: String? {

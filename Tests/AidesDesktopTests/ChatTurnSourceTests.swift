@@ -23,6 +23,47 @@ struct ChatTurnSourceTests {
         #expect(mention("找 @", typed: "@")?.kind == .reference)
     }
 
+    @Test func messageOnlyNeedsHostSupportAndNoOtherSourceOrAction() throws {
+        let workspace = Workspace(preview: true)
+        let chat = Chat(title: "Draft", role: .task)
+        let model = try #require(workspace.state.chatModels.first { $0.kind.isLocal })
+        let target = try #require(ChatTurnTarget(workspace, chat: chat, model: model))
+        let empty = ContextOptions(revision: 8, items: [], supportsMessageOnly: true)
+        let old = ContextOptions(revision: 8, items: [], supportsSelectedOnly: true)
+        let file = TurnOption(UUID(), .reference, "Sample", "", eligible: true)
+        let choice = target.messageOnlySelection(8)
+        #expect(choice.hasChoices && choice.messageOnly == true)
+        #expect(choice.modelID == target.route.modelID && choice.preferenceRevision == target.preference)
+        #expect(choice.compatibleWithMessageOnly && target.accepts(choice, in: empty))
+        #expect(!target.accepts(choice, in: old))
+        #expect(!target.accepts(target.messageOnlySelection(9), in: empty))
+        #expect(!file.canChoose(local: true, preview: nil, selection: choice))
+        #expect(!file.canChoose(local: false, preview: "read", selection: choice))
+        #expect(!target.initialSelection(8).hasChoices)
+        var attempt = choice
+        attempt.includeLocal(file)
+        #expect(ChatReviewBaseline(choice).matches(attempt))
+        attempt.useOnlyMaterial(true)
+        #expect(attempt.messageOnly == nil && attempt.selectedOnly == true)
+        let conflicts: [(inout TurnSelection) -> Void] = [
+            { $0.selectedOnly = true }, { $0.lookup = true }, { $0.approvePreference = true },
+            { $0.reference = UUID() }, { $0.skill = UUID() }, { $0.record = UUID() },
+            { $0.documents = [file.id] }, { $0.approved = [file.id] }
+        ]
+        let both = ContextOptions(revision: 8, items: [file], supportsSelectedOnly: true, supportsMessageOnly: true)
+        for mix in conflicts {
+            var invalid = choice
+            mix(&invalid)
+            #expect(!target.accepts(invalid, in: both))
+        }
+        #expect(workspace.canUseMessageOnly(in: chat.id, attached: false))
+        #expect(!workspace.canUseMessageOnly(in: chat.id, attached: true))
+        workspace.files.targets[chat.id] = UUID()
+        #expect(!workspace.canUseMessageOnly(in: chat.id, attached: false))
+        #expect(L10n.lookup("This message only", language: .simplifiedChinese) == "仅本条消息")
+        #expect(L10n.lookup("This message only", language: .english) == "This message only")
+    }
+
     @Test func exclusiveMaterialIsOneTurnAndRequiresHostSupport() throws {
         let workspace = Workspace(preview:true)
         let chat = Chat(title:"Draft",role:.task,areaID:UUID())
