@@ -54,6 +54,9 @@ private struct ManagementSheetSizing: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            // Sheets start a new presentation. Restore the window's neutral
+            // default here, including action bars outside the scrolling form.
+            .buttonStyle(.desktopFlat)
             .frame(minWidth: min(300, size.width), idealWidth: size.width, maxWidth: .infinity,
                    minHeight: min(260, size.height), idealHeight: size.height, maxHeight: .infinity)
             .presentationSizing(.fitted)

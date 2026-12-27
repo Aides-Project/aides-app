@@ -36,6 +36,20 @@ struct DesktopSettingsButtonTests {
         }
     }
 
+    @Test func managementSheetRestoresTheStyleOutsideSettingsGroups() throws {
+        let palette = DesktopTheme.study.palette(dark: false)
+        let root = button
+            .managementSheetSize(.init(width: 240, height: 240))
+            .background(palette.surface.color)
+            .buttonStyle(.automatic)
+            .environment(\.desktopAccent, DesktopAccent(theme: .study))
+            .environment(\.colorScheme, .light)
+        let actual = try color(render(root), x: 120, y: 120)
+        let expected = palette.action(prominent: false).fill
+        #expect(abs(actual.r - expected.r) < 0.015 && abs(actual.g - expected.g) < 0.015
+                && abs(actual.b - expected.b) < 0.015)
+    }
+
     @Test func primaryDestructiveAndDisabledRolesKeepTheirOwnColors() throws {
         for dark in [false, true] {
             let palette = DesktopTheme.study.palette(dark: dark)
