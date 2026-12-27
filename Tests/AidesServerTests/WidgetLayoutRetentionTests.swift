@@ -13,7 +13,7 @@ struct WidgetLayoutRetentionTests {
     private func expiredRule(_ f: Fixture, state: inout ServerState) throws -> UUID {
         let registry = ComponentRegistry(workspace: f.host.directory)
         let manifest = #"""
-        {"id":"shelf","name":"Shelf","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
+        {"id":"shelf","name":"Shelf","schemaVersion":1,"minAidesVersion":"\#(HostCapability.widgetsAndConnectorsMinimum)","version":"1.0.0",
          "connectors":[{"id":"source","name":"Source","entry":"connectors/source.json"}]}
         """#
         let connector = #"""
