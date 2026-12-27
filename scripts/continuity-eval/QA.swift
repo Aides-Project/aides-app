@@ -22,6 +22,12 @@ struct OfflineQAProbe {
     private struct History: Decodable {
         let turns: [[String]]
         let peer: Bool
+        let documents: [SyntheticDocument]?
+    }
+
+    private struct SyntheticDocument: Decodable, Sendable {
+        let name: String
+        let text: String
     }
 
     private struct Observation: Encodable {
@@ -43,6 +49,8 @@ struct OfflineQAProbe {
         var atLimit: Bool?
         var direct: Bool?
         var assemblyMS: Double?
+        var verifiedDocuments: [Int]?
+        var sentDocuments: [Int]?
     }
 
     private actor FirstText {

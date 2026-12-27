@@ -12,6 +12,33 @@ extension OfflineQAProbe {
         try await run("OfflineFinalProbe", evaluate: finalQuestion)
     }
 
+    // Only inline text in this synthetic case. A name is a display label,
+    // never a local path. The normal frozen request decides what to read.
+    private func install(_ documents: [SyntheticDocument]?, in chat: ContinuityConversation) async throws -> [UUID] {
+        guard let documents else { return [] }
+        let registry = chat.registry
+        let area = try #require(chat.fixture.chat.areaID)
+        return try await chat.service.store.update { state in
+            try registry.install(LocalImport(at: ComponentTests.library), state: &state)
+            let package = try #require(state.installed?.first { $0.value.manifest.id == "library" }?.key)
+            let binding = ComponentBinding(area: area, component: package, kind: .connector, entry: "documents")
+            try state.bind(binding)
+            var copies = [LibraryDocument]()
+            for document in documents {
+                let data = Data(document.text.utf8)
+                let copy = LibraryDocument(binding: binding.id, name: document.name,
+                                           digest: LocalImport.digest(data), version: 1)
+                let url = registry.file(copy.id)
+                try LocalImport.makeDirectory(url.deletingLastPathComponent())
+                try data.write(to: url, options: .withoutOverwriting)
+                copies.append(copy)
+            }
+            state.documents = copies
+            state.revise()
+            return copies.map(\.id)
+        }
+    }
+
     private func finalQuestion(_ index: Int, batch: Batch, snapshot: MLXExperiment,
                                location: MLXModelLocation) async throws -> Observation {
         guard batch.system.isEmpty, let histories = batch.histories, histories.count == batch.questions.count
@@ -19,6 +46,7 @@ extension OfflineQAProbe {
         let history = histories[index]
         let first = FirstText()
         var row = Observation(index: index, greedy: batch.greedy ?? false, stage: "fixture", seeded: 0, refits: 0)
+        var fittedDocuments: [Int]?
         do {
             let f = try await OperationFixture()
             defer { f.cleanup() }
@@ -34,6 +62,8 @@ extension OfflineQAProbe {
                 try await snapshot.seed(pair, file: file, chat: chat, model: model)
                 row.seeded = i + 1
             }
+            row.stage = "documents"
+            let documentIDs = try await install(history.documents, in: chat)
             row.stage = "submit"
             let claim = try await chat.submit(batch.questions[index], peer: history.peer)
             let state = await store.snapshot()
@@ -45,6 +75,7 @@ extension OfflineQAProbe {
             row.assemblyMS = milliseconds(assembly.duration(to: .now))
 
             row.stage = "generate"
+            row.verifiedDocuments = documentIDs.indices.filter { initial.plan.verifiedIDs.contains(documentIDs[$0]) }
             let start = ContinuousClock.now
             defer { if row.ms == nil { row.ms = milliseconds(start.duration(to: .now)) } }
             var plan = initial.plan
@@ -60,6 +91,10 @@ extension OfflineQAProbe {
                 row.inputBytes = try plan.input.inputBytes()
                 row.maxOutput = request.maxOutputTokens
                 row.direct = direct
+                if !documentIDs.isEmpty {
+                    let sent = Set(plan.trace.sources.filter { $0.kind == .reference }.map(\.location.id))
+                    fittedDocuments = documentIDs.indices.filter { sent.contains(documentIDs[$0]) }
+                }
                 do {
                     try await generate(request, model: location, first: first, start: start, row: &row) {
                         await first.fit()
@@ -89,6 +124,7 @@ extension OfflineQAProbe {
                 ? String(describing: error) : String(describing: type(of: error))
         }
         row.fitted = await first.fitted
+        if row.fitted == true, row.inputTokens != nil { row.sentDocuments = fittedDocuments }
         row.peakBytes = MLXRuntime.reviewBenchmarkPeakBytes
         return row
     }

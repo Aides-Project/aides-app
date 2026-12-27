@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 
@@ -25,9 +26,20 @@ def inputs(path, final=False, limit=None):
             if set(row) != {"id", "ask"}:
                 raise SystemExit("Independent QA takes only id and ask.")
             continue
-        if (set(row) - {"id", "ask", "turns", "peer"} or not isinstance(row.get("turns"), list)
+        if (set(row) - {"id", "ask", "turns", "peer", "documents"} or not isinstance(row.get("turns"), list)
                 or type(row.get("peer", False)) is not bool):
-            raise SystemExit("--final needs only id, ask, turns and optional peer. Do not pass answer keys.")
+            raise SystemExit("--final needs id, ask, turns and optional peer/documents. Do not pass answer keys.")
+        if "documents" in row:
+            documents = row["documents"]
+            if (not isinstance(documents, list) or not 1 <= len(documents) <= 4
+                    or any(not isinstance(doc, dict) or set(doc) != {"name", "text"}
+                           or not isinstance(doc["name"], str)
+                           or not re.fullmatch(r"[\w-]{1,48}\.(?:md|txt)", doc["name"])
+                           or not isinstance(doc["text"], str) or not doc["text"].strip()
+                           or "\0" in doc["text"] or len(doc["text"].encode()) > 32768
+                           for doc in documents)
+                    or len({doc["name"].casefold() for doc in documents}) != len(documents)):
+                raise SystemExit("Supply 1–4 distinct synthetic .md or .txt names and inline UTF-8 text up to 32 KiB each.")
         for turn in row["turns"]:
             if isinstance(turn, list) and len(turn) in (2, 3) and all(isinstance(x, str) and x for x in turn):
                 continue
@@ -102,7 +114,8 @@ def main():
                      maxOutput=args.max_output, questions=[row["ask"] for row in rows])
         probe, src = probe_source(args.final)
         if args.final:
-            batch["histories"] = [dict(turns=expand(row)["turns"], peer=not args.respect_peer or row.get("peer", False))
+            batch["histories"] = [dict(turns=expand(row)["turns"], documents=row.get("documents"),
+                                       peer=not args.respect_peer or row.get("peer", False))
                                   for row in rows]
         save(directory / "input.json", batch)
         run_probe(args, repo, directory, probe, src, mlx)
@@ -127,6 +140,9 @@ def main():
                               modelRevision=mlx["revision"], revision=revision)
                 if args.final:
                     history = batch["histories"][observation["index"]]
+                    if history["documents"]:
+                        for key in ("verifiedDocuments", "sentDocuments"):
+                            sample[key] = observation.get(key)
                     sample.update(turns=len(history["turns"]), peer=history["peer"],
                                   requestedMaxOutput=args.max_output, maxOutput=observation.get("maxOutput"))
                 print(json.dumps(sample, ensure_ascii=False), file=out)

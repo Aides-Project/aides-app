@@ -58,3 +58,17 @@ python3 -B "$DRIVER/qa.py" --final --repo "$PKG" --lock "$LOCK" \
 | `revision`、`modelRevision` | 测试包的提交号和模型安装标记。归档提交号由调用者声明。 |
 
 工具闭环和端到端延迟仍需各自的实验。
+
+## 额外的本地文档对照
+
+仅在 `--final` 合成题中，可加 `"documents":[{"name":"Archive.md","text":"…"}]`。每题 1 至 4 份不重名的纯文本，短名称只用字母、数字、下划线或连字符，扩展名为 `.md` 或 `.txt`，每份最多 32 KiB。只接受内联模拟文本。预设历史完成后，在同一测试工作区绑定测试资料库，然后提交末问。由原有本地权限与自动检索决定读取范围，不强制选择文档，也不运行额外的规划或工具循环。
+
+`verifiedDocuments` 列出组装时已经命中且核验的文档序号，`sentDocuments` 根据最后一次拟合后的引用列出带入模板的文档序号。两者都按输入顺序从 0 开始。未获输入用量回执时，后者为 null。包含片段不表示全文完整或回答正确。未提供文档的题保持原输出格式。
+
+```sh
+python3 -B "$DRIVER/budget.py" --make "$OUT/budget.json"
+# 用同一个 DRIVER 分别对基线与候选执行上面的 qa.py --final，将 --cases 设为 budget.json
+python3 -B "$DRIVER/budget.py" --compare "$OUT/fixed.jsonl" "$OUT/adaptive.jsonl"
+```
+
+每档窗口单独对照。18 道开发用例覆盖直答、更正、撤销、双文档、同一来源多段和不同长度近文。首段与耗时只计完成的题，输入输出用量按已返回的回执统计。峰值为进程累计 MLX 峰值。精确命中排除达到输出上限的题。小样本 P95 仅作观察。CPU 侧可在已含测试的独立包用 `"$LOCK" swift test --disable-automatic-resolution --no-parallel --filter AdaptiveContextBudgetTests` 复验有无引用与模拟派发次数，不需要设备推理。
