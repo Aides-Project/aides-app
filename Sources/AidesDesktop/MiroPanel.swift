@@ -46,8 +46,8 @@ struct MiroPanel: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             Text(verbatim:title).desktopUIFont(.title2,weight:.semibold)
-            let source = client.pagePresentation(binding).label
-            if source != title { NativePanelFact(words("Source", "来源"), source) }
+            let source = client.pagePresentation(binding).sourceSummary
+            NativePanelFact(words("Source", "来源"), source)
             if ChatSession(workspace) == nil {
                 Text(L10n.text("Offline"))
             } else if let session, session.binding == binding, session.current {

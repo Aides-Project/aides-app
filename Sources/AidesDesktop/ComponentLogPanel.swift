@@ -31,7 +31,9 @@ struct ComponentLogPanel: View {
     @ViewState private var approved: PairedRead?
     private var pairedRead: PairedRead? {
         guard connected, !workspace.isLocalMode, workspace.componentAccountChannel == .remote,
-              let session = ChatSession(workspace), let target = workspace.files.board.host else { return nil }
+              let session = ChatSession(workspace), let target = workspace.files.board.host,
+              ComponentLogSession(client: client, binding: binding, visible: onScreen && inViewport,
+                                  localHost: false, pairedRead: true) != nil else { return nil }
         return PairedRead(session:session,epoch:client.epoch,target:target,binding:binding)
     }
     private var session: ComponentLogSession? {

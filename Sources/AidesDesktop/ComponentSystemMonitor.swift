@@ -6,6 +6,7 @@ import SwiftUI
 /// A component cannot enlist other data sources or change the interval.
 struct SystemMonitorSession: Equatable {
     let epoch: UUID
+    private let pageBinding: ComponentJSON
     let target: SystemSelection
     let operation: String
     let restart: UUID
@@ -14,7 +15,7 @@ struct SystemMonitorSession: Equatable {
     @MainActor init?(client: ComponentClient, binding: ComponentJSON, profiles: [DeviceProfile],
                      visible: Bool, connected: Bool, restart: UUID) {
         let kind = binding.text("kind")
-        guard visible, connected, client.areaEnabled, ["view", "widget"].contains(kind),
+        guard visible, connected, client.areaEnabled, client.bindings.contains(binding), ["view", "widget"].contains(kind),
               binding.flag("enabled"), binding.items("projects").isEmpty,
               binding["widgetLayout"]?.flag("hidden") != true,
               let target = client.systemTarget(for: binding), target.available(in: profiles),
@@ -25,6 +26,7 @@ struct SystemMonitorSession: Equatable {
               operation["effects"] == .array([.string("read")]), operation.strings("availability").contains(kind),
               connector.strings("operations").contains(operation.fieldID) else { return nil }
         self.epoch = client.epoch
+        self.pageBinding = binding
         self.target = target
         self.operation = operation.fieldID
         self.restart = restart
@@ -37,7 +39,7 @@ struct SystemMonitorSession: Equatable {
               display: (ComponentPage, [String: ComponentJSON]) -> Void) async throws {
         func check() throws {
             try Task.checkCancellation()
-            guard client.epoch == epoch, current() else { throw CancellationError() }
+            guard binding == pageBinding, client.epoch == epoch, current() else { throw CancellationError() }
         }
         try check()
         let response = try await client.pageRequest("page", binding: binding)
@@ -82,10 +84,40 @@ struct ComponentSystemMonitor: View {
     @ViewState private var failure: String?
     @ViewState private var fields = ComponentJSON.object([:])
 
+    private var connected: Bool {
+        workspace.isConnected && workspace.connectionError == nil &&
+            !workspace.hasPendingTransition && !workspace.isConnectionBusy
+    }
+
     private var session: SystemMonitorSession? {
-        SystemMonitorSession(client: client, binding: binding, profiles: workspace.systemMonitorProfiles,
-            visible: onScreen && inViewport, connected: workspace.isConnected && workspace.connectionError == nil &&
-                !workspace.hasPendingTransition && !workspace.isConnectionBusy, restart: restart)
+        guard connected, let target = client.systemTarget(for: binding),
+              workspace.presence(of: target.device) == .online else { return nil }
+        return SystemMonitorSession(client: client, binding: binding, profiles: workspace.systemMonitorProfiles,
+            visible: onScreen && inViewport, connected: connected, restart: restart)
+    }
+
+    @ViewBuilder private var unavailable: some View {
+        if !connected {
+            Text(ccText("Check the workspace connection.", "请检查工作区连接。"))
+        } else if let target = client.systemTarget(for: binding) {
+            let presence = workspace.presence(of: target.device)
+            Label(workspace.deviceLabel(target.device), systemImage: "desktopcomputer")
+            switch presence {
+            case .unknown:
+                Text(L10n.text("Device status is unavailable. Check this Mac’s connection."))
+                Button(L10n.text("Retry")) { workspace.files.registration.retry() }
+                    .buttonStyle(.desktopFlat).disabled(workspace.files.registration.checking)
+            case .checking: Text(verbatim: presence.label)
+            case .unsupported: Text(L10n.text("Update Aides on the target Mac to manage its access."))
+            case .unregistered: Text(L10n.text("Reconnect the selected Mac to register its capabilities."))
+            case .offline: Text(L10n.text("The target Mac is offline. Reconnect it and try again."))
+            case .online:
+                Text(ccText("Check system monitoring access on the selected Mac and in Area settings.",
+                            "请检查所选 Mac 上的系统监控许可和领域设置中的访问权限。"))
+            }
+        } else {
+            Text(L10n.text("Check the binding"))
+        }
     }
 
     private var destination: String? {
@@ -126,8 +158,7 @@ struct ComponentSystemMonitor: View {
                     ProgressView().controlSize(.small).accessibilityLabel(L10n.text("Reading system metrics…"))
                 }
             } else if onScreen && inViewport {
-                Text(L10n.text("Device unavailable. Check access and reconnect."))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                unavailable.desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
