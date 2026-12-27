@@ -26,14 +26,18 @@ struct GitHubCredentialDisplayTests {
         DesktopLocalization.$shared.withValue(local) {
             for language in [AppLanguage.english, .simplifiedChinese] {
                 local.language = language
-                func message(_ status: String) -> String {
+                @MainActor func message(_ status: String) -> String {
                     GitHubAccountEditor.unavailable(.init(pairedCallbacks: true, profiles: [], availability: status))
                 }
-                #expect(message("missingReview") == ExternalServiceState.notApproved.message)
-                #expect(message("missing") == ExternalServiceState.notConfigured.message)
-                #expect(message("available") == ComponentAccountAccess.Failure.message(
+                let pending = message("missingReview")
+                let missing = message("missing")
+                let untrusted = message("untrustedComponent")
+                let unverified = message("available")
+                #expect(pending == ExternalServiceState.notApproved.message)
+                #expect(missing == ExternalServiceState.notConfigured.message)
+                #expect(unverified == ComponentAccountAccess.Failure.message(
                     ComponentAccountAccess.Failure.invalidService, browser: true))
-                #expect(Set(["missingReview", "missing", "untrustedComponent", "available"].map(message)).count == 4)
+                #expect(Set([pending, missing, untrusted, unverified]).count == 4)
             }
         }
     }
