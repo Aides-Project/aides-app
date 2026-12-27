@@ -7,6 +7,15 @@ import Foundation
 struct SideQuestionPending: Error {}
 
 extension RunFollowUp {
+    /// Bind the delivered answer to the exact user text, request, run,
+    /// sequence and call receipt. Live progress is a separate projection.
+    func verifiedSideDigest() throws -> String {
+        var sealed = self
+        sealed.sideReplyDigest = nil
+        sealed.display.progress = nil
+        return try TaskBasis.fingerprint(sealed)
+    }
+
     /// A mixed request, quoted prompt or a change of scope stays on the
     /// normal ordered steering path. Never split an arbitrary trailing clause.
     var questionText: String? {
@@ -112,9 +121,12 @@ extension ModelGateway {
                           state.receive(result, for: claim.owner) else { throw ObsoleteAttempt() }
                     state.context.requests[id]?.followUps?[index].sideReplyID = result.id
                 }
-                state.context.requests[id]?.followUps?[index].display.answer = answer
-                state.context.requests[id]?.followUps?[index].display.status = answer == nil ? .unapplied : .applied
-                state.context.requests[id]?.followUps?[index].display.continued = true
+                guard var receipt = state.context.requests[id]?.followUps?[index] else { throw ObsoleteAttempt() }
+                receipt.display.answer = answer
+                receipt.display.status = answer == nil ? .unapplied : .applied
+                receipt.display.continued = true
+                if answer != nil { receipt.sideReplyDigest = try receipt.verifiedSideDigest() }
+                state.context.requests[id]?.followUps?[index] = receipt
                 state.context.followUpRevision = state.app.revision + 1
                 state.revise()
             }
