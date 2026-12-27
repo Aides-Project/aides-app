@@ -213,7 +213,10 @@ enum LookupScope: String, Codable, Sendable {
         let clauses = text.replacingOccurrences(of:#"\.(?=\s)"#,with:"。",options:.regularExpression)
         for part in clauses.split(whereSeparator:{ "。！？,，;；!?\n".contains($0) }) {
             let clause = String(part)
-            if has(clause, exclusive) || (has(clause,limited) && (has(clause,supplied) || has(clause,namesOnly))),
+            // In “use only the attachment to explain this sentence”, the
+            // sentence is the object of the question, not its only source.
+            if has(clause, exclusive) || (has(clause,limited) &&
+                (has(clause,namesOnly) || (has(clause,supplied) && RecallPolicy(clause) != .selectedOnly))),
                !has(clause,veto + #"(?:只|仅|use only|only use)"#) {
                 self = .messageOnly
                 return
