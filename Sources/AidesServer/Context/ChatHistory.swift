@@ -116,7 +116,7 @@ struct ChatHistory {
                       call.attemptID == pin.attemptID, call.purpose == .reply,
                       call.dispatchedAt != nil, call.receivedAt != nil, call.modelID == pin.modelID,
                       let items = pin.followUps else { return nil }
-                let changes = items.filter { $0.display.mode == .steer }
+                let changes = items.filter { $0.display.mode == .steer && !$0.hostProgressOnly }
                 guard !changes.isEmpty, changes.allSatisfy({ item in
                     (item.display.status == .applied ||
                         (item.independentQuestion == true && item.display.status == .unapplied &&
@@ -188,7 +188,7 @@ struct ChatHistory {
                     updates: updates, sideQuestion: index, includesChange: change) else { return nil }
                 updatedUserText = text
             } else {
-                guard pin.followUps?.contains(where: { $0.display.mode == .steer }) != true else { return nil }
+                guard pin.followUps?.contains(where: { $0.display.mode == .steer && !$0.hostProgressOnly }) != true else { return nil }
                 updatedUserText = nil
                 updatedAssistantText = nil
             }
@@ -465,7 +465,9 @@ extension ServerState {
             guard prior.scope.workspaceID == request.scope.workspaceID,
                   prior.scope.path == request.scope.path, prior.origin == task.inputMessageID,
                   let end = trace?.completedAtRevision, end <= request.historyEnd else { return false }
-            if prior.steeredReplyID != nil || prior.followUps?.contains(where: { $0.display.mode == .steer }) == true {
+            if prior.steeredReplyID != nil || prior.followUps?.contains(where: {
+                $0.display.mode == .steer && !$0.hostProgressOnly
+            }) == true {
                 guard local, candidate?.updatedUserText != nil else { return false }
             }
         } else if let end = trace?.completedAtRevision, end > request.cutoff {
