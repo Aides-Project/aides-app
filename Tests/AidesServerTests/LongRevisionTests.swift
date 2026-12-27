@@ -100,6 +100,25 @@ struct LongRevisionTests {
             }
         }
 
+        // A short answer may be the only match in the question's language.
+        // Once its turn leaves taskTurns, resolve only its own source.
+        let pristine = state
+        let custodian = "Contact Amos for the pottery festival."
+        let reminder = "请给校园陶艺节联系人写一句提醒，用姓名开头。"
+        try await append("校园陶艺节联系人是桂言。")
+        try await append(custodian, reply: "好，校园陶艺节联系人已经更新。")
+        try await advance(128)
+        try await probe(reminder, requiring: [custodian])
+        try await advance(1)
+        try await probe(reminder, requiring: [custodian])
+        let last = try #require(state.app.chats[0].messages.last { $0.role == .user })
+        try state.editMemory(.init(state.contextRevision ?? 0, .exclude(last.id, true)), device: f.peer)
+        var afterGap = state
+        let later = try submit(reminder, to: &afterGap, device: f.peer)
+        let plan = try await prepare(later, in: afterGap)
+        #expect(try !plan.input.reviewableText().contains(custodian))
+        state = pristine
+
         try await append(initial)
         try await advance(5)
         try await append(agreed)

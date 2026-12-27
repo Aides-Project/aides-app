@@ -6,6 +6,20 @@ import Testing
 
 struct KeyedHistorySwitchTests {
     @Test(arguments: [
+        ("North pier KT57.", "The permit for North pier KT57 was renewed. Use AD89.", "AD89"),
+        ("North pier KT57.", "The permit for South pier KT57 was renewed. Use AD89.", "PA53"),
+        ("KT57.", "An unrelated KT57 note says AD89.", "PA53")
+    ])
+    func subjectCanContainItsIdentifier(_ subject: String, _ change: String, _ expected: String) throws {
+        var key = try #require(KeyedHistory("Return to \(subject) Which permit number applies to KT57?"))
+        key.consider(Message("North pier KT57 permit number PA53.", role:.user), at:0)
+        key.consider(Message("New task. \(change)", role:.user), at:2)
+        #expect(key.originals.count == 1 && key.originals[0].text.contains(expected))
+        key.gap(at:4)
+        #expect(key.originals.isEmpty)
+    }
+
+    @Test(arguments: [
         ("New task. Is ‘Pier QT68 beacon LS72’ a complete sentence?", false),
         ("新任务。请校对这句「Pier QT68 beacon LS72」。", false),
         ("New task. Theatre QT68 beacon LS72.", false),
