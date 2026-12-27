@@ -66,8 +66,9 @@ struct ProjectEditAdmissionTests {
         let workspace = f.service.host.directory
         let submitted = try await send("只修改 docs/A.md，B.md 只读", f)
         let claim = try #require(try await f.service.store.claimQueuedReply())
-        let raw = try AppJSON.encoder().encode(await f.service.store.snapshot())
-        let state = try AppJSON.decoder().decode(ServerState.self, from: raw)
+        // PrivateRows deliberately omits request data from the main JSON
+        // snapshot. Reopen the actual SQLite store with its context rows.
+        let state = try #require(try StateStore<ServerState>.readExisting(directory: workspace))
         let request = try #require(state.context.requests[submitted.taskID])
         let intent = try #require(request.editIntent)
         #expect(intent.device == f.peer && intent.target == f.owner)
@@ -95,7 +96,8 @@ struct ProjectEditAdmissionTests {
             try intent.validate(request: request, run: claim.run, state: changed, workspace: workspace)
         }
         changed = state
-        changed.app.chats[0].approval = ApprovalSetting(.full)
+        let chatIndex = try #require(changed.app.chats.firstIndex { $0.id == f.chat.id })
+        changed.app.chats[chatIndex].approval = ApprovalSetting(.full)
         #expect(throws: (any Error).self) {
             try intent.validate(request: request, run: claim.run, state: changed, workspace: workspace)
         }
