@@ -220,6 +220,7 @@ struct ServerClient: Sendable {
             request.setValue(ChatPresentationProtocol.turnVersion, forHTTPHeaderField: ChatPresentationProtocol.turnHeader)
         }
         if let credential {
+            request.setValue(ProjectEditProtocol.version, forHTTPHeaderField: ProjectEditProtocol.header)
             request.setValue("Bearer \(credential.token)", forHTTPHeaderField: "Authorization")
         }
 
@@ -247,6 +248,10 @@ struct ServerClient: Sendable {
                 status: http.statusCode,
                 message: error?.message ?? "The server returned status \(http.statusCode)."
             )
+        }
+        if route.count == 3, route.first == "projects", route.last == "edit-folder",
+           http.value(forHTTPHeaderField: ProjectEditProtocol.header) != ProjectEditProtocol.version {
+            throw ServerError.response(status: 426, message: "Update Aides on the workspace host.")
         }
         do {
             return try decoder.decode(Response.self, from: data)
