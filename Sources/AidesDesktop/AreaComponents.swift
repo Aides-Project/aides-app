@@ -97,24 +97,22 @@ struct AreaComponentsManager: View {
     let client: ComponentClient
     let area: Area
     let browse: (() -> Void)?
+    var workspace: Workspace? = nil
     var joinedPosition: Binding<ScrollPosition> = .constant(ScrollPosition(edge: .top))
     var availablePosition: Binding<ScrollPosition> = .constant(ScrollPosition(edge: .top))
+    var manage: ((ComponentJSON) -> Void)? = nil
     var activate: ((ComponentJSON) -> Void)? = nil
     @Environment(\.desktopTypography) private var typography
-    @ViewState private var failure: String?
-    @ViewState private var removing: ComponentJSON?
-    @ViewState private var removalRevision: Int?
-    @ViewState private var pending: String?
+    @Environment(\.desktopPalette) private var palette
     @FocusState private var focused: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let error = failure ?? client.message {
+            if let error = client.message {
                 HStack {
                     Text(error).foregroundStyle(DesktopWarning())
                     Spacer()
                     Button(L10n.text("Reload")) {
-                        failure = nil
                         Task { await client.refresh(force: true) }
                     }
                 }.padding(14)
@@ -151,17 +149,8 @@ struct AreaComponentsManager: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("context-area-members")
-        .preference(key: SettingsBusyKey.self, value: pending != nil || removing != nil || client.busy)
-        .alert(L10n.text("Remove from Area?"), isPresented: Binding(get: { removing != nil },
-            set: { if !$0 { removing = nil } }), presenting: removing) { item in
-            Button(L10n.text("Remove"), role: .destructive) {
-                if let revision = removalRevision { remove(item, at: revision) }
-            }
-            Button(L10n.text("Cancel"), role: .cancel) {}.keyboardShortcut(.defaultAction)
-        } message: { item in
-            Text(item.componentName + " · " + area.name + "\n" +
-                 L10n.text("Bindings, dependent permissions and automations in this Area will be removed. The installation, data and other Areas are kept."))
-        }
+        .buttonStyle(.desktopFlat)
+        .background { Color.clear.preference(key: SettingsBusyKey.self, value: client.busy) }
     }
 
     private var joinedContent: some View {
@@ -172,7 +161,8 @@ struct AreaComponentsManager: View {
                     Text(L10n.text("Choose from Workspace components.")).foregroundStyle(DesktopSecondary())
                 }
                 ForEach(client.members, id: \.fieldID) { item in
-                    card(item, kind: .remove)
+                    if item.fieldID != client.members.first?.fieldID { Divider() }
+                    joinedRow(item)
                 }
             }.padding(3)
         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -207,34 +197,67 @@ struct AreaComponentsManager: View {
         let detail = duplicate && item.canJoinArea ? item.sourceLabel : item.componentSummary
         return AreaComponentCard(name: item.componentName, detail: detail, icon: item.componentSymbol, kind: kind,
                                  invalid: !item.canJoinArea, package: item,
-                                 focusID: (kind == .remove ? "remove-" : "add-") + item.fieldID, selection: $focused) {
-            guard pending == nil, let revision = client.revision else { return }
-            if kind == .remove {
-                removalRevision = revision
-                removing = item
-            } else if kind == .add, item.canJoinArea, client.areaEnabled,
-                      client.installations.contains(item), !client.isMember(item) {
-                activate?(item)
-            }
+                                 focusID: "add-" + item.fieldID, selection: $focused) {
+            guard kind == .add, item.canJoinArea, client.areaEnabled, !client.busy, client.revision != nil,
+                  client.project == nil, client.area == area.id, client.installations.contains(item),
+                  !client.isMember(item) else { return }
+            activate?(item)
         }
-        .disabled(pending != nil || client.busy || !client.supportsMembership || (kind == .add && (!client.areaEnabled || activate == nil)))
+        .disabled(client.busy || !client.supportsMembership || (kind == .add && (!client.areaEnabled || activate == nil)))
     }
 
-    private func remove(_ item: ComponentJSON, at revision: Int) {
-        guard pending == nil, !client.busy, client.area == area.id, client.isMember(item) else { return }
+    private func joinedRow(_ item: ComponentJSON) -> some View {
         let previous = client.members.firstIndex(of: item) ?? 0
-        pending = item.fieldID
-        failure = nil
-        Task {
-            defer { pending = nil }
-            do {
-                try await client.setMembership(item, joined: false, at: revision)
-                pending = nil
-                let members = client.members
-                await Task.yield()
-                if !members.isEmpty { focused = "remove-" + members[min(previous, members.count - 1)].fieldID }
-                else { focused = "add-" + item.fieldID }
-            } catch { failure = L10n.error(error.localizedDescription) }
+        let open = {
+            guard !client.busy, client.project == nil, client.area == area.id,
+                  ContextInstallation(item).resolve(in: client) == item else { return }
+            manage?(item)
         }
+        return VStack(alignment: .leading, spacing: 10) {
+            Button(action: open) {
+                HStack(alignment: .top, spacing: 8) {
+                    InstalledComponentIcon(item: item, size: 20, kind: "mono")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: item.componentName).desktopUIFont(.body, weight: .medium)
+                        if client.members.contains(where: { $0.fieldID != item.fieldID && $0.componentName == item.componentName }) {
+                            Text(verbatim: item.sourceLabel).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                        }
+                        Text(AreaFeatureShortcut.title).desktopUIFont(.callout).foregroundStyle(palette.link)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .focusable(true, interactions: .activate)
+            .focused($focused, equals: "manage-" + item.fieldID)
+            .onKeyPress(.return) { open(); return .handled }
+            .modifier(AreaFeatureShortcut(open: open))
+            .disabled(manage == nil || client.busy)
+            .accessibilityIdentifier("area-manage-" + item.fieldID)
+            AreaComponentRemovalButton(client: client, area: area, item: item, workspace: workspace) {
+                let remaining = client.members
+                if remaining.isEmpty { focused = "add-" + item.fieldID }
+                else { focused = "manage-" + remaining[min(previous, remaining.count - 1)].fieldID }
+            }
+            .controlSize(.small)
+        }
+        .padding(.vertical, 5)
+    }
+}
+
+/// These destinations already open feature settings on a single click. Keep
+/// every shortcut on that same guarded route, never on the adjacent removal.
+struct AreaFeatureShortcut: ViewModifier {
+    static var title: String { ccText("Manage features", "管理功能") }
+    let open: () -> Void
+    @Environment(\.isEnabled) private var enabled
+
+    func body(content: Content) -> some View {
+        content
+            .simultaneousGesture(TapGesture(count: 2).onEnded { if enabled { open() } })
+            .contextMenu { Button(Self.title, action: open).disabled(!enabled) }
+            .accessibilityAction(named: Text(Self.title)) { if enabled { open() } }
     }
 }

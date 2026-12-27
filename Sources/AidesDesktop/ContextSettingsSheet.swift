@@ -39,6 +39,15 @@ enum ContextPage: Hashable {
         return initialComponents ? .components : .general
     }
 
+    /// Once an installation has joined, returning to its features from the
+    /// sidebar is a change of position, not a second visit to the same editor.
+    func displays(_ next: ContextPage) -> Bool {
+        if case .installation(let current) = self, case .installation(let target) = next {
+            return current.id == target.id && current.generation == target.generation
+        }
+        return self == next
+    }
+
     var isProject: Bool {
         switch self {
         case .projectComponents, .projectMemory, .checks: true
@@ -135,6 +144,9 @@ struct ContextManagement: View {
     @ViewState private var drawer = false
     @ViewState private var filter = ""
     @ViewState private var requestedFocus = false
+    @ViewState private var featureRequest: UUID?
+    @ViewState private var pendingFeature: ContextPage?
+    @ViewState private var removedPage: ContextPage?
     @ViewState private var componentPosition = ScrollPosition(edge: .top)
     @ViewState private var projectPosition = ScrollPosition(edge: .top)
     @ViewState private var joinedPosition = ScrollPosition(edge: .top)
@@ -189,9 +201,21 @@ struct ContextManagement: View {
         }
     }
 
-    private func leave(_ target: History.Departure, discarding: Bool = false) {
-        if target == .page(page) { drawer = false; return }
-        guard history.leave(target, discarding: discarding, available: available) else { return }
+    private func leave(_ target: History.Departure, discarding: Bool = false, features: Bool = false) {
+        if case .page(let next) = target, page.displays(next), !discarding {
+            guard !history.blocked, history.pending == nil, available(next) else { return }
+            drawer = false
+            if features && !history.dirty { featureRequest = UUID() }
+            return
+        }
+        let requested = features || (discarding && pendingFeature.map { target == .page($0) } == true)
+        if !discarding && history.pending == nil { pendingFeature = nil }
+        guard history.leave(target, discarding: discarding, available: available) else {
+            if features, case .page(let next) = target, history.pending == target { pendingFeature = next }
+            return
+        }
+        pendingFeature = nil
+        featureRequest = requested ? UUID() : nil
         drawer = false
         searching = false
         if target == .close { dismiss(); return }
@@ -199,6 +223,17 @@ struct ContextManagement: View {
         if let destination = page.destination, let areaID {
             navigation?.open(areaID, destination)
             dismiss()
+        }
+    }
+
+    private func returnAfterRemoval() {
+        guard let removedPage, !history.blocked else { return }
+        self.removedPage = nil
+        guard page == removedPage else { return }
+        if let index = history.previous(ifMatching: .manage) ?? history.previous(ifMatching: .components) {
+            leave(.revisit(index))
+        } else {
+            leave(.page(.components))
         }
     }
 
@@ -233,10 +268,10 @@ struct ContextManagement: View {
             sidebar
         } toolbar: { layout in
             ManagementToolbar(compact: layout.compact,
-                              title: layout.compact && !scopeName.isEmpty ? scopeName + " · " + pageTitle : pageTitle,
+                              title: pageTitle,
                               showSidebar: { drawer = true }, done: { leave(.close) },
                               back: { if let back { leave(back) } }, forward: { if let forward { leave(forward) } },
-                              canBack: back != nil, canForward: forward != nil, identifier: "context-settings")
+                              canBack: back != nil, canForward: forward != nil, identifier: "context-settings", contextTitle: scopeName)
                 .disabled(history.blocked)
         } content: { _ in
             content
@@ -257,6 +292,14 @@ struct ContextManagement: View {
                 shell
             }
         }
+        .environment(\.areaFeatureRequest, featureRequest)
+        .environment(\.areaComponentRemoved) { id, installation in
+            guard id == areaID, case .installation(let key) = page, key.id == installation else { return }
+            removedPage = page
+            returnAfterRemoval()
+            Task { await client.refresh(force: true) }
+        }
+        .onChange(of: history.blocked) { returnAfterRemoval() }
         .environment(CenterMedia?.none)
         .environment(\.componentArtworkPending, false)
         .componentRefresh(workspace, client: directory,
@@ -270,6 +313,9 @@ struct ContextManagement: View {
         }
         .onChange(of: workspace.connectionRevision) {
             history.pending = nil
+            pendingFeature = nil
+            featureRequest = nil
+            removedPage = nil
             if directory !== client { client.invalidate() }
             if directory !== projectClient { projectClient?.invalidate() }
             drawer = false
@@ -314,7 +360,10 @@ struct ContextManagement: View {
                         Text(L10n.text("Added to this Area")).desktopUIFont(.sidebarGroup, weight: .semibold)
                             .foregroundStyle(DesktopSecondary()).padding(.top, 12).padding(.horizontal, 8)
                         ForEach(members, id: \.fieldID) { item in
-                            row(.installation(.init(item)), title: item.componentName, item: item)
+                            let destination = ContextPage.installation(.init(item))
+                            row(destination, title: item.componentName, item: item)
+                                .modifier(AreaFeatureShortcut { leave(.page(destination), features: true) })
+                                .disabled(history.blocked || !available(destination))
                                 .accessibilityIdentifier("context-installation-" + item.fieldID)
                         }
                     }
@@ -339,7 +388,7 @@ struct ContextManagement: View {
     }
 
     private func row(_ next: ContextPage, title: String, item: ComponentJSON? = nil) -> some View {
-        let selected = page == next || (next == .components && page == .manage)
+        let selected = page.displays(next) || (next == .components && page == .manage)
         let duplicate = item != nil && client.members.filter { $0.componentName == title }.count > 1
         return Button { leave(.page(next)) } label: {
             HStack(spacing: 7) {
@@ -361,7 +410,7 @@ struct ContextManagement: View {
         }
         .buttonStyle(.plain)
         .focusable(true, interactions: .activate)
-        .onKeyPress(.return) { leave(.page(next)); return .handled }
+        .onKeyPress(.return) { leave(.page(next), features: item != nil); return .handled }
         .disabled(history.blocked || !available(next))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -397,7 +446,7 @@ struct ContextManagement: View {
                 else { leave(.page(.accounts(next))) }
             }
         case .installation(let key):
-            ContextDetail(workspace: workspace, client: client, key: key, open: open)
+            ContextDetail(workspace: workspace, area: area, client: client, key: key, open: open)
         case .components:
             Form {
                 AreaComponentsSection(workspace: workspace, area: area, client: client) { leave(.page(.manage)) }
@@ -406,21 +455,17 @@ struct ContextManagement: View {
                 } else if client.members.isEmpty {
                     Text(L10n.text("Choose Manage components to add your first component.")).foregroundStyle(DesktopSecondary())
                 } else {
-                    ForEach(client.members, id: \.fieldID) { item in
-                        Button { leave(.page(.installation(.init(item)))) } label: {
-                            ComponentStatusRow(item: item, client: client)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("context-component-" + item.fieldID)
+                    ContextAreaMembers(workspace: workspace, area: area, client: client) { item in
+                        leave(.page(.installation(.init(item))), features: true)
                     }
                 }
             }.formStyle(.desktopSettings)
                 .scrollPosition($componentPosition)
         case .manage:
             AreaComponentsManager(client: client, area: area, browse: browse == nil ? nil : { leave(.page(.catalog)) },
-                                  joinedPosition: $joinedPosition, availablePosition: $availablePosition) {
-                leave(.page(.installation(.init($0, adding: true))))
-            }
+                                  workspace: workspace, joinedPosition: $joinedPosition, availablePosition: $availablePosition,
+                                  manage: { leave(.page(.installation(.init($0))), features: true) },
+                                  activate: { leave(.page(.installation(.init($0, adding: true)))) })
         case .data, .rules:
             ContextCollections(workspace: workspace, client: client, rules: page == .rules)
         default: EmptyView()
@@ -446,6 +491,7 @@ private struct ContextLoading: View {
 /// when the host confirms removal, replacement or revocation.
 private struct ContextDetail: View {
     let workspace: Workspace
+    let area: Area
     let client: ComponentClient
     let key: ContextInstallation
     let open: (WorkspacePage) -> Void
@@ -468,9 +514,14 @@ private struct ContextDetail: View {
                 ContextLoading(client: client)
             } else if let item, item.canJoinArea, key.generation.isEmpty, !client.supportsActivation {
                 ComponentSettings(workspace: workspace, areaID: client.area, installationID: item.fieldID, open: open)
-            } else if let item, !item.canJoinArea {
-                ContentUnavailableView(item.componentName, systemImage: "exclamationmark.triangle",
-                                       description: Text(item.componentSummary))
+            } else if let item, client.isMember(item) {
+                ContentUnavailableView {
+                    Label(item.componentName, systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(item.canJoinArea ? L10n.text("This installation changed. Reopen the component to continue.") : item.componentSummary)
+                } actions: {
+                    AreaComponentRemovalButton(client: client, area: area, item: item, workspace: workspace)
+                }
             } else {
                 ContentUnavailableView(L10n.text("This installation changed. Reopen the component to continue."),
                                        systemImage: "exclamationmark.triangle")
@@ -482,14 +533,76 @@ private struct ContextDetail: View {
     }
 }
 
+/// Read one sanitized approval projection for the entire Area. A failed or
+/// superseded read cannot turn into a claim that every component is ready.
+private struct ContextAreaMembers: View {
+    let workspace: Workspace
+    let area: Area
+    let client: ComponentClient
+    let open: (ComponentJSON) -> Void
+
+    private struct Stamp: Equatable {
+        let epoch: UUID
+        let activity: UUID
+        let revision: Int
+        let connection: Int
+        let busy: Bool
+    }
+
+    @ViewState private var pending: [ComponentJSON]?
+    @ViewState private var checked: Stamp?
+    private var stamp: Stamp {
+        Stamp(epoch: client.epoch, activity: client.activityStamp, revision: workspace.state.revision,
+              connection: workspace.connectionRevision, busy: client.busy)
+    }
+
+    var body: some View {
+        let key = stamp
+        let approvals = checked == key ? pending : nil
+        VStack(alignment: .leading, spacing: 12) {
+            if checked == key && pending == nil && client.areaEnabled && !client.bindings.isEmpty {
+                SettingsActions {
+                    Text(ccText("Could not verify pending approvals.", "无法核实待审批请求。"))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    Button(L10n.text("Reload")) { client.activityChanged() }
+                }
+            }
+            ForEach(client.members, id: \.fieldID) { item in
+                if item.fieldID != client.members.first?.fieldID { Divider() }
+                VStack(alignment: .leading, spacing: 8) {
+                    Button { open(item) } label: {
+                        ComponentStatusRow(item: item, client: client,
+                                           status: CenterAreaStatus.verified(item, client: client, pending: approvals))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(client.busy)
+                    .accessibilityIdentifier("context-component-" + item.fieldID)
+                    AreaComponentRemovalButton(client: client, area: area, item: item, workspace: workspace)
+                        .controlSize(.small)
+                }
+            }
+        }
+        .task(id: key) {
+            guard !key.busy, client.project == nil, client.area == area.id, client.areaEnabled,
+                  !client.bindings.isEmpty else { return }
+            let rows = try? await CenterAreaStatus.pending(client)
+            guard !Task.isCancelled, key == stamp else { return }
+            pending = rows
+            checked = key
+        }
+    }
+}
+
 struct ComponentStatusRow: View {
+    @Environment(\.desktopPalette) private var palette
     let item: ComponentJSON
     let client: ComponentClient
+    var status: CenterAreaStatus?
 
     /// Project scope has no mutation affordances. The server's effective grants
     /// are further narrowed by ComponentClient.bindings to this exact project.
     static func projectGrants(for item: ComponentJSON, in client: ComponentClient) -> [ComponentJSON] {
-        guard client.project != nil, client.isMember(item), client.areaEnabled, item.canJoinArea else { return [] }
+        guard client.project != nil, client.isMember(item), client.areaEnabled, !client.isPaused(item), item.canJoinArea else { return [] }
         return client.bindings.filter { row in
             guard row.text("installation") == item.fieldID, row.flag("enabled"),
                   client.accountIssue(for: row) == nil else { return false }
@@ -512,6 +625,7 @@ struct ComponentStatusRow: View {
         if !item.canJoinArea { return item.componentSummary }
         if client.project != nil {
             guard client.areaEnabled else { return L10n.text("Components are paused in this Area.") }
+            if client.isPaused(item) { return CenterAreaStatus.componentPaused.label }
             let grants = Self.projectGrants(for: item, in: client)
             return grants.isEmpty ? L10n.text("Unavailable in this project") : grants.map { row in
                 let name = client.entryTitle(row)
@@ -519,10 +633,10 @@ struct ComponentStatusRow: View {
                 let operations = Self.effectiveOperations(row).map { id in
                     definitions.first { $0.fieldID == id }.map { item.componentCopy.resolve($0.fieldName) } ?? id
                 }
-                return operations.isEmpty ? name : name + " · " + operations.formatted(.list(type: .and).locale(L10n.locale))
+                return operations.isEmpty ? name : name + "\n" + operations.formatted(.list(type: .and).locale(L10n.locale))
             }.joined(separator: "\n")
         }
-        return CenterAreaStatus.resolve(item, client: client).label
+        return (status ?? CenterAreaStatus.resolve(item, client: client)).label
     }
 
     var body: some View {
@@ -537,7 +651,10 @@ struct ComponentStatusRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
-            if client.project == nil { Image(systemName: "chevron.right").foregroundStyle(DesktopSecondary()).accessibilityHidden(true) }
+            if client.project == nil {
+                Text(AreaFeatureShortcut.title).desktopUIFont(.callout).foregroundStyle(palette.link)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(.vertical, 4)
         .contentShape(.rect)
@@ -555,7 +672,7 @@ private struct ProjectComponents: View {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     SettingsDetail(L10n.text("Uses this Area’s access"), value: area.name)
-                    Button(L10n.text("Open Area Settings"), action: showArea)
+                    Button(ccText("Go to Area", "前往所属领域"), action: showArea)
                         .accessibilityIdentifier("project-area-settings")
                 }
             }

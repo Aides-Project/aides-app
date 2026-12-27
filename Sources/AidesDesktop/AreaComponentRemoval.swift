@@ -1,6 +1,18 @@
 import AidesCore
 import SwiftUI
 
+private enum AreaComponentRemovedKey: EnvironmentKey {
+    static let defaultValue: (@MainActor @Sendable (UUID, String) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var areaComponentRemoved: (@MainActor @Sendable (UUID, String) -> Void)? {
+        get { self[AreaComponentRemovedKey.self] }
+        set { self[AreaComponentRemovedKey.self] = newValue }
+    }
+    @Entry var areaFeatureRequest: UUID?
+}
+
 /// A leave confirmation authorizes only this exact Area, lease and package.
 @MainActor
 struct AreaComponentRemoval {
@@ -13,6 +25,10 @@ struct AreaComponentRemoval {
     let summary: String
 
     static var label: String { ccText("Remove from this Area", "从此领域移除") }
+
+    static func label(area: String) -> String {
+        ccText("Remove from \(area)…", "从「\(area)」移除…")
+    }
 
     init?(client: ComponentClient, area: Area, item: ComponentJSON, host: ComponentUpdateHost?, hostName: String?) {
         guard client.project == nil, client.area == area.id, client.supportsMembership, !client.busy,
@@ -38,10 +54,18 @@ struct AreaComponentRemoval {
                 lines.append(item.sourceLabel)
                 lines.append(item.fieldID)
             }
-            let grants = Set(client.bindings.filter { $0.text("installation") == item.fieldID }.map(\.fieldID))
+            let bindings = client.bindings.filter { $0.text("installation") == item.fieldID }
+            let grants = Set(bindings.map(\.fieldID))
             let rules = client.rules.filter { grants.contains($0.text("binding")) }
+            let names = Set(bindings.map { client.entryTitle($0) }.filter { !$0.isEmpty }).sorted()
+            if !names.isEmpty {
+                lines.append(ccText("Access to remove: ", "将移除的访问权限：") +
+                    names.formatted(.list(type: .and).locale(L10n.locale)))
+            }
             if !rules.isEmpty {
-                lines.append(ccText("Automations to remove: \(rules.count)", "将删除 \(rules.count) 条自动化"))
+                let titles = rules.map { $0.text("name") }.filter { !$0.isEmpty }.sorted()
+                lines.append(ccText("Automations to remove (\(rules.count))", "将删除 \(rules.count) 条自动化"))
+                if !titles.isEmpty { lines.append(titles.formatted(.list(type: .and).locale(L10n.locale))) }
             }
         }
         lines.append(ccText(
@@ -70,17 +94,13 @@ struct AreaComponentRemovalButton: View {
     let item: ComponentJSON
     let workspace: Workspace?
     var onRemoved: (() -> Void)?
+    @Environment(\.areaComponentRemoved) private var removed
     @ViewState private var request: AreaComponentRemoval?
     @ViewState private var failure: String?
     @ViewState private var performing = false
 
     private var host: ComponentUpdateHost? { workspace.flatMap(ComponentUpdateHost.current) }
-    private var hostName: String? {
-        guard let workspace else { return nil }
-        if workspace.isLocalMode { return ccText("This Mac", "这台 Mac") }
-        if let id = workspace.files.board.host { return workspace.deviceLabel(id, includeHost: false) }
-        return ccText("Remote Mac", "远程 Mac")
-    }
+    private var hostName: String? { workspace?.componentHostName }
     private var currentArea: Area? {
         guard let workspace else { return area }
         return workspace.state.areas.first { $0.id == area.id }
@@ -98,11 +118,11 @@ struct AreaComponentRemovalButton: View {
                 }
                 request = review
             } label: {
-                Text(verbatim: AreaComponentRemoval.label).fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: AreaComponentRemoval.label(area: area.name)).fixedSize(horizontal: false, vertical: true)
             }
             .buttonStyle(.desktopFlat)
             .disabled(performing || client.busy || !client.supportsMembership || client.project != nil)
-            .accessibilityLabel(L10n.text("Remove \(item.componentName) from this Area"))
+            .accessibilityLabel(ccText("Remove \(item.componentName) from \(area.name)", "从「\(area.name)」移除「\(item.componentName)」"))
             .accessibilityIdentifier("context-remove-" + item.fieldID)
             if !client.supportsMembership {
                 Text(L10n.text("Update the App Server to manage Area components."))
@@ -136,6 +156,7 @@ struct AreaComponentRemovalButton: View {
                 try await review.perform(client: client, area: currentArea, host: host)
                 guard host == review.host else { return }
                 onRemoved?()
+                removed?(review.areaID, review.item.fieldID)
             } catch {
                 guard host == review.host else { return }
                 failure = L10n.error(error.localizedDescription)

@@ -1,10 +1,10 @@
 import AidesCore
 import SwiftUI
 
-/// Holding the button in layout while it fades in keeps keyboard and
-/// accessibility activation available without the pointer.
+/// The add control stays visible and clickable without hover. Reserve its
+/// full width so the material transition never obscures a component name.
 struct AreaComponentCard: View {
-    enum Kind { case add, remove, added }
+    enum Kind { case add, added }
     let name: String
     let detail: String
     let icon: String
@@ -28,8 +28,7 @@ struct AreaComponentCard: View {
     #endif
     @FocusState private var localSelection: String?
     private var focus: FocusState<String?>.Binding { selection ?? $localSelection }
-    private var compact: Bool { kind == .remove }
-    private var canChange: Bool { kind != .added && (!invalid || compact) }
+    private var canChange: Bool { kind == .add && !invalid }
     private var focusRing: Bool {
         #if DEBUG
         if previewInteraction == .focus { return true }
@@ -58,13 +57,13 @@ struct AreaComponentCard: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: compact ? 9 : 12, style: .continuous)
-        let background = palette.surface.mix(palette.text, compact ? 0.043 : 0.06).color
-        HStack(spacing: compact ? 8 : 12) {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let background = palette.surface.mix(palette.text, 0.06).color
+        HStack(spacing: 12) {
             if let package {
-                InstalledComponentIcon(item: package, size: compact ? 20 : 31, kind: compact ? "mono" : "color")
+                InstalledComponentIcon(item: package, size: 31, kind: "color")
             } else {
-                ComponentSymbol(icon, size: compact ? 17 : 26).frame(width: compact ? 20 : 31)
+                ComponentSymbol(icon, size: 26).frame(width: 31)
             }
             labels.mask { fade(.sharp) }
                 .overlay { labels.blur(radius: 2.4).mask { fade(.blur) }.accessibilityHidden(true).allowsHitTesting(false) }
@@ -83,13 +82,12 @@ struct AreaComponentCard: View {
                 .overlay(alignment: .trailing) {
                     if canChange {
                         Button(action: action) {
-                            Image(systemName: compact ? "minus" : "plus")
+                            Image(systemName: "plus")
                                 .desktopUIFont(.title3, weight: .medium)
                                 .frame(width: 32, height: 32)
-                                .background(palette.selection.background, in: .circle)
-                                .foregroundStyle(palette.selection.foreground)
+                                .background(active ? palette.selection.background : palette.hover.background, in: .circle)
+                                .foregroundStyle(active ? palette.selection.foreground : palette.link)
                                 .contentShape(.rect)
-                                .opacity(reveal)
                         }
                         .buttonStyle(.plain)
                         .focusable().focusEffectDisabled()
@@ -99,14 +97,13 @@ struct AreaComponentCard: View {
                             action()
                             return .handled
                         }
-                        .accessibilityLabel(compact ? L10n.text("Remove \(name) from this Area") : L10n.text("Add \(name) to this Area"))
+                        .accessibilityLabel(L10n.text("Add \(name) to this Area"))
                         .accessibilityHint(detail)
-                        .allowsHitTesting(active)
                     }
                 }
         }
-        .frame(minHeight: compact ? 32 : 3.9 * typography.uiSize + 12)
-        .padding(compact ? 9 : 14)
+        .frame(minHeight: 3.9 * typography.uiSize + 12)
+        .padding(14)
         .background(background, in: shape)
         .overlay {
             shape.strokeBorder(focusRing ? palette.focus : palette.text.color.opacity(palette.increased ? 0.55 : 0.10),
@@ -121,17 +118,16 @@ struct AreaComponentCard: View {
     private var labels: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
-                Text(verbatim: name).desktopUIFont(.body, weight: .semibold).lineLimit(1)
+                Text(verbatim: name).desktopUIFont(.body, weight: .semibold).fixedSize(horizontal: false, vertical: true)
                 if kind == .added {
                     Label(L10n.text("Added"), systemImage: "checkmark")
                         .desktopUIFont(.caption, weight: .medium).foregroundStyle(palette.link)
                         .fixedSize()
                 }
             }
-            if !compact {
-                Text(verbatim: detail).desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).lineLimit(2)
-            }
+            Text(verbatim: detail).desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).lineLimit(2)
         }
+        .padding(.trailing, canChange ? 42 : 0)
         .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
         .accessibilityHidden(canChange)
     }
