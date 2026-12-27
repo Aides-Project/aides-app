@@ -9,7 +9,6 @@ struct KeyedHistory {
         let user: Message
         let score: Int
         let tentative: Bool
-        let unqualified: Bool
     }
     private struct Segment {
         var range = 0..<Int.max
@@ -47,22 +46,13 @@ struct KeyedHistory {
         let tentative = text.contains(where: { "？?“「『\"".contains($0) }) ||
             text.range(of:#"^\s*(?:假设|如果|举例|(?:if|suppose|example|quote)\b)"#,
                        options:[.caseInsensitive,.regularExpression]) != nil
-        // An unqualified update names the key directly. A different
-        // named object before the same key needs independent support.
-        let first = text.prefix { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
-        let unqualified = !tentative && score == 0 && !current.hits.isEmpty &&
-            (query.identifierSupport(in:String(first)) != nil ||
-             text.range(of:#"^(?:(?:update|correction)\b|更正|更新)"#,options:[.caseInsensitive,.regularExpression]) != nil)
-        current.hits.append(Hit(user:user,score:score,tentative:tentative,unqualified:unqualified))
+        current.hits.append(Hit(user:user,score:score,tentative:tentative))
         // A string of questions or examples must not evict the last
         // statement. A later short correction can still share only the ID.
         if current.hits.count > 3 {
-            let tentative = current.hits.firstIndex { $0.tentative } ?? current.hits.firstIndex {
-                !$0.unqualified && $0.score == 0 && current.strength > 0
-            }
-            let anchor = current.hits.firstIndex { $0.score > 0 }
-            let oldest = current.hits.indices.first { $0 != anchor }
-            current.hits.remove(at:tentative ?? oldest ?? 0)
+            let weak = current.hits.firstIndex { $0.tentative } ??
+                current.hits.firstIndex { $0.score == 0 && current.strength > 0 }
+            current.hits.remove(at:weak ?? 0)
         }
     }
 
@@ -74,9 +64,6 @@ struct KeyedHistory {
 
     var originals: [Message] {
         let segment = selected
-        // A later statement can carry the exact identifier without
-        // repeating the field name, especially after a language switch.
-        // Preserve it alongside its anchor, never as a derived answer.
-        return segment.hits.filter { $0.unqualified || $0.score > 0 || segment.strength == 0 }.map(\.user)
+        return segment.hits.filter { $0.score > 0 || segment.strength == 0 }.map(\.user)
     }
 }
