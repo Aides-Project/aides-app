@@ -59,8 +59,6 @@ extension ComponentClient {
         return UUID(uuidString: item.text("pauseMigrationNotice"))
     }
 
-    var supportsComponentPause: Bool { hasLegacyPauseProjection }
-
     func isMember(_ package: ComponentJSON) -> Bool {
         guard let area else { return false }
         if supportsMembership { return package.strings("memberAreas").contains(area.uuidString) }
@@ -87,53 +85,6 @@ extension ComponentClient {
         guard enabled != areaEnabled else { return }
         try await changeArea("areaEnabled", ["enabled": .bool(enabled)], at: revision)
         guard areaEnabled == enabled else { throw ServerError.response(status: 409, message: "Reload before saving.") }
-    }
-
-    /// Capture before confirmation. Revalidate before sending and verify the
-    /// refreshed projection even when a committed request lost its reply.
-    struct PauseChange: Equatable {
-        let package: ComponentJSON
-        let workspace: ComponentJSON
-        let area: UUID
-        let epoch: UUID
-        let revision: Int
-        let resume: Bool
-    }
-
-    func pauseChange(for package: ComponentJSON) -> PauseChange? {
-        guard supportsComponentPause, let workspace = catalog?["workspaceID"],
-              !busy, let area, project == nil, areaEnabled, let revision,
-              package.canJoinArea, isMember(package),
-              UUID(uuidString: package.text("generation")) != nil,
-              CenterAreaStatus.current(package, in: self) == package,
-              let paused = package["pausedComponentAreas"]?.arrayValue,
-              paused.allSatisfy({ UUID(uuidString: $0.stringValue ?? "") != nil })
-        else { return nil }
-        return PauseChange(package: package, workspace: workspace, area: area, epoch: epoch,
-                           revision: revision, resume: isPaused(package))
-    }
-
-    func applyPauseChange(_ change: PauseChange) async throws {
-        guard pauseChange(for: change.package) == change else {
-            throw ServerError.response(status: 409, message: "Reload before saving.")
-        }
-        func verified() -> Bool {
-            guard catalog?["workspaceID"] == change.workspace,
-                  let current = CenterAreaStatus.current(change.package, in: self),
-                  let next = pauseChange(for: current) else { return false }
-            return next.revision > change.revision && next.resume != change.resume
-        }
-        do {
-            try await changeArea("componentEnabled", [
-                "installation": .string(change.package.fieldID),
-                "generation": .string(change.package.text("generation")),
-                "enabled": .bool(change.resume)
-            ], at: change.revision)
-        } catch {
-            guard !(error is CancellationError), !Task.isCancelled, verified() else { throw error }
-            return
-        }
-        guard verified() else { throw ServerError.invalidResponse }
     }
 
     private func changeArea(_ action: String, _ fields: Payload, at revision: Int) async throws {
