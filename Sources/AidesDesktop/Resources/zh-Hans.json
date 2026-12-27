@@ -265,6 +265,7 @@
   "Local refinement": "本地提炼",
   "When idle, use the local model to suggest quotes for review.": "空闲时用本地模型提取原文候选，供你确认。",
   "No matching evidence found.": "没有找到匹配的证据。",
+  "A previous source is unavailable. Check access or select it again.": "某项原有来源已不可用。请检查权限或重新选择资料。",
   "Older turns trimmed to fit.": "已按容量裁剪较早的问答。",
   "Import or update component…": "导入或更新组件…",
   "Choose a folder on the host Mac. Only declarative files are supported.": "在托管 Mac 上选择文件夹，仅支持声明式文件。",

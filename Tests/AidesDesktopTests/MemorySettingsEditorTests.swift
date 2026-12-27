@@ -4,6 +4,56 @@ import Testing
 @testable import AidesDesktop
 
 struct MemorySettingsEditorTests {
+    @Test func onlyTheCitedVersionOpensAndPeerChangesKeepTheDraft() throws {
+        let scope = ContextScope.project(UUID())
+        var record = note("Original", scope: scope)
+        let source = ContextCitation(id: "R2", kind: .memory, location: .init(record.id, version: 1), label: "Paper")
+        var editor = MemorySettingsEditor()
+        editor.receive(snapshot(1,[record]))
+        let missing = editor.open(source, scopes: [.global])
+        let found = editor.open(source, scopes: [.global,scope])
+        #expect(!missing && found)
+        #expect(editor.scope == scope && editor.current?.id == record.id)
+        editor.draft?.value = "Private draft"
+        editor.draft?.expires = .distantPast
+        #expect(editor.dirty && !editor.valid)
+        record.version = 2
+        editor.receive(snapshot(2,[record]))
+        #expect(editor.conflict && editor.draft?.value == "Private draft")
+        var fresh = MemorySettingsEditor()
+        fresh.receive(snapshot(2,[record]))
+        let stale = fresh.open(source, scopes: [scope])
+        #expect(!stale)
+        record.version = 1
+        record.expires = .distantPast
+        fresh.receive(snapshot(3,[record]))
+        let expired = fresh.open(source, scopes: [scope])
+        #expect(!expired)
+        #expect(ChatCitation.caption(source, chinese: true).contains("已确认记忆"))
+        let suggestion = ContextCitation(id: "R3", kind: .history, location: .init(UUID()),
+                                        label: "Earlier assistant proposal (unverified)")
+        #expect(ChatCitation.caption(suggestion, chinese: true).contains("助手之前的建议"))
+    }
+
+    @Test func onlyAnOpenedMessageCanChangeItsOwnAutomaticContext() throws {
+        let user = Message("Example", role: .user)
+        var editor = MemorySettingsEditor(initial: .chat(UUID()), message: user)
+        var old = snapshot(1,[])
+        editor.receive(old)
+        #expect(editor.request(.exclude(user.id,true)) == nil)
+        old.excluded = []
+        editor.receive(old)
+        #expect(editor.request(.exclude(UUID(),true)) == nil)
+        #expect(editor.request(.exclude(user.id,false)) == nil)
+        #expect(editor.request(.exclude(user.id,true))?.revision == 1)
+        var other = snapshot(2,[])
+        other.excluded = [user.id]
+        editor.receive(other)
+        editor.receive(old)
+        #expect(editor.request(.exclude(user.id,true)) == nil)
+        #expect(editor.request(.exclude(user.id,false))?.revision == 2)
+        #expect(editor.draft?.value == user.text)
+    }
     private func snapshot(_ revision: Int, _ notes: [ContextNote]) -> MemorySettings {
         MemorySettings(revision: revision, notes: notes, disabled: [])
     }

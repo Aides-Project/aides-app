@@ -21,7 +21,7 @@ struct MemorySettingsView: View {
                     .id(reveal?.location)
             } else {
                 ContentUnavailableView(L10n.text("Not connected"), systemImage: "wifi.slash")
-                if message != nil {
+                if message != nil || reveal != nil {
                     Button(L10n.text("Cancel")) { dismiss() }
                         .buttonStyle(.desktopFlat)
                         .keyboardShortcut(.cancelAction)
@@ -105,7 +105,16 @@ private struct MemorySettingsPage: View {
 
     var body: some View {
         Group {
-            if message == nil {
+            if reveal != nil {
+                VStack(alignment: .leading, spacing: 0) {
+                    ReadingHeader(title: L10n.text("Memory"), identifier: "chat-source-memory",
+                                  back: { navigate(.cancel) }) { navigate(.cancel) }.padding(12)
+                    page
+                }
+                .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $editor.pending) { destination in
+                    navigate(destination, discarding: true)
+                }
+            } else if message == nil {
                 page
                     .alert(L10n.text("Discard unsaved changes?"), isPresented: Binding(
                         get: { editor.pending != nil }, set: { if !$0 { editor.pending = nil } }
@@ -545,7 +554,7 @@ private struct MemorySettingsPage: View {
             }
             if message == nil { selection = nil }
             if old != editor.scope { search = "" }
-            if message != nil && destination == .cancel { dismiss() }
+            if (message != nil || reveal != nil) && destination == .cancel { dismiss() }
         }
     }
 

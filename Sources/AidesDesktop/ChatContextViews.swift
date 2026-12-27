@@ -583,11 +583,8 @@ struct UsedContext: View {
             hasContext = !index.entries.isEmpty || other
         }
         .sheet(item: $editing) { source in
-            VStack(alignment: .leading, spacing: 0) {
-                ReadingHeader(title: L10n.text("Memory"), identifier: "chat-source-memory",
-                              back: { editing = nil }) { editing = nil }.padding(12)
-                MemorySettingsView(workspace: workspace, reveal: source)
-            }.managementSheetSize().privacySensitive()
+            MemorySettingsView(workspace: workspace, reveal: source)
+                .managementSheetSize().privacySensitive()
         }
         .onChange(of: scope.session) { editing = nil }
         .onChange(of: message.id) { editing = nil }

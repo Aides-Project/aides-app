@@ -248,7 +248,7 @@ struct MemorySettingsEditor {
             }
             guard var candidate = settings.notes.first(where: {
                 $0.id == note.id && $0.scope == scope && $0.version == note.version && $0.status == .candidate
-            }) else { return nil }
+            }), (candidate.expires ?? .distantFuture) > .now else { return nil }
             candidate.status = .confirmed
             return MemoryEdit(settings.revision, .save(candidate))
         case .forget(let id):
