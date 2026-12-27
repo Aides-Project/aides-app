@@ -9,7 +9,7 @@ import Testing
 /// user's question nor the main delivery. Inspect what the next request was
 /// actually sent, not just the follow-up row in the synchronized transcript.
 struct FollowUpReplayTests {
-    @Test(arguments:["apples","tail","implicit","plain","combined","reminder","retain"],[false,true])
+    @Test(arguments:["apples","tail","implicit","plain","combined","reminder","retain","language","brief"],[false,true])
     func independentAnswerReachesOnlyTheLocalSuccessor(_ sample: String, _ restart: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -32,6 +32,12 @@ struct FollowUpReplayTests {
         case "retain":
             question = "What is a haiku?"
             supplement = "Side question: " + question + " Then resume the checklist. Use one sentence per step."
+        case "language":
+            question = "一打是多少？"
+            supplement = "插问：" + question + "继续用中文。"
+        case "brief":
+            question = "How many?"
+            supplement = "Side question: " + question + " Then continue briefly."
         case "implicit":
             question = "12 加 17 等于多少？"
             supplement = question + "继续做你之前的清单。"
@@ -39,11 +45,11 @@ struct FollowUpReplayTests {
             question = "How many wheels does a bicycle have?"
             supplement = "Side question: " + question
         }
-        let combined = sample == "combined"
+        let combined = ["combined", "language", "brief"].contains(sample)
         let afterDispatch = sample == "apples" || sample == "plain" || combined || reminder
         let next = "复述刚才插问的答复，然后给出清单里的编号。"
         let marker = "Side answer " + String(UUID().uuidString.prefix(8))
-        let answer = "1. 取票。2. 排队。3. 出示编号 MU58。" + (combined ? "WY14" : "")
+        let answer = "1. 取票。2. 排队。3. 出示编号 MU58。" + (sample == "combined" ? "WY14" : "")
         let delivery = combined ? marker + "\n\n" + answer : answer
         let refused = "插问：海水为什么是咸的？"
         let lateRevision = "插问一个小问题：18 加 5 是多少？请先答这一点，再继续原来的清单，不要省略最后的编号。"
@@ -108,7 +114,7 @@ struct FollowUpReplayTests {
                             output = "Superseded main reply"
                         } else {
                             #expect(count == 2 && input.userUpdates == [supplement])
-                            #expect(body.contains(question) && body.contains("不要省略最后的编号"))
+                            #expect(body.contains(supplement))
                             #expect(!body.contains("Superseded main reply"))
                             output = delivery
                         }

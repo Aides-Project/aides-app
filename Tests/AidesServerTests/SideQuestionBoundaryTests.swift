@@ -29,6 +29,22 @@ struct SideQuestionBoundaryTests {
         #expect(item("Side question: What is an oak? Resume the list, do not access any documents.").questionText == nil)
     }
 
+    @Test func shortModifiersAreRetainedInTheMainTask() {
+        for tail in ["继续用中文。", "继续分行。", "继续用表格，保留注释。",
+                     "Then continue briefly.", "Continue formally.", "Resume alphabetically."] {
+            var change = item("Side question: How many? " + tail)
+            change.questionDelivery = .separate
+            #expect(change.questionText == "How many?")
+            #expect(change.steeringText == tail)
+            #expect(SteeringSnapshot([change]).entries.map(\.text) == [tail])
+        }
+        for tail in ["继续。", "继续清单。", "继续做你之前的清单。", "Then continue the outline.", "Resume."] {
+            var plain = item("Side question: How many? " + tail)
+            plain.questionDelivery = .separate
+            #expect(plain.questionText == "How many?" && plain.steeringText == nil)
+        }
+    }
+
     @Test func onlyUnchangedRequirementsCanReuseADispatchedMainAnswer() {
         let original = "请列出三种配色。首行保留款式代码 WK-95。"
         #expect(RunFollowUp.alreadyRequired("首行保留款式代码 WK-95。", in: original))
