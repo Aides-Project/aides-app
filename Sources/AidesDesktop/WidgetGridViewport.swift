@@ -32,11 +32,11 @@ struct WidgetGridViewport<Content: View>: View {
         WidgetGridScroll(motion: motion, geometry: geometry) {
             WidgetGridCards(grid: grid, geometry: geometry, motion: motion, token: token,
                             editable: editable, canMove: canMove, content: content)
+                .background { WidgetGridWindow(motion: motion).allowsHitTesting(false).accessibilityHidden(true) }
                 .contentShape(.rect)
                 .gesture(gesture(token: token), isEnabled: editable)
         }
         .coordinateSpace(name: motion.space)
-        .background { WidgetGridWindow(motion: motion).allowsHitTesting(false).accessibilityHidden(true) }
         .overlay(alignment: .topLeading) {
             WidgetGridLift(motion: motion, token: token, title: title)
                 .allowsHitTesting(false).accessibilityHidden(true)
@@ -280,7 +280,20 @@ private final class WidgetGridMotion: NSObject {
             return
         }
         Self.signposts.emitEvent("EdgeScroll")
-        position.scrollTo(point: next)
+        // Move the native clip view directly. Updating ScrollPosition every
+        // display tick forces another SwiftUI layout even within one row.
+        // The scroll geometry observer still supplies the actual visible rect.
+        if let anchor, let scroll = anchor.enclosingScrollView,
+           let document = scroll.documentView, document.isFlipped {
+            let clip = scroll.contentView
+            let origin = anchor.convert(anchor.bounds, to: document).origin
+            var bounds = clip.bounds
+            bounds.origin = CGPoint(x: origin.x + next.x, y: origin.y + next.y)
+            clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+            scroll.reflectScrolledClipView(clip)
+        } else {
+            position.scrollTo(point: next)
+        }
     }
 
     func finish(at point: CGPoint, layout: WidgetLayoutQueue, reduceMotion: Bool, canMove: (String) -> Bool) {
