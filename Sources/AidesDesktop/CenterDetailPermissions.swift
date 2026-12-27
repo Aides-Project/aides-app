@@ -10,7 +10,7 @@ struct CenterDeclarationFacts {
 
     let rows: [Fact]
 
-    init(_ operations: [ComponentJSON]) {
+    init(_ operations: [ComponentJSON], detailed: Bool = false) {
         var facts = [Fact]()
         func add(_ id: String, _ label: String, _ values: [String]) {
             var seen = Set<String>()
@@ -18,15 +18,17 @@ struct CenterDeclarationFacts {
             guard !list.isEmpty else { return }
             facts.append(.init(id: id, label: label, value: list.joined(separator: ccText(", ", "、"))))
         }
-        add("effects", ccText("Actions", "操作"), ComponentImpact.labels(operations.flatMap { $0.strings("effects") }))
-        var destinations = operations.map { $0.text("destination") }
-        if operations.contains(where: { $0.strings("effects").contains("outbound") && $0.text("destination").isEmpty }) {
-            destinations.append(ccText("Check the destination during review.", "请在复核时核对外发目标。"))
+        let impact = ComponentImpact(operations)
+        add("effects", ccText("Data access", "数据访问"), impact.dataActions)
+        add("destination", impact.effects.contains("outbound") ? ccText("Send data to", "外发目标")
+            : ccText("Network destinations", "网络目标"), impact.outboundTargets)
+        add("program", ccText("Run programs", "执行程序"), impact.executionTargets)
+        add("resources", ccText("Resources", "涉及资源"), detailed ? impact.resourceTypes : impact.resourceNames)
+        if detailed {
+            add("connection", ccText("Connections", "连接"), operations.map { $0.text("connection") })
+        } else if operations.contains(where: { !$0.text("connection").isEmpty }) {
+            add("connection", ccText("Accounts", "账户"), [ccText("Requires an account connection", "需要连接账户")])
         }
-        add("destination", ccText("External destinations", "外发目标"), destinations)
-        add("program", ccText("Programs", "程序"), operations.map { $0.text("program") })
-        add("resources", ccText("Resources", "资源"), operations.flatMap { $0.strings("resources") })
-        add("connection", ccText("Connections", "连接"), operations.map { $0.text("connection") })
         rows = facts
     }
 }
@@ -57,7 +59,7 @@ struct CenterDetailPermissions: View {
                                 Text(verbatim: operationLabel(operation)).desktopUIFont(.body, weight: .medium)
                                     .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(.top, 10)
-                                facts([operation])
+                                facts([operation], detailed: true)
                             }
                         }
                     }
@@ -73,9 +75,9 @@ struct CenterDetailPermissions: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func facts(_ operations: [ComponentJSON]) -> some View {
+    private func facts(_ operations: [ComponentJSON], detailed: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(CenterDeclarationFacts(operations).rows) { fact in
+            ForEach(CenterDeclarationFacts(operations, detailed: detailed).rows) { fact in
                 CenterDetailFact(label: fact.label, value: fact.value, width: width)
             }
         }

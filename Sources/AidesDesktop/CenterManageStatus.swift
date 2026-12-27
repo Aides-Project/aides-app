@@ -5,20 +5,21 @@ import Foundation
 /// an online catalog entry establishes access to an installation.
 @MainActor
 enum CenterAreaStatus: Equatable {
-    case unknown, notAdded, paused, unconfigured, account, resource, missingStorage, pending, review, available, partial, unavailable, disabled
+    case unknown, notAdded, paused, componentPaused, unconfigured, account, resource, missingStorage, pending, review, available, partial, unavailable, disabled
 
     var label: String {
         switch self {
         case .unknown: L10n.text("Unknown")
         case .notAdded: ccText("Not added", "未加入")
         case .paused: ccText("Area paused", "领域已暂停")
+        case .componentPaused: ccText("Paused in this Area", "已在此领域暂停")
         case .unconfigured: ccText("Added. Continue setup.", "已加入，请继续设置")
         case .account: ccText("Check account access", "需检查账户授权")
         case .resource: ccText("Check resource access", "需检查资源授权")
         case .missingStorage: ccText("Workspace data not linked. Repair setup.", "工作区数据未绑定，请修复设置")
         case .pending: ccText("Awaiting approval", "待审批")
         case .review: L10n.text("Review required")
-        case .partial: ccText("Some sources need attention", "部分来源需处理")
+        case .partial: ccText("Some features enabled", "部分功能已启用")
         case .available: ccText("Enabled", "已启用")
         case .unavailable: L10n.text("Unavailable")
         case .disabled: ccText("Disabled", "已停用")
@@ -65,6 +66,7 @@ enum CenterAreaStatus: Equatable {
         guard client.isMember(row) else { return .notAdded }
         guard let enabled = client.catalog?["areaEnabled"]?.boolValue else { return .unknown }
         guard enabled else { return .paused }
+        if client.isPaused(row) { return .componentPaused }
         guard package.canJoinArea, row.canJoinArea else { return .unavailable }
         guard client.catalog?["bindings"]?.arrayValue != nil else { return .unknown }
         let grants = client.bindings.filter { $0.text("installation") == row.fieldID }
@@ -85,15 +87,27 @@ enum CenterAreaStatus: Equatable {
             if working.contains(where: { !blocked.subtracting([$0]).isEmpty }) { return .partial }
         }
         // A working connector is no evidence that a dependent view is ready.
-        for state in [Self.account, .resource, .missingStorage, .review, .unknown, .unavailable, .available] {
+        for state in [Self.account, .resource, .missingStorage, .review, .unknown, .unavailable] {
             if statuses.contains(state) { return state }
         }
-        return .disabled
+        guard statuses.contains(.available) else { return .disabled }
+        if statuses.contains(.disabled) { return .partial }
+        // A working skill does not imply that a page or an external
+        // service has a matching grant. Never infer why a grant is absent.
+        let enabled = Set(grants.filter { $0.items("projects").isEmpty }.map(\.activationKey))
+        for kind in ["skill", "connector", "view", "widget"] {
+            for entry in row["manifest"]?.items(kind + "s") ?? [] {
+                if !enabled.contains(kind + ":" + entry.fieldID) { return .partial }
+            }
+        }
+        return .available
     }
 
     static func bindingStatus(_ row: ComponentJSON, package: ComponentJSON, client: ComponentClient,
                               pending: [ComponentJSON]?) -> Self {
         if row["configuredEnabled"] == .bool(false) { return .disabled }
+        if !client.areaEnabled { return .paused }
+        if client.isPaused(package) { return .componentPaused }
         guard let pending else { return .unknown }
         if client.accountIssue(for: row) != nil { return .account }
         if let id = row["connection"]?.stringValue {

@@ -49,6 +49,7 @@ final class CenterModel {
     private(set) var catalog: ComponentJSON?
     private(set) var notices: [ComponentJSON] = []
     private(set) var failure: String?
+    var uninstallIssue: String?
     private(set) var loading = false
     private(set) var checking = false
     // Interrupting the first history read can trigger a full reload after a
@@ -267,6 +268,7 @@ final class CenterModel {
         next.removeAll()
         start(on: .discover)
         sourceArea = nil
+        uninstallIssue = nil
         catalog = nil
         notices = []
         failure = nil

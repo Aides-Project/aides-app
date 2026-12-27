@@ -21,7 +21,8 @@ struct CenterHierarchyTests {
         let destinations = rows.first { $0.id == "destination" }?.value ?? ""
         #expect(destinations.components(separatedBy: "one.test").count == 2)
         #expect(destinations.contains("two.test"))
-        #expect(destinations.contains(ccText("Check the destination during review.", "请在复核时核对外发目标。")))
+        #expect(destinations.contains(ccText("Check before sending.", "请在发送前核对。")))
+        #expect(CenterDeclarationFacts(records, detailed: true).rows.last?.value == "account")
         #expect(!rows.contains { $0.value.contains(" · ") })
         #expect(CenterDeclarationFacts([]).rows.isEmpty)
     }
@@ -62,6 +63,8 @@ struct CenterHierarchyTests {
     var installed = true
     var activitySupported = true
     var rejectActivity = false
+    var paused = false
+    var ungrantedPage = false
     var catalogEntry: ComponentJSON {
         .object(["id": .string("example"), "name": .string("Example"), "version": .string("1.1.0"),
                  "ownerID": .number(368857922), "repositoryID": .number(1234),
@@ -69,8 +72,11 @@ struct CenterHierarchyTests {
     }
     let generation = UUID()
     var package: ComponentJSON {
-        catalogEntry.updating("id", .string(installation.uuidString))
-            .updating("manifest", catalogEntry.updating("version", .string("1.0.0")))
+        var manifest = catalogEntry.updating("version", .string("1.0.0"))
+        if ungrantedPage { manifest = manifest.updating("views", .array([.object(["id": .string("unconfigured")])])) }
+        return catalogEntry.updating("id", .string(installation.uuidString))
+            .updating("manifest", manifest)
+            .updating("pausedComponentAreas", .array(paused ? [.string(area.uuidString)] : []))
             .updating("memberAreas", .array([.string(area.uuidString)]))
             .updating("generation", .string(generation.uuidString))
             .updating("official", .bool(true)).updating("source", .string("github"))
@@ -83,6 +89,7 @@ struct CenterHierarchyTests {
             ]
             switch payload["action"]?.stringValue {
             case "catalog":
+                fields["componentPause"] = .number(1)
                 fields["installations"] = .array(installed ? [package] : [])
                 fields["memberships"] = .bool(true)
                 fields["activity"] = .bool(activitySupported)
@@ -135,6 +142,17 @@ struct CenterHierarchyTests {
         #expect(model.page == .discover)
         model.forward()
         #expect(model.page == .search("Example") && !model.canForward)
+    }
+
+    @Test func aWorkingSkillDoesNotClaimAnUnboundPageOrOverrideAPause() async {
+        let host = CenterHierarchyHost(), client = host.client(scoped: true)
+        host.ungrantedPage = true
+        await client.refresh()
+        #expect(CenterAreaStatus.verified(host.package, client: client, pending: []) == .partial)
+        host.paused = true
+        await client.refresh(force: true)
+        #expect(CenterAreaStatus.verified(host.package, client: client, pending: []) == .componentPaused)
+        #expect(CenterAreaStatus.verified(host.package, client: client, pending: nil) == .componentPaused)
     }
 
     @Test func unavailableActivityIsDifferentFromVerifiedNoPendingApproval() async throws {

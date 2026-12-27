@@ -19,6 +19,7 @@ struct CenterAreas: View {
     @Environment(\.centerAreaClient) private var factory
     @ViewState private var areas: [UUID: ComponentClient] = [:]
     @ViewState private var activity: [UUID: [ComponentJSON]] = [:]
+    @ViewState private var services: ComponentCapabilityServices?
     @ViewState private var creating = false
     @ViewState private var configuring: Area?
     @ViewState private var change: MembershipChange?
@@ -29,12 +30,13 @@ struct CenterAreas: View {
     private struct MembershipChange {
         let area: Area
         let scope: CenterManagementScope
+        let summary: String
     }
 
     private struct Key: Equatable {
         let scope: CenterManagementScope
         let members: [UUID]
-        let serial: UUID
+        let serial, activityStamp: UUID
     }
 
     private var workspace: Workspace { model.workspace }
@@ -60,14 +62,14 @@ struct CenterAreas: View {
 
     var body: some View {
         let members = rows.filter(member)
-        let key = Key(scope: scope, members: members.map(\.id), serial: serial)
+        let key = Key(scope: scope, members: members.map(\.id), serial: serial, activityStamp: model.client.activityStamp)
         VStack(alignment: .leading, spacing: 10) {
             if manage {
-                Text(ccText("Areas", "加入的领域")).desktopUIFont(.title3, weight: .semibold)
+                Text(ccText("Areas", "领域")).desktopUIFont(.title3, weight: .semibold)
                     .accessibilityAddTraits(.isHeader)
-                Text(ccText("Review actions and sources for each Area. Adding a component never runs its actions.",
-                            "分别核对每个领域的操作和来源。加入组件不会执行这些操作。"))
-                    .desktopUIFont(.body).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
+                if let limit = services?.serviceLimit {
+                    Text(verbatim: limit).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                }
             }
             if !membershipKnown {
                 Text(L10n.text("Update the App Server to manage Area components."))
@@ -84,9 +86,10 @@ struct CenterAreas: View {
                     Text(verbatim: failure).foregroundStyle(DesktopWarning())
                 }
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(manage ? rows : members) { area in
+                    let displayed = manage ? rows : members
+                    ForEach(displayed) { area in
+                        if area.id != displayed.first?.id { Divider().padding(.leading, 32) }
                         areaRow(area)
-                        Divider().padding(.leading, 32)
                     }
                 }
                 if manage && package.canJoinArea {
@@ -98,6 +101,14 @@ struct CenterAreas: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: key) { await readMembers(key) }
+        .task(id: scope) {
+            services = nil
+            guard manage, package.canJoinArea else { return }
+            let current = await ComponentCapabilityServices.load(item: package, client: model.client, workspace: workspace)
+            guard !Task.isCancelled, scope.matches(host: host, client: model.client) else { return }
+            services = current
+        }
+        .buttonStyle(.desktopFlat)
         .onDisappear { clear() }
         .onChange(of: scope) { change = nil; failure = nil }
         .onChange(of: package["generation"]) { configuring = nil }
@@ -124,11 +135,16 @@ struct CenterAreas: View {
         }
         .sheet(item: $configuring, onDismiss: reload) { area in
             if let target {
-                CenterSettingsPanel(name: target.name + " · " + target.subtitle(area: area.name)) {
+                CenterSettingsPanel(name: target.name + ccText(" in ", "，") + target.subtitle(area: area.name)) {
                     ComponentSettings(workspace: workspace, areaID: area.id, installationID: package.fieldID, setup: target) { page in
                         guard target.valid(in: workspace), scope.session == host, configuring?.id == area.id else { return }
                         configuring = nil
                         navigation?.open(area.id, page)
+                    }
+                    .environment(\.areaFeatureRequest, member(area) ? area.id : nil)
+                    .environment(\.areaComponentRemoved) { areaID, id in
+                        guard areaID == configuring?.id, id == package.fieldID, scope.session == host else { return }
+                        configuring = nil
                     }
                 }
             }
@@ -136,12 +152,10 @@ struct CenterAreas: View {
         .alert(L10n.text("Remove from Area?"),
                isPresented: Binding(get: { change != nil }, set: { if !$0 { change = nil } }),
                presenting: change) { request in
-            Button(L10n.text("Remove"), role: .destructive) { apply(request) }
+            Button(AreaComponentRemoval.label, role: .destructive) { apply(request) }
             Button(L10n.text("Cancel"), role: .cancel) {}.keyboardShortcut(.defaultAction)
         } message: { request in
-            let effect = L10n.text("Bindings, dependent permissions and automations in this Area will be removed. The installation, data and other Areas are kept.")
-            Text(verbatim: [request.scope.package.trustedPackageLabel, model.hostName, request.area.name, effect]
-                .joined(separator: "\n"))
+            Text(verbatim: request.summary)
         }
     }
 
@@ -149,15 +163,15 @@ struct CenterAreas: View {
         let joined = member(area)
         let client = areas[area.id]
         let current = client.flatMap { scope.matches(host: host, client: $0) ? $0 : nil }
-        let pending = activity[area.id] ?? []
-        let status = current.map { CenterAreaStatus.resolve(package, client: $0, pending: pending) }
+        let pending = activity[area.id]
+        let status = current.map { CenterAreaStatus.verified(package, client: $0, pending: pending) }
         return VStack(alignment: .leading, spacing: 9) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
                     areaName(area, joined: joined, status: status)
                     Spacer(minLength: 12)
                     actions(area, joined: joined, status: status).fixedSize()
-                }.fixedSize(horizontal: false, vertical: true)
+                }.fixedSize()
                 VStack(alignment: .leading, spacing: 8) {
                     areaName(area, joined: joined, status: status)
                     SettingsActions { actions(area, joined: joined, status: status) }
@@ -173,12 +187,12 @@ struct CenterAreas: View {
                     ForEach(current.bindings.filter { $0.text("installation") == package.fieldID }, id: \.fieldID) { grant in
                         CenterGrant(client: current, package: package, grant: grant, pending: pending)
                     }
-                } else if current.areaEnabled && package.canJoinArea && status != .unknown {
+                } else if current.areaEnabled && package.canJoinArea && status != .unknown && status != .componentPaused {
                     destinations(current, area: area, status: status)
                 }
             }
-            if joined && (client != nil && current == nil || status == .unknown || current != nil && activity[area.id] == nil) {
-                HStack {
+            if joined && (client != nil && current == nil || status == .unknown) {
+                SettingsActions {
                     Text(ccText("Could not verify the latest access or approvals.", "无法核实最新权限或审批状态。"))
                         .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     Button(L10n.text("Reload")) { reload() }
@@ -196,9 +210,13 @@ struct CenterAreas: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: area.name).desktopUIFont(.body, weight: .medium)
-                let label = joined ? status?.label ?? ccText("Added", "已加入") : CenterAreaStatus.notAdded.label
-                Text(verbatim: area.id == source ? ccText("Selected Area · ", "已选领域 · ") + label : label)
-                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                if joined {
+                    Text(verbatim: status?.label ?? (areas[area.id] == nil ? ccText("Checking access…", "正在核实权限…") : CenterAreaStatus.unknown.label))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                }
+                if area.id == source {
+                    Text(ccText("Selected Area", "已选领域")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                }
             }
         }.accessibilityElement(children: .combine)
     }
@@ -207,20 +225,37 @@ struct CenterAreas: View {
         if manage {
             if joined {
                 if target != nil, status != nil, status != .notAdded {
-                    let label = status == .unconfigured ? ccText("Finish setup", "完成设置") :
-                        status == .review || status == .resource || status == .missingStorage
-                            ? ccText("Repair…", "修复…") : ccText("Configure…", "配置…")
-                    Button(label) { configuring = area }
+                    let label = status == .unconfigured ? ccText("Continue setup", "继续设置") :
+                        status == .resource || status == .missingStorage
+                            ? ccText("Repair setup…", "修复设置…") : ccText("Manage features", "管理功能")
+                    Button(label) {
+                        guard !busy, scope.matches(host: host, client: model.client) else { return }
+                        configuring = area
+                    }
+                        .accessibilityLabel(ccText("\(label) in \(area.name)", "\(area.name)的\(label)"))
                         .accessibilityIdentifier("center-configure-" + area.id.uuidString)
                 }
-                Button(L10n.text("Remove"), role: .destructive) {
-                    change = MembershipChange(area: area, scope: scope)
-                }.accessibilityIdentifier("center-remove-" + area.id.uuidString)
+                Button(role: .destructive) {
+                    guard let client = areas[area.id], scope.matches(host: host, client: client),
+                          let current = CenterAreaStatus.current(package, in: client), client.isMember(current) else {
+                        failure = L10n.text("Reload before saving.")
+                        reload()
+                        return
+                    }
+                    let summary = AreaComponentRemoval.summary(item: current, area: area, hostName: model.hostName, client: client)
+                    change = MembershipChange(area: area, scope: scope, summary: summary)
+                } label: {
+                    Text(verbatim: AreaComponentRemoval.label(area: area.name)).fixedSize(horizontal: false, vertical: true)
+                }
+                .disabled(status == nil || status == .notAdded)
+                .accessibilityIdentifier("center-remove-" + area.id.uuidString)
             } else if target != nil {
-                Button(L10n.text("Add to Area")) {
+                Button(ccText("Enable in Area", "在领域中启用")) {
                     guard scope.matches(host: host, client: model.client), !busy else { return }
                     configuring = area
-                }.accessibilityIdentifier("center-add-" + area.id.uuidString)
+                }
+                .accessibilityLabel(ccText("Enable in \(area.name)", "在「\(area.name)」中启用"))
+                .accessibilityIdentifier("center-add-" + area.id.uuidString)
             }
         }
     }
@@ -255,7 +290,7 @@ struct CenterAreas: View {
     private func canOpen(_ client: ComponentClient) -> Bool {
         guard scope.matches(host: host, client: client), scope.matches(host: host, client: model.client),
               let current = CenterAreaStatus.current(package, in: client), current.canJoinArea,
-              client.isMember(current), client.areaEnabled else { return false }
+              client.isMember(current), client.areaEnabled, !client.isPaused(current) else { return false }
         return true
     }
 
@@ -280,11 +315,15 @@ struct CenterAreas: View {
             await client.refresh(force: true)
             guard !Task.isCancelled, key.scope.matches(host: host, client: model.client),
                   client.area == id, client.project == nil else { client.invalidate(); return }
+            if key.scope.matches(host: host, client: client) {
+                let result = try? await CenterAreaStatus.pending(client)
+                guard !Task.isCancelled, key.scope.matches(host: host, client: model.client) else {
+                    client.invalidate()
+                    return
+                }
+                if key.scope.matches(host: host, client: client) { activity[id] = result }
+            }
             areas[id] = client
-            guard key.scope.matches(host: host, client: client) else { continue }
-            let result = try? await CenterAreaStatus.pending(client)
-            guard !Task.isCancelled, key.scope.matches(host: host, client: client) else { return }
-            activity[id] = result
         }
     }
 
@@ -305,6 +344,10 @@ struct CenterAreas: View {
             defer { client.invalidate() }
             await client.refresh(force: true)
             guard model.current?.installation?["id"] == expected.package["id"], model.tab == .manage,
+                  expected.matches(host: host, client: client),
+                  let row = CenterAreaStatus.current(expected.package, in: client),
+                  request.summary == AreaComponentRemoval.summary(item: row, area: request.area,
+                                                                  hostName: model.hostName, client: client),
                   workspace.state.areas.contains(where: { $0.id == request.area.id && $0.name == request.area.name }) else {
                 failure = ccText("Access changed. Check the Area before continuing.", "访问状态已变化，请重新核对领域。")
                 reload()
