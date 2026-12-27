@@ -148,5 +148,7 @@ struct BotChannelInput: View {
             .disabled(session.data.input(action, row: row, typed: draft) == nil)
             .accessibilityIdentifier("bot-" + action.rawValue)
         }
+        .preference(key: SettingsDraftKey.self, value: !draft.isEmpty)
+        .preference(key: SettingsBusyKey.self, value: !draft.isEmpty && session.busy)
     }
 }

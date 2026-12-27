@@ -12,6 +12,7 @@ struct MastoNativeComposer: View {
 
     @ViewState private var expanded: Bool
     @ViewState private var draftMessage: String?
+    @ViewState private var savedDraft: MastoDraft?
     @ViewState private var confirm: Change?
     private enum Change: String, Identifiable {
         case replace, restore, discard
@@ -64,6 +65,8 @@ struct MastoNativeComposer: View {
             }.frame(maxWidth:.infinity,alignment:.leading).padding(.top,6)
         }
         .fixedSize(horizontal:false,vertical:true)
+        .preference(key: SettingsDraftKey.self, value: session.draft != MastoNativeSession.emptyDraft && session.draft != savedDraft)
+        .preference(key: SettingsBusyKey.self, value: confirm != nil || session.pending != nil || (session.busy && session.preview != nil))
         .alert(item:$confirm) { change in
             let question: String = switch change {
             case .replace: words("Replace the saved draft?","替换本机已存草稿？")
@@ -136,14 +139,17 @@ struct MastoNativeComposer: View {
             switch change {
             case .replace:
                 try store.save(session.draft,client:client,binding:binding)
+                savedDraft = session.draft
                 draftMessage = words("Saved in this Mac’s Keychain.","已保存到本机钥匙串。")
             case .restore:
                 if let value = try store.load(client:client,binding:binding) {
                     session.edit(value)
+                    savedDraft = value
                     draftMessage = words("Restored. Preview again before publishing.","已恢复。发布前请重新预览。")
                 } else { draftMessage = words("No saved draft here.","本机没有已存草稿。") }
             case .discard:
                 try store.discard(client:client,binding:binding)
+                savedDraft = nil
                 draftMessage = words("No draft saved. Editor unchanged.","本机无已存草稿，编辑内容未变。")
             }
         } catch {

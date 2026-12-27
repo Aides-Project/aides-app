@@ -16,7 +16,7 @@ struct BloggerEditor {
         var fields: J { .object(["resource":.string(blog),"id":.string(post)]) }
     }
 
-    struct TextDraft {
+    struct TextDraft: Equatable {
         var title = ""
         var body = ""
         var labels = ""
@@ -82,6 +82,8 @@ struct BloggerEditor {
 
     private(set) var target: Target?
     var draft = TextDraft() { didSet { invalidate() } }
+    private var initialDraft = TextDraft()
+    var hasEdits: Bool { draft != initialDraft || (scheduled && receipt == nil) }
     var zone = "UTC" { didSet { invalidate() } }
     var scheduled = false { didSet { invalidate() } }
     var date = Date.now.addingTimeInterval(3600) { didSet { invalidate() } }
@@ -113,6 +115,7 @@ struct BloggerEditor {
         target = selected
         zone = TimeZone.knownTimeZoneIdentifiers.contains(TimeZone.current.identifier) ? TimeZone.current.identifier : "UTC"
         draft = TextDraft(title:row?.text("title") ?? "",body:row?.text("body") ?? "",labels:row?.text("labels") ?? "")
+        initialDraft = draft
         scheduled = false
     }
 
@@ -189,6 +192,7 @@ struct BloggerEditor {
         invalidate()
         self.target = selected
         receipt = row
+        initialDraft = draft
         return selected
     }
 }

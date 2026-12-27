@@ -27,12 +27,25 @@ struct ConfluenceNotebook {
     var mode = "save"
     var target = ""
     private var drafts = [String:ConfluenceDraft]()
+    private var changed = Set<String>()
+    var hasEdits: Bool { !changed.isEmpty }
+
+    mutating func markSaved(_ receipt: ConfluenceSelection) {
+        let key = receipt.operation + "." + receipt.input.text("id")
+        guard receipt.verified, let value = drafts[key],
+              value.body == receipt.input.text("body"),
+              receipt.operation != "save" || value.title == receipt.input.text("title") else { return }
+        changed.remove(key)
+    }
     init(access: ConfluenceAccess? = nil) { self.access = access }
     var draft: ConfluenceDraft {
         get { drafts[mode + "." + target] ?? ConfluenceDraft() }
         set {
             guard mode != "publish", ConfluenceAccess.numeric(target) else { return }
-            drafts[mode + "." + target] = newValue
+            let key = mode + "." + target
+            guard drafts[key] != newValue else { return }
+            drafts[key] = newValue
+            if newValue == ConfluenceDraft() { changed.remove(key) } else { changed.insert(key) }
         }
     }
 }

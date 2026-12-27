@@ -30,8 +30,9 @@ struct ComponentTranslationPanel: View {
             } else if let session, session.current {
                 ComponentTranslationForm(session:session, devices: approvalDevices(session),
                     target: session.appleDevice.map { workspace.deviceLabel($0) })
-                    .preference(key: SettingsDraftKey.self, value: selectedText != nil && session.draft.text != selectedText)
-                    .preference(key: SettingsBusyKey.self, value: selectedText != nil && (session.busy || session.waiting != nil))
+                    .preference(key: SettingsDraftKey.self, value: (session.saved == nil && session.draft.text != (selectedText ?? "")) ||
+                        session.draft.terms.contains { !$0.source.isEmpty || !$0.target.isEmpty })
+                    .preference(key: SettingsBusyKey.self, value: session.busy || session.waiting != nil)
             } else if failure != nil || session != nil {
                 Text(failure ?? L10n.text("Permission denied.")).foregroundStyle(DesktopWarning())
                 Button(L10n.text("Reload")) { reload = UUID() }.buttonStyle(.desktopFlat)

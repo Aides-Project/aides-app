@@ -79,6 +79,18 @@ private struct TravelPlanner: View {
     @ViewState private var reviewing: Value?
     @ViewState private var purpose: Purpose?
     @ViewState private var expiry = UUID()
+    @ViewState private var dirty = false
+    @ViewState private var blocked = false
+    @ViewState private var discard: Bool?
+
+    private var exitBlocked: Bool {
+        reviewingAction || waiting != nil || chosenFile || blocked || discard != nil
+    }
+
+    private func close() {
+        guard !exitBlocked else { return }
+        if dirty { discard = true } else { dismiss() }
+    }
 
     enum Purpose { case openMail, saveBooking, saveEvent }
 
@@ -117,8 +129,8 @@ private struct TravelPlanner: View {
                 Text(title("Plan a trip", "行程协作")).desktopUIFont(.title2, weight:.semibold)
                 if work != nil { ProgressView().controlSize(.small) }
                 Spacer()
-                Button(L10n.text("Done")) { dismiss() }.keyboardShortcut(.cancelAction)
-                    .disabled(reviewingAction)
+                Button(L10n.text("Done"), action: close).keyboardShortcut(.cancelAction)
+                    .disabled(exitBlocked)
             }
             if !notice.isEmpty { Text(verbatim:notice).foregroundStyle(DesktopSecondary()) }
             if current {
@@ -139,7 +151,19 @@ private struct TravelPlanner: View {
         }
         .padding(20).frame(minWidth:460, idealWidth:600, maxWidth:720, minHeight:400, idealHeight:575)
         .buttonStyle(.desktopFlat)
-        .interactiveDismissDisabled(reviewingAction)
+        .background {
+            // Inbox dates are filters. Only an actionable booking or an
+            // unsaved edit inside an embedded form needs a discard decision.
+            Color.clear
+                .preference(key: SettingsDraftKey.self, value: revision.flatMap { revision in
+                    try? draft?.input(revision: revision)
+                } != nil)
+                .preference(key: SettingsBusyKey.self, value: reviewingAction || waiting != nil || chosenFile)
+        }
+        .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $discard) { _ in
+            if !reviewingAction && waiting == nil && !chosenFile { dismiss() }
+        }
+        .modalBackdropDismiss(disabled: exitBlocked) { close() }
         .privacySensitive()
         .environment(\.selectionSource, Value.null)
         .onChange(of: current) { if !$1 { dismiss() } }

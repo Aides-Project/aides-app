@@ -155,6 +155,8 @@ struct ComponentMapForm: View {
         .buttonStyle(.desktopFlat)
         .desktopUIFont(.body)
         .disabled(session.locked)
+        .preference(key: SettingsDraftKey.self, value: !latitude.isEmpty || !longitude.isEmpty)
+        .preference(key: SettingsBusyKey.self, value: session.pending != nil || session.busy)
         .privacySensitive()
         .accessibilityElement(children:.contain)
         .accessibilityLabel(session.page.localize(node?["accessibility"]?.stringValue ?? node?.text("title") ?? ""))

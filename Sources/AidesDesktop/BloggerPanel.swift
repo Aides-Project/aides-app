@@ -76,6 +76,7 @@ struct BloggerPanel: View {
         .fixedSize(horizontal:false,vertical:true)
         .buttonStyle(.desktopFlat)
         .privacySensitive()
+        .preference(key: SettingsDraftKey.self, value: editor.hasEdits)
         .task(id:editor.review?.deadline) {
             guard let deadline = editor.review?.deadline else { return }
             do { try await Task.sleep(until:deadline,clock:.continuous) } catch { return }

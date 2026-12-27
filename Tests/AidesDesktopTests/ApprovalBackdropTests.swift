@@ -5,7 +5,7 @@ import SwiftUI
 import Testing
 @testable import AidesDesktop
 
-/// Use native sheet windows, including the production nil-to-deny bindings.
+/// Use native sheet windows with the production cancellation policies.
 /// Sending a complete click to NSApp also exercises the parent event monitor.
 @MainActor
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_MODAL_BACKDROP"] == "1"))
@@ -62,6 +62,25 @@ struct ApprovalBackdropTests {
         }
     }
 
+    private func capture(_ sheet: NSWindow, _ name: String) throws {
+        guard let path = ProcessInfo.processInfo.environment["AIDES_TEST_APPROVAL_EVIDENCE"] else { return }
+        let body = try #require(sheet.contentView)
+        body.layoutSubtreeIfNeeded()
+        let image = try #require(body.bitmapImageRepForCachingDisplay(in: body.bounds))
+        let context = try #require(NSGraphicsContext(bitmapImageRep: image))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        body.effectiveAppearance.performAsCurrentDrawingAppearance {
+            NSColor.windowBackgroundColor.setFill()
+            body.bounds.fill()
+            body.displayIgnoringOpacity(body.bounds, in: context)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        let bytes = try #require(image.representation(using: .png, properties: [:]))
+        try bytes.write(to: URL(filePath: path).appending(path: name + ".png"), options: .atomic)
+        print("ApprovalBackdrop \(name) parent=\(sheet.sheetParent?.windowNumber ?? -1) sheet=\(sheet.windowNumber)")
+    }
+
     private func settle() async throws {
         try await Task.sleep(for: .milliseconds(500))
     }
@@ -101,6 +120,7 @@ struct ApprovalBackdropTests {
             defer { window.close() }
             let sheet = try #require(window.attachedSheet)
             try await click(window)
+            try capture(sheet, service ? "service-required" : "component-required")
             #expect(window.attachedSheet === sheet && probe.presented)
             #expect(probe.dismissed == 0 && probe.actions == 0)
         }
@@ -121,6 +141,14 @@ struct ApprovalBackdropTests {
         let sheet = try #require(window.attachedSheet)
         try await click(sheet)
         #expect(probe.presented && probe.pending != nil)
+        try capture(sheet, "dashboard-pending")
+        try send(.leftMouseDown, window)
+        let replacement = ComponentJSON.object(["approval": .string(UUID().uuidString), "summary": .string("Next")])
+        probe.pending = replacement
+        try await settle()
+        try send(.leftMouseUp, window)
+        try await settle()
+        #expect(probe.pending == replacement && probe.dismissed == 0 && probe.actions == 0)
         try await click(window)
         #expect(window.attachedSheet == nil && probe.pending == nil && !probe.presented)
         #expect(probe.dismissed == 1 && probe.actions == 0)
@@ -174,6 +202,7 @@ struct ApprovalBackdropTests {
                 }
             }
             defer { window.close() }
+            try capture(try #require(window.attachedSheet), ["content", "file-preview", "file-copy"][index])
             try await click(window)
             #expect(probe.dismissed == 1 && probe.actions == 0 && window.attachedSheet == nil)
         }
@@ -204,6 +233,7 @@ struct ApprovalBackdropTests {
         for keep in [true, false] {
             try await click(window)
             let alert = try #require(sheet.attachedSheet)
+            if keep { try capture(alert, "address-discard") }
             try await click(window)
             #expect(sheet.attachedSheet === alert && window.attachedSheet === sheet)
             #expect(probe.dismissed == 0 && probe.actions == 0)
@@ -213,6 +243,7 @@ struct ApprovalBackdropTests {
             button.performClick(nil)
             try await settle()
             if keep {
+                try capture(sheet, "address-kept")
                 #expect(sheet.attachedSheet == nil && probe.presented)
                 #expect(field.stringValue == value || editor.string == value)
             }

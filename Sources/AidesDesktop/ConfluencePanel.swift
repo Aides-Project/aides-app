@@ -50,6 +50,7 @@ struct ConfluencePanel: View {
         .fixedSize(horizontal:false,vertical:true)
         .buttonStyle(.desktopFlat)
         .privacySensitive()
+        .preference(key: SettingsDraftKey.self, value: book.hasEdits)
         .onChange(of:selection?.input.text("_selection")) { selected = "" }
     }
 

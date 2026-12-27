@@ -744,6 +744,7 @@ struct ComponentPanel: View {
     @ViewState private var message: String?
     @ViewState private var waiting: ComponentJSON?
     @ViewState private var busy = false
+    @ViewState private var applying = false
     @ViewState private var uncertain = false
     @ViewState private var appleWrite: AppleWriteReceipt?
     @ViewState private var templateChoice = IWorkTemplateChoice()
@@ -1278,8 +1279,23 @@ struct ComponentPanel: View {
         .environment(\.plotExportLease, PlotExportLease(workspace:workspace,client:client,binding:binding))
     }
 
+    private var editorHasChanges: Bool {
+        guard let page, let editor = page.editor else { return false }
+        if let continuedMail { return continuedMail.hasEdits(form, page: page) }
+        if form.submittedFields == form.fields, form.submittedRow == .null,
+           let name = form.actionID, editor.saved(page.action(name), result: form.result) { return false }
+        return !form.edited.isDisjoint(with: editor.fields)
+    }
+
     private var monitoredPanel: some View {
         presentedPanel
+        .background {
+            // Only an enclosing editor consumes these flags. Do not install
+            // another sheet dismissal handler on an embedded component.
+            Color.clear
+                .preference(key: SettingsDraftKey.self, value: editorHasChanges)
+                .preference(key: SettingsBusyKey.self, value: applying || waiting != nil)
+        }
         .onChange(of:visibleMailSources) { updateMailReads() }
         .onChange(of: form.fields) { previous, current in
             // Native editors can also update form.fields outside updateFields.
@@ -2725,6 +2741,8 @@ struct ComponentPanel: View {
     }
 
     private func apply(approval: ComponentJSON? = nil, rejected: Bool = false, _ operation: () async throws -> ComponentJSON) async {
+        applying = true
+        defer { applying = false }
         busy = true
         let submitted = form.fields
         let epoch = client.epoch
@@ -2909,7 +2927,9 @@ struct ComponentPanel: View {
                               let access = ConfluenceAccess(client,binding:binding,page:page,fields:form.fields),
                               let response = ConfluenceSelection(form), access.allowed.contains(response.operation)
                         else { discardPage(); return }
-                        if ConfluenceAccess.writes.contains(response.operation), !response.verified {
+                        if response.verified {
+                            confluenceBook.markSaved(response)
+                        } else if ConfluenceAccess.writes.contains(response.operation) {
                             form.clearSubmission()
                             message = unconfirmedMessage
                             uncertain = true
