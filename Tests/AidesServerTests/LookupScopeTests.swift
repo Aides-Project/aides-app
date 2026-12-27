@@ -11,6 +11,15 @@ struct LookupScopeTests {
         #expect(LookupScope("Do not open records. What did we agree?").canDiscover == false)
     }
 
+    @Test func explicitGuideDoesNotRequestUnrelatedFilesOrOperations() {
+        let guide = LookupIntent("Follow the Inventory guide to decide the unit.")
+        #expect(guide.methods && !guide.documents)
+        let explain = LookupScope("Don't check the account. Just explain what the inventory guide says.")
+        #expect(explain.permitsMethod && !explain.canDiscover)
+        #expect(!LookupScope("Do not use any skill or open any records.").permitsMethod)
+        #expect(LookupScope("Inspect three samples. Do not change any records.").canDiscover)
+    }
+
     @Test(arguments:["Open Missing.md in this workspace.","Read Standard.md and Missing.md.",
                      "Only use Standard.md. Do not consult Standard.md."])
     func unresolvedNamesCannotFallThrough(_ question:String) async throws {
