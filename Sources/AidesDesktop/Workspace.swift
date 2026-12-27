@@ -1084,16 +1084,39 @@ final class Workspace {
     }
 
     func chooseApproval(_ mode: ApprovalMode, for chat: Chat, confirmed: Bool = false) async {
-        guard (mode != .full || confirmed), !isWorking, !isConnectionBusy else { return }
+        await chooseApprovalChoice(.mode(mode), for: chat, confirmed: confirmed)
+    }
+
+    func chooseApprovalChoice(_ choice: ChatApprovalChoice, for chat: Chat, confirmed: Bool = false) async {
+        guard (!choice.needsConfirmation || confirmed), !isWorking, !isConnectionBusy,
+              ChatApprovalChoice.options(for: chat).contains(choice) else { return }
         if !state.chats.contains(where: { $0.id == chat.id }) {
-            draftApprovals[chat.id] = mode == .ask ? nil : mode
+            draftApprovals[chat.id] = choice == .project ? nil : choice.checkMode
         } else {
             await perform {
-                let change = ChangeApproval(mode: mode, previous: chat.approval?.version, confirmed: confirmed)
-                try await update(["chats", chat.id.uuidString, "approval"], change)
+                _ = try await saveApproval(choice, chatID: chat.id, previous: chat.approval?.version, confirmed: confirmed)
                 draftApprovals[chat.id] = nil
             }
         }
+    }
+
+    private func saveApproval(_ choice: ChatApprovalChoice, chatID: UUID, previous: UUID?,
+                              confirmed: Bool) async throws -> ApprovalSetting {
+        let session = try authenticated()
+        let change = ChangeApproval(mode: choice.checkMode, previous: previous, confirmed: confirmed,
+                                    followsProjectAccess: choice == .project)
+        let response: AppState = try await session.post(["chats", chatID.uuidString, "approval"], body: change)
+        try requireCurrentSession(session)
+        apply(response)
+        guard let saved = response.chats.first(where: { $0.id == chatID })?.approval,
+              saved.version != previous, saved.mode == choice.checkMode,
+              state.chats.first(where: { $0.id == chatID && $0.archivedAt == nil })?.approval == saved else {
+            throw ServerError.invalidResponse
+        }
+        guard (saved.followsProjectAccess == true) == (choice == .project) else {
+            throw ServerError.response(status: 426, message: "Update Aides on the workspace host.")
+        }
+        return saved
     }
 
     func bindCheckFolder(_ choice: ProjectFolderChoice) async -> Bool {
@@ -1142,12 +1165,7 @@ final class Workspace {
     /// selection to this exact response, never to another client's later edit.
     private func prepareOperation(chatID: UUID, draftID: UUID, modelID: UUID, approveCloud: Bool) async throws -> ProjectIntent? {
         if let mode = draftApprovals[draftID] {
-            let change = ChangeApproval(mode: mode, previous: nil, confirmed: mode == .full)
-            let response: AppState = try await authenticated().post(["chats", chatID.uuidString, "approval"], body: change)
-            apply(response)
-            guard let saved = response.chats.first(where: { $0.id == chatID })?.approval, saved.mode == mode else {
-                throw ServerError.invalidResponse
-            }
+            let saved = try await saveApproval(.mode(mode), chatID: chatID, previous: nil, confirmed: mode == .full)
             draftApprovals[draftID] = nil
             if projectSelections[draftID]?.policy == nil { projectSelections[draftID]?.policy = saved.version }
         }

@@ -19,6 +19,24 @@ extension ApprovalMode {
     }
 }
 
+extension ChatApprovalChoice {
+    var label: LocalizedText {
+        switch self {
+        case .project: "Project permissions"
+        case .mode(let mode): mode.label
+        }
+    }
+
+    func explanation(for chat: Chat) -> LocalizedText {
+        switch self {
+        case .project: "Ask before running checks. Allow routine edits without asking only in folders set to direct editing."
+        case .mode(.ask) where chat.projectID != nil: "Ask before running checks and before editing project files, even in folders set to direct editing."
+        case .mode(.delegate) where chat.projectID != nil: "Let the local reviewer decide eligible requests. Routine file edits follow project permissions."
+        case .mode(let mode): mode.explanation
+        }
+    }
+}
+
 /// A confirmation remains valid only for the original chat, policy version,
 /// and authenticated connection, including when a second device edits it.
 @MainActor
@@ -27,23 +45,42 @@ struct ApprovalModeTarget {
     let session: ChatSession
     let saved: Bool
     let workspaceID: UUID?
-    let mode: ApprovalMode
+    let choice: ChatApprovalChoice
 
     init?(_ chat: Chat, workspace: Workspace) {
         guard let session = ChatSession(workspace) else { return nil }
         self.chat = chat
         self.session = session
         workspaceID = workspace.currentWorkspaceID
-        mode = workspace.approvalMode(for: chat)
+        choice = workspace.approvalChoice(for: chat)
         saved = workspace.state.chats.contains { $0.id == chat.id }
     }
 
     func available(in workspace: Workspace) -> Bool {
         guard ChatSession(workspace) == session, workspaceID == workspace.currentWorkspaceID,
-              workspace.approvalMode(for: chat) == mode, chat.archivedAt == nil else { return false }
+              workspace.approvalChoice(for: chat) == choice, chat.archivedAt == nil else { return false }
         guard let live = workspace.state.chats.first(where: { $0.id == chat.id }) else { return !saved }
         return saved && live.archivedAt == nil && live.areaID == chat.areaID && live.projectID == chat.projectID
             && live.approval?.version == chat.approval?.version
+    }
+}
+
+private struct ApprovalConfirmation {
+    let target: ApprovalModeTarget
+    let option: ChatApprovalChoice
+
+    var title: LocalizedText {
+        option == .project ? "Use project permissions for this chat?" : "Allow full access for this chat?"
+    }
+
+    var action: LocalizedText {
+        option == .project ? "Use project permissions" : "Allow full access"
+    }
+
+    var warning: LocalizedText {
+        option == .project
+            ? "In folders set to direct editing, Aides can create and change ordinary files when you ask, without another prompt. Sensitive changes still require review or are blocked."
+            : "Aides can run eligible steps without asking each time. Access stays within this chat’s authorized scope. Area limits, denials, outbound checks, isolation and required human approvals still apply."
     }
 }
 
@@ -52,16 +89,16 @@ struct ApprovalMenu: View {
     let chat: Chat
     let model: ModelProfile?
     @Environment(\.desktopPalette) private var palette
-    @ViewState private var hovered: ApprovalMode?
+    @ViewState private var hovered: ChatApprovalChoice?
     @ViewState private var choosing = false
-    @ViewState private var prompt: ApprovalModeTarget?
+    @ViewState private var prompt: ApprovalConfirmation?
     @ViewState private var proposal: ProjectCheckReview?
 
     var body: some View {
-        let mode = workspace.approvalMode(for: chat)
+        let mode = workspace.approvalChoice(for: chat)
         let current = workspace.state.chats.first { $0.id == chat.id } ?? chat
         let title = L10n.text(mode.label)
-        ChatToolbarSelector(title: title, warning: mode == .full) { choosing = true }
+        ChatToolbarSelector(title: title, warning: mode == .mode(.full)) { choosing = true }
         .fixedSize()
         .help(title + "\n" + workspace.executionDevice)
         .accessibilityLabel(title)
@@ -71,22 +108,22 @@ struct ApprovalMenu: View {
                 Text(L10n.text("This chat’s approval mode applies on every workspace device."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 Text(workspace.executionDevice).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                ForEach(ApprovalMode.allCases, id: \.self) { option in
+                ForEach(ChatApprovalChoice.options(for: current), id: \.self) { option in
                     Button {
                         choosing = false
                         guard mode != option, let target = ApprovalModeTarget(current, workspace: workspace) else { return }
-                        if option == .full { prompt = target }
+                        if option.needsConfirmation { prompt = ApprovalConfirmation(target: target, option: option) }
                         else {
                             Task {
                                 guard target.available(in: workspace) else { return }
-                                await workspace.chooseApproval(option, for: target.chat)
+                                await workspace.chooseApprovalChoice(option, for: target.chat)
                             }
                         }
                     } label: {
                         HStack(alignment: .firstTextBaseline) {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(L10n.text(option.label))
-                                Text(L10n.text(option.explanation)).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                                Text(L10n.text(option.explanation(for: current))).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                             }
                             Spacer(minLength: 0)
                             Image(systemName: "checkmark").foregroundStyle(palette.focus)
@@ -125,20 +162,21 @@ struct ApprovalMenu: View {
         .onChange(of: chat.id) { choosing = false }
         .onChange(of: workspace.connectionRevision) { choosing = false }
         .onChange(of: current.approval?.version) { choosing = false }
-        .alert(L10n.text("Allow full access for this chat?"), isPresented: Binding(
-            get: { prompt?.chat.id == chat.id && prompt?.available(in: workspace) == true }, set: { if !$0 { prompt = nil } }
+        .alert(L10n.text(prompt?.title ?? "Allow full access for this chat?"), isPresented: Binding(
+            get: { prompt?.target.chat.id == chat.id && prompt?.target.available(in: workspace) == true }, set: { if !$0 { prompt = nil } }
         ), presenting: prompt) { original in
-            Button(L10n.text("Allow full access"), role: .destructive) {
+            Button(L10n.text(original.action), role: .destructive) {
                 Task {
-                    guard original.chat.id == chat.id, !workspace.isWorking, original.available(in: workspace) else { return }
-                    await workspace.chooseApproval(.full, for: original.chat, confirmed: true)
+                    let target = original.target
+                    guard target.chat.id == chat.id, !workspace.isWorking, target.available(in: workspace) else { return }
+                    await workspace.chooseApprovalChoice(original.option, for: target.chat, confirmed: true)
                 }
             }
             Button(L10n.text("Cancel"), role: .cancel) {}.keyboardShortcut(.cancelAction)
         } message: { original in
-            Text(chatTitle(original.chat) + "\n" + L10n.text("This chat’s approval mode applies on every workspace device.") + "\n" + workspace.executionDevice + "\n" + L10n.text("Aides can run eligible steps without asking each time. Access stays within this chat’s authorized scope. Area limits, denials, outbound checks, isolation and required human approvals still apply."))
+            Text(chatTitle(original.target.chat) + "\n" + L10n.text("This chat’s approval mode applies on every workspace device.") + "\n" + workspace.executionDevice + "\n" + L10n.text(original.warning))
         }
-        .onChange(of: prompt?.available(in: workspace)) { _, valid in
+        .onChange(of: prompt?.target.available(in: workspace)) { _, valid in
             if valid == false { prompt = nil }
         }
         .managementFocusRestore(coveredBy: prompt != nil || proposal != nil)
@@ -202,7 +240,7 @@ struct ProjectCheckReview: Identifiable {
         self.route = route
         host = workspace.files.board.host
         selection = ProjectSelection(modelID: model.id, projectID: project.id, areaID: area,
-            binding: binding, mode: approval.mode, policy: chat.approval?.version, runCheck: false, report: nil)
+            binding: binding, mode: approval.choice.checkMode, policy: chat.approval?.version, runCheck: false, report: nil)
     }
 
     func available(in workspace: Workspace, chat: Chat) -> Bool {

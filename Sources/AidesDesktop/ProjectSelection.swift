@@ -35,14 +35,46 @@ struct ProjectSelection: Equatable, Identifiable {
     }
 }
 
+/// Checks still default to asking. A project chat can separately inherit the
+/// folder's edit grant until the user explicitly chooses to review edits.
+enum ChatApprovalChoice: Hashable {
+    case project
+    case mode(ApprovalMode)
+
+    var needsConfirmation: Bool { self == .project || self == .mode(.full) }
+
+    var checkMode: ApprovalMode {
+        switch self {
+        case .project: .ask
+        case .mode(let value): value
+        }
+    }
+
+    static func options(for chat: Chat) -> [Self] {
+        let modes = ApprovalMode.allCases.map(Self.mode)
+        return chat.projectID == nil ? modes : [.project] + modes
+    }
+}
+
 extension Workspace {
     func project(for chat: Chat) -> Project? {
         guard let area = chat.areaID else { return nil }
         return state.projects.first { $0.id == chat.projectID && $0.areaID == area }
     }
 
+    func approvalChoice(for chat: Chat) -> ChatApprovalChoice {
+        // A draft can already have a server-side chat while its first
+        // submission is being prepared. Keep its pending choice until saved.
+        if let mode = draftApprovals[chat.id] { return .mode(mode) }
+        let live = state.chats.first { $0.id == chat.id } ?? chat
+        if live.projectID != nil, live.approval == nil || live.approval?.followsProjectAccess == true {
+            return .project
+        }
+        return .mode(live.approval?.mode ?? .ask)
+    }
+
     func approvalMode(for chat: Chat) -> ApprovalMode {
-        draftApprovals[chat.id] ?? state.chats.first(where: { $0.id == chat.id })?.approval?.mode ?? chat.approval?.mode ?? .ask
+        approvalChoice(for: chat).checkMode
     }
 
     func canUse(_ check: ProjectSelection, for chat: Chat, model: ModelProfile?) -> Bool {
