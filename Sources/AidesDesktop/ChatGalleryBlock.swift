@@ -99,7 +99,7 @@ struct ChatGalleryBlock: View {
         .focusable()
         .focused($focused)
         .onKeyPress(keys: [.leftArrow, .rightArrow]) { key in
-            guard count > 1, key.modifiers.isEmpty else { return .ignored }
+            guard count > 1, key.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else { return .ignored }
             move(key.key == .leftArrow ? -1 : 1, count: count)
             return .handled
         }

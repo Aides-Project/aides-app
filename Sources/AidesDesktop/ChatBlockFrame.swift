@@ -29,9 +29,9 @@ struct ChatBlockFrame<Content: View>: View {
         self.content = content
     }
 
-    // Both renderers manage a pan/zoom viewport. A second scrollable
+    // These renderers manage their own pan/zoom viewport. A second scrollable
     // 960-point canvas would hide the right side on compact windows.
-    private var fitsViewport: Bool { context.block.kind == "chart" || context.block.kind == "mermaid" }
+    private var fitsViewport: Bool { ["chart", "mermaid", "gallery"].contains(context.block.kind) }
 
     var body: some View {
         // Moving an NSHostingView to a sheet also tears down its SwiftUI
