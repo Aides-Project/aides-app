@@ -71,3 +71,18 @@ extension ProjectEditDirectoryTests {
         #expect(projected.file.directoryPaths == levels)
     }
 }
+
+extension ProjectEditDirectoryTests {
+    @Test func onlyExplicitSingleFolderRequestsCanAddMissingAncestors() throws {
+        for prompt in ["请新建目录 reading/weekly", "Create folder reading/weekly.", "Please make a directory reading/weekly"] {
+            let intent = try #require(ProjectEditDirective.requestedDirectory(prompt))
+            #expect(intent.directoryPath == "reading/weekly")
+            #expect(intent.requiresReview)
+            #expect(intent.changes.count == 1)
+        }
+        for prompt in ["Create weekly/report.md", "How to create folder weekly", "Please make a directory ../b",
+                       "请新建目录 a/../b", "请创建目录 a 并创建 b.md", "新建文件 a/b.md", "Create folder a/check.sh"] {
+            #expect(ProjectEditDirective.requestedDirectory(prompt) == nil)
+        }
+    }
+}
