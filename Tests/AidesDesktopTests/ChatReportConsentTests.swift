@@ -66,6 +66,24 @@ struct ChatReportConsentTests {
         #expect(granted.reportCanvas == nil && !granted.hasChoices)
     }
 
+    @Test func widgetSelectionKeepsApprovedDocumentsRemovableButCannotGrantATool() throws {
+        let empty = TurnSelection(revision: options.revision)
+        var turn = try #require(empty.choosingWidget(widget.id, in: options, local: true))
+        #expect(!widget.canChoose(local: true, preview: nil, selection: turn))
+        #expect(csv.canChoose(local: true, preview: nil, selection: turn))
+        turn.includeLocal(csv)
+        turn.includeLocal(note)
+        let third = TurnOption(UUID(), .reference, "Extra.md", "", eligible: true)
+        #expect(!third.canChoose(local: true, preview: nil, selection: turn))
+        #expect(!third.canChoose(local: false, preview: "preview", selection: turn))
+        #expect(csv.canChoose(local: true, preview: nil, selection: turn))
+        turn.remove(csv.id)
+        #expect(third.canChoose(local: true, preview: nil, selection: turn))
+        turn.remove(widget.id)
+        #expect(widget.canChoose(local: true, preview: nil, selection: turn))
+        #expect(turn.approved == [note.id])
+    }
+
     @Test func reviewAndSendRequireBothPurposesAndKeepDocumentOrdering() throws {
         let workspace = Workspace(preview: true)
         let chat = Chat(title: "Draft", role: .task, areaID: UUID())

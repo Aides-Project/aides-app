@@ -104,6 +104,13 @@ struct ChatContextPicker: View {
                         if !selection.withinLimits {
                             Text(L10n.text("Use up to 8 documents and 64 approved sources.")).foregroundStyle(DesktopWarning())
                         }
+                        if selection.hasReportChoices {
+                            Text(verbatim: ccText(
+                                "Use up to two documents. To use another kind of source, turn off the projection and remove any reply widget.",
+                                "最多可选两份文档。如需使用其他类型的来源，请关闭试算并取消所选小组件。"))
+                                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     if let sources = selection.workspaceSources {
                         Section {
@@ -145,11 +152,17 @@ struct ChatContextPicker: View {
                                 AccountAccessNotice(workspace:workspace,issue:issue,inSheet:true)
                             }
                         }
-                        if options.items.isEmpty && options.unavailableAccounts?.isEmpty != false && selection.workspaceSources == nil {
+                        if options.items.isEmpty && options.unavailableAccounts?.isEmpty != false && selection.workspaceSources == nil &&
+                            (!model.kind.isLocal || options.replyWidgets.isEmpty) {
                             Text(L10n.text("No additional sources available."))
                         }
                     } header: {
                         DesktopSectionHeader(L10n.text("Skills and references"))
+                    }
+                    if model.kind.isLocal && !options.replyWidgets.isEmpty {
+                        Section {
+                            ChatReplyWidgetPicker(selection: $selection, options: options)
+                        }
                     }
                     if options.supportsDocumentAnalysis == true && selection.documents.count == 2 {
                         Section {
@@ -171,7 +184,7 @@ struct ChatContextPicker: View {
                             }
                         }
                     }
-                    if model.kind.isLocal && selection.canvasSummary == nil {
+                    if model.kind.isLocal && selection.canvasSummary == nil && !selection.hasReportChoices {
                         Section {
                             let none = DesktopOption<UUID?>(nil, L10n.text("None"))
                             let chats = workspace.state.chats.filter { $0.archivedAt == nil }
@@ -247,7 +260,10 @@ struct ChatContextPicker: View {
                 baseline = ChatReviewBaseline(previous)
                 let payload: ContextOptions
                 if workspace.isPreview { payload = ContextOptions(revision: 0, items: []) }
-                else { payload = try await workspace.authenticated().post(["context","options"], body: OptionsRequest(chat)) }
+                else {
+                    payload = try await workspace.authenticated().post(
+                        ["context","options"], body: OptionsRequest(chat, locale: ccText("en", "zh-Hans")))
+                }
                 guard !Task.isCancelled, live else { return }
                 selection = target.initialSelection(payload.revision)
                 if let old = previous {
@@ -268,7 +284,8 @@ struct ChatContextPicker: View {
                 }
                 preference = workspace.state.settings.preference
                 if let reference {
-                    guard model.kind.isLocal, ChatTurnSources.availableReference(reference.id, in: workspace.state) else {
+                    guard model.kind.isLocal, !selection.hasReportChoices,
+                          ChatTurnSources.availableReference(reference.id, in: workspace.state) else {
                         error = L10n.text("Review sources after a model or permission change.")
                         return
                     }
@@ -314,7 +331,15 @@ struct ChatContextPicker: View {
                     }))
             }
             if let source = item.canvasChoice, selection.documents.contains(item.id) {
-                ChatCanvasConsent(selection: $selection, source: source, reviewed: previews[item.id] != nil)
+                if model.kind.isLocal, let options, options.supportsReportCanvas == true,
+                   selection.canvasSummary == nil,
+                   selection.reportCanvas == nil || selection.reportCanvas?.documentID == item.id {
+                    ChatReportCanvasConsent(selection: $selection, source: source, options: options,
+                                            reviewed: previews[item.id] != nil)
+                }
+                if !selection.hasReportChoices && selection.documents.count == 1 {
+                    ChatCanvasConsent(selection: $selection, source: source, reviewed: previews[item.id] != nil)
+                }
             }
             if item.kind == .progress {
                 Text(model.kind.isLocal
@@ -379,20 +404,20 @@ struct ChatContextPicker: View {
             default: return selection.approved.contains(item.id)
             }
         }, set: { on in
+            if !on {
+                selection.remove(item.id)
+                return
+            }
             if item.kind == .skill && model.kind.isLocal {
                 let old = selection.skill
                 selection.approved.removeAll { $0 == old }
-                selection.skill = on ? item.id : nil
+                selection.skill = item.id
             }
-            if !on && selection.skill == item.id { selection.skill = nil }
-            if !on && selection.canvasSummary?.documentID == item.id { selection.canvasSummary = nil }
             selection.approved.removeAll { $0 == item.id }
             selection.documents.removeAll { $0 == item.id }
-            if on {
-                selection.approved.append(item.id)
-                if item.kind == .progress && !model.kind.isLocal { selection.lookup = true }
-                if item.kind == .reference && model.kind.isLocal { selection.documents.append(item.id) }
-            }
+            selection.approved.append(item.id)
+            if item.kind == .progress && !model.kind.isLocal { selection.lookup = true }
+            if item.kind == .reference && model.kind.isLocal { selection.documents.append(item.id) }
         })
     }
 }
@@ -511,7 +536,10 @@ struct UsedContext: View {
 
 extension TurnOption {
     func canChoose(local: Bool, preview: String?, selection: TurnSelection) -> Bool {
-        local || (eligible && (preview != nil || selection.approved.contains(id)))
+        if selection.hasReportChoices && !selection.approved.contains(id) {
+            return local && kind == .reference && selection.documents.count < 2 && selection.analysisConnector != id
+        }
+        return local || (eligible && (preview != nil || selection.approved.contains(id)))
     }
 
     var displayTitle: String {

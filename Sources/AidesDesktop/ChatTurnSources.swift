@@ -370,6 +370,14 @@ struct ChatTurnBar: View {
                         review(TurnReview(id: consent.documentID, revision: selection.revision, mention: nil))
                     }
                 }
+                if let consent = selection.reportCanvas {
+                    chip(ChatReportCanvasConsent.label(export: consent.allowExport), icon: "slider.horizontal.3",
+                         id: consent.documentID, reportOnly: true)
+                }
+                if let id = selection.analysisConnector,
+                   let widget = sources.options?.replyWidgets.first(where: { $0.id == id }) {
+                    chip(ccText("Display only — ", "仅展示 ") + widget.label, icon: "rectangle.grid.1x2", id: id)
+                }
                 if selection.record != nil { Label(L10n.text("Selected record"),systemImage:"doc.text") }
                 if let id = selection.reference {
                     chip(L10n.text("Reference one message"), icon: "quote.bubble", id: id)
@@ -384,14 +392,24 @@ struct ChatTurnBar: View {
         .desktopUIFont(.callout)
     }
 
-    private func chip(_ title: String, icon: String, id: UUID) -> some View {
+    private func chip(_ title: String, icon: String, id: UUID, reportOnly: Bool = false) -> some View {
         HStack(spacing: 5) {
-            Button { review(TurnReview(id: id, revision: selection?.revision ?? 0, mention: nil)) } label: {
+            Button {
+                // A widget can share an ID with a tool. Never open the tool
+                // preview when reviewing the separate display-only choice.
+                if selection?.analysisConnector == id { review(nil) }
+                else { review(TurnReview(id: id, revision: selection?.revision ?? 0, mention: nil)) }
+            } label: {
                 Label(title, systemImage: icon).lineLimit(1).frame(maxWidth: 185)
             }.help(title)
             Button {
                 guard var next = selection else { return }
-                next.remove(id)
+                if reportOnly {
+                    guard next.reportCanvas?.documentID == id else { return }
+                    next.reportCanvas = nil
+                } else {
+                    next.remove(id)
+                }
                 workspace.turnSelections[chat.id] = next.hasChoices ? next : nil
             } label: {
                 Image(systemName: "xmark").frame(width: 18, height: 18).contentShape(.rect)
@@ -412,7 +430,8 @@ struct ChatTurnBar: View {
             if workspace.isPreview {
                 options = ContextOptions(revision: 0, items: [])
             } else {
-                options = try await workspace.authenticated().post(["context", "options"], body: OptionsRequest(chat))
+                options = try await workspace.authenticated().post(
+                    ["context", "options"], body: OptionsRequest(chat, locale: ccText("en", "zh-Hans")))
             }
             guard !Task.isCancelled, requested == scope, ChatSession(workspace) == target.session else { return }
             sources.options = options

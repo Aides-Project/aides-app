@@ -108,3 +108,87 @@ struct ChatCanvasConsent: View {
         .toggleStyle(.switch)
     }
 }
+
+/// A separate grant for host-built controls. The ordinary local document
+/// permission stays visible and is not narrowed to a schema-only model input.
+struct ChatReportCanvasConsent: View {
+    @Binding var selection: TurnSelection
+    let source: CanvasSummarySelection
+    let options: ContextOptions
+    let reviewed: Bool
+
+    private var included: Bool { selection.reportCanvas?.documentID == source.documentID }
+    private var proposal: TurnSelection? {
+        selection.addingReportCanvas(source, reviewed: reviewed, in: options, local: true)
+    }
+
+    static func label(export: Bool) -> String {
+        export ? ccText("Weekly projection and export", "周报试算与导出") : ccText("Weekly projection", "周报试算")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Toggle(ccText("Use this week to plan next week", "用这周的记录试算下周时长"),
+                   isOn: Binding(get: { included }, set: { enabled in
+                if enabled, let proposal { selection = proposal }
+                else if !enabled && included { selection.reportCanvas = nil }
+            }))
+            .disabled(!included && proposal == nil)
+            .accessibilityIdentifier("report-canvas-consent")
+            if included {
+                Toggle(ccText("Allow export of the projection and its data", "允许导出试算结果和数据"),
+                       isOn: Binding(get: { selection.reportCanvas?.allowExport == true },
+                                     set: { enabled in
+                    if included && (!enabled || reviewed) { selection.reportCanvas?.allowExport = enabled }
+                }))
+                .disabled(!reviewed && selection.reportCanvas?.allowExport != true)
+                .accessibilityIdentifier("report-canvas-export")
+            }
+            Text(verbatim: explanation)
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .toggleStyle(.switch)
+    }
+
+    private var explanation: String {
+        if !included && selection.addingReportCanvas(source, reviewed: true, in: options, local: true) == nil {
+            return ccText("Select only this CSV and up to one other document for the projection.",
+                          "试算时请选择这份 CSV，另外最多选一份文档。")
+        }
+        let review = reviewed ? "" : ccText("Review the contents first. ", "请先查看内容。")
+        return review + ccText(
+            "Select a Monday–Sunday CSV with day and minutes columns. The local model can read the selected documents. The canvas stores only minutes for each weekday target, Saturday, Sunday and the weekly total. It won’t edit your records.",
+            "请选择包含 day、minutes 列的周一至周日记录。本地模型可读取所选文档全文。试算画布仅保存工作日每天、周六、周日和全周合计的分钟数，不修改原记录。")
+    }
+}
+
+struct ChatReplyWidgetPicker: View {
+    @Binding var selection: TurnSelection
+    let options: ContextOptions
+
+    var body: some View {
+        let widgets = options.replyWidgets.map { item in
+            DesktopOption(Optional(item.id), item.label,
+                          disabled: selection.choosingWidget(item.id, in: options, local: true) == nil)
+        }
+        let blocked = widgets.allSatisfy(\.disabled) && selection.analysisConnector == nil
+        VStack(alignment: .leading, spacing: 6) {
+            DesktopPicker(ccText("Reply widget", "回复中的小组件"), selection: Binding(
+                get: { selection.analysisConnector },
+                set: { id in
+                    if let next = selection.choosingWidget(id, in: options, local: true) { selection = next }
+                }
+            ), options: [DesktopOption<UUID?>(nil, L10n.text("None"))] + widgets)
+            .disabled(blocked)
+            .accessibilityIdentifier("chat-reply-widget")
+            Text(verbatim: blocked
+                 ? ccText("To show a widget, clear other sources or select up to two documents only.",
+                          "要显示小组件，请清除其他来源，或只选一到两份文档。")
+                 : ccText("Show this widget only in the reply. Its data won’t be sent to the model.",
+                          "小组件仅在回复中显示，数据不会发送给模型。"))
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
