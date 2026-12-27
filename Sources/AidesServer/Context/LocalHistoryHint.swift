@@ -30,14 +30,22 @@ enum LocalHistoryHint {
 
         func matches(_ query: HistoryQuery, in input: [Message], translated: Bool = false) -> [Message] {
             var scored = [(user: Message, score: Int)]()
+            let repeated = RecallPolicy.direct(subject).lowercased()
             for user in input {
+                var text = RecallPolicy.direct(user.text)
+                // The same question can be useful for finding its answer,
+                // but it is not a competing statement of the answer.
+                if let stop = text.firstIndex(where: { "?？".contains($0) }),
+                   text[..<stop].lowercased() == repeated {
+                    text = String(text[text.index(after:stop)...])
+                }
                 var terms = [String]()
-                let score = query.score(user.text, matches: &terms)
+                let score = query.score(text, matches: &terms)
                 guard score >= 6, translated || terms.count >= 3 else { continue }
                 // A statement about one field may mention another only
                 // in passing. Prefer hits that occur in the same clause.
                 var together = 0
-                for clause in user.text.split(whereSeparator: { ".!?,。！？，\n".contains($0) }) {
+                for clause in text.split(whereSeparator: { ".!?,。！？，\n".contains($0) }) {
                     var hits = [String]()
                     let weight = query.score(String(clause), matches:&hits)
                     if hits.count >= 3 || (!translated && hits.count >= 2) ||
@@ -51,7 +59,7 @@ enum LocalHistoryHint {
             // Preserve time order among comparable statements. Do not let
             // repetition of the common subject evict a distinctive field.
             let comparable = scored.filter { $0.score * 3 >= best.score * 2 ||
-                ($0.score >= 24 && $0.score * 2 >= best.score)
+                ($0.score >= 16 && $0.score * 2 >= best.score)
             }
             return comparable.sorted { $0.score > $1.score }.prefix(3).map(\.user)
         }
@@ -250,8 +258,7 @@ extension ChatHistory {
             guard user.text.utf8.count <= 512, pair[1].text.utf8.count <= 384,
                   let grant = localPairs[user.id], !grant.usesMemory,
                   grant.updatedUserText == nil, grant.updatedAssistantText == nil,
-                  !restricted.contains(user.id) || grant.parents?.isEmpty == false,
-                  RecallPolicy.direct(user.text) == user.text else { continue }
+                  !restricted.contains(user.id) || grant.parents?.isEmpty == false else { continue }
             users.append(user)
             if users.count == 24 { break }
         }
