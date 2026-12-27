@@ -44,9 +44,17 @@ extension ProviderKind {
 
 }
 
+extension CloudConnectionMethod {
+    func chatBillingLabel(in language: AppLanguage) -> String {
+        let name = provider.displayLabel
+        let method = displayLabel(in: language)
+        return method.hasPrefix(name + " ") ? method : "\(name) (\(method))"
+    }
+}
+
 extension AppState {
     func billingLabel(for model: ModelProfile) -> String {
         guard let connection = cloudConnection(for: model) else { return model.kindLabel }
-        return "\(connection.method.provider.displayLabel) · \(connection.method.displayLabel)"
+        return connection.method.chatBillingLabel(in: DesktopLocalization.shared.language)
     }
 }

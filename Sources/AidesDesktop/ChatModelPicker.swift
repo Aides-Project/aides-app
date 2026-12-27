@@ -45,6 +45,34 @@ enum ChatModelProblem: LocalizedError {
     var errorDescription: String? { "The model or its connection changed. Choose a model again." }
 }
 
+enum ChatModelPrompt: Equatable {
+    case disconnected
+    case setup(replacing: Bool)
+    case choose
+    case replace(legacy: Bool)
+    case changed
+    case ready
+
+    init(state: AppState, selected: UUID?, connected: Bool, changed: Bool) {
+        guard connected else { self = .disconnected; return }
+        let choices = state.chatModels
+        guard !choices.isEmpty else { self = .setup(replacing: selected != nil); return }
+        guard let selected else { self = .choose; return }
+        guard choices.contains(where: { $0.id == selected }) else {
+            self = .replace(legacy: state.models.contains { $0.id == selected && $0.needsMLXReplacement })
+            return
+        }
+        self = changed ? .changed : .ready
+    }
+
+    var showsPicker: Bool {
+        switch self {
+        case .setup, .disconnected: false
+        default: true
+        }
+    }
+}
+
 enum ChatSendCheck {
     static func attachments(_ files: [ChatFileAttachment], model: ModelProfile?) -> String? {
         guard !files.isEmpty else { return nil }
@@ -79,7 +107,7 @@ struct ChatModelCatalog: Equatable {
         var series: Series { route.method.map { .cloud($0.provider) } ?? .local }
         func billing(in language: AppLanguage) -> String? {
             guard let method = route.method else { return nil }
-            return method.provider.displayLabel + " · " + method.displayLabel(in: language)
+            return method.chatBillingLabel(in: language)
         }
         var capabilities: [String] { capabilities(in: DesktopLocalization.shared.language) }
         func capabilities(in language: AppLanguage) -> [String] {
@@ -99,7 +127,7 @@ struct ChatModelCatalog: Equatable {
     init(_ state: AppState) {
         let choices = state.chatModels.compactMap { model -> Row? in
             guard let route = ChatModelRoute(model, in: state) else { return nil }
-            return Row(route: route, name: model.name, vision: model.acceptsLocalImages, context: model.contextLength)
+            return Row(route: route, name: model.localPickerName, vision: model.acceptsLocalImages, context: model.contextLength)
         }
         let groups = Dictionary(grouping: choices, by: \.series)
         let order = CloudProvider.allCases.map(Series.cloud).filter { groups[$0] != nil } + [.local]
@@ -124,18 +152,21 @@ struct ChatModelCatalog: Equatable {
     func detail(for row: Row, searching: Bool,
                 language: AppLanguage = DesktopLocalization.shared.language) -> String {
         var parts = [String]()
-        if searching { parts.append([row.series.title(in: language), row.billing(in: language)].compactMap { $0 }.joined(separator: " · ")) }
-        if rows.contains(where: { $0.id != row.id && $0.name == row.name }) {
-            parts.append(row.route.model)
-            if let connection = row.route.connectionID {
-                parts.append(String(connection.uuidString.prefix(8)))
-            }
-            if rows.contains(where: { $0.id != row.id && $0.route.model == row.route.model &&
-                $0.route.connectionID == row.route.connectionID }) {
+        if searching {
+            parts.append(row.billing(in: language) ?? row.series.title(in: language))
+        }
+        let matches = rows.filter { $0.id != row.id && $0.name == row.name && $0.series == row.series }
+        if !matches.isEmpty {
+            if row.route.model != row.name { parts.append(row.route.model) }
+            if matches.contains(where: { $0.route.model == row.route.model }) {
                 parts.append(String(row.id.uuidString.prefix(8)))
             }
         }
-        return (parts + row.capabilities(in: language)).joined(separator: " · ")
+        let capabilities = row.capabilities(in: language)
+        if !capabilities.isEmpty {
+            parts.append(capabilities.joined(separator: language.resolved == .simplifiedChinese ? "，" : ", "))
+        }
+        return parts.joined(separator: "\n")
     }
 }
 
@@ -391,7 +422,7 @@ struct ChatModelPicker: View {
             let billing = results.first?.billing(in: language)
             Text(searchActive ? text("All model series") : billing ?? host)
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-            if !workspace.isLocalMode && (billing != nil || searchActive) {
+            if !workspace.isLocalMode && searchActive && results.contains(where: { $0.series == .local }) {
                 Text(host).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if let error { ModelSettingsError(message: error) }
@@ -472,7 +503,8 @@ struct ChatModelPicker: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain).focusable(false)
-        .help([row.name, row.route.model, row.billing(in: language) ?? host].joined(separator: " · "))
+        .help([row.name, row.route.model == row.name ? nil : row.route.model, row.billing(in: language) ?? host]
+            .compactMap { $0 }.joined(separator: "\n"))
         .accessibilityAddTraits(current == row.id ? .isSelected : [])
         .accessibilityIdentifier("chat-model-" + row.id.uuidString)
         .onHover { inside in if inside { hovered = row.id } else if hovered == row.id { hovered = nil } }
@@ -480,7 +512,8 @@ struct ChatModelPicker: View {
 
     private var empty: some View {
         VStack(spacing: 12) {
-            Label(searchActive ? text("No matching models") : text("No local models available"),
+            Label(searchActive ? text("No matching models") :
+                    catalog.rows.isEmpty ? text("Choose how to get started") : text("No local models available"),
                   systemImage: searchActive ? "magnifyingglass" : "desktopcomputer")
                 .foregroundStyle(DesktopSecondary())
             if !searchActive {

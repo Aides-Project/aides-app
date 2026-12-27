@@ -81,6 +81,11 @@ struct ChatView: View {
         return seen != route
     }
 
+    private var modelPrompt: ChatModelPrompt {
+        ChatModelPrompt(state: workspace.state, selected: chat.modelID,
+                        connected: ChatSession(workspace) != nil, changed: changedRoute)
+    }
+
     private var pendingReply: RunSummary? {
         workspace.state.tasks.first {
             $0.chatID == chat.id && $0.isPendingReply
@@ -270,32 +275,38 @@ struct ChatView: View {
                     .frame(maxWidth: chatWidth)
                     .padding(.horizontal, DesktopSurface.pageInset)
             }
-            if availableModels.isEmpty && ChatSession(workspace) != nil {
+            switch modelPrompt {
+            case .setup(let replacing):
                 VStack(spacing: 12) {
-                    Text(L10n.text("Choose how to get started")).desktopUIFont(.title2, weight: .semibold)
+                    Text(replacing ? ccText("The previous model is unavailable", "之前的模型已不可用") :
+                            L10n.text("Choose how to get started"))
+                        .desktopUIFont(.title2, weight: .semibold)
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 10) { setupButtons }
+                        HStack(spacing: 10) { setupButtons }.fixedSize()
                         VStack(spacing: 8) { setupButtons }
                     }
-                }.padding(.bottom, 12)
-            }
-            if changedRoute {
-                Label(L10n.error(ChatModelProblem.changed.localizedDescription), systemImage: "exclamationmark.circle")
-                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).padding(.horizontal)
-            } else if chat.modelID != nil && selectedModel == nil {
-                let legacy = workspace.state.models.contains { $0.id == chat.modelID && $0.needsMLXReplacement }
-                Label(legacy ? L10n.text("Choose an MLX model to replace the previous local model.") :
-                    L10n.text("The selected model is unavailable. Choose another model before sending."),
-                      systemImage: "exclamationmark.circle")
-                    .desktopUIFont(.callout)
-                    .foregroundStyle(DesktopSecondary())
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: chatWidth, alignment: .leading)
-                    .padding(.horizontal, DesktopSurface.pageInset)
-                    .padding(.top, 8)
+                }
+                .padding(.horizontal, DesktopSurface.pageInset).padding(.bottom, 12)
+            case .changed:
+                modelNotice(L10n.error(ChatModelProblem.changed.localizedDescription))
+            case .replace(let legacy):
+                modelNotice(legacy ? L10n.text("Choose an MLX model to replace the previous local model.") :
+                    L10n.text("The selected model is unavailable. Choose another model before sending."))
+            case .ready, .choose, .disconnected:
+                EmptyView()
             }
             composer
         }
+    }
+
+    private func modelNotice(_ message: String) -> some View {
+        Label(message, systemImage: "exclamationmark.circle")
+            .desktopUIFont(.callout)
+            .foregroundStyle(DesktopWarning())
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: chatWidth, alignment: .leading)
+            .padding(.horizontal, DesktopSurface.pageInset)
+            .padding(.top, 8)
     }
 
     @ViewBuilder private var setupButtons: some View {
@@ -358,40 +369,60 @@ struct ChatView: View {
                 .onChange(of: draft) { textRequest = nil }
                 .padding(.vertical, 4)
                 .padding(.horizontal, 3)
+            if modelPrompt == .ready, let selectedModel, !selectedModel.kind.isLocal || !workspace.isLocalMode {
+                let destination = selectedModel.kind.isLocal ? ModelHost.label(workspace) :
+                    workspace.state.billingLabel(for: selectedModel)
+                Label {
+                    Text(verbatim: selectedModel.kind.isLocal ?
+                        ccText("Local model on \(destination)", "本地模型运行于\(destination)") :
+                        ccText("Send to \(destination) in the cloud", "发送到云端 \(destination)"))
+                } icon: {
+                    Image(systemName: selectedModel.kind.isLocal ? "desktopcomputer" : "cloud")
+                }
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("chat-model-destination")
+            }
             ChatComposerToolbar(minimumModelWidth: typography.uiSize * 7.5) {
                 HStack(spacing: 2) {
                     attachmentMenu
                     contextButton
                     ApprovalMenu(workspace: workspace, chat: chat, model: selectedModel)
                 }
-                modelPicker
+                if modelPrompt.showsPicker {
+                    modelPicker
+                } else {
+                    // Preserve the three layout slots while setup owns the only model actions.
+                    Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+                }
                 sendButton
             }
         }
     }
 
     private var modelPicker: some View {
-        let title = selectedModel?.name ?? L10n.text("Choose model")
+        let model = modelPrompt == .ready ? selectedModel : nil
+        let title = model?.localPickerName ?? L10n.text("Choose model")
         return ChatToolbarSelector(title: title) {
             editor.save()
             modelDialog = ChatSession(workspace)
         }
-        .help(selectedModel.map { "\($0.name) · \(workspace.state.billingLabel(for: $0))" } ?? L10n.text("Choose a model before sending"))
+        .help(model.map { "\($0.localPickerName)\n\(workspace.state.billingLabel(for: $0))" } ?? L10n.text("Choose a model before sending"))
         .accessibilityLabel(L10n.text("Chat model"))
-        .accessibilityValue(selectedModel.map { L10n.text("\($0.name), \(workspace.state.billingLabel(for: $0))") } ?? L10n.text("Not selected"))
+        .accessibilityValue(model.map { L10n.text("\($0.localPickerName), \(workspace.state.billingLabel(for: $0))") } ?? L10n.text("Not selected"))
         .accessibilityIdentifier("chat-model-button")
         .disabled(workspace.isWorking || ChatSession(workspace) == nil)
     }
 
     static func sendLabel(for model: ModelProfile?) -> String {
         guard let model else { return L10n.text("Send") }
-        return model.kind.isLocal ? L10n.text("Send to local model \(model.name)") :
+        return model.kind.isLocal ? L10n.text("Send to local model \(model.localPickerName)") :
             L10n.text("Send this message and approved context to \(model.name) in the cloud once")
     }
 
     private var sendButton: some View {
         let canAct = pendingReply == nil ? canSendDraft : !workspace.isWorking
-        let title = pendingReply == nil ? Self.sendLabel(for: selectedModel) : L10n.text("Stop reply")
+        let title = pendingReply == nil ? Self.sendLabel(for: modelPrompt == .ready ? selectedModel : nil) : L10n.text("Stop reply")
         return Button {
             if let reply = pendingReply {
                 Task { await workspace.cancel(reply.id) }
@@ -533,7 +564,7 @@ struct ChatView: View {
     private var canSendDraft: Bool {
         workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil &&
             !workspace.isWorking && pendingReply == nil && !isPickingFiles && !draft.trimmed.isEmpty &&
-            selectedModel != nil && !changedRoute && contextReady && attachmentWarning == nil && !staleProjectCheck
+            modelPrompt == .ready && contextReady && attachmentWarning == nil && !staleProjectCheck
     }
 
     private func sendDraft() {

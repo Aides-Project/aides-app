@@ -17,7 +17,7 @@ struct SensitiveMessageReviewTests {
                 DesktopLocalization.shared.language = language
                 let panel = try SensitiveMessageReview.panel(text: text, provider: "Provider", model: "Model",
                                                              type: DesktopTypography(content: 28))
-                #expect(panel.informativeText.contains("Provider · Model"))
+                #expect(panel.informativeText.hasPrefix("Provider\nModel\n"))
                 #expect(panel.buttons.first?.keyEquivalent == "\r")
                 #expect(panel.buttons.first?.title == L10n.text("Cancel"))
                 #expect(panel.buttons.last?.title == (language == .english ? "Send Once" : "仅发送这一次"))

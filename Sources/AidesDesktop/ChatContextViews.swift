@@ -92,7 +92,12 @@ struct ChatContextPicker: View {
                     Section {
                         if let origin { Text(verbatim: origin).desktopUIFont(.body, weight: .semibold) }
                         SettingsDetail(L10n.text("Chat"), value: chatTitle(chat))
-                        SettingsDetail(L10n.text("Model"), value: model.name + " · " + workspace.state.billingLabel(for: model))
+                        SettingsDetail(L10n.text("Model"), value: model.localPickerName)
+                        if model.kind.isLocal {
+                            SettingsDetail(L10n.text("Workspace host"), value: ModelHost.label(workspace))
+                        } else {
+                            SettingsDetail(ccText("Cloud provider", "云端服务商"), value: workspace.state.billingLabel(for: model))
+                        }
                         if !selection.withinLimits {
                             Text(L10n.text("Use up to 8 documents and 64 approved sources.")).foregroundStyle(DesktopWarning())
                         }

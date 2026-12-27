@@ -28,7 +28,7 @@ import AppKit
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = L10n.text("Send sensitive details for one reply?")
-        alert.informativeText = provider + " · " + model + "\n" +
+        alert.informativeText = provider + "\n" + model + "\n" +
             L10n.text("The model will receive this message to answer your question once. Cancel to remove details or choose a local model.")
         let scroll = NSTextView.scrollableTextView()
         scroll.frame = NSRect(x: 0, y: 0, width: 410, height: 154)

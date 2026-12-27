@@ -85,7 +85,8 @@ struct ChatHandoffRow: View {
         guard notice.incoming, let id = notice.pending, let session = ChatSession(workspace),
               let model = state.chatModels.first(where: { $0.id == (chat.modelID ?? state.settings.defaultModelID) }),
               let route = ChatModelRoute(model, in: state), !notice.requiresLocal || route.kind.isLocal else { return nil }
-        return Start(id: id, route: route, session: session, label: model.name + " · " + state.billingLabel(for: model))
+        let destination = route.kind.isLocal ? ModelHost.label(workspace) : state.billingLabel(for: model)
+        return Start(id: id, route: route, session: session, label: model.localPickerName + "\n" + destination)
     }
 
     private var owner: String? {
@@ -99,14 +100,14 @@ struct ChatHandoffRow: View {
 
     private var heading: String {
         let direction = L10n.text(notice.incoming ? "Aides handoff from" : "Sent to")
-        let title = owner.map { direction + " " + $0 } ?? L10n.text("Aides handoff")
-        return [title, notice.actionLabel].compactMap { $0 }.joined(separator: " · ")
+        return owner.map { direction + " " + $0 } ?? L10n.text("Aides handoff")
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Label(heading, systemImage: "arrowshape.turn.up.right")
                 .desktopUIFont(.body, weight: .medium)
+            if let action = notice.actionLabel { Text(action) }
             Text(notice.progressLabel).foregroundStyle(DesktopSecondary())
             if current, let session = ChatSession(workspace) {
                 if let link = notice.destination, owner != nil, let navigation {
