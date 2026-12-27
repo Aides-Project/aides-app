@@ -237,6 +237,15 @@ extension TaskContextTests {
         }
         let cancel = recover(english,"Cancel gold foil. Keep the rest.")
         #expect(cancel.contains("Cancel gold foil") && cancel.contains("eighteen") && !cancel.contains("Finish: gold foil"))
+        let variation = recover(english,"Cancel gold coating. Keep the rest.")
+        #expect(variation.contains("Cancel gold coating") && variation.contains("eighteen") && !variation.contains("gold foil"))
+        let retained = recover(opening, "取消覆膜，仍照原张数印。")
+        #expect(retained.contains("取消覆膜") && retained.contains("18张") && !retained.contains("装饰"))
+        #expect(recover(opening, "取消整个任务，仍保留原张数。").isEmpty)
+        #expect(recover(opening, "取消做卡片，仍照原张数印。").isEmpty)
+        #expect(recover(english, "Cancel everything. Keep the rest.").isEmpty)
+        #expect(recover(english, "Cancel gold coating. Keep nothing.").isEmpty)
+        #expect(recover(english + "\nBinding: gold punch", "Cancel gold coating. Keep the rest.").isEmpty)
         for stop in ["取消所有任务，原要求作废。","取消做卡片。","Cancel the entire job.", "取消"] {
             #expect(recover(opening,stop).isEmpty)
         }
