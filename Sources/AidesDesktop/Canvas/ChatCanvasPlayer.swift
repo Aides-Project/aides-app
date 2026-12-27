@@ -22,6 +22,7 @@ final class ChatCanvasPlayer {
     }
 
     let document: CanvasDocument
+    let initialPlan: WeeklyCanvasPlan?
     private(set) var phase = Phase.preview
     private(set) var frame: CanvasFrame
     private(set) var failure: ChatCanvasSessionError?
@@ -40,6 +41,7 @@ final class ChatCanvasPlayer {
     init(document: CanvasDocument, canRead: @escaping () -> Bool,
          connect: @escaping () -> any ChatCanvasConnection, release: @escaping () -> Void) {
         self.document = document
+        initialPlan = WeeklyCanvasPlan(document: document)
         self.canRead = canRead
         self.connect = connect
         self.release = release
@@ -71,6 +73,28 @@ final class ChatCanvasPlayer {
         connection = client
         phase = .starting
         run(client, change: nil)
+    }
+
+    /// Reapply the user's unsaved choices only after they explicitly start
+    /// interacting again. Even restored values go through host event checks.
+    func startWeekly(restoring plan: WeeklyCanvasPlan?) {
+        guard let initialPlan else { return }
+        start()
+        guard phase == .starting, let plan else { return }
+        for control in document.work.controls {
+            guard let value = plan.state[control.id], value != initialPlan.state[control.id] else { continue }
+            pending.append(Change(id: control.id, value: value, kind: .slider))
+        }
+    }
+
+    /// Optimistic display is local to the sliders. Only an acknowledged
+    /// and independently recomputed result can update the report or export.
+    var displayedGoals: WeeklyCanvasPlan? {
+        guard initialPlan != nil else { return nil }
+        let state = displayState
+        guard let day = state["weekday"]?.intValue, let sat = state["saturday"]?.intValue,
+              let sun = state["sunday"]?.intValue else { return nil }
+        return WeeklyCanvasPlan(weekday: day, saturday: sat, sunday: sun)
     }
 
     func pause() {
@@ -130,6 +154,16 @@ final class ChatCanvasPlayer {
                 }
                 guard let self, generation == token else { return }
                 guard canRead(), !Task.isCancelled else { stop(); return }
+                if initialPlan != nil {
+                    var expected = frame.state.objectValue ?? [:]
+                    if let change { expected[change.id] = change.value }
+                    guard let plan = WeeklyCanvasPlan(state: result.state),
+                          plan.state["weekday"] == expected["weekday"],
+                          plan.state["saturday"] == expected["saturday"],
+                          plan.state["sunday"] == expected["sunday"] else {
+                        throw ChatCanvasSessionError.unavailable
+                    }
+                }
                 // Only the host session can supply a validated frame.
                 frame = CanvasFrame(state: result.state, drawing: result.drawing ?? frame.drawing,
                                     scene: result.scene ?? frame.scene)

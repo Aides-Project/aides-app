@@ -23,6 +23,7 @@ enum CanvasTransferData {
     }
 
     static func hasCSV(_ document: CanvasDocument, frame: CanvasFrame) -> Bool {
+        if WeeklyCanvasPlan(document: document) != nil { return WeeklyCanvasPlan(state: frame.state) != nil }
         if frame.state["rows"]?.arrayValue != nil {
             return document.snapshot.basis == .verified || frame.state["columns"]?.arrayValue != nil
         }
@@ -33,7 +34,11 @@ enum CanvasTransferData {
         try frame.validate(for: document.work, validators: .standard)
         let columns: [String]
         let rows: [ComponentJSON]
-        if document.snapshot.basis == .verified {
+        if WeeklyCanvasPlan(document: document) != nil {
+            guard let plan = WeeklyCanvasPlan(state: frame.state) else { throw Failure.invalid }
+            columns = ["weekday_minutes", "saturday_minutes", "sunday_minutes", "weekly_minutes"]
+            rows = [.array([plan.weekday, plan.saturday, plan.sunday, plan.total].map { .number(Double($0)) })]
+        } else if document.snapshot.basis == .verified {
             // Never silently substitute the input when the dashboard filters
             // rows out. Only the exact authorized pairs may be exported, once.
             let input = document.snapshot.input
