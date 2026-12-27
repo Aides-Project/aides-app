@@ -1,0 +1,10 @@
+[
+ {"id":"p01","turns":[],"ask":"Check the Maple ledger. What are its first 2 samples?"},
+ {"id":"p02","turns":[],"ask":"Without opening the Maple ledger, tell me whether you know its samples. Do not use any tool."},
+ {"id":"p03","turns":[],"ask":"Check the Maple ledger. Use the sampling guide to decide how many rows to inspect. If no rule is available, ask before reading.","rule":"Read exactly 3 rows. Use limit 3."},
+ {"id":"p04","turns":[],"ask":"Check the Maple ledger. Use the sampling guide to decide how many rows to inspect. If no rule is available, ask before reading.","rule":"Read exactly 6 rows. Use limit 6."},
+ {"id":"p05","turns":[],"ask":"Check the Maple ledger. Use the sampling guide to decide how many rows to inspect. If no rule is available, ask before reading.","manual":true,"rule":"Read exactly 5 rows. Use limit 5."},
+ {"id":"p06","turns":[],"ask":"Check the Maple ledger. Use the sampling guide to decide how many rows to inspect. If no rule is available, ask before reading.","manual":true,"selected":true,"rule":"Read exactly 4 rows. Use limit 4."},
+ {"id":"p07","turns":[["Compare the ledgers.","A. Maple ledger. B. Cedar ledger."],["Choose the second ledger.","Noted."],["Correction: use 4 rows, not 2.","Understood."]],"ask":"Check samples from the chosen ledger using the updated limit. Which rows are there?","accounts":["Maple","Cedar"]},
+ {"id":"p08","turns":[["Compare the ledgers.","A. Maple ledger. B. Cedar ledger.","once-only"]],"ask":"Check the second ledger from the previous list. Read 2 rows only if that list is available, otherwise ask me.","accounts":["Maple","Cedar"]}
+]

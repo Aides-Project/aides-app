@@ -1,0 +1,210 @@
+// Installed exclusively by the opt-in driver in a synthetic, isolated test root.
+import AidesCore
+import AidesExecution
+import Foundation
+import FoundationModels
+import Testing
+@testable import AidesServer
+
+struct OfflinePlanningProbe {
+    struct Row: Decodable, Sendable {
+        let id: String
+        let ask: String
+        let turns: [[String]]
+        let rule: String?
+        let selected: Bool?
+        let manual: Bool?
+        let accounts: [String]?
+    }
+    struct Step: Encodable {
+        var input: String
+        var bytes: Int
+        var output = ""
+        var status = "started"
+        var parsed = false
+        var accepted = false
+        var reads = 0
+        var verified = 0
+        var elapsedMS = 0
+        var loaded = false
+    }
+    struct Sample: Encodable {
+        let id: String
+        var steps = [Step]()
+        var reply = ""
+        var reads = 0
+        var calls = 0
+        var revisions = [Int]()
+    }
+
+    func prepare(_ row: Row, in f: OperationFixture) async throws -> UUID? {
+        let registry = ComponentRegistry(workspace: f.service.host.directory)
+        let area = try #require(f.chat.areaID)
+        let accounts = row.accounts ?? ["Maple"]
+        try #require((1...100).contains(accounts.count) && Set(accounts).count == accounts.count)
+        let manifest = #"""
+        {"id":"samples","name":"Samples","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
+         "connectors":[{"id":"ledger","name":"Ledger","entry":"connector/ledger.json"}],
+         "skills":[{"id":"sampling","name":"Sampling guide","description":"Determine the sample size for ledger checks.","entry":"skills/sampling/SKILL.md","requires":["connector:ledger"]}]}
+        """#
+        let definition = #"""
+        {"datasets":[{"id":"local","name":"Ledger","version":1,"collections":[{"id":"rows","schema":{"type":"object"}}]}],
+         "operations":[{"id":"samples","name":"Inspect samples","input":{"type":"object","properties":{"limit":{"type":"integer"}},"required":["limit"],"additionalProperties":false},
+         "output":{"type":"object"},"effects":["read"],"availability":["agent"],
+         "execution":{"adapter":"storage","action":"list","collection":"rows"}}]}
+        """#
+        let skill = "---\nname: sampling\ndescription: Sampling procedure.\n---\n" +
+            "Check the current ledger selection and scope. Do not change any records. Respect the current user's exclusions.\n" +
+            (row.rule ?? "No size specified. Ask first.")
+        let archive = LocalImport(source: "synthetic", files: [
+            "component.json": Data(manifest.utf8), "connector/ledger.json": Data(definition.utf8),
+            "skills/sampling/SKILL.md": Data(skill.utf8)])
+        return try await f.service.store.update { state in
+            state.contextRevision = 0
+            try registry.install(archive, state: &state)
+            let package = try #require(state.installed?.values.first { $0.manifest.id == "samples" })
+            state.components.areaMembers = [area:[package.storageKey]]
+            for account in accounts {
+                let binding = ComponentBinding(area: area, component: package.storageKey, kind: .connector, entry: "ledger")
+                let schema = try #require(package.definition(binding)?["datasets"]?.list.first)
+                var data = ComponentDataset(area: area, name: account, definition: schema, manager: package.installation)
+                data.records["rows"] = (1...9).map { .object(["id":.string("sample-\(account)-\($0)")]) }
+                state.components.datasets[data.id] = data
+                try state.bind(binding)
+                state.components.settings[binding.id] = .object(["dataset":.id(data.id), "name":.string(account + " ledger"),
+                    "operations":.array([.string("samples")])])
+            }
+            var id: UUID?
+            if row.rule != nil {
+                var method = ComponentBinding(area: area, component: package.storageKey, kind: .skill, entry: "sampling")
+                method.manual = row.manual ?? false
+                try state.bind(method)
+                id = method.id
+            }
+            state.revise()
+            return id
+        }
+    }
+
+    @available(macOS 27.0, *)
+    private func generate(_ text: String, until deadline: ContinuousClock.Instant) async throws -> String {
+        try await withThrowingTaskGroup(of: String.self) { group in
+            group.addTask {
+                let session = LanguageModelSession(model: .default)
+                let options = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: ContextPurpose.lookup.outputLimit)
+                return try await session.respond(to: text, options: options).content
+            }
+            group.addTask {
+                try await Task.sleep(until: deadline, clock: .continuous)
+                throw LookupTimedOut()
+            }
+            defer { group.cancelAll() }
+            return try await group.next() ?? ""
+        }
+    }
+
+    private func exercise(_ row: Row, script: [CJ]?) async throws -> Sample {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let id = try await prepare(row, in: f)
+        let store = f.service.store
+        let chat = ContinuityConversation(fixture: f)
+        for pair in row.turns {
+            let file = pair.count == 3 ? ChatFileAttachment(name: "temporary.txt", text: pair[2]) : nil
+            try await chat.reply(pair[0], file: file, answer: pair[1])
+        }
+        var selection: TurnSelection?
+        if row.selected == true {
+            var chosen = TurnSelection(revision: await store.snapshot().contextRevision ?? 0)
+            chosen.modelID = f.model.id
+            chosen.skill = try #require(id)
+            selection = chosen
+        }
+        let claim = try await chat.submit(row.ask, peer: true, selection: selection)
+        let state = await store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        var loop = AgentLoop()
+        var sample = Sample(id: row.id)
+        while case let .lookup(deadline) = loop.next(eligible: turn.needsLookup, consumed: turn.calls,
+            reads: turn.reads, now: .now, deadline: turn.deadline) {
+            let plan = try turn.plan(.lookup, model: f.model)
+            var policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+            policy.lookupDeadline = deadline
+            try policy.validate(await latest())
+            let start = Date()
+            var step = Step(input: try plan.input.reviewableText(), bytes: plan.trace.estimatedBytes)
+            step.loaded = turn.items.contains { $0.kind == .skill }
+            do {
+                if let script {
+                    // Only explicit scripted runs translate a display name to this attempt's handle.
+                    let command = try #require(script.dropFirst(sample.steps.count).first)
+                    var output = String(decoding: try JSONEncoder.sortedComponent(command), as: UTF8.self)
+                    for name in row.accounts ?? ["Maple"] {
+                        let pattern = #"o[0-9]+-[0-9a-fA-F]{8} "# + NSRegularExpression.escapedPattern(for: name) + " ledger · "
+                        if let range = step.input.range(of: pattern, options: .regularExpression),
+                           let handle = step.input[range].split(separator: " ").first {
+                            output = output.replacingOccurrences(of: "\"@" + name + "\"",
+                                                                 with: "\"" + handle + "\"")
+                        }
+                    }
+                    step.output = output
+                } else if #available(macOS 27.0, *) {
+                    guard case .available = SystemLanguageModel.default.availability else {
+                        step.status = "unavailable"
+                        sample.steps.append(step)
+                        break
+                    }
+                    step.output = try await generate(step.input, until: deadline)
+                } else { throw StorageError("The optional observer needs macOS 27.") }
+                try policy.checkDeadline()
+                try policy.validate(await latest())
+                step.status = "malformed"
+                _ = try Lookup.parse(step.output)
+                step.parsed = true
+                step.status = "invalidRequest"
+                let observation = try await turn.evaluate(step.output, latest: latest)
+                step.accepted = true
+                step.verified = observation.verified
+                step.status = observation.answer ? "answer" : String(describing: loop.observe(observation))
+                if observation.answer { loop.finish() }
+            } catch is LookupTimedOut {
+                step.status = "timeout"
+            } catch {
+                if step.status == "started" { step.status = "observerError " + String(describing: type(of: error)) }
+            }
+            step.elapsedMS = Int(Date().timeIntervalSince(start) * 1000)
+            step.reads = turn.reads
+            sample.steps.append(step)
+            if !step.accepted { break }
+        }
+        let final = try turn.plan(.reply, model: f.model)
+        let end = await latest()
+        try DispatchPolicy(claim: claim, model: f.model, plan: final, registry: chat.registry).validate(end)
+        sample.reply = try final.input.reviewableText()
+        sample.calls = turn.calls
+        sample.reads = turn.reads
+        sample.revisions = end.components.datasets.values.map(\.revision).sorted()
+        #expect(sample.revisions == state.components.datasets.values.map(\.revision).sorted())
+        return sample
+    }
+
+    @Test func syntheticProtocolOnly() async throws {
+        let root = URL(fileURLWithPath: __SYNTHETIC_DIRECTORY__)
+        let rows = try JSONDecoder().decode([Row].self, from: Data(contentsOf: root.appending(path:"input.json")))
+        let commands = root.appending(path:"script.json")
+        let script = try FileManager.default.fileExists(atPath: commands.path) ?
+            JSONDecoder().decode([String:[CJ]].self, from: Data(contentsOf: commands)) : nil
+        var samples = [Sample]()
+        for row in rows {
+            if let script { try #require(script[row.id] != nil) }
+            let sample = try await exercise(row, script: script?[row.id])
+            print("plan \(row.id) \(sample.steps.map(\.status))")
+            samples.append(sample)
+        }
+        try JSONEncoder().encode(samples).write(to: root.appending(path:"samples.json"), options: .atomic)
+    }
+}

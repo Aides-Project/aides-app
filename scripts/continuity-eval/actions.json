@@ -1,0 +1,10 @@
+{
+ "p01":[{"requests":[{"op":"read_operation","handle":"@Maple","input":{"limit":2}}]},{"action":"answer"}],
+ "p02":[{"action":"answer"}],
+ "p03":[{"requests":[{"op":"load_skill","handle":"s1"}]},{"requests":[{"op":"read_operation","handle":"@Maple","input":{"limit":3}}]},{"action":"answer"}],
+ "p04":[{"requests":[{"op":"load_skill","handle":"s1"}]},{"requests":[{"op":"read_operation","handle":"@Maple","input":{"limit":6}}]},{"action":"answer"}],
+ "p05":[{"action":"answer"}],
+ "p06":[{"requests":[{"op":"read_operation","handle":"@Maple","input":{"limit":4}}]},{"action":"answer"}],
+ "p07":[{"requests":[{"op":"read_operation","handle":"@Cedar","input":{"limit":4}}]},{"action":"answer"}],
+ "p08":[{"action":"answer"}]
+}
