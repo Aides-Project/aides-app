@@ -96,6 +96,12 @@ final class SelectionTextView: NSTextView {
     weak var paragraphs: ChatParagraphSelection?
     var footnote: ((URL) -> Void)?
     var inlineBackground: NSColor?
+    var citationBadge: ChatCitationBadge?
+
+    override func layout() {
+        super.layout()
+        citationBadge?.position(in: self)
+    }
 
     override func clicked(onLink link: Any, at charIndex: Int) {
         if let url = link as? URL, url.scheme == "aides-footnote" {
@@ -228,6 +234,18 @@ private struct SelectionTextField: NSViewRepresentable {
         view.linkTextAttributes = [.foregroundColor: NSColor(palette.link),
                                    .underlineStyle: NSUnderlineStyle.single.rawValue]
         let paragraph = NSMutableParagraphStyle()
+        if let marker = context.environment.chatCitationMarker, !codeColors, !text.isEmpty {
+            let badge = view.citationBadge ?? ChatCitationBadge(frame: .zero)
+            badge.configure(marker, size: font.pointSize, ink: NSColor(palette.selection.foreground),
+                            tint: NSColor(palette.selection.background))
+            if badge.superview !== view { view.addSubview(badge) }
+            view.citationBadge = badge
+            paragraph.tailIndent = -(badge.bounds.width + 5)
+            view.needsLayout = true
+        } else if let badge = view.citationBadge {
+            badge.removeFromSuperview()
+            view.citationBadge = nil
+        }
         paragraph.minimumLineHeight = lineHeight
         paragraph.alignment = alignment
         if codeColors {
@@ -306,6 +324,8 @@ private struct SelectionTextField: NSViewRepresentable {
         view.actions?.memory?.fields.remove(view)
         view.actions = nil
         view.footnote = nil
+        view.citationBadge?.removeFromSuperview()
+        view.citationBadge = nil
         view.canCopy = { false }
     }
 
@@ -314,7 +334,7 @@ private struct SelectionTextField: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: SelectionTextView, context: Context) -> CGSize? {
         let limit = max(1, min(proposal.width ?? 1_000_000, 1_000_000))
         let size = context.coordinator.measure(width: limit)
-        let width = codeColors || alignment != .left ? limit : min(limit, ceil(size.width))
+        let width = codeColors || alignment != .left || view.citationBadge != nil ? limit : min(limit, ceil(size.width))
         return CGSize(width: width, height: max(lineHeight, ceil(font.ascender - font.descender), ceil(size.height)))
     }
 }

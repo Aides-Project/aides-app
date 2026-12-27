@@ -88,6 +88,7 @@ struct ChatMessageBlocks: View {
     let presentation: MessagePresentation
     var results: ChatReplyResultSlot? = nil
     @ViewState private var reportDraft = ChatReportDraft()
+    @Environment(\.chatSources) private var sources
     @Environment(\.desktopTypography) private var typography
 
     var body: some View {
@@ -108,7 +109,7 @@ struct ChatMessageBlocks: View {
     }
 
     private var blocks: some View {
-        let rows = ChatGallerySequence.rows(presentation.blocks)
+        let rows = ChatGallerySequence.rows(presentation.blocks).filter { ChatCitation($0) == nil }
         let boundary = ChatReplyResultSlot.boundary(in: rows)
         return ChatReadingStack(metrics: ChatReadingMetrics(typography)) {
             ForEach(rows.prefix(boundary)) { row($0) }
@@ -120,8 +121,20 @@ struct ChatMessageBlocks: View {
 
     @ViewBuilder private func row(_ block: MessageBlock) -> some View {
         if block.kind == "markdown", let source = block.text, !source.isEmpty, block.artifact == nil {
-            ChatMarkdownView(source: source)
+            let index = sources?.scope == ChatSourceScope(workspace, message.id) ? sources?.index : nil
+            if index?.withdrawn(block) == true {
+                Text(L10n.text("This source is no longer available.")).foregroundStyle(.secondary)
+            } else if let entry = index?[block] {
+                ChatSourceButton(workspace: workspace, messageID: message.id, entry: entry, inline: true) {
+                    ChatCitedParagraph(block: block)
+                }
                 .id(ChatBlockScope(workspace, chat, message, block))
+                .chatReadingEdges(first: block.id.hasSuffix(":excerpt") ? .rich : .paragraph,
+                                  last: block.id.hasSuffix(":excerpt") ? .rich : .paragraph)
+            } else {
+                ChatMarkdownView(source: source)
+                    .id(ChatBlockScope(workspace, chat, message, block))
+            }
         } else if let kind = ChatBlockKind(rawValue: block.kind), kind != .markdown {
             let scope = ChatBlockScope(workspace, chat, message, block)
             ChatBlockSlot(workspace: workspace, chat: chat, message: message,

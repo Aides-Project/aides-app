@@ -871,6 +871,12 @@ private struct ChatTranscriptMessage: View {
     let remember: (ChatMemoryReview) -> Void
     @Environment(\.desktopTypography) private var typography
     @ViewState private var fields = NSHashTable<SelectionTextView>.weakObjects()
+    @ViewState private var sources = ChatSources()
+
+    private var hasWithdrawnSource: Bool {
+        guard let blocks = message.presentation?.blocks, let index = sources.index else { return false }
+        return blocks.contains(where: index.withdrawn)
+    }
 
     private var memory: ChatMemoryEntry? {
         guard !streaming, message.role != .system, message.privateReplyExpiry == nil,
@@ -887,6 +893,7 @@ private struct ChatTranscriptMessage: View {
             ChatMessageView(workspace: workspace, chat: chat, message: message, isPreview: streaming, results: results)
         }
         .environment(\.chatMemoryEntry, memory)
+        .environment(\.chatSources, sources)
         .chatSelectionGroup(message.id)
         .accessibilityActions {
             if message.isUser, let memory {
@@ -909,16 +916,20 @@ private struct ChatTranscriptMessage: View {
                 ProjectEditAccessPrompt(workspace: workspace, chat: chat, reply: message, task: task)
                     .padding(.top, metrics.actionsGap)
             }
+            if ChatPresentationMode.enabled {
+                UsedContext(workspace: workspace, message: message, sources: sources)
+                    .environment(\.chatSources, sources)
+            }
             HStack(alignment: .top, spacing: 6) {
                 ChatCopyButton(value: ChatReplyCopy.text(for: message), label: L10n.text("Copy reply"),
-                               canCopy: { target.current(in: workspace, message: message) })
+                               canCopy: { target.current(in: workspace, message: message) && !hasWithdrawnSource })
+                    .disabled(hasWithdrawnSource)
                 if let memory {
                     Button(L10n.text("Remember…"), action: memory.reviewCurrent)
                         .desktopLink().desktopUIFont(.callout).frame(minHeight: 28)
                         .accessibilityIdentifier("chat-remember")
                 }
                 if ChatPresentationMode.enabled {
-                    UsedContext(workspace: workspace, messageID: message.id).padding(.top, 5)
                     ChatProjectEditButton(workspace: workspace, chat: chat, message: message)
                 }
             }

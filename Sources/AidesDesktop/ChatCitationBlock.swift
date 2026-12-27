@@ -7,9 +7,11 @@ struct ChatCitation: Equatable {
     init?(_ block: MessageBlock) {
         guard block.kind == "citation", block.text == nil, block.artifact == nil,
               block.payload?.objectValue?.count == 1, let key = block.payload?["key"]?.stringValue,
-              key.wholeMatch(of: /R[1-9][0-9]{0,6}/) != nil else { return nil }
+              Self.validKey(key) else { return nil }
         self.key = key
     }
+
+    static func validKey(_ key: String) -> Bool { key.wholeMatch(of: /R[1-9][0-9]{0,6}/) != nil }
 
     static func resolve(_ key: String, in trace: ContextTrace, referenceOnly: Bool) -> ContextCitation? {
         let matches = trace.sources.filter { $0.id == key }
@@ -49,21 +51,9 @@ struct ChatCitation: Equatable {
 struct ChatCitationBlock: View {
     let context: ChatBlockContext
 
-    var body: some View {
-        if let citation = ChatCitation(context.block) {
-            ChatSourceButton(workspace: context.workspace, messageID: context.message.id,
-                             key: citation.key, source: nil) {
-                Label(L10n.text("Source") + " " + citation.key.dropFirst(), systemImage: "quote.bubble")
-                    .desktopUIFont(.callout, weight: .medium)
-                    .padding(.vertical, 4)
-                    .contentShape(.rect)
-            }
-            .disabled(!context.isCurrent)
-            .accessibilityIdentifier("chat-source-marker")
-        } else {
-            context.fallback
-        }
-    }
+    // Valid references are grouped once at the end of the reply. A loose or
+    // malformed marker has no authority to launch a source request.
+    var body: some View { context.fallback }
 }
 
 struct ChatSourceScope: Hashable {
@@ -83,43 +73,59 @@ struct ChatSourceScope: Hashable {
 struct ChatSourceButton<Label: View>: View {
     let workspace: Workspace
     let messageID: UUID
-    let key: String
-    let source: ContextCitation?
+    let entry: ChatCitationIndex.Entry
+    var inline = false
     @ViewBuilder let label: () -> Label
+    @Environment(\.chatSources) private var sources
     @ViewState private var opened: ChatSourceScope?
 
     var body: some View {
         let scope = ChatSourceScope(workspace, messageID)
-        Button {
-            guard scope.session != nil else { return }
-            opened = scope
-        } label: { label() }
-        .desktopLink()
-        .help(L10n.text("Source details"))
-        .disabled(scope.session == nil)
+        Group {
+            if inline, let number = entry.number {
+                label()
+                    .environment(\.chatCitationMarker, ChatCitationMarker(
+                        number: number, title: L10n.text("Source") + " " + entry.title,
+                        open: { show(scope) }))
+            } else {
+                Button { show(scope) } label: { label() }
+                    .desktopLink()
+                    .help(L10n.text("Source details"))
+                    .disabled(scope.session == nil)
+            }
+        }
         .preference(key: ChatOpenBlockKey.self, value: opened != nil)
         .managementFocusRestore(coveredBy: opened != nil)
         .sheet(isPresented: Binding(get: { opened != nil }, set: { if !$0 { opened = nil } })) {
             if let opened {
-                ChatSourcePanel(workspace: workspace, scope: opened, key: key, expected: source)
-                    .managementSheetSize()
+                ChatSourcePanel(workspace: workspace, scope: opened, entry: entry) {
+                    if sources?.scope == opened { sources?.index?.revoke(entry) }
+                }
+                .managementSheetSize()
+                .environment(\.chatCitationMarker, nil)
+                .environment(\.chatMemoryEntry, nil)
             }
         }
         .onChange(of: scope) { opened = nil }
-        .onChange(of: key) { opened = nil }
-        .onChange(of: source?.location) { opened = nil }
+        .onChange(of: entry.id) { opened = nil }
+        .onChange(of: entry.source.location) { opened = nil }
         .onDisappear { opened = nil }
+    }
+
+    private func show(_ scope: ChatSourceScope) {
+        guard scope.session != nil, scope == ChatSourceScope(workspace, messageID),
+              sources?.scope == scope else { return }
+        opened = scope
     }
 }
 
 private struct ChatSourcePanel: View {
     let workspace: Workspace
     let scope: ChatSourceScope
-    let key: String
-    let expected: ContextCitation?
+    let entry: ChatCitationIndex.Entry
+    let revoked: () -> Void
     @Environment(\.dismiss) private var dismiss
     @ViewState private var result: (ContextCitation, ChatSourceEvidence)?
-    @ViewState private var failed = false
     @ViewState private var readFailed = false
     @ViewState private var retry = 0
 
@@ -127,19 +133,22 @@ private struct ChatSourcePanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            ReadingHeader(title: L10n.text("Source details"), symbol: "quote.bubble",
-                          identifier: "chat-source-panel") { dismiss() }
+            ReadingHeader(title: L10n.text("Source details") + (entry.number.map { " \($0)" } ?? ""),
+                          identifier: "chat-source-panel", back: { dismiss() }) { dismiss() }
             if current, let (source, evidence) = result, (evidence.feed?.expires ?? .distantFuture) > .now {
-                ScrollView {
-                    details(source, evidence)
-                        .frame(maxWidth: 720, alignment: .leading)
-                        .frame(maxWidth: .infinity)
+                ScrollViewReader { reader in
+                    ScrollView {
+                        details(source, evidence)
+                            .frame(maxWidth: 720, alignment: .leading)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .onAppear { if entry.excerpt != nil { reader.scrollTo("excerpt", anchor: .center) } }
                 }
             } else if readFailed && current {
                 Text(ccText("Couldn’t verify this source. Check access and the connection.",
                             "无法核验此来源，请检查权限与连接。")).foregroundStyle(.secondary)
                 Button(L10n.text("Retry")) { retry += 1 }.buttonStyle(.desktopFlat)
-            } else if failed || !current {
+            } else if !current {
                 Text(L10n.text("This source is no longer available.")).foregroundStyle(.secondary)
             } else {
                 ProgressView().controlSize(.small)
@@ -153,7 +162,7 @@ private struct ChatSourcePanel: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemClockDidChange)) { _ in
             if let feed = result?.1.feed, feed.expires <= .now { expire() }
         }
-        .onChange(of: current) { if !current { expire(); dismiss() } }
+        .onChange(of: current) { if !current { result = nil; dismiss() } }
         .onDisappear { result = nil }
     }
 
@@ -186,16 +195,33 @@ private struct ChatSourcePanel: View {
             } else {
                 // Bring back native selection and local lookup, without
                 // granting a new destination for a restricted source excerpt.
-                SelectionText(evidence.text, style: .content)
-                    .environment(\.selectionContext, nil)
-                    .environment(\.selectionSource, nil)
+                if let passage = ChatSourceExcerpt(text: evidence.text, quote: entry.excerpt) {
+                    if !passage.before.isEmpty { passageText(passage.before) }
+                    passageText(passage.line)
+                        .padding(8)
+                        .background(palette.selection.background, in: .rect(cornerRadius: 6))
+                        .accessibilityIdentifier("chat-source-excerpt")
+                        .id("excerpt")
+                    if !passage.after.isEmpty { passageText(passage.after) }
+                } else {
+                    passageText(evidence.text)
+                }
             }
         }
     }
 
+    @Environment(\.desktopPalette) private var palette
+
+    private func passageText(_ text: String) -> some View {
+        SelectionText(text, style: .content)
+            .environment(\.selectionContext, nil)
+            .environment(\.selectionSource, nil)
+    }
+
     private func expire() {
         result = nil
-        failed = true
+        revoked()
+        dismiss()
     }
 
     private func load() async {
@@ -205,14 +231,24 @@ private struct ChatSourcePanel: View {
             let client = try workspace.authenticated()
             let id = scope.message.uuidString
             let trace: ContextTrace = try await client.get(["context", "trace", id])
-            guard current, !Task.isCancelled,
-                  let source = ChatCitation.resolve(key, in: trace, referenceOnly: expected == nil),
-                  ChatCitation.matches(source, expected: expected)
-            else { expire(); return }
+            guard current, !Task.isCancelled else { return }
+            guard let source = ChatCitation.resolve(entry.id, in: trace, referenceOnly: entry.number != nil),
+                  ChatCitation.matches(source, expected: entry.source) else { expire(); return }
             let evidence: ChatSourceEvidence = try await client.get(["context", "source", id, source.id],
                 query: [URLQueryItem(name: "display", value: "citation")])
             guard current, !Task.isCancelled else { return }
-            guard (evidence.feed?.expires ?? .distantFuture) > .now else { expire(); return }
+            let resolved: ContextCitation?
+            if let actual = evidence.source {
+                resolved = actual
+            } else {
+                // Older hosts returned text alone. Re-read the authorized
+                // locator before allowing the result to become visible.
+                let fresh: ContextTrace = try await client.get(["context", "trace", id])
+                resolved = ChatCitation.resolve(entry.id, in: fresh, referenceOnly: entry.number != nil)
+            }
+            guard current, !Task.isCancelled else { return }
+            guard let resolved, ChatCitation.matches(resolved, expected: source),
+                  (evidence.feed?.expires ?? .distantFuture) > .now else { expire(); return }
             result = (source, evidence)
             if let feed = evidence.feed {
                 while feed.expires > .now {
@@ -220,8 +256,30 @@ private struct ChatSourcePanel: View {
                 }
                 expire()
             }
+        } catch ServerError.response(status: 404, message: _) {
+            if !Task.isCancelled, current { expire() }
         } catch {
             if !Task.isCancelled { result = nil; readFailed = true }
         }
+    }
+}
+
+/// The host emits a plain, verified summary or an escaped quote. Rendering
+/// the original characters keeps links, math and other quoted markup inert.
+struct ChatCitedParagraph: View {
+    let block: MessageBlock
+    @Environment(\.desktopTypography) private var typography
+    @Environment(\.desktopPalette) private var palette
+
+    var body: some View {
+        let metrics = ChatReadingMetrics(typography)
+        let quoted = block.id.hasSuffix(":excerpt")
+        let paragraph = ChatMarkdownDocument.Block(components: [], ancestors: quoted ? [.quote] : [])
+        ChatMarkdownContainer(block: paragraph, metrics: metrics) {
+            SelectionText(rich: AttributedString(block.fallback), headingSize: metrics.bodySize, weight: .regular,
+                          lineHeight: metrics.bodyLineHeight, foreground: quoted ? palette.secondary.color : palette.text.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .chatReadingSection(0)
     }
 }

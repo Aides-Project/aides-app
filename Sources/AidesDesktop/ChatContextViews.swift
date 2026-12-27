@@ -474,66 +474,87 @@ enum ChatReviewOptions {
 
 struct UsedContext: View {
     let workspace: Workspace
-    let messageID: UUID
+    let message: Message
+    let sources: ChatSources
     @ViewState private var expanded = false
     @ViewState private var hasContext = false
+    @ViewState private var referenceCount = 0
     @ViewState private var trace: ContextTrace?
-    @ViewState private var loaded: ChatSourceScope?
     @ViewState private var failed = false
     @ViewState private var retryID = 0
 
     private struct Request: Equatable {
         let message: UUID
         let session: ChatSession?
-        let expandedScope: ChatSourceScope?
+        let active: ChatSourceScope?
+        let revision: Int?
         let retryID: Int
     }
 
     var body: some View {
-        let scope = ChatSourceScope(workspace, messageID)
-        let request = Request(message: messageID, session: scope.session, expandedScope: expanded ? scope : nil, retryID: retryID)
-        let chinese = DesktopLocalization.shared.language.resolved == .simplifiedChinese
-        Group {
+        let scope = ChatSourceScope(workspace, message.id)
+        let blocks = message.presentation?.blocks ?? []
+        let inline = blocks.contains { $0.kind == "markdown" && $0.id.hasPrefix("src1:") &&
+            ($0.id.hasSuffix(":summary") || $0.id.hasSuffix(":excerpt")) }
+        let request = Request(message: message.id, session: scope.session, active: expanded || inline ? scope : nil,
+                              revision: message.presentation?.revision, retryID: retryID)
+        let index = sources.scope == scope ? sources.index : nil
+        VStack(alignment: .leading, spacing: 0) {
             if failed, scope.session != nil {
                 Button(ccText("Retry loading sources", "重新读取来源")) { retryID += 1 }
                     .desktopLink().desktopUIFont(.callout)
             } else if hasContext, scope.session != nil {
-                DisclosureGroup(L10n.text("Context used"), isExpanded: $expanded) {
-                    if loaded == scope, let trace {
-                        VStack(alignment: .leading, spacing: 6) {
+                let count = index?.count ?? referenceCount
+                let title = count > 0 ? ccText(count == 1 ? "1 source" : "\(count) sources", "\(count) 个来源")
+                    : L10n.text("Context used")
+                DisclosureGroup(title, isExpanded: $expanded) {
+                    if let trace, let index {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(index.entries) { entry in
+                                ChatSourceButton(workspace: workspace, messageID: message.id, entry: entry) {
+                                    Text(verbatim: entry.title)
+                                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                                }
+                                .accessibilityIdentifier("chat-source-list-item")
+                            }
                             if trace.calls > 1 {
                                 Text(verbatim: ccText("\(trace.calls) model requests", "调用模型 \(trace.calls) 次"))
                             }
-                            ForEach(trace.attachmentLabels ?? [], id: \.self) { Text(verbatim: $0) }
-                            ForEach(trace.sources.filter { $0.kind != .progress }) { source in
-                                ChatSourceButton(workspace: workspace, messageID: messageID, key: source.id, source: source) {
-                                    Text(verbatim: "[" + source.id + "] " + ChatCitation.caption(source, chinese: chinese))
-                                }
-                            }
+                            ForEach(Array((trace.attachmentLabels ?? []).enumerated()), id: \.offset) { Text(verbatim: $0.element) }
                             ForEach(Array(trace.omissions.enumerated()), id: \.offset) { Text(L10n.lookup($0.element)) }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        }.padding(.top, 6).frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        ProgressView().controlSize(.small)
                     }
-                }.desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-            } else { Color.clear.frame(height: 0) }
-        }
-        .task(id: request) {
-            // Collapsed rows retain only the presence bit. In particular a
-            // revision change must not refetch the trace for every old reply.
-            trace = nil
-            loaded = nil
-            failed = false
-            guard !workspace.isPreview, request.session != nil else { hasContext = false; return }
-            let value: ContextTrace? = try? await workspace.authenticated().get(["context","trace",messageID.uuidString])
-            guard !Task.isCancelled, request.session == ChatSession(workspace) else { return }
-            guard let value else { hasContext = false; failed = true; return }
-            hasContext = value.sources.contains(where: { $0.kind != .progress }) || !value.omissions.isEmpty || value.calls > 1 ||
-                value.attachmentLabels?.isEmpty == false
-            if request.expandedScope == ChatSourceScope(workspace, messageID) {
-                loaded = scope
-                trace = value
+                }
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                .accessibilityIdentifier("chat-source-list")
+                .padding(.top, 10)
             }
         }
-        .onDisappear { trace = nil; loaded = nil; expanded = false }
+        .task(id: request) {
+            trace = nil
+            sources.clear()
+            failed = false
+            guard !workspace.isPreview, request.session != nil else { hasContext = false; return }
+            let value: ChatCitationTrace? = try? await workspace.authenticated().get(
+                ["context", "trace", message.id.uuidString], query: [URLQueryItem(name: "display", value: "citation")])
+            guard !Task.isCancelled, request.session == ChatSession(workspace) else { return }
+            guard let value else { hasContext = false; failed = true; return }
+            let index = ChatCitationIndex(value, blocks: blocks)
+            let other = !value.trace.omissions.isEmpty || value.trace.calls > 1 ||
+                value.trace.attachmentLabels?.isEmpty == false
+            referenceCount = index.count
+            hasContext = !index.entries.isEmpty || other
+            // Ordinary collapsed rows keep only a presence bit. Only the two
+            // host-backed paragraph types also need live inline references.
+            if request.active == ChatSourceScope(workspace, message.id) {
+                sources.scope = scope
+                sources.index = index
+                trace = value.trace
+            }
+        }
+        .onDisappear { trace = nil; sources.clear(); expanded = false }
     }
 }
 
