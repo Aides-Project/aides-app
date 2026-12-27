@@ -48,6 +48,20 @@ struct ChatCommandReadTests {
         #expect(row(.cancelled, code: nil).isSummary(for: cancelled, now: now))
     }
 
+    @Test func onlyMixedRunsDisplayChecksAlongsideEdits() {
+        var task = RunSummary(title: "Reply", chatID: UUID(), inputMessageID: UUID())
+        task.hasOperations = true
+        task.status = .completed
+        #expect(task.showsOperationDetails(editSummary: false, event: nil))
+        task.projectEditReview = false
+        #expect(!task.showsOperationDetails(editSummary: true, event: nil))
+        task.hasOperationDetails = true
+        #expect(task.showsOperationDetails(editSummary: true, event: nil))
+        task.status = .waiting
+        task.projectEditReview = true
+        #expect(!task.showsOperationDetails(editSummary: true, event: nil))
+    }
+
     #if DEBUG
     @Test func bilingualClosedCommandAndTestsNeverRequestLogsOrCaseLabels() throws {
         _ = NSApplication.shared

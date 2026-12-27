@@ -92,9 +92,11 @@ extension Run {
     func summary() -> RunSummary {
         var result = RunSummary(replyID: id, chat: chatID, input: inputMessageID, model: modelID,
                    created: createdAt, updated: updatedAt, status: status)
-        result.hasOperations = hadComponentReview == true || operationSeal != nil || editSeal != nil ||
-            (status == .waiting && ["componentApproval", "componentUnknown"].contains(error)) ? true : nil
+        let hasDetails = hadComponentReview == true || operationSeal != nil ||
+            (status == .waiting && ["componentApproval", "componentUnknown"].contains(error))
+        result.hasOperations = hasDetails || editSeal != nil ? true : nil
         if editSeal != nil {
+            result.hasOperationDetails = hasDetails ? true : nil
             result.projectEditReview = status == .waiting && error == "projectEditApproval"
         }
         result.projectEditAccessNeeded = projectEditAccessNeeded
@@ -123,6 +125,7 @@ extension RunSummary {
         var result = RunSummary(replyID: id, chat: event.chatID, input: event.originMessageID, model: modelID,
                           created: createdAt, updated: updatedAt, status: status)
         result.hasOperations = hasOperations
+        result.hasOperationDetails = hasOperationDetails
         result.projectEditReview = projectEditReview
         result.projectEditAccessNeeded = projectEditAccessNeeded
         return result

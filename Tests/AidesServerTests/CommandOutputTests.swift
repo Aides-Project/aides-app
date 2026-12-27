@@ -5,6 +5,26 @@ import Testing
 @testable import AidesServer
 
 struct CommandOutputTests {
+    @Test func mixedRunStillProjectsItsIndependentOperationAfterReconnect() throws {
+        let input = Message("Update and check", role: .user)
+        let chat = UUID()
+        var run = Run(chatID: chat, input: input, modelID: nil, operationSeal: "check-seal")
+        run.editSeal = "edit-seal"
+        run.status = .completed
+        let event = TaskProgress(workspaceID: UUID(), taskID: run.id, chatID: chat, originMessageID: input.id,
+                                 attemptID: UUID(), sequence: 6, status: .completed, phase: .completed,
+                                 verified: 2, missing: 0, date: .now)
+        let summary = try #require(run.summary().projected(for: event))
+        let bytes = try JSONEncoder().encode(summary)
+        #expect(!String(decoding: bytes, as: UTF8.self).contains("-seal"))
+        let history = try JSONDecoder().decode(RunSummary.self, from: bytes)
+        #expect(history.hasOperations == true && history.projectEditReview == false)
+        #expect(history.hasOperationDetails == true)
+        var editOnly = Run(chatID: chat, input: input, modelID: nil)
+        editOnly.editSeal = "edit-seal"
+        #expect(editOnly.summary().hasOperationDetails == nil)
+    }
+
     @Test func redactBeforeTruncatingAndNeverReplayControls() {
         let lines = ["first", "token=private", "Authorization: Bearer foo", "ghp_short", "/Users/name/secret",
                      "C:\\Users\\name", "\u{1b}]8;;https://example.invalid\u{7}link", "\u{202e}bad",

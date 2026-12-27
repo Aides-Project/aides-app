@@ -1,6 +1,13 @@
 import AidesCore
 import SwiftUI
 
+extension RunSummary {
+    func showsOperationDetails(editSummary: Bool, event: TaskProgress?) -> Bool {
+        guard projectEditReview != true else { return false }
+        return event?.operation != nil || (hasOperations == true && (!editSummary || hasOperationDetails == true))
+    }
+}
+
 struct ReplyProgressView: View {
     struct Identity: Hashable { let taskID: UUID }
 
@@ -44,7 +51,7 @@ struct ReplyProgressView: View {
         let resolved = current ?? (task.status.isTerminal ? verified(archiveSummary ?? history.events.last) : nil)
         let active = task.isPendingReply
         let edits = task.projectEditReview != nil && ChatPresentationMode.enabled
-        let project = (!edits && task.hasOperations == true) || resolved?.operation != nil
+        let project = task.showsOperationDetails(editSummary: edits, event: resolved)
         let hasHistory = workspace.replyOrigins?[task.id] == origin
         // A restored workspace carries a compact origin index. Only a visible
         // result needs its terminal summary. Do not page through the journal
@@ -101,7 +108,7 @@ struct ReplyProgressView: View {
                     if turn == nil, edits, task.status != .completed {
                         ChatProjectEditSummary(workspace: workspace, task: task)
                     }
-                    if project, task.projectEditReview != true {
+                    if project {
                         if turn != nil || expanded || !hasHistory || task.status == .waiting ||
                            (task.status == .running && resolved?.operation == .validate) {
                             ProjectOperationRow(workspace: workspace, task: task, origin: origin,

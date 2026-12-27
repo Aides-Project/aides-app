@@ -8,6 +8,9 @@ public struct RunSummary: Identifiable, Codable, Sendable {
     public let inputMessageID: UUID?
     public var modelID: UUID?
     public var hasOperations: Bool?
+    /// Editing has its own review and results. Mixed runs also have an
+    /// independently authorized check or component review to display.
+    package var hasOperationDetails: Bool?
     /// Nil for legacy or non-edit runs. True means the host paused this
     /// edit for a decision. Neither value asserts any actual file changes.
     package var projectEditReview: Bool?
@@ -34,7 +37,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
 
     enum Keys: String, CodingKey {
         case id, title, chatID = "threadID", inputMessageID, modelID, hasOperations, status, error, createdAt, updatedAt, kind
-        case projectEditAccessNeeded, projectEditReview
+        case projectEditAccessNeeded, projectEditReview, hasOperationDetails
         case parentID, scheduledAt, scheduleID, computerObservationID, toolkitGrant, toolkitMailGrant, toolkitReceipt
         case toolkitLocalSelection, toolkitMailSuggestion, toolkitSuggestion, toolkitSuggestionMessageID
         case toolkitLocalDeviceID, sharedMemories
@@ -49,6 +52,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
         projectEditReview = try box.decodeIfPresent(Bool.self, forKey: .projectEditReview)
         projectEditAccessNeeded = try box.decodeIfPresent(Bool.self, forKey: .projectEditAccessNeeded)
         hasOperations = try box.decodeIfPresent(Bool.self, forKey: .hasOperations)
+        hasOperationDetails = try box.decodeIfPresent(Bool.self, forKey: .hasOperationDetails)
         modelID = try box.decodeIfPresent(UUID.self, forKey: .modelID)
         status = try box.decode(WorkStatus.self, forKey: .status)
         error = try box.decodeIfPresent(String.self, forKey: .error)
@@ -76,6 +80,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
         try box.encodeIfPresent(projectEditReview, forKey: .projectEditReview)
         try box.encodeIfPresent(projectEditAccessNeeded, forKey: .projectEditAccessNeeded)
         try box.encodeIfPresent(hasOperations, forKey: .hasOperations)
+        try box.encodeIfPresent(hasOperationDetails, forKey: .hasOperationDetails)
         try box.encodeIfPresent(modelID, forKey: .modelID)
         try box.encode(status, forKey: .status)
         try box.encodeIfPresent(error, forKey: .error)
