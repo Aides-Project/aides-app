@@ -773,10 +773,50 @@ extension AgentScaleTests {
             var trimmed = reply
             while try trimmed.trimOptional() {}
             #expect(trimmed.input.blocks.contains { $0.citation == source.id && $0.text == actual })
+            var resumed = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
+                registry: chat.registry, base: base, recovering: true, componentStore: store, componentHost: f.service.host)
+            try await resumed.restore(turn.evidence(), latest: latest)
+            #expect(!resumed.needsLookup)
+            let recovered = try resumed.plan(.reply, model: f.model)
+            #expect(recovered.input.blocks.contains { $0.text == actual })
+            #expect((await latest()).agentReceipts(claim.run.id).count == 1)
+            if size > 4 { #expect(recovered.input.applicationInstructions.contains("4 of the requested 5")) }
             var stale = live
             let dataset = try #require(stale.components.datasets.keys.first)
             stale.components.datasets[dataset]?.revision += 1
             #expect(throws: (any Error).self) { try reply.dependencies.validate(pin, state: stale, registry: chat.registry) }
         }
+    }
+
+    @Test(arguments: [0, 2])
+    func incompleteFirstPage(_ size: Int) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(1, enabled: 1, perPackage: 1, on: f, paged: true)
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        try await store.update { state in
+            let id = try #require(state.components.datasets.keys.first)
+            let body = String(repeating: "Unverified local row. ", count: 215)
+            state.components.datasets[id]?.records["rows"] = (0..<size).map { n in
+                .object(["id": .string("incomplete-\(n)"), "text": .string(body)])
+            }
+            state.revise()
+        }
+        let claim = try await chat.submit("Read only the first two entries of Catalog 0.", peer: true)
+        let state = await latest()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        _ = try turn.plan(.lookup, model: f.model)
+        let handle = try #require(turn.offers.first { $0.op == "read_operation" }?.handle)
+        let read = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":2}}]}"#
+        let result = try await turn.evaluate(read, latest: latest)
+        let receipt = try #require((await latest()).agentReceipts(claim.run.id).first?.1)
+        let preview = try #require(receipt["preview"]?.text)
+        #expect((preview.utf8.count == 8192) == (size > 0))
+        #expect(result.missing > 0 && turn.needsLookup)
     }
 }
