@@ -45,8 +45,8 @@ struct MaterialTime: Equatable, Sendable {
             // In particular the unit in "8–10 seconds" belongs to both ends.
             let seconds = #"[0-9]{1,5}(?:[.,][0-9]{1,3})?"#
             let clock = #"(?:[0-9]{1,2}:){1,2}[0-9]{2}(?:[.,][0-9]{1,3})?"#
-            let unit = #"\s*(?:秒|s\b|seconds?\b)"#
-            let prefix = #"\bseconds?\s+"#
+            let unit = #"\s*(?:秒|s\b|sec(?:ond)?s?\b)"#
+            let prefix = #"\bsec(?:ond)?s?\s+"#
             let join = #"\s*(?:[-–—~至到]|\bto\b|\bthrough\b)\s*"#
             let point = "(?:" + clock + "|" + seconds + unit + "|" + prefix + seconds + ")"
             let span = "(?:" + clock + join + clock + "|" +
@@ -54,8 +54,13 @@ struct MaterialTime: Equatable, Sendable {
                 seconds + "(?:" + unit + ")?" + join + seconds + unit + ")"
             let pattern = #"(?<![0-9:.])(?:"# + span + "|" + point + ")(?![0-9])"
             let text = question.precomposedStringWithCompatibilityMapping.lowercased()
+            // Do not select just the numeric end of a mixed-numeral interval.
+            // Unsupported time expressions need a reviewed range.
+            if text.range(of:#"[〇零一二三四五六七八九十百两]\s*(?:秒|分钟|(?:到|至|[-–—~])\s*[0-9〇零一二三四五六七八九十百两]+秒?)|\bsecs?\.\s*(?:to|through|[-–—~])"#,options:.regularExpression) != nil {
+                throw MaterialRange.manual
+            }
             guard let phrase = try MaterialRange.single(text,pattern:pattern) else {
-                if text.range(of:#"(?:[0-9]\s*(?:秒|分钟|分[0-9]|hours?\b|minutes?\b|seconds?\b)|\bseconds?\s+[0-9]|[0-9]+:[0-9])"#,options:.regularExpression) != nil {
+                if text.range(of:#"(?:[0-9]\s*(?:秒|分钟|分[0-9]|hours?\b|minutes?\b|sec(?:ond)?s?\b)|\bsec(?:ond)?s?\s+[0-9]|[0-9]+:[0-9])"#,options:.regularExpression) != nil {
                     throw MaterialRange.manual
                 }
                 return nil
