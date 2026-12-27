@@ -26,6 +26,7 @@ struct GitHubAccountEditor: View {
     @ViewState private var signIn: Task<Void,Never>?
     @ViewState private var challenge: GitHubSignIn.Challenge?
     @ViewState private var saving = false
+    @ViewState private var unconfirmed = false
 
     private var service: GitHubSignIn? { GitHubSignIn(item:item,access:access) }
     private var workspaceID: ComponentJSON? {
@@ -37,19 +38,21 @@ struct GitHubAccountEditor: View {
         return id
     }
     private var request: GitHubSignIn.Request? {
-        guard !useToken, let workspaceID else { return nil }
+        guard !useToken, !unconfirmed, let workspaceID else { return nil }
         return service?.request(name:name,scopes:scopes,identity:identity,recovery:recovery,installation:item.fieldID,
                                 workspace:workspaceID)
     }
     private var busy: Bool { saving || client.busy || signIn != nil }
-    private var stale: Bool { finish != nil && client.revision != revision }
+    private var stale: Bool { client.revision != revision }
+    private var initialScopes: Set<String> {
+        service?.profile.strings("scopes").contains("pulls.read") == false ? [] : ["pulls.read"]
+    }
     private var dirty: Bool {
-        let initial: Set<String> = service?.profile.strings("scopes").contains("pulls.read") == false ? [] : ["pulls.read"]
-        return name != (label ?? "") || !token.isEmpty || identity != .undecided || useToken || scopes != initial
+        !unconfirmed && (name != (label ?? "") || !token.isEmpty || identity != .undecided || useToken || scopes != initialScopes)
     }
 
     private var canSaveToken: Bool {
-        useToken && recovery == nil && access != nil && workspaceID != nil &&
+        !unconfirmed && useToken && recovery == nil && access != nil && workspaceID != nil &&
             !name.trimmed.isEmpty && ComponentAccountReview.validHTTPToken(token)
     }
 
@@ -71,10 +74,12 @@ struct GitHubAccountEditor: View {
                     } header: {
                         DesktopSectionHeader(recovery == nil ? L10n.text("Connect GitHub") : L10n.text("Sign in again"))
                     }
-                    if let access {
-                        options(access)
-                    } else if error == nil { ProgressView(L10n.text("Checking account options…")) }
-                }.formStyle(.desktopSettings).disabled(busy || stale)
+                    if !unconfirmed && !stale {
+                        if let access {
+                            options(access)
+                        } else if error == nil { ProgressView(L10n.text("Checking account options…")) }
+                    }
+                }.formStyle(.desktopSettings).disabled(busy)
             }
             actions
         }
@@ -96,8 +101,8 @@ struct GitHubAccountEditor: View {
         .onChange(of: ChatSession(workspace)) { close() }
         .onChange(of:workspace.componentAccountChannel) { close() }
         .onChange(of:client.epoch) { if challenge != nil { close() } }
-        .onChange(of: !busy && stale) {
-            guard !busy, stale, !closed else { return }
+        .onChange(of: !busy && stale, initial: true) {
+            guard !busy, stale, !closed, !unconfirmed else { return }
             token = ""
             guard CenterAreaStatus.current(item, in: client)?.canJoinArea == true,
                   recovery == nil else { close(); return }
@@ -109,14 +114,23 @@ struct GitHubAccountEditor: View {
         .onDisappear { stop() }
         .interactiveDismissDisabled(busy || dirty)
         .alert(L10n.text("Discard unsaved changes?"),isPresented:$discard) {
-            Button(L10n.text("Keep editing"),role:.cancel) {}
+            Button(L10n.text("Keep editing"),role:.cancel) {}.keyboardShortcut(.defaultAction)
             Button(L10n.text("Discard changes"),role:.destructive) { close() }
+        } message: {
+            Text(useToken ? ccText("The unsaved GitHub account name and token will be discarded.",
+                                   "将放弃未保存的 GitHub 账户名称和令牌。") :
+                            ccText("The unsaved GitHub account details and permissions will be discarded.",
+                                   "将放弃未保存的 GitHub 账户资料和权限选择。"))
         }
     }
 
     @ViewBuilder private func options(_ access: ComponentAccountAccess) -> some View {
         if let recovery {
-            Text(L10n.text("Sign in with the account for connection \(recovery.accountTag). Review its permissions before continuing."))
+            let peers = client.connections.filter {
+                $0["installation"] == item["id"] && $0.text("entry") == "repository"
+            }
+            let title = Self.recoveryTitle(recovery, label: label, peers: peers)
+            Text(L10n.text("Sign in with the account for connection \(title). Review its permissions before continuing."))
                 .desktopUIFont(.callout)
         } else {
             DesktopPicker(L10n.text("Connection method"), selection: $useToken, options: [
@@ -126,14 +140,19 @@ struct GitHubAccountEditor: View {
                     token = ""
                     identity = .undecided
                     name = ""
-                    scopes = ["pulls.read"]
+                    scopes = initialScopes
                     error = nil
                 }
         }
         if useToken {
             GitHubTokenNotice()
             DesktopEditableField(L10n.text("Account name"), text: $name, kind: .name)
-            DesktopEditableField(L10n.text("Access token"), text: $token, secure: true)
+            VStack(alignment: .leading, spacing: 6) {
+                DesktopEditableField(L10n.text("Access token"), text: $token, secure: true)
+                if let issue = ComponentAccountReview.httpTokenIssue(token) {
+                    Text(issue).desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                }
+            }
         } else if let service {
             GitHubAppDetails(service:service)
             let identities = ComponentSignInIdentity.choices(service.profile)
@@ -141,7 +160,7 @@ struct GitHubAccountEditor: View {
                 ComponentSignInIdentityPicker(choices:identities,selected:$identity,showsProviderNotice:false)
                     .onChange(of:identity) {
                         name = identities.first { $0.id == identity.id }?.name ?? ""
-                        scopes = ["pulls.read"]
+                        scopes = initialScopes
                         error = nil
                     }
             }
@@ -150,36 +169,54 @@ struct GitHubAccountEditor: View {
                 GitHubPermissions(offered:service.profile.strings("scopes"),scopes:$scopes)
             } header: { DesktopSectionHeader(L10n.text("Allow in Aides")) }
         } else {
-            Text(access.availability == "missingReview" ?
-                 L10n.text("GitHub App sign-in is not configured on this workspace host.") :
-                 L10n.text("Update Aides and install the official GitHub component to use GitHub App sign-in."))
+            Text(Self.unavailable(access))
                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    static func recoveryTitle(_ id: UUID, label: String?, peers: [ComponentJSON]) -> String {
+        let name = label?.trimmed.isEmpty == false ? label : peers.first { $0.fieldID == id.uuidString }?["name"]?.stringValue
+        guard let name, !name.trimmed.isEmpty else { return id.accountTag }
+        let target = ComponentJSON.object(["id": .string(id.uuidString), "name": .string(name)])
+        return ComponentConfiguration.choiceLabel(target, in: peers.filter { $0.fieldID != id.uuidString } + [target])
+    }
+
+    static func unavailable(_ access: ComponentAccountAccess) -> String {
+        guard access.pairedCallbacks else {
+            return L10n.text("Update Aides and install the official GitHub component to use GitHub App sign-in.")
+        }
+        return ComponentAccountAccess.Failure.unavailable(standard: false, status: access.availability)
     }
 
     private var actions: some View {
         SettingsActions(alignment: .trailing) {
-            Button(L10n.text("Cancel")) {
+            Button(unconfirmed ? L10n.text("Done") : L10n.text("Cancel")) {
                 if signIn != nil { stop() }
                 else if dirty { discard = true }
                 else { close() }
             }.keyboardShortcut(.cancelAction).disabled(saving)
-            if signIn != nil {
+            if signIn != nil || saving {
                 ProgressView().controlSize(.small)
-            } else if access == nil || (!useToken && service == nil) {
-                Button(L10n.text("Reload")) { access = nil; reload = UUID() }.disabled(busy)
-            } else if useToken {
-                Button(L10n.text("Connect")) { connectToken() }
-                    .disabled(busy || !canSaveToken)
-            } else {
-                Button(L10n.text("Sign in with GitHub")) { begin() }
-                    .disabled(busy || request == nil)
-                    .accessibilityIdentifier("github-device-sign-in")
+            } else if !stale && !unconfirmed {
+                if (access == nil && error != nil) || (access != nil && !useToken && service == nil) {
+                    Button(L10n.text("Reload")) { access = nil; reload = UUID() }.disabled(busy)
+                } else if useToken {
+                    Button(L10n.text("Connect")) { connectToken() }
+                        .buttonStyle(.desktopFlatProminent)
+                        .disabled(busy || !canSaveToken)
+                } else if access != nil {
+                    Button(L10n.text("Sign in with GitHub")) { begin() }
+                        .buttonStyle(.desktopFlatProminent)
+                        .disabled(busy || request == nil)
+                        .accessibilityIdentifier("github-device-sign-in")
+                }
             }
         }
     }
 
     private func discover() async {
+        guard !closed, !stale else { return }
         error = nil
         do {
             guard let channel = workspace.componentAccountChannel, let id = client.catalog?["workspaceID"]
@@ -187,9 +224,9 @@ struct GitHubAccountEditor: View {
             let options = try await ComponentAccountAccess.discover(client:client,installation:item.fieldID,
                 entry:"repository",workspace:id,local:channel == .local,standard:false)
             try Task.checkCancellation()
-            guard channel == workspace.componentAccountChannel else { throw CancellationError() }
+            guard !closed, !stale, channel == workspace.componentAccountChannel else { throw CancellationError() }
             access = options
-            if let service, !service.profile.strings("scopes").contains("pulls.read") { scopes = [] }
+            scopes = initialScopes
         } catch {
             if !Task.isCancelled { self.error = ComponentAccountAccess.Failure.message(error,browser:true) }
         }
@@ -207,6 +244,8 @@ struct GitHubAccountEditor: View {
                 guard !closed else { return }
                 connected(receipt)
                 close()
+            } catch ComponentAccountAccess.Failure.unknownResult {
+                if !Task.isCancelled && !closed { requireAccountCheck() }
             } catch is ComponentSignInIdentity.Mismatch {
                 error = L10n.text("The browser account did not match your selection. Sign in with the selected account or choose Add another account.")
             } catch {
@@ -215,6 +254,13 @@ struct GitHubAccountEditor: View {
                 }
             }
         }
+    }
+
+    private func requireAccountCheck() {
+        token = ""
+        unconfirmed = true
+        error = ccText("The host did not confirm this connection. Check Settings → Accounts before trying again.",
+                       "主机未确认此连接。请先在「设置 → 账户」中核对结果，再决定是否重试。")
     }
 
     private func close() {
@@ -248,7 +294,14 @@ struct GitHubAccountEditor: View {
                 }
                 connected(receipt)
                 close()
-            } catch { self.error = ComponentAccountAccess.Failure.message(error,browser:false) }
+            } catch {
+                guard !closed, session == ChatSession(workspace), !Task.isCancelled else { return }
+                if case ServerError.response(let status, _) = error, (400..<500).contains(status), status != 408 {
+                    self.error = ComponentAccountAccess.Failure.message(error, browser: false)
+                } else {
+                    requireAccountCheck()
+                }
+            }
         }
     }
 }
@@ -269,10 +322,19 @@ struct GitHubPermissions: View {
     var body: some View {
         Text(L10n.text("These limits apply in Aides. Review GitHub’s permissions separately and select repositories for the app installation."))
             .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-        ForEach(GitHubSignIn.permissions.filter(offered.contains),id:\.self) { scope in
+        let permissions = GitHubSignIn.permissions.filter(offered.contains)
+        ForEach(permissions, id: \.self) { scope in
             Toggle(Self.title(scope),isOn:Binding(get:{ scopes.contains(scope) },set:{ enabled in
                 if enabled { scopes.insert(scope) } else { scopes.remove(scope) }
             })).toggleStyle(.switch)
+                .accessibilityIdentifier("github-permission-" + scope)
+        }
+        if scopes.isEmpty {
+            Text(ccText("Select at least one permission to continue.", "请至少选择一项权限。"))
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+        }
+        DisclosureGroup(ccText("Permission codes", "权限代码")) {
+            ForEach(permissions, id: \.self) { scope in SettingsDetail(Self.title(scope), value: scope) }
         }
     }
 }
@@ -282,10 +344,12 @@ struct GitHubAppDetails: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:5) {
-            Text(verbatim:service.profile.text("appName") + " · @" + service.profile.text("appOwner"))
-                .desktopUIFont(.headline)
-            Text(verbatim:"github.com/login/device → api.github.com").desktopUIFont(.callout)
+            Text(verbatim: service.profile.text("appName")).desktopUIFont(.headline)
+            SettingsDetail(ccText("App owner", "应用所有者"), value: "@" + service.profile.text("appOwner"))
+            SettingsDetail(ccText("Sign in at", "登录地址"), value: GitHubSignIn.verification.absoluteString)
+            SettingsDetail(ccText("Service", "服务"), value: GitHubSignIn.origin)
             Link(L10n.text("Review the app and select repositories on GitHub"),destination:service.installationURL)
+                .desktopLink().fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -300,7 +364,7 @@ struct GitHubCodePanel: View {
         ScrollView {
             VStack(alignment:.leading,spacing:15) {
                 GitHubAppDetails(service:service)
-                LabeledContent(L10n.text("Account name"),value:name)
+                SettingsDetail(L10n.text("Account name"), value: name)
                 Text(L10n.text("Only approve a request you just started here. Check the app and owner. Never use a code from a chat or another person."))
                     .desktopUIFont(.body,weight:.medium)
                 Text(verbatim:code).desktopUIFont(.largeTitle,weight:.semibold,design:.monospaced)
@@ -310,6 +374,7 @@ struct GitHubCodePanel: View {
                     Text(L10n.text("Code expires in \(seconds) seconds.")).desktopUIFont(.callout)
                 }
                 Link(L10n.text("Enter the code at github.com/login/device"),destination:GitHubSignIn.verification)
+                    .desktopLink().fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("github-device-open")
                 Text(L10n.text("Waiting for browser sign-in…")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,8)
@@ -330,7 +395,9 @@ struct GitHubAuthorizationManagement: View {
             Text(L10n.text("Disconnecting stops access in Aides. Revoke your own authorization on GitHub. Suspending an installation blocks the app for everyone using it on that account."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             Link(L10n.text("Manage your GitHub authorization"),destination:URL(string:"https://github.com/settings/apps/authorizations")!)
+                .desktopLink().fixedSize(horizontal: false, vertical: true)
             Link(L10n.text("Manage GitHub App installations"),destination:URL(string:"https://github.com/settings/installations")!)
+                .desktopLink().fixedSize(horizontal: false, vertical: true)
         }
     }
 }
