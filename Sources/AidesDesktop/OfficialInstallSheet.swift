@@ -234,6 +234,7 @@ struct OfficialInstallSheet: View {
                 }
             }.padding(.horizontal, 22).padding(.vertical, 15)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("official-review")
     }
 
