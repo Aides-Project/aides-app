@@ -212,6 +212,9 @@ extension TurnSession {
             }
         }
         var instructions = lookup ? lookupInstructions : base.applicationInstructions
+        if request.basis?.recall == .selectedOnly {
+            instructions += "\nUse only this turn's selected materials as evidence. A selected skill can guide formatting only. Say if the materials do not establish the answer."
+        }
         if !lookup && (!base.attachments.isEmpty || selected.contains(where: { $0.source.position.hasPrefix("p. ") })) {
             instructions += "\nCite the actual page, line or time when relevant. Only included material is available. OCR and transcripts can be wrong. Do not infer visual properties without matching images."
         }

@@ -5,6 +5,18 @@ import Testing
 @testable import AidesServer
 
 struct HistoryPrecisionTests {
+    @Test func currentUserChoosesTheSourceBoundary() {
+        for text in ["仅分析附件、不要参考过去信息。","请以附件为唯一来源。",
+                     "Check this in the selected file only.","Use just the selected documents."] {
+            #expect(RecallPolicy(text) == .selectedOnly)
+        }
+        for text in ["只读所选账簿的这几条。", "不要只看附件，查另一个文档。","Do not only use the attachment.",
+                     "原文说‘只看文件’，请对比其他资料。", "Compare this attachment with other sources."] {
+            #expect(RecallPolicy(text) == .standard)
+        }
+        #expect(RecallPolicy("不要参考过去信息。请查一下资料。") == .excluded)
+    }
+
     @Test func codeMatchesPreferTheActiveTaskAndDoNotInterpretHypotheses() throws {
         let first = Message("Archive RZ38 label BD22",role:.user)
         let change = Message("Archive RZ38 label now CF17",role:.user)

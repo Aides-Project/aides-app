@@ -115,16 +115,17 @@ struct WorkspaceReadBasis: Codable, Sendable {
     }
 
     init(in state: ServerState, scope: ResolvedScope? = nil, local: Bool = true, cloudLookup: Bool = false,
-         recall: Bool = true) throws {
+         recall: Bool = true, selectedKinds: Set<WorkspaceSourceKind>? = nil) throws {
         var entries: [String: [String: String]] = [:]
         for adapter in WorkspaceAdapters.all {
+            if let selectedKinds, adapter.kinds.isDisjoint(with: selectedKinds) { continue }
             if !recall && (adapter.kinds.contains(.memory) || adapter.kinds.contains(.message)) { continue }
             entries[Self.name(adapter)] = try adapter.freeze(in: state)
         }
         grants = entries
         // An explicit selection or owner handoff may need frozen references
         // even though the model cannot discover additional sources.
-        guard local || cloudLookup else { return }
+        guard selectedKinds == nil, local || cloudLookup else { return }
         // A capability hint only. Never expose a new planner tool merely
         // because a cutoff or the current conversation was recorded.
         let business = entries.values.contains { items in

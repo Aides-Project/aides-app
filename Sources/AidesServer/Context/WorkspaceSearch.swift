@@ -85,7 +85,7 @@ extension OperationGateway {
                          host: Host? = nil, store: StateStore<ServerState>? = nil) async throws -> WorkspaceSearchPage {
         let reader = try WorkspaceReader(caller, policy: policy, in: state)
         let query = search.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard search.workspace == reader.subject.workspace,
+        guard reader.request?.basis?.recall != .selectedOnly, search.workspace == reader.subject.workspace,
               try WorkspaceReader.matches(search.draft, scope: reader.scope, in: state),
               reader.local || reader.request?.selection?.lookup == true else { throw Abort(.forbidden) }
         guard !query.isEmpty, search.query.utf8.count <= 512, (1...40).contains(search.limit),
@@ -103,7 +103,7 @@ extension OperationGateway {
         for adapter in WorkspaceAdapters.all {
             if let kind = search.kind, !adapter.kinds.contains(kind) { continue }
             // A broad search may still have legitimate non-history targets.
-            if reader.request?.basis?.recall == .excluded,
+            if reader.request?.basis?.recall?.excludesHistory == true,
                adapter.kinds.contains(.message) || adapter.kinds.contains(.memory) { continue }
             try Task.checkCancellation()
             let current = await store?.snapshot() ?? state

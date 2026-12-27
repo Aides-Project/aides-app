@@ -168,7 +168,7 @@ extension ServerState {
     }
 
     func automaticAllowed(for request: ContextRequest) -> Bool {
-        guard request.basis?.recall != .excluded else { return false }
+        guard request.basis?.recall?.excludesHistory != true else { return false }
         guard includesOriginal(request.origin, through: request.cutoff) else { return false }
         guard request.scope.path.allSatisfy({ disabledMemory?.contains($0) != true }) else { return false }
         guard let basis = request.basis else { return request.scope.revision == contextRevision }

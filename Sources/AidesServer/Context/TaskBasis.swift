@@ -60,6 +60,7 @@ struct TaskBasis: Codable, Sendable {
     // Absent on pre-upgrade turns. Resume must never infer a new ceiling.
     var workspaceRead: WorkspaceReadBasis?
     var recall: RecallPolicy?
+    var scopedRecall: Bool?
     var displayWidgetStamp: String?
 
     static func fingerprint(_ value: some Encodable) throws -> String {
@@ -113,13 +114,28 @@ extension ContextRequest {
             throw StorageError("The original request could not be verified.")
         }
         let recall = RecallPolicy(message.text)
-        if recall == .excluded, selection?.reference != nil ||
+        if recall.excludesHistory, selection?.reference != nil ||
             selection?.workspaceSources?.contains(where: { $0.kind == .memory || $0.kind == .message }) == true {
             throw StorageError("Remove the prior source or clarify which material to use.")
         }
         let approved = Set(selection?.approved ?? [])
         let local = model.kind.isLocal
         let report = selection?.analysisConnector != nil || selection?.reportCanvas != nil
+        let exclusive = recall == .selectedOnly
+        let sources = selection?.workspaceSources ?? []
+        let copies = Set(selection?.documents ?? [])
+        if exclusive {
+            guard !copies.isEmpty || !sources.isEmpty || state.pendingChatAttachments?[taskID]?.files.isEmpty == false else {
+                throw StorageError("Select a document or attach the material to use for this message.")
+            }
+            guard sources.allSatisfy({ $0.kind == .document || $0.kind == .file }),
+                  !report, selection?.record == nil, selection?.analysisDocuments == nil,
+                  selection?.canvasSummary == nil, selection?.canvasRevision == nil,
+                  sensitiveReply == nil, work.handoffID == nil, projectWork == nil, editIntent == nil,
+                  deviceTurn?.action == nil else {
+                throw StorageError("Review the selected material separately from other sources and actions.")
+            }
+        }
         if report {
             guard selection?.acceptsReport(local: local) == true, sensitiveReply == nil,
                   handoffDigest == nil, !work.approvedCloud else {
@@ -133,7 +149,7 @@ extension ContextRequest {
         var grants = [String: String]()
         var selected = [UUID]()
         for note in state.context.notes.values where scope.path.contains(note.scope) &&
-            (recall != .excluded || note.type == .instruction) &&
+            (!recall.excludesHistory || (!exclusive && note.type == .instruction)) &&
             note.availableForRead(through: cutoff) &&
             (local || (note.eligible && approved.contains(note.id))) {
             notes[note.id.uuidString] = try TaskBasis.fingerprint(note)
@@ -143,12 +159,24 @@ extension ContextRequest {
         let skipCatalog = selection == nil && TurnSession.isGreeting(message.text)
         for binding in skipCatalog ? [] : state.bindings ?? [] where binding.enabled && state.componentsAllowed(binding) && state.bindingInTime(binding.id) && binding.area == scope.areaID &&
             (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID })) {
+            // A method may need a connector installed. Its presence grants
+            // neither operation access nor permission to search sibling copies.
+            if exclusive {
+                switch binding.kind {
+                case .skill: guard selection?.skill == binding.id else { continue }
+                case .connector:
+                    guard selection?.skill != nil || state.documents?.contains(where: {
+                        $0.binding == binding.id && copies.contains($0.id)
+                    }) == true else { continue }
+                default: continue
+                }
+            }
             guard let package = state.installed?[binding.component] else { continue }
             if packages[binding.component] == nil {
                 packages[binding.component] = try TaskBasis.fingerprint(package)
             }
             bindings[binding.id.uuidString] = try TaskBasis.fingerprint(binding)
-            if !report, binding.kind == .connector, let settings = state.components.settings[binding.id],
+            if !exclusive, !report, binding.kind == .connector, let settings = state.components.settings[binding.id],
                local || (binding.eligible && selection?.lookup == true && approved.contains(binding.id)) {
                 if approved.contains(binding.id) { selected.append(binding.id) }
                 grants[binding.id.uuidString] = try state.agentGrant(binding, settings)
@@ -159,6 +187,7 @@ extension ContextRequest {
         }.map(\.id))
         for binding in state.bindings ?? [] where connectors.contains(binding.id) {
             for doc in state.contextDocuments(binding,local:local) where (!report && local) || approved.contains(doc.id) {
+                if exclusive && !copies.contains(doc.id) { continue }
                 documents[doc.id.uuidString] = try TaskBasis.fingerprint(doc)
             }
         }
@@ -193,12 +222,14 @@ extension ContextRequest {
             basis?.displayWidgetStamp = stamp
         }
         basis?.recall = recall
-        if !skipCatalog, !report, sensitiveReply == nil, work.handoffID == nil, projectWork == nil,
+        basis?.scopedRecall = true
+        if !skipCatalog, !report, !exclusive || !sources.isEmpty, sensitiveReply == nil, work.handoffID == nil, projectWork == nil,
            selection?.analysisDocuments == nil, selection?.canvasSummary == nil, selection?.canvasRevision == nil,
            local || selection?.lookup == true || selection?.workspaceSources != nil ||
             (try? AreaHandoffIntent.parse(message.text, areas: state.app.areas)) != nil {
             let workspaceRead = try WorkspaceReadBasis(in: state, scope: scope, local: local,
-                cloudLookup: work.approvedCloud && selection?.lookup == true, recall: recall != .excluded)
+                cloudLookup: work.approvedCloud && selection?.lookup == true, recall: !recall.excludesHistory,
+                selectedKinds: exclusive ? Set(sources.map(\.kind)) : nil)
             basis?.workspaceRead = workspaceRead
         }
         for source in selection?.workspaceSources ?? [] {
