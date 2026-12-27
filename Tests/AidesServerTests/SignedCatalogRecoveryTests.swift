@@ -84,16 +84,15 @@ struct SignedCatalogRecoveryTests {
         defer { f.dispose() }
         let initial = previous.source("index")
         let entries = try await install(initial, in:f)
-        let workspace = try #require(await f.service.store.snapshot().workspaceID)
-        try await f.perform("areaEnabled", ["workspaceID":.id(workspace),
-            "area":.id(f.area.id), "enabled":.bool(false)])
+        try await f.migrateLegacyPause(in: f.area.id)
         let interruptedID = try entries[0].field("id")
         _ = try await f.service.revoke(f.device.id)
         let service = try await AidesService(host:f.service.host)
         let before = await service.store.snapshot()
         let installed = try #require(before.installed)
         try #require(installed.count == entries.count && before.app.devices.isEmpty && before.tokenOwners.isEmpty)
-        try #require(!before.componentsEnabled(f.area.id))
+        let disabled = try #require(before.components.activationChoices)
+        try #require(!disabled.isEmpty && disabled.allSatisfy { !$0.enabled })
         await #expect(throws:(any Error).self) {
             try await f.gateway.manage(request, device:f.device.id, service:service, distribution:initial)
         }
@@ -116,7 +115,9 @@ struct SignedCatalogRecoveryTests {
         let reopened = try await AidesService(host:f.service.host)
         let after = await reopened.store.snapshot()
         #expect(after.app.devices.isEmpty && after.tokenOwners.isEmpty)
-        #expect(after.componentMembership == before.componentMembership && !after.componentsEnabled(f.area.id))
+        #expect(after.componentMembership == before.componentMembership && after.componentsEnabled(f.area.id))
+        #expect(try TaskBasis.fingerprint(after.components.activationChoices) == TaskBasis.fingerprint(disabled))
+        #expect(after.components.pauseMigrationNotices == before.components.pauseMigrationNotices)
         #expect(after.bindings?.isEmpty != false && after.components.connections.isEmpty)
         #expect(after.installed?.count == installed.count)
         let peer = try await reopened.pair(code:reopened.host.createInvite(), name:"Returning client")
@@ -285,13 +286,19 @@ extension SignedCatalogRecoveryTests {
         try await f.join(old)
         try await bind(fields)
         let before = await f.service.store.snapshot()
-        let active = try #require(before.bindings?.first)
-        _ = try before.activeBinding(active.id)
-        let workspace = try #require(before.workspaceID)
+        let first = try #require(before.bindings?.first)
+        var active = try before.activeBinding(first.id)
         for enabled in [false,true] {
-            try await f.perform("areaEnabled", ["workspaceID":.id(workspace), "area":area, "enabled":.bool(enabled)])
+            var edit = fields
+            edit["id"] = .id(active.id)
+            edit["version"] = .int(active.version)
+            edit["enabled"] = .bool(enabled)
+            try await bind(edit)
             let snapshot = await f.service.store.snapshot()
             #expect(((try? snapshot.activeBinding(active.id)) != nil) == enabled)
+            let updated = try #require(snapshot.bindings?.first { $0.id == first.id })
+            #expect(updated.version > active.version && updated.generation != active.generation)
+            active = updated
         }
         let source = mirror.source("index")
         let rows = try await f.service.componentUpdates.scan(.periodic, service:f.service, gateway:f.gateway,

@@ -105,9 +105,9 @@ struct ComponentTranslationUpdateTests {
                 binding.enabled = area.id != paused.id
                 try state.bind(binding)
             }
-            state.components.pausedAreas = [paused.id]
             state.installed?[key]?.updatePolicy = nil // previously installed without a user override
         }
+        try await f.migrateLegacyPause(in: paused.id)
         let before = await f.service.store.snapshot()
         let firstCatalog = try await f.perform("catalog", ["localeCapability":.int(3)])
         try await f.remote.localized("1.0.1")
@@ -128,7 +128,10 @@ struct ComponentTranslationUpdateTests {
         #expect(row["localeStamp"] != firstCatalog["installations"]?.list.first?["localeStamp"])
         #expect(row["locales"]?["zh-Hans"]?["draft.title"] == .string("手稿"))
         #expect(after.componentMembership == before.componentMembership)
-        #expect(after.components.pausedAreas == [paused.id])
+        #expect(after.components.pausedAreas == nil && after.componentsEnabled(paused.id))
+        #expect(after.bindings?.first { $0.area == paused.id }?.enabled == false)
+        #expect(after.bindings?.first { $0.area == f.area.id }?.enabled == true)
+        #expect(after.components.pauseMigrationNotices == before.components.pauseMigrationNotices)
         #expect(try TaskBasis.fingerprint(after.bindings) == TaskBasis.fingerprint(before.bindings))
         try await f.remote.localized("1.0.2")
         let review = try await f.perform("updates", ["fresh":.bool(true)])

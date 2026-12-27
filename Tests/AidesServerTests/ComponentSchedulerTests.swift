@@ -4,6 +4,26 @@ import Network
 import Testing
 @testable import AidesServer
 
+extension ComponentUpdateTests.Fixture {
+    /// Model the upgrade of an existing installation. New-format stores
+    /// must only commit the migrated per-feature choices, never an old switch.
+    func migrateLegacyPause(in target: UUID) async throws {
+        try await service.store.update { state in
+            let members = try #require(state.componentMembership[target])
+            state.components.pausedAreas = [target]
+            let migrated = try state.migratePausedComponents(registry: gateway.registry)
+            try #require(migrated && state.components.pausedAreas == nil)
+            try #require(state.componentMembership[target] == members)
+            for key in members {
+                let choices = state.components.activationChoices?.filter {
+                    $0.area == target && $0.installation.uuidString == key
+                }
+                try #require(choices?.isEmpty == false && choices?.allSatisfy { !$0.enabled } == true)
+            }
+        }
+    }
+}
+
 struct ComponentSchedulerTests {
     typealias Fixture = ComponentUpdateTests.Fixture
 
@@ -52,11 +72,12 @@ struct ComponentSchedulerTests {
         let f = try await Fixture()
         defer { f.dispose() }
         let item = try await f.install("Aides-Project/comp-writing")
+        try await f.join(item)
+        try await f.migrateLegacyPause(in: f.area.id)
         try await f.service.store.update { state in
             state.installed?[item.storageKey]?.updatePolicy = nil // Before the explicit policy setting
             state.app.devices = []
             state.tokenOwners = [:]
-            state.components.pausedAreas = [f.area.id]
         }
         try await f.remote.publish("1.0.1")
         let priorRequests = await f.remote.requests.count
@@ -71,7 +92,10 @@ struct ComponentSchedulerTests {
         let result = await f.service.store.snapshot()
         #expect(await f.remote.requests.count == priorRequests + 3)
         #expect(result.installed?[item.storageKey]?.manifest.version == "1.0.1")
-        #expect(!result.componentsEnabled(f.area.id) && result.app.devices.isEmpty)
+        #expect(result.componentsEnabled(f.area.id) && result.app.devices.isEmpty)
+        #expect(result.componentMembership[f.area.id] == [item.storageKey])
+        #expect(result.components.activationChoices?.map(\.enabled) == [false])
+        #expect(result.bindings?.isEmpty != false)
         #expect(try f.gateway.policy.componentMaintenance(in:result).device == nil)
         let prior = await f.remote.requests.count
         let now = ContinuousClock.now
