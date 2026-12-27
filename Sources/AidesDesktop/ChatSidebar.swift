@@ -182,13 +182,15 @@ struct ChatSidebarRow: View {
 }
 
 enum SidebarRowActions {
-    case project(enabled: Bool, settings: () -> Void, newChat: () -> Void)
+    case project(enabled: Bool, id: UUID, activityEnabled: Bool, activity: (() -> Void)?,
+                 settings: () -> Void, newChat: () -> Void)
     case archive(enabled: Bool, action: () -> Void)
 }
 
 struct SidebarListRow<Content: View>: View {
     @Environment(\.desktopTypography) private var typography
     @Environment(\.appearsActive) private var active
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.desktopPalette) private var palette
     var selected = false
@@ -200,18 +202,26 @@ struct SidebarListRow<Content: View>: View {
 
     @ViewState private var isHovering = false
     @ViewState private var hoveredIcon: String?
-    private enum Control: Hashable { case row, settings, action }
+    private enum Control: Hashable { case row, activity, settings, action }
     @FocusState private var focusedControl: Control?
+    @AccessibilityFocusState private var readerControl: Control?
+
+    private var isProject: Bool {
+        if case .project = rowActions { return true }
+        return false
+    }
 
     private var hovered: Bool { isEnabled && active && isHovering }
     private var showsActions: Bool {
-        if case .project = rowActions { return true }
+        if isProject {
+            return active && isEnabled && (isHovering || focusedControl != nil || readerControl != nil)
+        }
         return selected || hovered || focusedControl != nil
     }
 
     var body: some View {
         HStack(spacing: 0) {
-            let button = Button(action: action) {
+            let button = Button { perform(action) } label: {
                 content()
                     .desktopUIFont(.body, weight: selected ? .medium : .regular)
                     .foregroundStyle(selected ? palette.selection.foreground : palette.text.color)
@@ -223,23 +233,32 @@ struct SidebarListRow<Content: View>: View {
             }
             .buttonStyle(.plain)
             .help(labelHelp)
-            .focused($focusedControl, equals: .row)
             .accessibilityAddTraits(selected ? .isSelected : [])
 
-            if let shortcut {
-                button.focusable(true).modifier(shortcut)
+            if case let .project(_, id, _, _, _, _) = rowActions {
+                projectControl(button, control: .row, action: action)
+                    .accessibilityIdentifier("project-settings-row-" + id.uuidString)
+            } else if let shortcut {
+                button.focused($focusedControl, equals: .row).focusable(true).modifier(shortcut)
             } else {
-                button
+                button.focused($focusedControl, equals: .row)
             }
 
             if let rowActions {
                 HStack(spacing: 3) {
                     switch rowActions {
-                    case let .project(enabled, settings, newChat):
-                        rowButton("folder.badge.gearshape", title: "Project Settings", enabled: enabled, action: settings)
-                            .focused($focusedControl, equals: .settings)
-                        rowButton(newChatSymbol, title: "New Chat", enabled: enabled, action: newChat)
-                            .focused($focusedControl, equals: .action)
+                    case let .project(enabled, id, activityEnabled, activity, settings, newChat):
+                        if let activity {
+                            projectButton("clock.arrow.circlepath", title: "Activity", control: .activity,
+                                          enabled: activityEnabled, action: activity)
+                                .accessibilityIdentifier("project-activity-" + id.uuidString)
+                        }
+                        projectButton("folder.badge.gearshape", title: "Project Settings", control: .settings,
+                                      enabled: enabled, action: settings)
+                            .accessibilityIdentifier("project-settings-" + id.uuidString)
+                        projectButton(newChatSymbol, title: "New Chat", control: .action,
+                                      enabled: enabled, action: newChat)
+                            .accessibilityIdentifier("project-new-chat-" + id.uuidString)
                     case let .archive(enabled, archive):
                         rowButton("archivebox", title: "Archive chat", enabled: enabled, action: archive)
                             .focused($focusedControl, equals: .action)
@@ -247,7 +266,7 @@ struct SidebarListRow<Content: View>: View {
                     }
                 }
                 .padding(.trailing, 4)
-                .opacity(showsActions ? 1 : 0.001)
+                .opacity(isProject || showsActions ? 1 : 0.001)
                 .allowsHitTesting(showsActions)
             }
         }
@@ -260,6 +279,41 @@ struct SidebarListRow<Content: View>: View {
             isHovering = inside
             if !inside { hoveredIcon = nil }
         }
+        .onChange(of: active) { _, active in
+            if !active, isProject {
+                isHovering = false
+                hoveredIcon = nil
+            }
+        }
+    }
+
+    private func perform(_ action: () -> Void) {
+        // A click can leave a keyboard focus ring on the button, including
+        // after a sheet closes. Only keyboard navigation should retain it.
+        if isProject, let event = NSApp?.currentEvent,
+           event.type == .leftMouseDown || event.type == .leftMouseUp {
+            focusedControl = nil
+        }
+        action()
+    }
+
+    private func projectControl(_ button: some View, control: Control, enabled: Bool = true,
+                                action: @escaping () -> Void) -> some View {
+        button
+            .focusable(enabled && isEnabled)
+            .focused($focusedControl, equals: control)
+            .accessibilityFocused($readerControl, equals: control)
+            .onKeyPress(keys: [.return, .space], phases: .down) { press in
+                guard active, enabled, isEnabled, press.modifiers.isEmpty else { return .ignored }
+                action()
+                return .handled
+            }
+    }
+
+    private func projectButton(_ icon: String, title: LocalizedText, control: Control,
+                               enabled: Bool, action: @escaping () -> Void) -> some View {
+        let button = rowButton(icon, title: title, enabled: enabled, action: action)
+        return projectControl(button, control: control, enabled: enabled, action: action)
     }
 
     private func rowButton(
@@ -267,12 +321,20 @@ struct SidebarListRow<Content: View>: View {
     ) -> some View {
         let caption = L10n.text(title)
         let highlighted = enabled && hovered && hoveredIcon == icon
-        return Button(action: action) {
-            Image(systemName: icon)
+        return Button { perform(action) } label: {
+            let image = Image(systemName: icon)
                 .desktopUIFont(.caption, weight: .medium)
                 .foregroundStyle(highlighted ? palette.link : palette.secondary.color)
                 .frame(width: typography.controlHeight(21), height: typography.controlHeight(23))
                 .contentShape(.rect)
+            if isProject {
+                // Keep the buttons in the tab and accessibility order even
+                // while the graphics are hidden and pointer hits are off.
+                image.opacity(showsActions ? 1 : 0)
+                    .animation(showsActions && !reduceMotion ? .easeOut(duration: 0.12) : nil, value: showsActions)
+            } else {
+                image
+            }
         }
         .buttonStyle(.plain)
         .accessibilityLabel(caption)
