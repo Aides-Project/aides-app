@@ -665,7 +665,18 @@ struct WorkspaceView: View {
                 activity: activity, collapsedPages: $navigation.collapsedPages, collapsedProjects: $navigation.collapsedProjects,
                 openSettings: { showPage(.areaSettings, in: area.id) },
                 newProject: { creationSheet = .project(area.id) },
-                adoptProject: { projectID in Task { await workspace.adoptProject(projectID, into: area.id) } }
+                adoptProject: { request in
+                    Task {
+                        guard lease == routeLease, canCreate, location == navigation.location,
+                              request.area == area.id, request.current(in: workspace) else { return }
+                        await workspace.adoptProject(request.project, into: area.id)
+                        guard lease == routeLease, location == navigation.location,
+                              workspace.state.projects.contains(where: { $0.id == request.project && $0.areaID == area.id })
+                        else { return }
+                        navigation.collapsedProjects.remove(request.project)
+                        scrollPositions[location, default: ScrollPosition(edge: .top)].scrollTo(id: request.project, anchor: .top)
+                    }
+                }
             )
         }
         return ChatSidebar(

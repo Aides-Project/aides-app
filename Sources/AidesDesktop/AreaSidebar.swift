@@ -17,7 +17,7 @@ struct ChatSidebarArea {
     @Binding var collapsedProjects: Set<UUID>
     let openSettings: () -> Void
     let newProject: () -> Void
-    let adoptProject: (UUID) -> Void
+    let adoptProject: (SidebarProjectAssignment) -> Void
 
     @MainActor func activityButton(palette: DesktopPalette) -> some View {
         SidebarListRow(selected: current == .activity, rowActions: nil,
@@ -57,6 +57,8 @@ struct AreaSidebar: View {
     let archiveChat: (UUID) -> Void
     let openChat: (UUID) -> Void
 
+    @ViewState private var assignment: SidebarProjectAssignment?
+
     private var showsPages: Bool { !area.collapsedPages.contains(area.id) }
 
     var body: some View {
@@ -95,24 +97,45 @@ struct AreaSidebar: View {
         ChatSidebarSection(title: L10n.text("Projects"), add: canEdit ? area.newProject : nil,
                            addTitle: L10n.text("New Project")) {
             if !area.legacyProjects.isEmpty {
-                Menu {
+                DesktopActionMenu {
                     ForEach(area.legacyProjects) { project in
-                        Button(project.name) { area.adoptProject(project.id) }
+                        Button(SidebarProjectAssignment.label(project, in: area.workspace.state.projects)) {
+                            assignment = SidebarProjectAssignment(project: project, area: area.id, workspace: area.workspace)
+                        }
                     }
                 } label: {
                     Label(L10n.text("Assign to This Area"), systemImage: "folder.badge.plus")
                         .desktopUIFont(.callout)
                 }
+                .controlSize(.small)
                 .padding(.horizontal, 8)
                 .disabled(!canEdit)
                 .accessibilityIdentifier("adopt-legacy-project")
             }
-            ForEach(area.projects) { project in
-                ProjectSidebarRow(workspace: area.workspace, project: project,
-                    chats: chatsByProject[project.id, default: []],
-                    selection: selection, canEdit: canEdit,
-                    collapsed: area.$collapsedProjects,
-                    newChat: { newChat(project.id) }, archiveChat: archiveChat, openChat: openChat)
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(area.projects) { project in
+                    ProjectSidebarRow(workspace: area.workspace, project: project,
+                        title: SidebarProjectAssignment.label(project, in: area.projects), chats: chatsByProject[project.id, default: []],
+                        selection: selection, canEdit: canEdit,
+                        collapsed: area.$collapsedProjects,
+                        newChat: { newChat(project.id) }, archiveChat: archiveChat, openChat: openChat)
+                        .id(project.id)
+                }
+            }.scrollTargetLayout()
+        }
+        .alert(L10n.text("Assign to This Area"), isPresented: Binding(
+            get: { assignment != nil }, set: { if !$0 { assignment = nil } }
+        ), presenting: assignment) { request in
+            Button(L10n.text("Assign to This Area")) { area.adoptProject(request) }
+                .disabled(!canEdit || !request.current(in: area.workspace))
+            Button(L10n.text("Cancel"), role: .cancel) {}.keyboardShortcut(.defaultAction)
+        } message: { request in
+            if request.current(in: area.workspace) {
+                Text(L10n.text("Assign \(request.projectName) and its chats to \(request.areaName)?") + "\n\n" +
+                     ccText("The Area’s instructions and component permissions will apply. You can’t move this project to another Area.",
+                            "该领域的指令和组件权限将适用。分配后无法将项目改到其他领域。"))
+            } else {
+                Text(ccText("The project or workspace changed. Cancel and check again.", "项目或工作区已变化，请取消并重新核对。"))
             }
         }
     }
@@ -152,6 +175,7 @@ private struct ProjectSidebarRow: View {
     @Environment(\.desktopTypography) private var typography
     let workspace: Workspace
     let project: Project
+    let title: String
     let chats: [Chat]
     let selection: UUID?
     let canEdit: Bool
@@ -168,9 +192,9 @@ private struct ProjectSidebarRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             SidebarListRow(rowActions: .project(enabled: canEdit, settings: { showsSettings = true }, newChat: newChat),
-                           labelHelp: project.name, action: toggleExpanded) {
+                           labelHelp: title, action: toggleExpanded) {
                 Label {
-                    Text(project.name)
+                    Text(verbatim: title).truncationMode(.middle)
                 } icon: {
                     Image(systemName: isExpanded ? "folder.badge.plus" : "folder.badge.minus")
                         .frame(width: typography.controlHeight(22))
