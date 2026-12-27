@@ -202,7 +202,10 @@ extension TurnSession {
                catalog.notes.contains(where: { $0.id == item.source.id && $0.reusableLocalFact }) {
                 dependencies.standing.insert(key)
             }
-            blocks.append(ContextBlock(item.kind, citation: key, label: item.label, text: item.text))
+            var block = ContextBlock(item.kind, citation:key, label:item.label, text:item.text)
+            if lookup && item.kind == .progress && item.source.id == request.taskID &&
+                !isDevice && !offers.isEmpty { block.offers = offers }
+            blocks.append(block)
             if item.kind != .progress || item.source.id != request.taskID {
                 trace.sources.append(.init(id: key, kind: item.kind, location: item.source, label: item.label))
             }
@@ -211,7 +214,7 @@ extension TurnSession {
                 if item.kind == .history && favored.contains(item.source) { priority.insert(key) }
             }
         }
-        var instructions = lookup ? lookupInstructions : base.applicationInstructions
+        var instructions = lookup ? Lookup.rules : base.applicationInstructions
         if request.basis?.recall == .selectedOnly {
             instructions += "\nUse only this turn's selected materials as evidence. A selected skill can guide formatting only. Say if the materials do not establish the answer."
         }
@@ -243,6 +246,7 @@ extension TurnSession {
             instructions += "\nA separate widget may be displayed by the host. Its contents are unavailable to you. Never infer its data or claim a successful widget read."
         }
         if request.deviceTurn != nil { instructions += "\n" + DeviceTurn.instructions }
+        if lookup { instructions += "\n" + lookupFormat }
         let input = ModelContext(applicationInstructions: instructions,
             preference: lookup ? nil : base.preference, history: lookup ? [] : recent,
             currentMessage: base.currentMessage, attachments: lookup ? [] : base.attachments)

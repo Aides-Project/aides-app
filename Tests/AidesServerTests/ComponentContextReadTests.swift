@@ -51,7 +51,9 @@ struct ComponentContextReadTests {
         let base = try ChatContextPreparation.prepare(work:fixture.work, model:model, snapshot:state)
         var turn = try await TurnSession(request,latest:latest,work:fixture.work,model:model,registry:registry,base:base,componentStore:store)
         let planner = try turn.plan(.lookup,model:model).input.reviewableText()
-        #expect(planner.contains("o1 Local fixture"))
+        #expect(planner.contains(#""handle":"o1","name":"Local fixture"#))
+        #expect(planner.contains(#""op":"read_operation""#))
+        #expect(!planner.contains("o1 Local fixture"))
         #expect(!planner.contains("Not permitted") && !planner.contains("Not exported") && !planner.contains("synthetic-private-record"))
         let invalid = #"{"requests":[{"op":"read_operation","handle":"o1","input":{},"url":"https://bad.example/"}]}"#
         #expect(throws:(any Error).self) { try Lookup.parse(invalid) }
@@ -168,7 +170,7 @@ extension ComponentContextReadTests {
         let messages = String(decoding: try AppJSON.encoder().encode(afterPages.app.chats), as: UTF8.self)
         let direct = try turn.plan(.reply, model: fixture.model).input.reviewableText()
         let directory = try turn.plan(.lookup, model: fixture.model).input.reviewableText()
-        #expect(directory.contains("o1 Counters"))
+        #expect(directory.contains(#""handle":"o1","name":"Counters"#))
         #expect(![messages, direct, directory].contains { $0.contains("private-count-") })
         let lookup = #"{"requests":[{"op":"read_operation","handle":"o1","input":{"limit":1}}]}"#
         let result = try await turn.evaluate(lookup, latest: latest)

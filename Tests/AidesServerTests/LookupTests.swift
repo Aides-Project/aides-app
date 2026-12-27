@@ -94,7 +94,8 @@ extension LookupTests {
         #expect(try await turn.consume(choice, latest: fixedState(state)))
         #expect(try await !turn.consume(choice, latest: fixedState(state)))
         let followUp = try turn.plan(.lookup, model: model).input.reviewableText()
-        #expect(followUp.contains("a1 supplement"))
+        #expect(followUp.contains(#""handle":"a1","name":"supplement"#))
+        #expect(!followUp.contains(#""handle":"s1""#))
         #expect(try await turn.consume(#"{"requests":[{"op":"read_resource","handle":"a1"}]}"#, latest: fixedState(state)))
         await #expect(throws: StorageError.self) { try await turn.consume(#"{"requests":[{"op":"read_resource","handle":"a9"}]}"#, latest: fixedState(state)) }
         let plan = try turn.plan(.reply, model: model)

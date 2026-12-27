@@ -70,16 +70,40 @@ extension WorkspaceSource {
 
 /// Only these fields may be serialized as an additional model block.
 public struct ContextBlock: Codable, Sendable, Equatable {
+    /// A host-issued token is distinct from the untrusted display string.
+    /// These fields carry no authority and are omitted for ordinary blocks.
+    package struct Offer: Codable, Sendable, Equatable {
+        package let handle: String
+        package let name: String
+        package let op: String
+
+        package init(_ handle: String, _ name: String, op: String) {
+            self.handle = handle
+            self.name = name
+            self.op = op
+        }
+    }
+
     public let kind: ContextKind
     public let citation: String
     public let label: String
-    public let text: String
+    private let body: String
+    package var offers: [Offer]?
+
+    private enum CodingKeys: String, CodingKey { case kind, citation, label, body = "text", offers }
+
+    /// Retain the human-readable catalog for in-process consumers. The
+    /// model sees each offer exactly once, through the JSON encoder above.
+    public var text: String {
+        guard let offers else { return body }
+        return (offers.map { $0.handle + " " + $0.name } + [body]).joined(separator:"\n")
+    }
 
     public init(_ kind: ContextKind, citation: String, label: String, text: String) {
         self.kind = kind
         self.citation = citation
         self.label = label
-        self.text = text
+        self.body = text
     }
 }
 
