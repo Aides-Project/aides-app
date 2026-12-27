@@ -13,17 +13,33 @@ struct HomeOverviewQuery {
     var terms: [String] = []
     var position: Int?
     var recent = false
+    private var exact = false
+    private var fromDevice = false
 
     init(_ question: String) {
-        let text = question.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        // A quoted title may itself contain words like "running" or "first".
+        var body = question
+        for (start, end) in [("“", "”"), ("\"", "\""), ("「", "」"), ("《", "》")] {
+            guard let a = body.range(of: start), let b = body[a.upperBound...].range(of: end) else { continue }
+            let name = String(body[a.upperBound..<b.lowerBound]).trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty else { continue }
+            terms = [name]
+            exact = true
+            body.removeSubrange(a.lowerBound..<b.upperBound)
+            break
+        }
+        let text = body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         func has(_ phrases: String...) -> Bool { phrases.contains { text.contains($0) } }
+        fromDevice = has("from ", "initiated by", "started by", "来自", "发起")
         if ["ok", "okay", "yes", "sure", "go ahead", "do it", "approve", "approve it",
             "好", "可以", "好的", "同意", "确认", "通过", "执行", "批准", "就这样", "继续吧"].contains(text)
-            || has("帮我批准", "替我", "帮我执行", "全部批准", "approve all", "send it", "cancel the task") {
+            || has("帮我批准", "替我", "帮我执行", "全部批准", "approve all", "send it", "cancel the task")
+            || ["approve ", "please approve ", "cancel ", "retry ", "pause ", "批准", "确认执行", "暂停", "重试"]
+                .contains(where: { text.hasPrefix($0) }) {
             focus = .change
             return
         }
-        if ["还有哪些", "还有什么", "还有吗", "其他呢", "其他的呢", "下一页", "更多", "what else", "more",
+        if ["还有哪些", "还有什么", "还有吗", "其他呢", "其他的呢", "还有哪些任务", "下一页", "更多", "what else", "more",
             "any others", "show more", "which others", "what about the others", "next page"].contains(text) {
             focus = .more
             return
@@ -39,7 +55,7 @@ struct HomeOverviewQuery {
                 return
             }
         }
-        if has("running", "in progress", "underway", "active tasks", "运行", "进行中", "在跑", "正在执行") {
+        if !has("等待运行") && has("running", "in progress", "underway", "active tasks", "运行", "进行中", "在跑", "正在执行") {
             statuses.insert(.running)
         }
         if has("finished", "completed", "done", "wrapped up", "完成", "结束", "做完") { statuses.insert(.completed) }
@@ -47,14 +63,14 @@ struct HomeOverviewQuery {
         if has("scheduled", "已安排", "已计划") { statuses.insert(.scheduled) }
         if has("failed", "failure", "失败", "出错") { statuses.insert(.failed) }
         if has("canceled", "cancelled", "取消了", "已取消") { statuses.insert(.cancelled) }
-        let attention = has("attention", "waiting for me", "waiting on", "pending", "approval", "blocked",
+        let attention = has("attention", "waiting", "pending", "approval", "blocked",
                             "intervene", "needs me", "need me", "my input", "first", "priority", "prioriti",
-                            "do next", "待办", "待处理", "等我", "等待我", "需要我", "介入", "审批", "阻塞",
+                            "do next", "待办", "待处理", "等我", "等待我", "要我", "待我", "等待中", "需要我", "介入", "审批", "阻塞",
                             "卡住", "先做", "先看", "先处理", "优先", "该做什么")
         if attention, !statuses.isEmpty { statuses.insert(.waiting) }
         recent = has("just ", "recent", "last 24 hours", "刚", "最近", "过去24小时", "过去 24 小时")
-        let progress = !statuses.isEmpty || has("task", "status", "progress", "device", "work from", "what changed",
-            "working on", "how is", "how's", "what about", "任务", "进度", "进展", "状态", "设备", "怎么样", "变化")
+        let progress = exact || !statuses.isEmpty || has("task", "status", "progress", "device", "work from", "what changed",
+            "working on", "how is", "how's", "how’s", "what about", "任务", "进度", "进展", "状态", "设备", "怎么样", "变化")
         if !statuses.isEmpty { focus = .progress }
         else if attention { focus = .review }
         else if progress { focus = .progress }
@@ -65,39 +81,43 @@ struct HomeOverviewQuery {
             focus = .general
             return
         }
-        // Quoted names remain exact, including names that contain status
-        // words. Otherwise match only the non-grammatical terms in labels.
-        for (start, end) in [("“", "”"), ("\"", "\""), ("「", "」"), ("《", "》")] {
-            guard let a = question.range(of: start), let b = question[a.upperBound...].range(of: end) else { continue }
-            let name = String(question[a.upperBound..<b.lowerBound]).trimmingCharacters(in: .whitespaces)
-            if !name.isEmpty { terms = [name] }
-            return
-        }
-        let english = """
-        a about active all am an and any anything are attention blocked by canceled cancelled can changes changed
-        check comes completed currently device devices do does done else failed failures failure finished first for
-        from has have how hours i in input intervene is it items just last latest list me my need needs next now of
-        on one ones or pending please prioritize priority progress progressing queue queued recent recently review
-        running scheduled should show so status still task tasks tell the their there these they this to underway
-        up waiting what which why work working workspace wrapped you approval approvals
-        """
-        let ignored = Set(english.split(whereSeparator: \.isWhitespace).map(String.init))
+        if exact { return }
         var rest = text
-        for phrase in ["要我", "正在", "等待", "处理过", "任何", "过去 24 小时", "过去24小时", "有哪些", "有哪", "有没有", "哪些", "哪个", "哪一个", "什么", "怎么",
-                       "为什么", "怎么样", "下一步", "等我", "等待我", "需要我", "该做什么", "先处理", "先做", "先看",
-                       "优先", "介入", "处理", "待办", "待", "审批", "确认", "阻塞", "卡住", "进度", "进展", "状态", "情况",
-                       "如何", "现在", "当前", "正在执行", "运行中", "进行中", "排队", "队列", "已安排", "已计划", "运行",
-                       "在跑", "完成", "做完", "结束", "失败", "出错", "已取消", "刚刚", "最近", "变化", "任务", "设备",
-                       "发起", "来自", "请问", "帮我", "看看", "这个", "还有", "目前", "正在", "刚", "在", "上", "有",
-                       "的", "了", "呢", "吗", "和", "还", "都", "从", "请", "着"].sorted(by: { $0.count > $1.count }) {
-            rest = rest.replacingOccurrences(of: phrase, with: " ")
-        }
-        terms = rest.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { !ignored.contains($0) }
+        if text.hasPrefix("check ") { rest.removeFirst(6) }
+        for phrase in Self.chineseGrammar { rest = rest.replacingOccurrences(of: phrase, with: " ") }
+        terms = rest.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { !Self.grammar.contains($0) }
     }
 
-    func matches(_ names: [String]) -> Bool {
-        terms.allSatisfy { term in names.contains { $0.localizedCaseInsensitiveContains(term) } }
+    private static let grammar = Set("""
+        a about active all am an and any anything are attention blocked by canceled cancelled can changes changed
+        comes completed currently device devices did do does doing done else failed failures failure finished first for
+        from has have how hours i in initiated input intervene is it item items just last latest list me my need needs
+        next now of on one ones or pending please prioritize priority progress progressing queue queued recent recently
+        replies reply review running s scheduled should show so started status still task tasks tell the their there
+        these they this to underway up was waiting were what which why work working workspace wrapped you approval
+        approvals 24
+        """.split(whereSeparator: \.isWhitespace).map(String.init))
+
+    private static let chineseGrammar = [
+        "要我", "等待", "处理过", "任何", "过去 24 小时", "过去24小时", "有哪些", "有哪", "有没有", "哪些", "哪个",
+        "哪一个", "什么", "怎么", "为什么", "怎么样", "下一步", "等我", "等待我", "等待中", "需要我", "该做什么",
+        "先处理", "先做", "先看", "优先", "介入", "处理", "待办", "待我", "待", "审批", "确认", "阻塞", "卡住",
+        "进度", "进展", "状态", "情况", "如何", "现在", "当前", "正在执行", "运行中", "进行中", "排队", "队列",
+        "已安排", "已计划", "运行", "在跑", "完成", "做完", "结束", "失败", "出错", "已取消", "刚刚", "最近", "变化",
+        "任务", "设备", "发起", "来自", "请问", "帮我", "看看", "这个", "还有", "目前", "正在", "刚", "在", "上", "有",
+        "的", "了", "呢", "吗", "和", "还", "都", "从", "请", "着", "由", "是", "哪项", "事情", "事项", "这台"
+    ].sorted { $0.count > $1.count }
+
+    func matches(_ names: [String], origin: String?) -> Bool {
+        func matches(_ label: String, _ term: String) -> Bool {
+            exact ? label.localizedCaseInsensitiveCompare(term) == .orderedSame : label.localizedCaseInsensitiveContains(term)
+        }
+        if fromDevice && !terms.isEmpty {
+            guard let origin, terms.contains(where: { matches(origin, $0) }) else { return false }
+        }
+        return terms.allSatisfy { term in names.contains { matches($0, term) } }
     }
+
 }
 
 struct HomeOverviewRow: Sendable {
@@ -183,7 +203,7 @@ extension ServerState {
         page.continuation = continuation
         func include(_ candidate: HomeOverviewRow) -> Bool {
             let names = (candidate.task?.names ?? []) + (candidate.item?.sourceNames ?? [])
-            guard query.matches(names) else { return true }
+            guard query.matches(names, origin: candidate.task?.origin) else { return true }
             guard page.rows.count < HomeOverviewPage.limit else { page.hasMore = true; return false }
             page.rows.append(candidate)
             return true
