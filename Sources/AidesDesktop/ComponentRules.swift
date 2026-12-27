@@ -405,7 +405,10 @@ struct ComponentRules: View {
             var payload: ComponentClient.Payload = ["rule": .string(rule.fieldID)]
             payload["ruleVersion"] = rule["version"]
             payload["workspaceID"] = client.catalog?["workspaceID"]
-            if action == "runRule" { payload["requestID"] = .string(UUID().uuidString) }
+            if action == "runRule" {
+                payload["requestID"] = .string(UUID().uuidString)
+                payload["reviewedSpent"] = rule["spent"]
+            }
             if action == "pauseRule" { payload["enabled"] = .bool(!AreaRulePolicy.configured(rule)) }
             let response: ComponentJSON
             do {

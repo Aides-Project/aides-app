@@ -17,6 +17,13 @@ extension ServerState {
         case "runRule":
             let request = try payload.identifier("requestID")
             key = "manual-" + request.uuidString
+            // A settings review covers one remaining run. Reject a competing
+            // click or a newly spent slot without breaking same-ID replay.
+            if let reviewed = payload["reviewedSpent"], !rule.events.contains(where: { $0.key == key }) {
+                guard reviewed == .int(rule.spent), rule.pending.isEmpty, rule.current == nil,
+                      max(rule.retryAfter ?? 0, rule.syncThrottle(in: self) ?? 0) <= Int(now.timeIntervalSince1970)
+                else { throw Abort(.conflict, reason: "Reload before saving.") }
+            }
         case "event" where rule.trigger == .external && rule.device == device:
             // Paired producer identity plus stable event ID. No payload field
             // is merged into the approved operation or given to a model.

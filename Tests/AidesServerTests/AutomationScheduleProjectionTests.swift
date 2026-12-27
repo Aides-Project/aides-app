@@ -63,3 +63,25 @@ struct AutomationScheduleProjectionTests {
         }
     }
 }
+
+extension AutomationScheduleProjectionTests {
+    @Test func peerCannotSpendTwoSlotsFromOneBudgetReview() async throws {
+        let f = try await AutomationAuthorizationTests.Fixture()
+        defer { f.dispose() }
+        var state = await f.service.store.snapshot()
+        try state.editAutomation(.object(f.request), device: f.creator.id)
+        let id = try #require(state.components.rules.keys.first)
+        func run(_ spent: Int) -> CJ {
+            .object(["action": .string("runRule"), "rule": .id(id), "requestID": .id(UUID()), "reviewedSpent": .int(spent)])
+        }
+        let first = run(0)
+        #expect(try state.enqueueAutomation(first, device: f.creator.id, now: .now)["status"] == .string("queued"))
+        #expect(try state.enqueueAutomation(first, device: f.manager.id, now: .now)["status"] == .string("duplicate"))
+        #expect(throws: (any Error).self) { try state.enqueueAutomation(run(0), device: f.manager.id, now: .now) }
+        let event = try #require(try state.claimAutomation(id, now: .now)?.current)
+        try state.finishAutomation(id, event: event, result: nil)
+        #expect(throws: (any Error).self) { try state.enqueueAutomation(run(0), device: f.manager.id, now: .now) }
+        #expect(try state.enqueueAutomation(first, device: f.manager.id, now: .now)["status"] == .string("duplicate"))
+        #expect(try state.enqueueAutomation(run(1), device: f.manager.id, now: .now)["status"] == .string("queued"))
+    }
+}
