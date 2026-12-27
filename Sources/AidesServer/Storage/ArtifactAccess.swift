@@ -4,11 +4,12 @@ import Foundation
 private extension ArtifactRecord {
     // The host issues CSV, Markdown reports and charts only for explicitly selected
     // workspace documents and non-private workspace storage operations.
-    func permitsTableUse(_ purpose: ArtifactPurpose) -> Bool {
+    func permitsTableUse(_ purpose: ArtifactPurpose, pinnedRows: Bool) -> Bool {
         guard format == .csv || format == .markdown || format == .chart else { return false }
         switch purpose {
         case .display, .copy, .export, .saveAs: return true
-        case .run, .edit, .cite, .model: return false
+        case .cite: return pinnedRows && format == .csv
+        case .run, .edit, .model: return false
         }
     }
 }
@@ -45,6 +46,18 @@ extension ServerState {
         } else {
             guard viewer.role == .assistant, record.messageID == access.messageID else { throw ArtifactFileError.unavailable }
         }
+        // Only a host-issued source table may attach selected rows to a
+        // draft. Recheck the exact attempt and trace, even if some other
+        // passage of the same document remains accessible.
+        let owners = viewer.presentation?.blocks.filter { $0.artifact == access.reference } ?? []
+        let pinnedRows = owners.contains { $0.kind == "table" }
+        if pinnedRows {
+            guard owners.count == 1, let block = owners.first, record.format == .csv,
+                  block.payload?["sha256"] == .string(record.sha256),
+                  block.payload?["key"]?.stringValue != nil, block.id.hasPrefix("src1:"),
+                  canDisplayReplySource(block, chat: chat.id, task: viewer.id, device: deviceID)
+            else { throw ArtifactFileError.unavailable }
+        }
         switch record.source {
         case .snapshot:
             guard [.display, .saveAs, .copy, .export].contains(access.purpose) else { throw ArtifactFileError.unavailable }
@@ -59,7 +72,7 @@ extension ServerState {
             case .display, .copy, .cite, .export, .saveAs: break
             }
         case .component(let installation, let binding, let operation):
-            guard record.permitsTableUse(access.purpose),
+            guard record.permitsTableUse(access.purpose, pinnedRows: pinnedRows),
                   context.requests[record.messageID]?.scope.chatID == chat.id,
                   canDisplayComponentArtifact(installationID: installation, bindingID: binding,
                                               operationID: operation, task: record.messageID, device: deviceID)
@@ -67,7 +80,7 @@ extension ServerState {
         case .document(let document, let version):
             let permitted = record.format == .canvas
                 ? allowsCanvasArtifact(record, purpose: access.purpose, device: deviceID)
-                : record.permitsTableUse(access.purpose)
+                : record.permitsTableUse(access.purpose, pinnedRows: pinnedRows)
             guard permitted,
                   context.requests[record.messageID]?.scope.chatID == chat.id,
                   canDisplayDocumentArtifact(documentID: document, version: version, task: record.messageID,
@@ -97,7 +110,7 @@ extension ServerState {
             source = expiry(binding)
         case .document(let document, let version):
             let pin = context.requests[record.messageID]
-            if let choice = pin?.selection?.scopedCanvasSummary, record.format == .canvas {
+            if let choice = pin?.selection?.scopedCanvasSummary ?? pin?.selection?.reportCanvas, record.format == .canvas {
                 source = expiry(choice.bindingID)
             } else {
                 guard let basis = pin?.basis else { return .distantPast }
