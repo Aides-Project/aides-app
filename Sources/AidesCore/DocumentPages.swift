@@ -123,20 +123,37 @@ package final class DocumentPages {
         }
     }
 
+    /// Read page references only from the user's own draft. A page mentioned
+    /// inside the file is evidence, never a request to include another page.
+    private static func requestedPages(_ draft: String, maximum: Int) throws -> [Int] {
+        let pattern = try NSRegularExpression(pattern: #"(?i)(?:\bpage\s+([0-9]+)\b|第\s*([0-9]+)\s*页)"#)
+        let found = pattern.matches(in:draft,range:NSRange(draft.startIndex...,in:draft))
+        var pages = Set<Int>()
+        for match in found {
+            guard let range = Range(match.range(at:match.range(at:1).location == NSNotFound ? 2 : 1),in:draft),
+                  let page = Int(draft[range]), (1...maximum).contains(page) else { throw SelectedMaterial.rangeError }
+            pages.insert(page)
+            guard pages.count <= 12 else { throw SelectedMaterial.rangeError }
+        }
+        return pages.sorted()
+    }
+
     static func excerpt(_ data: Data, _ options: MaterialOptions) throws -> MaterialDraft {
         let reader = try DocumentPages(data)
         let count = reader.document.pageCount
         let explicit = try options.positions(maximum: count, limit: 12)
-        var pages = explicit, native = [Int:String](), recognized = [Int:String]()
+        var pages = try explicit.isEmpty ? requestedPages(options.query, maximum:count) : explicit
+        let directed = !pages.isEmpty
+        var native = [Int:String](), recognized = [Int:String]()
         var draft = MaterialDraft()
         if pages.isEmpty {
             for i in 1...count { native[i] = try reader.native(i) }
             let blanks = (1...count).filter { native[$0]?.isEmpty == true }
-            guard blanks.count <= 8 else {
-                throw StorageError("Many pages are scans. Select specific PDF pages for recognition.")
-            }
             let sparse = (1...count).filter { (1..<100).contains(native[$0]?.utf8.count ?? 0) }
-            for i in blanks + sparse.prefix(8 - blanks.count) {
+            guard blanks.count + sparse.count <= 8 else {
+                throw StorageError("Too many pages have little searchable text. Select specific PDF pages for recognition.")
+            }
+            for i in blanks + sparse {
                 recognized[i] = try autoreleasepool { try reader.recognize(reader.render(i), beside: native[i] ?? "") }
             }
             let start = Date()
@@ -152,19 +169,20 @@ package final class DocumentPages {
                 for near in [top-1,top+1] where selected.count < 3 && (1...count).contains(near) { selected.insert(near) }
                 pages = selected.sorted()
             } else {
-                throw StorageError("No matching text. Enter a PDF page number or a more specific search.")
+                throw StorageError("No match in the text checked. Images may contain more. Enter a PDF page number to review it.")
             }
         }
         guard !options.pixels || pages.count <= ChatImageSnapshot.maximumImageCount else {
             throw StorageError("Choose up to three pages to include images.")
         }
         let list = pages.map(String.init).joined(separator: ",")
-        let selection = explicit.isEmpty ? (options.query.isEmpty ? "Sample" : "Search preview") : "Selected pages"
+        let selection = directed ? (explicit.isEmpty ? "Pages from draft" : "Selected pages") :
+            (options.query.isEmpty ? "Sample" : "Search preview")
         draft.coverage = ["\(selection) · p. \(list) / \(count). Only listed pages included. OCR can miss or misread values.",
             options.pixels ? "Use only separate images with the matching version and page number." :
             "Text only. No pixels. Chart heights, colours and spatial relationships are unverified."]
         let budget = try options.previewBytes(images: options.pixels ? pages.count : 0)
-        let automatic = explicit.isEmpty && pages.count > 1
+        let automatic = !directed && pages.count > 1
         let bytes = (automatic ? min(budget,3150) : budget) / pages.count
         guard bytes >= 160 else { throw SelectedMaterial.narrow }
         var excerpts = false
@@ -207,7 +225,18 @@ package final class DocumentPages {
         guard text.utf8.count > bytes else { return text }
         let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
         let matches = try MaterialRanking.hits(query, in: lines).prefix(6)
-        var priority = Array(matches) + [0,1,2,3]
+        var priority = Array(matches)
+        // Keep the local column headings with an exact row, even if its
+        // identifier scored much higher than every other query term.
+        func tabular(_ i: Int) -> Bool {
+            lines[i].filter { $0 == "|" || $0 == "\t" }.count >= 2
+        }
+        for i in matches where tabular(i) {
+            var first = i
+            while first > 0, i-first < 30, tabular(first-1) { first -= 1 }
+            priority += [first,first-1]
+        }
+        priority += [0,1,2,3]
         priority += matches.flatMap { [$0-1, $0+1] }
         priority += [lines.count-1, lines.count-2] + Array(lines.indices.prefix(14))
         var chosen = Set<Int>(), remaining = bytes

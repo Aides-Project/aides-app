@@ -47,6 +47,16 @@ struct SelectedDocumentTests {
         #expect(throws: (any Error).self) { try Passage.parse(doc, bytes: Data()) }
         let review = try await SelectedMaterial.read(file, options: .init(query: "",range:"2"))
         let body = try #require(review.files.first?.text)
+        for question in ["What is on page 2?", "请回答第 2 页的内容。"] {
+            let suggested = try await SelectedMaterial.read(file, options:.init(query:question))
+            let text = try #require(suggested.files.first?.text)
+            #expect(text.contains("C17") && !text.contains("X98") && !text.contains("D55"))
+        }
+        let explicit = try await SelectedMaterial.read(file, options:.init(query:"Read page 1",range:"2"))
+        #expect(explicit.files.first?.text == body)
+        await #expect(throws: (any Error).self) {
+            try await SelectedMaterial.read(file, options:.init(query:"请读第 4 页。"))
+        }
         #expect(body.contains("Page 2") && body.contains("C17") && !body.contains("X98") && !body.contains("D55"))
         #expect(review.files.allSatisfy { $0.image == nil && $0.keepSnapshot == nil })
         #expect(!body.contains(dir.path) && body.contains("No pixels"))

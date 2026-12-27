@@ -103,6 +103,9 @@ struct DocumentRecipientTests {
         let entries = try await OperationGateway(registry:registry).documentRows(binding:binding,device:device,
             query:nil,document:doc.id,version:1,slot:"sheets",allowRecognition:true,store:service.store)
         #expect(entries["partial"] == .bool(true))
+        let parts = try Passage.parse(doc, bytes:Data(contentsOf:registry.file(doc.id)))
+        #expect(parts.first?.missingPages == "2")
+        #expect(parts.first?.displayPosition.contains("No readable text on p. 2") == true)
         selection.modelID = model.id
         selection.lookup = true
         selection.approved = [binding.id,doc.id]
@@ -141,5 +144,17 @@ struct DocumentRecipientTests {
         let captured = bodies.withLock { $0 }
         #expect(captured.count == (cloud ? 1 : 0))
         #expect(!captured.joined().contains("PELICAN REPORT"))
+        if !cloud {
+            var changed = state
+            changed.components.settings[binding.id] = .object([:])
+            let policy = DispatchPolicy(claim:claim,model:model,plan:answer,registry:registry)
+            #expect(throws: (any Error).self) { try policy.validate(changed) }
+        }
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await OperationGateway(registry:registry).documentRows(binding:binding,device:device,
+                query:"PELICAN",slot:"sheets",allowRecognition:true,store:store)
+        }
+        await #expect(throws: (any Error).self) { try await cancelled.value }
     }
 }

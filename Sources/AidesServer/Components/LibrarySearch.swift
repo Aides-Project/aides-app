@@ -8,6 +8,7 @@ struct Passage: Sendable, Codable, Hashable {
     let location: SourceLocation
     let name: String
     let text: String
+    var missingPages: String?
     var searchable: String { name + " " + text }
 }
 
@@ -229,7 +230,9 @@ extension ComponentRegistry {
 extension Passage {
     var recognized: Bool { location.position.contains(" · OCR-") }
     var displayPosition: String {
-        location.position.replacingOccurrences(of: #" · OCR-[a-f0-9]{16} · "#, with: " · OCR · ", options: .regularExpression)
+        let label = location.position.replacingOccurrences(of: #" · OCR-[a-f0-9]{16} · "#, with: " · OCR · ", options: .regularExpression)
+        guard let missingPages else { return label }
+        return label + " · No readable text on p. " + missingPages
     }
 
     /// Only immutable PDF parsing is shared, never a read grant or a hit list.
@@ -269,6 +272,8 @@ extension Passage {
 
     private static func slice(_ doc: LibraryDocument, pages: [(native: String, recognized: String)], pdf: Bool) throws -> [Passage] {
         var result = [Passage]()
+        let gaps = pages.indices.filter { pages[$0].native.isEmpty && pages[$0].recognized.isEmpty }
+        let missing = gaps.isEmpty ? nil : gaps.map { String($0 + 1) }.joined(separator:",")
         for (i, page) in pages.enumerated() {
             for (text, recognized) in [(page.native,false),(page.recognized,true)] {
                 if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
@@ -285,7 +290,7 @@ extension Passage {
                     let last = line + part.filter(\.isNewline).count
                     let position = (pdf ? "p. \(i + 1) " : "") + "L\(line)–\(last)\(mode) · \(result.count + 1)"
                     result.append(Passage(location: .init(doc.id, version: doc.version, position: position),
-                        name: doc.name, text: String(part)))
+                        name: doc.name, text: String(part), missingPages:missing))
                     if end == text.endIndex { break }
                     let next = part.dropLast(count / 10).endIndex
                     line += text[start..<next].filter(\.isNewline).count
