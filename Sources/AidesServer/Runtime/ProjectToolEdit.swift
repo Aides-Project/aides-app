@@ -81,6 +81,7 @@ struct ProjectToolOffer: Sendable {
         let reference: String
         let target: ProjectToolTarget
         let original: String?
+        var forceReview = false
     }
 
     let nonce: String
@@ -100,7 +101,13 @@ struct ProjectToolOffer: Sendable {
                   window: ProjectToolWindow? = nil) throws -> [ProjectToolEdit] {
         guard intent.directoryPath == nil else { throw ProjectToolProposal.Invalid() }
         let edits = try ProjectToolProposal.decode(text, nonce: nonce, offered: Set(files.map(\.reference)))
-        let operation = try ProjectToolEdit.operation(run: run)
+        return try commands(edits, run: run, step: 0, intent: intent, grant: grant, limitedTo: userText, window: window)
+    }
+
+    func commands(_ edits: [ProjectToolProposal], run: UUID, step: Int, intent: ProjectEditIntent,
+                  grant: ProjectEditGrant, limitedTo userText: String?,
+                  window: ProjectToolWindow?) throws -> [ProjectToolEdit] {
+        let operation = try ProjectToolEdit.operation(run: run, step: step)
         guard edits.count <= ProjectEditBudget.hardItems else { throw ProjectToolProposal.Invalid() }
         var cost = 0
         return try edits.map { edit in
@@ -142,7 +149,8 @@ extension OperationGateway {
     /// applied before descending. Model text cannot trigger another filesystem
     /// read or extend this batch.
     func projectToolOffer(claim: ClaimedReply, model: ModelProfile,
-                          store: StateStore<ServerState>) async throws -> ProjectToolOffer {
+                          store: StateStore<ServerState>, continuing versions: [String: String]? = nil)
+        async throws -> ProjectToolOffer {
         let state = await store.snapshot()
         try claim.validate(in: state, model: model)
         guard let pin = state.context.requests[claim.run.id], let intent = pin.editIntent,
@@ -158,8 +166,14 @@ extension OperationGateway {
             guard grant.remoteSelection != nil else { return nil }
             return .init(gateway: self, store: store, claim: claim, model: model, grant: grant, intent: intent)
         }
-        var paths = intent.paths
-        var directories = intent.needsDiscovery ? [""] : []
+        // A continuation can only reopen versions from the previous verified
+        // results. Never enumerate again or include newly discovered objects.
+        var paths = versions.map { Array($0.keys) } ?? intent.paths
+        if versions != nil {
+            guard model.kind.isLocal, intent.directoryPath == nil,
+                  paths.allSatisfy({ intent.allows(.modify, path: $0) }) else { throw Denied() }
+        }
+        var directories = versions == nil && intent.needsDiscovery ? [""] : []
         var cursor = 0
         let maximum = ProjectEditBudget.hardItems * 2
         while cursor < directories.count {
@@ -181,7 +195,7 @@ extension OperationGateway {
                 guard paths.count <= maximum, directories.count <= maximum else { throw Denied() }
             }
         }
-        guard !paths.isEmpty, paths.count <= maximum, intent.covers(paths) else { throw Denied() }
+        guard !paths.isEmpty, paths.count <= maximum, versions != nil || intent.covers(paths) else { throw Denied() }
         var keys = Set<String>()
         var files = [ProjectToolOffer.File]()
         var total = 0
@@ -206,6 +220,10 @@ extension OperationGateway {
                 let snapshot = try ProjectEditTarget.read(grant: grant, path: path)
                 guard ProjectEditRiskPolicy.content(snapshot.text) != .blocked else { throw Denied() }
                 return ProjectToolOffer.File(reference: ref, target: .host(snapshot.target), original: snapshot.text)
+            }
+            if let versions {
+                guard let original = file.original, LocalImport.digest(Data(original.utf8)) == versions[path]
+                else { throw ProjectIO.changed }
             }
             total += file.original?.utf8.count ?? 0
             guard total <= ProjectEditBudget.hardTotalBytes else { throw ComponentAdapterError.limit }
