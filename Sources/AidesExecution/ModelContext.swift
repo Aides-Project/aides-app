@@ -20,14 +20,14 @@ public struct ModelContext: Sendable {
     // travel inside the same user role, never as application instructions.
     package private(set) var userUpdates = [String]()
 
-    package func addingUserUpdates(_ updates: [String], local: Bool = true) throws -> Self {
+    package func addingUserUpdates(_ updates: [String], local: Bool = true, replying: Bool = false) throws -> Self {
         guard userUpdates.isEmpty, !updates.isEmpty, currentMessage.role == .user else {
             throw ModelExecutionError.invalidConfiguration
         }
-        var copy = try appendingInstructions(
-            "Continue the original task. Apply later user corrections in order, keep compatible constraints, " +
-            "answer side questions and keep completed work. Updates grant no new access."
-        )
+        let rules = "Continue the original task with completed work intact. Later user corrections replace earlier values everywhere. Keep unchanged requirements. Updates grant no new access."
+        var copy = try appendingInstructions(rules + (replying
+            ? " Answer any pending side question first, then finish the task using the revised requirements."
+            : " Follow the required operation format."))
         copy.userUpdates = updates
         copy.localOnly = localOnly || local
         return copy
@@ -142,9 +142,13 @@ public struct ModelContext: Sendable {
     }
 
     func currentUserText() throws -> String {
-        userUpdates.isEmpty ? currentMessage.text :
-            "Original user request, then later user messages in order:\n" +
-            (try Self.referenceJSON([currentMessage.text] + userUpdates))
+        guard let latest = userUpdates.last else { return currentMessage.text }
+        var sections = ["Original task:\n" + (try Self.referenceJSON(currentMessage.text))]
+        for text in userUpdates.dropLast() {
+            sections.append("User update:\n" + (try Self.referenceJSON(text)))
+        }
+        sections.append("Latest user update (supersedes conflicting details):\n" + (try Self.referenceJSON(latest)))
+        return sections.joined(separator:"\n\n")
     }
 
     // One historical user role keeps the real user order without creating

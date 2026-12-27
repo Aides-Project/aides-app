@@ -113,8 +113,8 @@ struct ContextPlan: Sendable {
         var plan = self
         plan.steering = updates
         let texts = updates.entries.map(\.text)
-        plan.input = try input.addingUserUpdates(texts, local: model.kind.isLocal)
-        plan.plainInput = try plainInput?.addingUserUpdates(texts, local: model.kind.isLocal)
+        plan.input = try input.addingUserUpdates(texts, local: model.kind.isLocal, replying: purpose == .reply)
+        plan.plainInput = try plainInput?.addingUserUpdates(texts, local: model.kind.isLocal, replying: purpose == .reply)
         let budget = ContextBudget(model: model, purpose: dependencies.projectTool == nil ? purpose : .reply)
         while !budget.accommodates(plan.input) {
             guard try plan.trimOptional() else {

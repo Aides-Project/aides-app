@@ -46,6 +46,11 @@ struct SteerRuntimeTests {
             let wire = try WireMessage.encodeConversation(updated, textBlockType: kind)
             #expect(wire.map(\.role) == ["user", "assistant", "user"])
             let text = try updated.currentTextWithReferences()
+            let sections = text.components(separatedBy:"\n\n")
+            #expect(sections.count == 3)
+            #expect(sections.first?.contains("Original QW89") == true)
+            #expect(sections.last?.hasPrefix("Latest user update") == true)
+            #expect(sections.last?.contains("Keep TB12") == true)
             #expect(!text.contains("<|im_start|>") && !text.contains("UNSENT") && !text.contains("\nsystem\n"))
             #expect(text.contains("Original QW89") && text.contains("Use RM71") && text.contains("Keep TB12"))
             if case .text(let sent) = wire.last?.content { #expect(sent == text) }
@@ -68,6 +73,8 @@ struct SteerRuntimeTests {
         model.contextLength = 4096
         let full = ContextPlan(purpose: .reply, input: input, trace: .init())
         let fitted = try full.incorporating(steer, model: model)
+        #expect(fitted.input.applicationInstructions.contains("side question first"))
+        #expect(!updated.applicationInstructions.contains("side question first"))
         #expect(try fitted.trace.estimatedBytes == fitted.input.inputBytes())
         #expect(fitted.trace.restricted && fitted.input.userUpdates.count == 2)
         let large = SteeringSnapshot([item(1, String(repeating: "新增条件", count: 1000))])
