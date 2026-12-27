@@ -820,5 +820,44 @@
         "需要搭载 Apple 芯片并运行 macOS 15 或更高版本。此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
       ]
     }
+  },
+  {
+    "version": "0.8.6",
+    "en": {
+      "added": [
+        "Open the widget gallery from a dashboard or component settings. Preview available sizes with sample data, then add a widget to the dashboard you selected.",
+        "Rename and rearrange widgets directly on the dashboard. Drag toward the edge to reach rows beyond the visible area."
+      ],
+      "improved": [
+        "Dragging a widget no longer loads live data for panels that scroll into view during the move.",
+        "Select a day to open its only record directly. If there are several records, you can choose which one to open."
+      ],
+      "fixed": [
+        "Fixed a sidebar resize cursor that could disappear during a drag or stay visible after cancellation.",
+        "For components with multiple connectors, permission changes now stay with the selected connector."
+      ],
+      "upgrade": [
+        "Back up your workspace and update the host and paired Macs. Widget availability depends on the components and permissions in each Area.",
+        "Requires macOS 15 or later on Apple silicon. This build is ad hoc signed and has not been notarized by Apple. macOS may display a security warning on first launch. Sparkle verifies in-app updates."
+      ]
+    },
+    "zh": {
+      "added": [
+        "从仪表盘或组件设置打开小组件图库，用示例数据预览不同尺寸，再将小组件添加到选定的仪表盘。",
+        "直接在仪表盘上重命名和排列小组件。拖到边缘时，仪表盘会滚动，方便将小组件移到屏幕外的行。"
+      ],
+      "improved": [
+        "拖动小组件时，滚动进入视野的面板不再加载实时数据。",
+        "选择日期时，若当天只有一条记录，会直接打开该记录。若有多条记录，则可自行选择。"
+      ],
+      "fixed": [
+        "修复了调整侧栏宽度时光标可能中途消失，或取消拖动后仍未恢复的问题。",
+        "对于支持多个连接器的组件，权限变更现在只应用于选定的连接器。"
+      ],
+      "upgrade": [
+        "请先备份工作区，再更新主机和已配对的 Mac。每个领域可用的小组件取决于该领域的组件和权限。",
+        "需要搭载 Apple 芯片并运行 macOS 15 或更高版本。此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+      ]
+    }
   }
 ]

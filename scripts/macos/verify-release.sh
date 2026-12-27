@@ -21,7 +21,7 @@ trap cleanup EXIT
 channel="${AIDES_RELEASE_CHANNEL:-production}"
 case "$channel" in
     github)
-        [[ "${2#v}" == 0.8.5 && "$3" -gt 22 ]] || fail "GitHub requires 0.8.5 and build > 22."
+        [[ "${2#v}" == 0.8.6 && "$3" -gt 23 ]] || fail "GitHub requires 0.8.6 and build > 23."
         feed=https://github.com/Aides-Project/aides-app/releases/latest/download/appcast.xml
         ;;
     production)
