@@ -94,6 +94,20 @@ final class EditActionGate {
     static let shared = EditActionGate()
     private var pending = Set<Key>()
     func busy(_ key: Key) -> Bool { pending.contains(key) }
-    func begin(_ key: Key) -> Bool { pending.insert(key).inserted }
+    private var warning: (key: Key, stale: Bool)?
+    func clear(_ key: Key) { if warning?.key == key { warning = nil } }
+    func warn(_ key: Key, error: Error) {
+        if case ServerError.response(409, _) = error { warning = (key, true) }
+        else { warning = (key, false) }
+    }
+    func notice(for key: Key) -> String? {
+        guard let warning, warning.key == key else { return nil }
+        return warning.stale ? ccText("Targets or access changed. Check again", "目标或权限已变更，重新核对") :
+            ccText("Result uncertain. Check connection and refresh", "尚未核实结果，请检查连接并刷新")
+    }
+    func begin(_ key: Key) -> Bool {
+        clear(key)
+        return pending.insert(key).inserted
+    }
     func finish(_ key: Key) { pending.remove(key) }
 }

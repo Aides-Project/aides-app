@@ -53,6 +53,23 @@ private struct EditActionFixture {
         #expect(result.reversal(.redo, items: [undone.id]) != nil)
     }
 
+    @Test func separateLaterChangesFromUnconfirmedWritesAndReversibleRows() {
+        let fixture = EditActionFixture()
+        let safe = (0..<6).map { _ in fixture.item() }
+        let blocked = fixture.item(reason: "conflict")
+        let restored = fixture.item(undone: true)
+        let incomplete = [fixture.item(.failed), fixture.item(.unknown), fixture.item(.skipped)]
+        let results = fixture.result(safe + [blocked, restored] + incomplete)
+        let options = EditRecoveryOptions(results)
+        #expect(options.mixed)
+        #expect(options.undo == safe.map(\.id))
+        #expect(options.redo == [restored.id])
+        #expect(options.issues == incomplete)
+        #expect(options.blocked == [blocked])
+        let expired = EditRecoveryOptions(results, now: fixture.deadline)
+        #expect(expired.undo.isEmpty && expired.redo.isEmpty)
+    }
+
     @Test func reviewBindsExactOperationSelectionAndDirection() throws {
         let fixture = EditActionFixture()
         for action in [ProjectEditDirection.apply, .undo, .redo] {
