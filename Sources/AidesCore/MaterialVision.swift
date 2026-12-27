@@ -112,7 +112,14 @@ package enum MaterialVision {
         return result
     }
 
-    static func rows(_ lines: [Line], positions: Bool = false) -> [String] {
+    struct Row {
+        let text: String
+        let position: String
+    }
+
+    static func rows(_ lines: [Line]) -> [String] { grouped(lines).map(\.text) }
+
+    static func grouped(_ lines: [Line]) -> [Row] {
         var rows = [[Line]]()
         for line in lines.sorted(by: { $0.box.midY < $1.box.midY }) {
             if let prior = rows.last?.first,
@@ -122,10 +129,10 @@ package enum MaterialVision {
         }
         return rows.map { row in
             let cells = row.sorted { $0.box.minX < $1.box.minX }
-            let position = positions ? "y\(Int(cells[0].box.midY)) " : ""
-            return position + cells.map {
-                (positions ? "x\(Int($0.box.minX)) " : "") + $0.value
-            }.joined(separator: " | ")
+            // Coordinates are local review metadata. Never strip tokens
+            // from OCR content: a real field can itself be "x793".
+            let position = cells.map { "\(Int($0.box.minX)),\(Int($0.box.midY))" }.joined(separator:" | ")
+            return Row(text:cells.map(\.value).joined(separator:" | "),position:position)
         }
     }
 }

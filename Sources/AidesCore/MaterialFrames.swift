@@ -33,7 +33,7 @@ enum MaterialFrames {
         generator.requestedTimeToleranceBefore = .zero
         defer { generator.cancelAllCGImageGeneration() }
         var seen = Set<String>(), attempted = [String]()
-        var frames = [(time:Double, heading:String, rows:[String])]()
+        var frames = [(time:Double, heading:String, rows:[MaterialVision.Row])]()
         var sampled = Set<String>()
         var unreadable = 0, duplicates = 0
         for at in times {
@@ -73,7 +73,7 @@ enum MaterialFrames {
                 continue
             }
             draft.timing["ocr",default:0] += SelectedMaterial.ms(start)
-            let rows = MaterialVision.rows(lines,positions:true)
+            let rows = MaterialVision.grouped(lines)
             let words = lines.map(\.value).joined(separator:"\n")
             if !options.pixels, !words.isEmpty, !seen.insert(words).inserted {
                 duplicates += 1
@@ -107,14 +107,18 @@ enum MaterialFrames {
             var text = frame.heading
             if !frame.rows.isEmpty {
                 let allowance = max(0,room/remaining)
-                let all = frame.rows.joined(separator:"\n")
-                if all.utf8.count + 1 <= allowance {
-                    text += "\n" + all
+                let values = frame.rows.map(\.text)
+                let shown: [Int]
+                if values.joined(separator:"\n").utf8.count + 1 <= allowance {
+                    shown = Array(values.indices)
                 } else {
-                    let selected = (try? SelectedMaterial.selectedRows(frame.rows,query:options.query,
+                    shown = (try? SelectedMaterial.selectedRows(values,query:options.query,
                         budget:max(0,allowance-notice.utf8.count))) ?? []
                     text += notice
-                    if !selected.isEmpty { text += "\n" + selected.joined(separator:"\n") }
+                }
+                for (i,index) in shown.enumerated() {
+                    text += "\n" + values[index]
+                    draft.locations.append(MaterialTime.format(frame.time) + " · \(i+1) · " + frame.rows[index].position)
                 }
                 remaining -= 1
                 room -= text.utf8.count - frame.heading.utf8.count

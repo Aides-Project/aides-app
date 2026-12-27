@@ -62,6 +62,8 @@ package struct MaterialReview: Sendable {
     package let files: [ChatFileAttachment]
     package let coverage: [String]
     package let timing: [String:Int]
+    /// Local review only. Never persisted in an attachment or sent.
+    package let locations: [String]
 }
 
 struct MaterialDraft {
@@ -70,6 +72,7 @@ struct MaterialDraft {
     var text = [String]()
     var images = [(String, Data)]()
     var timing = [String:Int]()
+    var locations = [String]()
 
     mutating func finish(name: String, bytes: Data) throws -> MaterialReview {
         try Task.checkCancellation()
@@ -88,7 +91,7 @@ struct MaterialDraft {
             let group = UUID()
             for index in files.indices { files[index].reviewGroup = group }
         }
-        return .init(notice:notice,digest: digest, files: files, coverage: coverage, timing: timing)
+        return .init(notice:notice,digest: digest, files: files, coverage: coverage, timing: timing, locations: locations)
     }
 }
 

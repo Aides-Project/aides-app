@@ -216,7 +216,7 @@ extension TurnSession {
             instructions += "\nUse only this turn's selected materials as evidence. A selected skill can guide formatting only. Say if the materials do not establish the answer."
         }
         if !lookup && (!base.attachments.isEmpty || selected.contains(where: { $0.source.position.hasPrefix("p. ") })) {
-            instructions += "\nCite the actual page, line or time when relevant. Only included material is available. OCR and transcripts can be wrong. Do not infer visual properties without matching images."
+            instructions += "\nIf the user asks for just a value, give only the value. Otherwise cite relevant pages, lines or times. Use locations as references unless asked for them. Use only included evidence. OCR and transcripts can be wrong. Never infer visual properties without matching images."
         }
         if let constraint = readConstraint { instructions += "\n" + constraint }
         if plainLocal && !favored.isEmpty {

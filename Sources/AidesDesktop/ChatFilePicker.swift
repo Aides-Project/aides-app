@@ -36,6 +36,7 @@ enum ChatFilePicker {
         var result = existing
         var excerpts = Set<UUID>()
         var warnings = [UUID: MaterialReview.Notice]()
+        var positions = [UUID:[String]]()
         var photosOnly = Set<Int>()
         for url in urls {
             guard current(), parent.isVisible, !Task.isCancelled else { return nil }
@@ -51,6 +52,7 @@ enum ChatFilePicker {
                     guard let review = try await prepare(url, options: options, parent: parent) else { return nil }
                     excerpts.formUnion(review.files.map(\.id))
                     for file in review.files { warnings[file.id] = review.notice }
+                    if let text = review.files.first, !review.locations.isEmpty { positions[text.id] = review.locations }
                     result += review.files
                 }
             } else {
@@ -76,7 +78,8 @@ enum ChatFilePicker {
                 guard let text = file.text else { continue }
                 guard current(), !Task.isCancelled, parent.isVisible, parent.attachedSheet == nil,
                       await approveOCR(name: file.name, text: text, parent: parent, contentSize: contentSize,
-                                       excerpt: true, notice:warnings[file.id], photos: result.dropFirst(existing.count).filter {
+                                       excerpt: true, notice:warnings[file.id], locations:positions[file.id] ?? [],
+                                       photos: result.dropFirst(existing.count).filter {
                                            file.reviewGroup != nil && $0.reviewGroup == file.reviewGroup && $0.image != nil
                                        })
                 else { return nil }
@@ -139,7 +142,7 @@ enum ChatFilePicker {
 
     private static func approveOCR(name: String, text: String, parent: NSWindow, contentSize: CGFloat,
                                    excerpt: Bool = false, notice: MaterialReview.Notice? = nil,
-                                   photos: [ChatFileAttachment] = []) async -> Bool {
+                                   locations: [String] = [], photos: [ChatFileAttachment] = []) async -> Bool {
         let alert = NSAlert()
         alert.messageText = excerpt ? L10n.text("Review selected excerpts") : L10n.text("Review recognized text")
         switch notice {
@@ -154,24 +157,38 @@ enum ChatFilePicker {
         alert.informativeText = name + "\n" + (excerpt
             ? L10n.text("Check the included range and any images. Only reviewed excerpts and selected images go to the local model. Recognition may miss details.")
             : L10n.text("This text-only model will receive the text below. Recognition may miss details. The image stays on this Mac."))
-        let viewer = NSScrollView(frame: NSRect(x: 0, y: 0, width: 360, height: 180))
-        viewer.hasVerticalScroller = true
-        let view = NSTextView(frame: viewer.contentView.bounds)
-        view.isEditable = false
-        view.isVerticallyResizable = true
-        view.textContainer?.widthTracksTextView = true
-        view.setAccessibilityLabel(L10n.text("Review recognized text"))
-        view.string = text
-        view.font = .systemFont(ofSize: contentSize)
-        viewer.documentView = view
-        if photos.isEmpty { alert.accessoryView = viewer }
+        func readOnly(_ value: String, label: String, height: CGFloat) -> NSScrollView {
+            let viewer = NSScrollView(frame: NSRect(x:0,y:0,width:360,height:height))
+            viewer.hasVerticalScroller = true
+            let view = NSTextView(frame: viewer.contentView.bounds)
+            view.isEditable = false
+            view.isVerticallyResizable = true
+            view.textContainer?.widthTracksTextView = true
+            view.setAccessibilityLabel(label)
+            view.string = value
+            view.font = .systemFont(ofSize:contentSize)
+            viewer.documentView = view
+            return viewer
+        }
+        let viewer = readOnly(text,label:L10n.text("Review recognized text"),height:180)
+        if photos.isEmpty && locations.isEmpty { alert.accessoryView = viewer }
         else {
             let stack = NSStackView()
             stack.orientation = .vertical
             stack.alignment = .leading
-            viewer.widthAnchor.constraint(equalToConstant: 360).isActive = true
-            viewer.heightAnchor.constraint(equalToConstant: 180).isActive = true
+            viewer.widthAnchor.constraint(equalToConstant:360).isActive = true
+            viewer.heightAnchor.constraint(equalToConstant:180).isActive = true
             stack.addArrangedSubview(viewer)
+            if !locations.isEmpty {
+                let description = L10n.text("Local review only. Row and cell positions (x, y) are not sent.")
+                let label = NSTextField(wrappingLabelWithString:description)
+                label.widthAnchor.constraint(equalToConstant:360).isActive = true
+                stack.addArrangedSubview(label)
+                let details = readOnly(locations.joined(separator:"\n"),label:description,height:64)
+                details.widthAnchor.constraint(equalToConstant:360).isActive = true
+                details.heightAnchor.constraint(equalToConstant:64).isActive = true
+                stack.addArrangedSubview(details)
+            }
             for photo in photos {
                 guard let bitmap = await replyThumbnail(photo, current: { parent.isVisible }) else { return false }
                 let preview = NSImageView(image: NSImage(cgImage: bitmap, size: .zero))

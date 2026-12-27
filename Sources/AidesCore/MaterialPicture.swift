@@ -31,7 +31,7 @@ extension SelectedMaterial {
         let lines = raw.map { item in
             MaterialVision.Line(value:item.value,box:item.box.applying(.init(scaleX:1/sx,y:1/sy)))
         }
-        let rows = MaterialVision.rows(lines,positions:true)
+        let rows = MaterialVision.grouped(lines)
         result.coverage = [
             "Image \(Int(size.width))×\(Int(size.height)), upright coordinates from top left. Source orientation \(orientation), decoded \(image.width)×\(image.height).",
             "Region x,y,w,h \(limits). OCR can misread signs, values or columns.",
@@ -43,7 +43,9 @@ extension SelectedMaterial {
             result.coverage.append("No text recognized. Try a closer crop or send pixels to a vision model.")
         }
         let budget = try options.previewBytes(images:options.pixels ? 1 : 0)
-        result.text = try selectedRows(rows,query:options.query,budget:budget)
+        let shown = try selectedRows(rows.map(\.text),query:options.query,budget:budget)
+        result.text = shown.map { rows[$0].text }
+        result.locations = shown.enumerated().map { "\($0.offset+1) · " + rows[$0.element].position }
         if result.text.count < rows.count {
             result.notice = .shortened
             result.coverage.append("OCR excerpts only. \(result.text.count)/\(rows.count) detected rows. Other rows omitted.")
@@ -57,8 +59,8 @@ extension SelectedMaterial {
         return result
     }
 
-    static func selectedRows(_ rows:[String], query:String, budget:Int) throws -> [String] {
-        if rows.reduce(0,{ $0 + $1.utf8.count + 2 }) <= budget { return rows }
+    static func selectedRows(_ rows:[String], query:String, budget:Int) throws -> [Int] {
+        if rows.reduce(0,{ $0 + $1.utf8.count + 2 }) <= budget { return Array(rows.indices) }
         let hits = try MaterialRanking.hits(query,in:rows)
         let first = Array(hits.prefix(8))
         let choices = first + [0,1] + first.flatMap { [$0-1,$0+1] } + [rows.count-1,rows.count/2] + Array(rows.indices.prefix(12))
@@ -70,6 +72,6 @@ extension SelectedMaterial {
             included.insert(i)
         }
         guard !included.isEmpty, hits.isEmpty || included.contains(hits[0]) else { throw narrow }
-        return included.sorted().map { rows[$0] }
+        return included.sorted()
     }
 }
