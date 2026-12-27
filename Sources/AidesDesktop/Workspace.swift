@@ -1356,7 +1356,7 @@ final class Workspace {
             let id = target.chatID
             let message = text.trimmed
             let changed = ServerError.response(status:409, message:L10n.text("Review the active task and send again."))
-            guard pendingSubmission(in: id) == nil, pendingFollowUps[id]?.id == retryID,
+            guard target.allows(mode), pendingSubmission(in: id) == nil, pendingFollowUps[id]?.id == retryID,
                   !message.isEmpty, let device = session.credential?.deviceID,
                   let chat = state.chats.first(where: { $0.id == id }),
                   turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
