@@ -2,10 +2,10 @@ import AidesCore
 import Foundation
 
 private extension ArtifactRecord {
-    // The host issues CSV and chart projections only for explicitly selected
+    // The host issues CSV, Markdown reports and charts only for explicitly selected
     // workspace documents and non-private workspace storage operations.
     func permitsTableUse(_ purpose: ArtifactPurpose) -> Bool {
-        guard format == .csv || format == .chart else { return false }
+        guard format == .csv || format == .markdown || format == .chart else { return false }
         switch purpose {
         case .display, .copy, .export, .saveAs: return true
         case .run, .edit, .cite, .model: return false
