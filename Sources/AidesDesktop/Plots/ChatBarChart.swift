@@ -1,4 +1,5 @@
 import AidesCore
+import AppKit
 import SwiftUI
 
 struct ChatBarChart: View {
@@ -20,6 +21,7 @@ struct ChatBarChart: View {
 
     private var chinese: Bool { context.chinese }
     private var selected: Int? { hover ?? context.selection.wrappedValue }
+    private var labelSize: CGFloat { max(typography.pointSize(for: .callout), typography.contentSize * 0.75) }
     private var hint: String {
         chinese ? "单击或用方向键逐项查看。放大后拖动平移。"
             : "Click or use arrow keys to inspect bars. Drag to pan after zooming."
@@ -42,8 +44,7 @@ struct ChatBarChart: View {
         if plot.stacked, let top = plot.groups.max(by: { $0.total < $1.total }) {
             return (chinese ? "最高净合计 " : "Highest net total ") + number(top.total) + unit + "\n" + top.label
         }
-        let low = plot.groups.lazy.flatMap(\.bars).map(\.value).min() ?? 0
-        let high = plot.groups.lazy.flatMap(\.bars).map(\.value).max() ?? 0
+        let low = plot.observations.lowerBound, high = plot.observations.upperBound
         let range = (chinese ? "范围 " : "Range ") + number(low) + " – " + number(high) + unit
         return [range, context.axes].compactMap { $0 }.joined(separator: "\n")
     }
@@ -55,35 +56,57 @@ struct ChatBarChart: View {
                 GeometryReader { proxy in
                     interactivePlot(plot, size: proxy.size, caption: caption)
                 }
-                .frame(height: max(195, typography.uiSize * (context.isExpanded ? 26 : 16)))
-                Text(verbatim: caption)
-                    .desktopUIFont(.callout, monospacedDigit: true)
-                    .lineLimit(3...)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .help(caption)
-                    .accessibilityHidden(true)
+                .frame(height: height(plot))
+                if selected != nil || !plot.simpleColumns || context.axes != nil || context.isExpanded {
+                    Text(verbatim: caption)
+                        .desktopUIFont(.callout, monospacedDigit: true)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(caption)
+                        .accessibilityHidden(true)
+                }
             }
             .environment(\.layoutDirection, .leftToRight)
-            .onChange(of: context.resetID) { offset = 0; hover = nil }
-            .onChange(of: context.visibleIndices) { offset = 0; hover = nil }
         } else {
             Text(chinese ? "没有可显示的柱形，请查看数据。" : "No bars to display. View the data below.")
                 .desktopUIFont(.callout)
         }
     }
 
+    private func height(_ plot: ChatBarPlot) -> CGFloat {
+        if !context.isExpanded && plot.simpleColumns {
+            return labelSize * (plot.observations.lowerBound < 0 ? 13.5 : 11.5)
+        }
+        return max(195, typography.uiSize * (context.isExpanded ? 26 : 16))
+    }
+
+    /// Hide the numeric axis only when every visible value gets a direct
+    /// label. The width check uses the same tabular font as the Canvas.
+    private func directLabels(_ plot: ChatBarPlot, width: CGFloat) -> Bool {
+        guard plot.simpleColumns else { return false }
+        let budget = width / CGFloat(plot.groups.count) - 6
+        guard budget >= labelSize else { return false }
+        let font = NSFont.monospacedDigitSystemFont(ofSize: labelSize, weight: .semibold)
+        return plot.groups.allSatisfy { group in
+            let value = number(group.bars[0].value) as NSString
+            return value.size(withAttributes: [.font: font]).width <= budget
+        }
+    }
+
     private func interactivePlot(_ plot: ChatBarPlot, size: CGSize, caption: String) -> some View {
-        let font = typography.uiSize
-        let left = min(size.width * (plot.horizontal ? 0.4 : 0.3), font * (plot.horizontal ? 12 : 5))
-        let top = font * (plot.stacked ? 2 : 1)
-        let box = CGRect(x: left, y: top, width: max(1, size.width - left - 5),
-                         height: max(1, size.height - top - font * 2))
+        let font = labelSize
+        let direct = directLabels(plot, width: size.width)
+        let left = direct ? 0 : min(size.width * (plot.horizontal ? 0.4 : 0.3), font * (plot.horizontal ? 12 : 5))
+        let top = font * (plot.horizontal ? 1 : 1.85)
+        let bottom = font * (!plot.horizontal && !plot.stacked && plot.observations.lowerBound < 0 ? 3.85 : 2)
+        let right = direct ? 0 : plot.horizontal ? min(size.width * 0.15, font * 4) : 5
+        let box = CGRect(x: left, y: top, width: max(1, size.width - left - right),
+                         height: max(1, size.height - top - bottom))
         let scale = context.zoom.wrappedValue * magnification
         let base = Viewport(plot: plot, box: box, zoom: scale, offset: offset)
         let viewport = Viewport(plot: plot, box: box, zoom: scale, offset: base.dragged(by: drag))
         return Canvas { graphics, _ in
-            axes(&graphics, viewport)
-            marks(&graphics, viewport)
+            axes(&graphics, viewport, direct: direct)
+            marks(&graphics, viewport, size: size)
         }
         .contentShape(Rectangle())
         .focusable()
@@ -105,8 +128,9 @@ struct ChatBarChart: View {
             .onEnded { value in
                 context.zoom.wrappedValue = min(8, max(1, context.zoom.wrappedValue * value.magnification))
             })
-        .onChange(of: context.selection.wrappedValue) { revealSelection(in: base) }
-        .onChange(of: context.zoom.wrappedValue) { revealSelection(in: base) }
+        .onChartFocus(context, box: box, scale: scale) { _, reset in
+            revealSelection(in: reset ? Viewport(plot: plot, box: box, zoom: scale, offset: 0) : base)
+        }
         .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { key in
             guard key.modifiers.isEmpty else { return .ignored }
             advance(key.key == .rightArrow || key.key == .downArrow, plot: plot)
@@ -134,16 +158,16 @@ struct ChatBarChart: View {
     }
 
     private func text(_ string: String) -> Text {
-        Text(verbatim: string).font(typography.uiFont(.caption).monospacedDigit()).foregroundColor(palette.text.color)
+        Text(verbatim: string).font(.system(size: labelSize).monospacedDigit()).foregroundColor(palette.secondary.color)
     }
 
-    private func axes(_ graphics: inout GraphicsContext, _ view: Viewport) {
+    private func axes(_ graphics: inout GraphicsContext, _ view: Viewport, direct: Bool) {
         let box = view.box
         let horizontal = view.plot.horizontal
         let ticks = PlotViewport.ticks(view.plot.range)
         let zero = view.coordinate(0)
         var last: CGFloat = -.infinity
-        for index in 0...4 {
+        for index in 0...4 where !direct {
             let fraction = CGFloat(index) / 4
             let axis = horizontal ? box.minX + fraction * box.width : box.maxY - fraction * box.height
             if abs(axis - zero) < 1 { continue }
@@ -168,7 +192,8 @@ struct ChatBarChart: View {
         var line = Path()
         line.move(to: horizontal ? CGPoint(x: zero, y: box.minY) : CGPoint(x: box.minX, y: zero))
         line.addLine(to: horizontal ? CGPoint(x: zero, y: box.maxY) : CGPoint(x: box.maxX, y: zero))
-        graphics.stroke(line, with: .color(palette.text.color.opacity(0.75)))
+        graphics.stroke(line, with: .color(direct ? palette.edge.color : palette.text.color.opacity(0.75)))
+        if direct { return }
         if horizontal {
             graphics.draw(text("0"), at: CGPoint(x: min(zero, box.maxX - typography.uiSize / 2), y: box.maxY + 5), anchor: .top)
         } else {
@@ -176,25 +201,41 @@ struct ChatBarChart: View {
         }
     }
 
-    private func marks(_ graphics: inout GraphicsContext, _ view: Viewport) {
+    private func marks(_ graphics: inout GraphicsContext, _ view: Viewport, size: CGSize) {
         var layer = graphics
         let box = view.box
         layer.clip(to: Path(box.insetBy(dx: -1, dy: -1)))
         let selected = self.selected
         var outline: Path?
-        let font = typography.uiSize
-        let interval = max(1, Int(ceil(font * (view.plot.horizontal ? 1.6 : 3) / view.step)))
+        let font = labelSize
+        let interval = max(1, Int(ceil((font * 1.55 + 4) / view.step)))
+        let single = view.plot.singleSeries && !view.plot.stacked
+        let regular = palette.shade.mix(palette.accent, palette.increased ? 0.78 : 0.52).color
         for group in view.visible {
             let bucket = view.plot.groups[group]
             let center = view.center(group)
             for (slot, bar) in bucket.bars.enumerated() {
                 let rect = view.rect(group: group, slot: slot)
-                let color = ChatChartInk.color(bar.series, palette: palette)
-                let path = Path(rect)
+                let peak = view.plot.isPeak(bar)
+                let color = single ? (peak ? palette.accent.color : regular) : ChatChartInk.color(bar.series, palette: palette)
                 if bar.value == 0 {
                     let dot = Path(ellipseIn: CGRect(x: rect.midX - 2, y: rect.midY - 2, width: 4, height: 4))
                     layer.fill(dot, with: .color(color))
+                } else if single {
+                    let radius = min(4, rect.width / 2, rect.height / 2)
+                    let radii = RectangleCornerRadii(
+                        topLeading: (bar.value < 0) == view.plot.horizontal ? radius : 0,
+                        bottomLeading: bar.value < 0 ? radius : 0,
+                        bottomTrailing: (bar.value < 0) != view.plot.horizontal ? radius : 0,
+                        topTrailing: bar.value > 0 ? radius : 0
+                    )
+                    let path = UnevenRoundedRectangle(cornerRadii: radii).path(in: rect)
+                    layer.fill(path, with: .color(color))
+                    if palette.increased {
+                        layer.stroke(path, with: .color(palette.text.color), lineWidth: 1)
+                    }
                 } else {
+                    let path = Path(rect)
                     layer.fill(path, with: .color(color.opacity(palette.increased ? 1 : 0.82)))
                     if min(rect.width, rect.height) > 5 {
                         layer.stroke(path, with: .color(palette.surface.color), lineWidth: 1.5)
@@ -204,6 +245,11 @@ struct ChatBarChart: View {
                     }
                 }
                 if bar.index == selected { outline = Path(rect.insetBy(dx: -1.5, dy: -1.5)) }
+                if !view.plot.stacked {
+                    let available = view.labelSpace(group: group, slot: slot)
+                    valueLabel(&graphics, bar: bar, peak: peak, rect: rect, space: available,
+                               horizontal: view.plot.horizontal, width: size.width)
+                }
             }
             guard group.isMultiple(of: interval) else { continue }
             let horizontal = view.plot.horizontal
@@ -213,10 +259,10 @@ struct ChatBarChart: View {
             if horizontal {
                 graphics.draw(label, at: CGPoint(x: box.minX - 6, y: center), anchor: .trailing)
             } else {
-                graphics.draw(label, at: CGPoint(x: center, y: box.maxY + 5), anchor: .top)
+                graphics.draw(label, at: CGPoint(x: center, y: size.height - font * 2 + 5), anchor: .top)
                 if view.plot.stacked {
                     let total = graphics.resolve(text((chinese ? "净 " : "Net ") + number(bucket.total)))
-                    if total.measure(in: box.size).width <= width {
+                    if total.measure(in: CGSize(width: 8192, height: 100)).width <= width {
                         graphics.draw(total, at: CGPoint(x: center, y: view.coordinate(bucket.positive) - 4), anchor: .bottom)
                     }
                 }
@@ -225,6 +271,26 @@ struct ChatBarChart: View {
         if let outline {
             layer.stroke(outline, with: .color(palette.surface.color), lineWidth: 4)
             layer.stroke(outline, with: .color(palette.text.color), lineWidth: 2)
+        }
+    }
+
+    private func valueLabel(_ graphics: inout GraphicsContext, bar: ChatBarPlot.Bar, peak: Bool,
+                            rect: CGRect, space: CGFloat, horizontal: Bool, width: CGFloat) {
+        guard space >= labelSize / 2 else { return }
+        let value = Text(verbatim: number(bar.value))
+            .font(.system(size: labelSize, weight: peak ? .semibold : .medium).monospacedDigit())
+            .foregroundColor(peak ? palette.link : palette.secondary.color)
+        let label = graphics.resolve(value)
+        let size = label.measure(in: CGSize(width: 8192, height: 100))
+        if horizontal {
+            guard size.height <= space else { return }
+            let x = rect.maxX + 4
+            guard x + size.width <= width else { return }
+            graphics.draw(label, at: CGPoint(x: x, y: rect.midY), anchor: .leading)
+        } else if size.width <= space {
+            let negative = bar.value < 0
+            graphics.draw(label, at: CGPoint(x: rect.midX, y: negative ? rect.maxY + 3 : rect.minY - 3),
+                          anchor: negative ? .top : .bottom)
         }
     }
 

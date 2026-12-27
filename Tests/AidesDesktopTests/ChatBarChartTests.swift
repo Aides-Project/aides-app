@@ -8,6 +8,47 @@ struct ChatBarChartTests {
     private let box = CGRect(x: 50, y: 10, width: 450, height: 220)
     private let long = "交通与跨城市公共交通通勤费用及其他临时交通支出"
 
+    @Test func peaksFollowTheOriginalRowsRatherThanTheZeroAxisOrViewport() throws {
+        for kind in [ChatChart.Kind.bar, .horizontalBar] {
+            func bars(_ values: [Double]) throws -> ChatBarPlot {
+                let points = values.enumerated().map { ChatChart.Point(label: String($0.offset), y: $0.element) }
+                let chart = try ChatChart(kind: kind, title: "Reading", points: points)
+                return try #require(ChatBarPlot(chart: chart, visibleIndices: Array(values.indices)))
+            }
+            for (values, expected) in [([25.0, 40, 55, 20, 30, 65, 45], [5]),
+                                       ([25.0, 40, 55, 20, 30, 5, 45], [2]),
+                                       ([-8.0, -2, -10, -2], [1, 3]),
+                                       ([-8.0, 0, -2], [1])] {
+                let plot = try bars(values)
+                #expect(plot.groups.flatMap(\.bars).filter(plot.isPeak).map(\.index) == expected)
+                let view = ChatBarPlot.Viewport(plot: plot, box: box, zoom: 8, offset: 0)
+                #expect(view.visible == 0..<1)
+                #expect(!plot.isPeak(plot.groups[0].bars[0]))
+            }
+            let filtered = try spending(kind, visible: [3, 4, 5])
+            #expect(!filtered.groups.flatMap(\.bars).contains(where: filtered.isPeak))
+        }
+    }
+
+    @Test func valueLabelsFitTheirOwnColumnAndLeaveRoomAtScrolledEdges() throws {
+        let points = [25.0, 40, 55, 20, 30, 65, 45].enumerated().map {
+            ChatChart.Point(label: String($0.offset), y: $0.element)
+        }
+        let chart = try ChatChart(kind: .bar, title: "Reading", points: points)
+        let plot = try #require(ChatBarPlot(chart: chart, visibleIndices: Array(points.indices)))
+        #expect(plot.simpleColumns)
+        let view = ChatBarPlot.Viewport(plot: plot, box: box, zoom: 1, offset: 0)
+        for i in view.visible {
+            #expect(view.labelSpace(group: i, slot: 0) >= 40)
+            #expect(view.rect(group: i, slot: 0).width == 40)
+        }
+        let zoom = ChatBarPlot.Viewport(plot: plot, box: box, zoom: 2, offset: 0.5)
+        #expect(zoom.labelSpace(group: 0, slot: 0) == 0)
+        #expect(zoom.labelSpace(group: 1, slot: 0) > view.labelSpace(group: 1, slot: 0))
+        let tiny = ChatBarPlot.Viewport(plot: plot, box: CGRect(x: 0, y: 0, width: 90, height: 90), zoom: 1, offset: 0)
+        #expect(tiny.labelSpace(group: 2, slot: 0) < 10)
+    }
+
     private func spending(_ kind: ChatChart.Kind, visible: [Int]? = nil) throws -> ChatBarPlot {
         let chart = try ChatChart(kind: kind, title: "Quarterly spend", unit: "CNY", points: [
             .init(label: "Mar", series: long, y: 20), .init(label: "Jan", series: long, y: 40),

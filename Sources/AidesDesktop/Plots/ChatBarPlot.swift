@@ -39,6 +39,17 @@ struct ChatBarPlot {
     let category: [Int: Int]
     let horizontal, stacked: Bool
     let range: ClosedRange<Double>
+    let observations: ClosedRange<Double>
+    let singleSeries: Bool
+    var simpleColumns: Bool {
+        singleSeries && !horizontal && !stacked && groups.count <= 12 && groups.count == order.count
+    }
+
+    /// Never use the zero baseline (or the stacked extent) as an observation.
+    /// Keep the original series ink after filtering a comparison down to one.
+    func isPeak(_ bar: Bar) -> Bool {
+        singleSeries && !stacked && bar.value == observations.upperBound
+    }
 
     init?(chart: ChatChart, visibleIndices: [Int]) {
         guard [.bar, .horizontalBar, .stackedBar].contains(chart.kind),
@@ -60,6 +71,10 @@ struct ChatBarPlot {
             buckets[group].append(index: index, series: series, value: value, stacked: stacked)
         }
         groups = buckets.filter { !$0.bars.isEmpty }
+        let values = groups.lazy.flatMap(\.bars).map(\.value)
+        guard let minimum = values.min(), let maximum = values.max() else { return nil }
+        observations = minimum...maximum
+        singleSeries = names.count == 1
         let low = groups.map(\.negative).min() ?? 0
         let high = groups.map(\.positive).max() ?? 0
         range = low < high ? low...high : -1...1
@@ -122,7 +137,8 @@ struct ChatBarPlot {
             let bar = bars[slot]
             let count = plot.stacked ? 1 : bars.count
             let pitch = min(64, step * 0.8 / CGFloat(count))
-            let width = pitch * 0.9
+            let width = plot.singleSeries && !plot.stacked && count == 1
+                ? min(40, step * 0.64) : pitch * 0.9
             let position = plot.stacked ? 0 : CGFloat(slot) - CGFloat(count - 1) / 2
             let origin = center(group) + position * pitch - width / 2
             let a = coordinate(bar.start), b = coordinate(bar.end)
@@ -130,6 +146,18 @@ struct ChatBarPlot {
             return plot.horizontal
                 ? CGRect(x: low, y: origin, width: length, height: width)
                 : CGRect(x: origin, y: low, width: width, height: length)
+        }
+
+        /// The label must stay inside its own slot, including a partially
+        /// scrolled edge. A point's *value* should never be truncated to fit.
+        func labelSpace(group: Int, slot: Int) -> CGFloat {
+            let rect = rect(group: group, slot: slot)
+            let center = plot.horizontal ? rect.midY : rect.midX
+            let start = plot.horizontal ? box.minY : box.minX
+            let end = plot.horizontal ? box.maxY : box.maxX
+            let count = plot.stacked ? 1 : plot.groups[group].bars.count
+            let pitch = count == 1 ? step : min(64, step * 0.8 / CGFloat(count))
+            return max(0, min(pitch, 2 * min(center - start, end - center)) - 4)
         }
 
         func hit(_ location: CGPoint) -> Int? {
