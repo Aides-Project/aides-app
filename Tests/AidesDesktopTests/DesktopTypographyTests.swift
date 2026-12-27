@@ -119,10 +119,6 @@ extension DesktopTypographyTests {
         try await Task.sleep(for: .milliseconds(120))
         view.layoutSubtreeIfNeeded()
 
-        func fields(_ node: NSView) -> [SelectionTextView] {
-            if let text = node as? SelectionTextView { return [text] }
-            return node.subviews.flatMap { fields($0) }
-        }
         let all = fields(view)
         for (title, size) in zip(["One", "Two", "Three", "Four", "Five", "Six"], [20, 18, 17, 16, 16, 15]) {
             let field = try #require(all.first { $0.string == title })
@@ -144,5 +140,50 @@ extension DesktopTypographyTests {
         }
         #expect(visited.map(\.section) == [8, 7])
         #expect(visited.first?.document == visited.last?.document)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_SELECTION_NATIVE"] == "1"),
+          arguments: [15, 65])
+    func footnotesScrollToAndFromUnmountedSections(rows: Int) async throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 350, height: 280),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let sample = "Front[^a]\n\nSecond[^a]\n\n" + (0..<rows).map { "line \($0)\n\n" }.joined() + "[^a]: Note"
+        var visited: [Int] = []
+        let view = NSHostingView(rootView: ScrollViewReader { scroll in
+            ScrollView {
+                ChatMarkdownView(source: sample)
+                    .environment(\.chatMarkdownJump, { location in
+                        visited.append(location.section)
+                        scroll.scrollTo(location, anchor: .center)
+                    })
+            }
+        })
+        window.contentView = view
+        for text in ["Second[^a]", "[^a]: Note", "Second[^a]"] {
+            var visible: SelectionTextView?
+            for _ in 0..<30 {
+                view.layoutSubtreeIfNeeded()
+                visible = fields(view).first {
+                    $0.string == text && view.bounds.intersects($0.convert($0.bounds, to: view))
+                }
+                if visible != nil { break }
+                try await Task.sleep(for: .milliseconds(32))
+            }
+            let field = try #require(visible)
+            if visited.count == 2 { break }
+            let offset = (field.string as NSString).range(of: "[^a]").location
+            let target = try #require(field.textStorage?.attribute(.link, at: offset, effectiveRange: nil) as? URL)
+            field.clicked(onLink: target, at: offset)
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        #expect(visited == [rows + 2, 1])
+    }
+
+    private func fields(_ node: NSView) -> [SelectionTextView] {
+        if let text = node as? SelectionTextView { return [text] }
+        return node.subviews.flatMap { fields($0) }
     }
 }
