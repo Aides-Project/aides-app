@@ -7,6 +7,17 @@ import Vapor
 struct SteeringChanged: Error {}
 struct SteeringLimit: Error {}
 
+extension RunFollowUp {
+    // An immediate ledger answer is a receipt, not a model instruction.
+    // Never infer this from a non-empty answer alone: a question can also
+    // carry new restrictions or an amendment to the original task.
+    var hostProgressOnly: Bool {
+        display.mode == .steer && display.status == .applied && display.answer != nil &&
+            display.progress?.taskID == display.taskID && display.continued == nil &&
+            questionDelivery == nil && TaskProgress.onlyProgress(display.text)
+    }
+}
+
 struct SteeringSnapshot: Sendable, Equatable {
     struct Entry: Sendable, Equatable {
         let id: UUID
@@ -25,7 +36,7 @@ struct SteeringSnapshot: Sendable, Equatable {
 
     init(_ additions: [RunFollowUp]? = nil) {
         guard let additions else { return }
-        for item in additions where item.display.mode == .steer {
+        for item in additions where item.display.mode == .steer && !item.hostProgressOnly {
             let update = item.display
             // An invalid side answer never revokes a constraint on the main task.
             guard update.status == .received || update.status == .applied ||
@@ -113,19 +124,27 @@ extension ServerState {
     /// supplement. Do not resume an unknown delivery or an expired grant.
     mutating func reviewSteering(at index: Int) throws {
         let run = runs[index]
-        guard let request = context.requests[run.id], request.steering.sequence > 0 else {
-            throw ObsoleteAttempt()
+        guard let request = context.requests[run.id], var latest = request.followUps?.last,
+              latest.display.mode == .steer, latest.display.status == .received else { throw ObsoleteAttempt() }
+        let pendingApproval = ["ask", "manual", "reviewSuggested", "reviewUnavailable", "componentApproval",
+                               "projectEditApproval"].contains(run.error ?? "")
+        let question = latest.questionText
+        if let progress = latest.display.progress, progress.taskID == run.id {
+            latest.display.answer = progress.answer(to: question ?? latest.display.text, approval: pendingApproval)
         }
+        if latest.display.answer != nil, TaskProgress.onlyProgress(latest.display.text) {
+            // Already answered in this transaction, even during the final
+            // handoff. Do not mark any preceding amendment as consumed.
+            latest.display.status = .applied
+            context.requests[run.id]?.followUps?[latest.display.sequence - 1] = latest
+            return
+        }
+        guard request.steering.sequence > 0 else { throw ObsoleteAttempt() }
         let unsentQuestion = request.pendingQuestion.map { $0.sideDispatchID == nil } ?? false
         guard hasReplySlot(run.id, reserving: unsentQuestion ? 1 : 0) else {
             throw Abort(.conflict, reason: "The last reply is in progress. Queue this message or send it after the task finishes.")
         }
-        let pendingApproval = ["ask", "manual", "reviewSuggested", "reviewUnavailable", "componentApproval",
-                               "projectEditApproval"].contains(run.error ?? "")
-        guard var latest = request.followUps?.last else { throw ObsoleteAttempt() }
-        let question = latest.questionText
-        if let progress = latest.display.progress, progress.taskID == run.id,
-           let answer = progress.answer(to: question ?? latest.display.text, approval: pendingApproval) {
+        if let answer = latest.display.answer {
             context.requests[run.id]?.followUps?[latest.display.sequence - 1].display.answer = answer
         } else if question != nil {
             latest.questionDelivery = .separate
@@ -173,14 +192,23 @@ extension ServerState {
 }
 
 private extension TaskProgress {
+    private static let topic = #"(?:进度(?:如何|怎样|怎么样|到哪了?)?|到哪(?:一?步)?了?|哪一步了?|完成了?吗|任务怎么样了|还(?:剩|要)(?:几|多少)步)(?:了|呢)?$|\b(?:progress|status|how far (?:along )?are (?:we|you)|where are (?:we|you)|what(?:'s| is) left|are you done)$"#
+
+    static func onlyProgress(_ text: String) -> Bool {
+        // Match the complete original, before quote removal or question
+        // splitting. Any extra clause still goes through normal steering.
+        guard text.utf8.count <= 160 else { return false }
+        let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "?？")))
+        let lead = #"^(?:(?:请问[，, ]*)?(?:现在|目前|当前)?(?:任务)?|(?:what(?:'s| is) (?:the |your |our )?)?)"#
+        return prompt.range(of: lead + "(?:" + topic + ")", options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     func answer(to text: String, approval: Bool) -> String? {
         // Inspect the actual question, never a quoted example or an
         // unrelated calculation that merely asks how much remains.
         let direct = RecallPolicy.direct(text)
         let prompt = String(direct.prefix { !"？?\n".contains($0) }).trimmingCharacters(in: .whitespaces)
-        guard prompt.range(
-            of: #"(?:进度(?:如何|怎样|怎么样|到哪了?)?|到哪(?:一?步)?了?|哪一步了?|完成了?吗|任务怎么样了|还(?:剩|要)(?:几|多少)步)(?:了|呢)?$|\b(?:progress|status|how far (?:along )?are (?:we|you)|where are (?:we|you)|what(?:'s| is) left|are you done)$"#,
-            options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
+        guard prompt.range(of: Self.topic, options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
         let zh = text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
         switch phase {
         case .queued: return zh ? "你发来消息时，任务还在排队。" : "The task was queued when you asked."
