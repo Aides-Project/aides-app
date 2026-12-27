@@ -19,13 +19,48 @@ struct ProjectEditJournal {
     /// every dispatch and readback, including across independently opened stores.
     static func access<T>(directory: URL, workspace: UUID, create: Bool, section: Section = .reviews,
                           _ body: (Self) throws -> T) throws -> T? {
+        guard let journal = try acquire(directory: directory, workspace: workspace, create: create, section: section)
+        else { return nil }
+        defer { close(journal.folder) }
+        return try body(journal)
+    }
+
+    /// Keep the nonblocking publication lease across item boundaries so a
+    /// second reader cannot mistake a running batch for a crashed publisher.
+    /// Other host requests suspend outside the actor; cancellation, revocation
+    /// and unrelated store operations do not use this lease.
+    static func withHostLease<T: Sendable>(directory: URL, workspace: UUID, create: Bool,
+                                            isolation: isolated (any Actor)? = #isolation,
+                                            _ body: (Self) async throws -> T) async throws -> T? {
+        let deadline = ContinuousClock.now + .seconds(12)
+        while true {
+            try Task.checkCancellation()
+            let acquired: Self?
+            do {
+                acquired = try acquire(directory: directory, workspace: workspace, create: create,
+                                       section: .reviews, reportContention: true)
+            } catch is Busy {
+                guard ContinuousClock.now < deadline else { throw failure }
+                try await Task.sleep(for: .milliseconds(10))
+                continue
+            }
+            guard let journal = acquired else { return nil }
+            defer { close(journal.folder) }
+            return try await body(journal)
+        }
+    }
+
+    private struct Busy: Error {}
+
+    private static func acquire(directory: URL, workspace: UUID, create: Bool, section: Section,
+                                reportContention: Bool = false) throws -> Self? {
         var path = directory.path
         guard directory.isFileURL, path.hasPrefix("/"), path != "/", !path.utf8.contains(0),
               !path.split(separator: "/").contains("..") else { throw failure }
         if path.hasPrefix("/var/") || path.hasPrefix("/tmp/") { path = "/private" + path }
         var fd = open(path, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW_ANY)
         guard fd >= 0 else { throw failure }
-        defer { close(fd) }
+        defer { if fd >= 0 { close(fd) } }
         var root = stat()
         guard fstat(fd, &root) == 0, root.st_uid == geteuid(), root.st_mode & 0o022 == 0 else { throw failure }
 
@@ -45,8 +80,13 @@ struct ProjectEditJournal {
             guard fstat(fd, &info) == 0, info.st_dev == root.st_dev, info.st_uid == root.st_uid,
                   info.st_mode & 0o077 == 0 else { throw failure }
         }
-        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw failure }
-        return try body(Self(folder: fd, workspace: workspace))
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            if reportContention && errno == EWOULDBLOCK { throw Busy() }
+            throw failure
+        }
+        let journal = Self(folder: fd, workspace: workspace)
+        fd = -1
+        return journal
     }
 
     private struct Entry {

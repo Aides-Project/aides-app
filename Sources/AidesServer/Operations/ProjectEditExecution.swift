@@ -1,6 +1,34 @@
 import AidesCore
 import Foundation
 
+extension StateStore where State == ServerState {
+    /// The journal lease spans the batch. The actor and the disk commit lock
+    /// do not. Let service requests run before each new dispatch, then take a
+    /// fresh snapshot. Never suspend between validation and the saved result.
+    func executeHostBatch(_ batch: inout ProjectEditBatch, decision: ProjectEditDecision?, device: UUID,
+                          gateway: OperationGateway, journal: ProjectEditJournal,
+                          validate: (ServerState) throws -> Void) async throws {
+        let initial = snapshot()
+        let scope = try gateway.authorizeLocalBatch(&batch, decision: decision, device: device, journal: journal,
+            validate: { try validate(initial) },
+            check: { try gateway.validateExecution($0, state: initial, checkRisk: $1) })
+        for index in batch.plan.items.indices where batch.plan.items[index].status == .pending {
+            await Task.yield()
+            let live = snapshot()
+            let run = batch.plan.run
+            let applying = batch.action == .apply
+            try gateway.executeItem(index, batch: &batch, scope: scope, journal: journal, validate: {
+                try Task.checkCancellation()
+                if applying, live.runs.first(where: { $0.id == run })?.status == .cancelled {
+                    throw CancellationError()
+                }
+                try validate(live)
+            }, check: { try gateway.validateExecution($0, state: live, checkRisk: $1) },
+            permit: { _, _ in ContinuousClock.now + .seconds(12) })
+        }
+    }
+}
+
 extension OperationGateway {
     /// Called only in the store's synchronous turn, with the host journal
     /// lease held. The caller supplies the live claim / exact inverse check.
@@ -20,6 +48,17 @@ extension OperationGateway {
                            device: UUID, journal: ProjectEditJournal, validate: () throws -> Void,
                            check: (ProjectEditBatch, Bool) throws -> OperationScope,
                            permit: (UUID, String) throws -> ContinuousClock.Instant) throws {
+        let scope = try authorizeLocalBatch(&batch, decision: decision, device: device, journal: journal,
+                                            validate: validate, check: check)
+        for index in batch.plan.items.indices where batch.plan.items[index].status == .pending {
+            try executeItem(index, batch: &batch, scope: scope, journal: journal, validate: validate,
+                            check: check, permit: permit)
+        }
+    }
+
+    fileprivate func authorizeLocalBatch(_ batch: inout ProjectEditBatch, decision: ProjectEditDecision?,
+                                         device: UUID, journal: ProjectEditJournal, validate: () throws -> Void,
+                                         check: (ProjectEditBatch, Bool) throws -> OperationScope) throws -> OperationScope {
         try validate()
         var approved = batch
         try approved.authorize(decision, device: device)
@@ -39,60 +78,65 @@ extension OperationGateway {
         record(.init(scope: scope, id: batch.plan.id, action: batch.automatic ? "project.edit.policy" : "project.edit.review",
                      fingerprint: batch.plan.fingerprint, outcome: pending.isEmpty ? .denied : .allowed,
                      target: batch.plan.device))
-        for i in pending {
-            let witness = try ProjectEditWitness(batch: batch, index: i, workspace: workspace)
-            let dispatch: ProjectEditReceipt
-            do {
-                try validate()
-                _ = try check(batch, false)
-                dispatch = try witness.prepare(operation: batch.plan.id, order: journal.nextEditOrder())
-            } catch {
-                let failed = error is StorageError || error is CancellationError
-                batch.setStatus(i, failed ? .failed : .conflict,
-                                reason: error is StorageError ? "recovery" : error is CancellationError ? "cancelled" : "conflict")
-                batch.stopRemainder()
-                try journal.saveBatch(&batch)
-                return
-            }
-            batch.setStatus(i, .dispatched, receipt: dispatch)
-            // Failure to publish, even after the index rename, means stop.
-            // Leave both pins intact for the next exclusive reader.
-            try journal.saveBatch(&batch)
-            record(.init(scope: scope, id: witness.item.id, action: "project.edit.dispatch",
-                         fingerprint: batch.plan.fingerprint, outcome: .allowed, target: batch.plan.device))
-            do {
-                let until = try permit(witness.item.id, batch.plan.fingerprint)
-                let verified = try witness.commit(dispatch, until: until) {
-                    try validate()
-                    _ = try check(batch, false)
-                    guard ContinuousClock.now < until, batch.selected?.contains(witness.item.id) == true,
-                          batch.receipts[witness.item.id] == dispatch else { throw ProjectIO.changed }
-                    try Task.checkCancellation()
-                }
-                batch.setStatus(i, .verified, receipt: verified)
-            } catch ComponentAdapterError.unknown {
-                batch.setStatus(i, .unknown, reason: "unknown")
-            } catch {
-                witness.abandon()
-                if error is CancellationError {
-                    batch.setStatus(i, .failed, reason: "cancelled")
-                } else if (error as? ComponentAdapterError) == .failed {
-                    batch.setStatus(i, .failed, reason: "disk")
-                } else {
-                    batch.setStatus(i, .conflict, reason: "conflict")
-                }
-            }
-            let success = batch.plan.items[i].status == .verified
-            if !success { batch.stopRemainder() }
-            try journal.saveBatch(&batch)
-            record(.init(scope: scope, id: witness.item.id, action: "project.edit.result",
-                         fingerprint: batch.plan.fingerprint, outcome: success ? .completed : .failed,
-                         target: batch.plan.device))
-            if !success { return }
-        }
+        return scope
     }
 
-    private func validateExecution(_ batch: ProjectEditBatch, state: ServerState,
+    fileprivate func executeItem(_ i: Int, batch: inout ProjectEditBatch, scope: OperationScope,
+                                 journal: ProjectEditJournal, validate: () throws -> Void,
+                                 check: (ProjectEditBatch, Bool) throws -> OperationScope,
+                                 permit: (UUID, String) throws -> ContinuousClock.Instant) throws {
+        let workspace = registry.workspace
+        let witness = try ProjectEditWitness(batch: batch, index: i, workspace: workspace)
+        let dispatch: ProjectEditReceipt
+        do {
+            try validate()
+            _ = try check(batch, false)
+            dispatch = try witness.prepare(operation: batch.plan.id, order: journal.nextEditOrder())
+        } catch {
+            let failed = error is StorageError || error is CancellationError
+            batch.setStatus(i, failed ? .failed : .conflict,
+                            reason: error is StorageError ? "recovery" : error is CancellationError ? "cancelled" : "conflict")
+            batch.stopRemainder()
+            try journal.saveBatch(&batch)
+            return
+        }
+        batch.setStatus(i, .dispatched, receipt: dispatch)
+        // Failure to publish, even after the index rename, means stop.
+        // Leave both pins intact for the next exclusive reader.
+        try journal.saveBatch(&batch)
+        record(.init(scope: scope, id: witness.item.id, action: "project.edit.dispatch",
+                     fingerprint: batch.plan.fingerprint, outcome: .allowed, target: batch.plan.device))
+        do {
+            let until = try permit(witness.item.id, batch.plan.fingerprint)
+            let verified = try witness.commit(dispatch, until: until) {
+                try validate()
+                _ = try check(batch, false)
+                guard ContinuousClock.now < until, batch.selected?.contains(witness.item.id) == true,
+                      batch.receipts[witness.item.id] == dispatch else { throw ProjectIO.changed }
+                try Task.checkCancellation()
+            }
+            batch.setStatus(i, .verified, receipt: verified)
+        } catch ComponentAdapterError.unknown {
+            batch.setStatus(i, .unknown, reason: "unknown")
+        } catch {
+            witness.abandon()
+            if error is CancellationError {
+                batch.setStatus(i, .failed, reason: "cancelled")
+            } else if (error as? ComponentAdapterError) == .failed {
+                batch.setStatus(i, .failed, reason: "disk")
+            } else {
+                batch.setStatus(i, .conflict, reason: "conflict")
+            }
+        }
+        let success = batch.plan.items[i].status == .verified
+        if !success { batch.stopRemainder() }
+        try journal.saveBatch(&batch)
+        record(.init(scope: scope, id: witness.item.id, action: "project.edit.result",
+                     fingerprint: batch.plan.fingerprint, outcome: success ? .completed : .failed,
+                     target: batch.plan.device))
+    }
+
+    fileprivate func validateExecution(_ batch: ProjectEditBatch, state: ServerState,
                                    checkRisk: Bool = true) throws -> OperationScope {
         let grant = try policy.editGrant(project: batch.plan.project, device: batch.requester, state: state,
                                           workspace: registry.workspace, revision: batch.grant.binding.revision)

@@ -93,20 +93,20 @@ private extension ProjectEditToolPlan {
 }
 
 extension StateStore where State == ServerState {
-    /// There is no suspension between the active claim, the journal lease
-    /// and completion. On retry, return the durable result even if a provider
-    /// failed after the write. Never regenerate or redispatch an old plan.
+    /// Revalidate the claim after acquiring the journal and before each
+    /// individual dispatch. A retry observes the durable result only.
     fileprivate func applyRunEdits(_ gateway: OperationGateway, claim: ClaimedReply, model: ModelProfile,
-                                   operation: UUID, commands: [ProjectToolEdit]?, step: Int) throws -> ProjectEditPlan? {
+                                   operation: UUID, commands: [ProjectToolEdit]?, step: Int) async throws -> ProjectEditPlan? {
         guard gateway.registry.workspace.standardizedFileURL == storageDirectory.standardizedFileURL,
               operation == (try ProjectToolEdit.operation(run: claim.run.id, step: step)) else { throw ProjectIO.changed }
-        let state = snapshot()
-        let scope = try gateway.toolScope(claim, model, state)
-        guard scope.grant.remoteSelection == nil else { throw ProjectIO.changed }
-        let workspace = scope.grant.workspace
+        let grant = try gateway.toolScope(claim, model, snapshot()).grant
+        guard grant.remoteSelection == nil else { throw ProjectIO.changed }
         var submitted = false
-        let result = try ProjectEditJournal.access(directory: storageDirectory, workspace: workspace,
-                                                   create: commands != nil) { journal -> ProjectEditBatch? in
+        let result = try await ProjectEditJournal.withHostLease(directory: storageDirectory, workspace: grant.workspace,
+                                                               create: commands != nil) { journal -> ProjectEditBatch? in
+            let state = snapshot()
+            let scope = try gateway.toolScope(claim, model, state)
+            guard scope.grant == grant else { throw ProjectIO.changed }
             let history = try gateway.editBatches(project: scope.grant.project, state: state, journal: journal)
             if let existing = history.first(where: { $0.plan.id == operation }) {
                 try scope.validate(existing)
@@ -121,14 +121,15 @@ extension StateStore where State == ServerState {
             try journal.saveBatch(&batch)
             submitted = true
             if proposal.rule == .routine && !batch.plan.items.isEmpty {
-                try gateway.executeBatch(&batch, decision: nil, device: scope.intent.device, state: state,
-                                         journal: journal) {
-                    _ = try gateway.toolScope(claim, model, state)
+                try await executeHostBatch(&batch, decision: nil, device: scope.intent.device,
+                                           gateway: gateway, journal: journal) { live in
+                    _ = try gateway.toolScope(claim, model, live)
                 }
             }
             return batch
         }
         guard let result, let batch = result else { return nil }
+        guard try gateway.toolScope(claim, model, snapshot()).grant == grant else { throw ProjectIO.changed }
         if batch.selected == nil {
             guard batch.plan.expires > .now else { throw ProjectIO.changed }
             // A crash after saving a proposal but before recording dispatch
