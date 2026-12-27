@@ -6,6 +6,7 @@ import Foundation
         let results: ProjectEditResults = try await get(["tasks", run.uuidString, "edit-results"])
         guard results.run == run, results.revision > 0, Set(results.files.map(\.id)).count == results.files.count,
               Set(results.reviews.map(\.id)).count == results.reviews.count else { throw ServerError.invalidResponse }
+        try results.validateDirectoryEdits()
         for file in results.files {
             _ = try ProjectRelativePath(file.name)
             if let destination = file.destination { _ = try ProjectRelativePath(destination) }

@@ -7,6 +7,10 @@ struct EditReading {
     let files: [ProjectEditFile]
     let active: Int
     let undone: Int
+    let createdFolders: Int
+    let undoneFolders: Int
+    var hasDirectories: Bool { files.contains { $0.directoryPaths != nil } }
+    var directoryOnly: Bool { !files.isEmpty && files.allSatisfy { $0.directoryPaths != nil } }
     let incomplete: Int
     let conflicts: Int
     let pending: Int
@@ -21,11 +25,13 @@ struct EditReading {
     init(_ source: [ProjectEditFile]) {
         files = source.filter { $0.status != .verified || $0.reason != "unchanged" }
         let verified = files.filter { $0.status == .verified }
-        let edited = verified.filter { !$0.undone }
+        let edited = verified.filter { !$0.undone && $0.directoryPaths == nil }
         active = edited.count
-        undone = verified.count - active
+        undone = verified.filter { $0.undone && $0.directoryPaths == nil }.count
+        createdFolders = verified.filter { !$0.undone }.reduce(0) { $0 + ($1.directoryPaths?.count ?? 0) }
+        undoneFolders = verified.filter(\.undone).reduce(0) { $0 + ($1.directoryPaths?.count ?? 0) }
         incomplete = files.count - verified.count
-        conflicts = edited.filter { $0.reason == "conflict" }.count
+        conflicts = verified.filter { !$0.undone && $0.reason == "conflict" }.count
         pending = files.filter { $0.status == .pending }.count
         unknown = files.filter { $0.status == .unknown || $0.status == .dispatched }.count
         if edited.isEmpty || edited.contains(where: { $0.added == nil || $0.removed == nil }) {
@@ -36,7 +42,7 @@ struct EditReading {
         }
     }
 
-    var fullyUndone: Bool { undone > 0 && active == 0 && incomplete == 0 }
+    var fullyUndone: Bool { undone + undoneFolders > 0 && active + createdFolders == 0 && incomplete == 0 }
     var title: String {
         var parts: [String] = []
         if active > 0 {
@@ -46,8 +52,20 @@ struct EditReading {
             parts.append(ccText(undone == 1 ? "Undid changes to 1 file" : "Undid changes to \(undone) files",
                                 "已撤销 \(undone) 个文件的修改"))
         }
+        if createdFolders > 0 {
+            parts.append(ccText(createdFolders == 1 ? "Created 1 folder" : "Created \(createdFolders) folders",
+                                "已创建 \(createdFolders) 个文件夹"))
+        }
+        if undoneFolders > 0 {
+            parts.append(ccText(undoneFolders == 1 ? "Undid creation of 1 folder" : "Undid creation of \(undoneFolders) folders",
+                                "已撤销创建 \(undoneFolders) 个文件夹"))
+        }
         if pending > 0 {
-            parts.append(ccText("\(pending) awaiting review", "\(pending) 项等待确认"))
+            if directoryOnly, pending == 1, let row = files.first(where: { $0.status == .pending }) {
+                parts.append(Self.kind(row) + ccText(", awaiting review", "，等待确认"))
+            } else {
+                parts.append(ccText("\(pending) awaiting review", "\(pending) 项等待确认"))
+            }
         }
         if unknown > 0 {
             parts.append(ccText("Checking \(unknown) results", "正在核对 \(unknown) 项修改结果"))
@@ -66,6 +84,7 @@ struct EditReading {
             if file.reason == "conflict" { return ccText("Changed since", "有后续修改") }
             if file.reason == "unavailable" { return ccText("Recovery unavailable", "暂时无法恢复") }
             if file.undone { return ccText("Undone", "已撤销") }
+            if file.directoryPaths != nil { return nil }
             if file.added == nil || file.removed == nil {
                 return ccText("Exact line counts unavailable", "无法精确统计行数")
             }
@@ -82,6 +101,14 @@ struct EditReading {
     }
 
     static func kind(_ file: ProjectEditFile) -> String {
+        if let paths = file.directoryPaths {
+            switch file.action {
+            case .apply: return ccText(paths.count == 1 ? "Create 1 folder" : "Create \(paths.count) folders",
+                                       "创建 \(paths.count) 个文件夹")
+            case .undo: return ccText("Undo folder creation", "撤销创建文件夹")
+            case .redo: return ccText("Redo folder creation", "重做创建文件夹")
+            }
+        }
         let name = switch file.kind {
         case .create: ccText("Create", "新建")
         case .modify: ccText("Modify", "修改")
