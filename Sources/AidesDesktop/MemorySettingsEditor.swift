@@ -195,10 +195,12 @@ struct MemorySettingsEditor {
         guard conflict else { return }
         guard !keepDraft || current != nil else { return }
         let local = draft
+        let editedExpiry = local?.expires != original?.expires
         begin(current)
         if keepDraft, let local {
             draft?.topic = local.topic
             draft?.value = local.value
+            if editedExpiry { draft?.expires = local.expires }
             if !local.eligible { draft?.eligible = false }
         }
     }

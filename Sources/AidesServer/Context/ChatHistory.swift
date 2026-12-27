@@ -90,7 +90,10 @@ struct ChatHistory {
             revision = end
             parents = trace.localHistory
             usesMemory = trace.localMemory != nil
-            stamp = LocalImport.digest(Data("\(pin.deviceID):\(user.id):\(task.inputDigest):\(end):\(answer.text)".utf8))
+            // A restored source is a new grant. Keep the original encoding
+            // for pairs that have never been excluded.
+            let floor = state.contextVisibility?[user.id].map { ":\($0)" } ?? ""
+            stamp = LocalImport.digest(Data("\(pin.deviceID):\(user.id):\(task.inputDigest):\(end):\(answer.text)\(floor)".utf8))
         }
 
         /// Bind the whole set to its child. If one edge goes missing, the

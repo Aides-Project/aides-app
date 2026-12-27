@@ -125,7 +125,8 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
               let owner = Owner(note.scope, state: state) else { return nil }
         if let source = note.source {
             guard origin?.path.contains(note.scope) == true,
-                  !note.automatic || state.context.forgotten[source] == nil else { return nil }
+                  !note.automatic || (state.context.forgotten[source] == nil &&
+                    state.includesOriginal(source, through: state.app.revision)) else { return nil }
         }
         let title = note.topic.isEmpty ? "Saved fact" : note.topic
         let level = CloudBoundary.classify(note.value, field: note.topic,
@@ -152,6 +153,7 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
         guard run.status == .completed, run.chatID == chat.id, run.handoffID == nil,
               chat.messages.indices.contains(index + 1), let trace = state.context.traces[run.id],
               let end = trace.completedAtRevision, end <= state.app.revision, !trace.restricted,
+              trace.localHistory == nil, trace.localMemory == nil,
               state.context.mail[run.id] == nil, state.pendingChatAttachments?[run.id] == nil else { return nil }
         let user = chat.messages[index], reply = chat.messages[index + 1]
         guard run.matches(user), reply.id == run.id, reply.role == .assistant,
@@ -170,7 +172,15 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
             if let request = access.request {
                 guard end <= request.cutoff else { return nil }
                 if run.chatID == request.scope.chatID {
-                    guard state.canReplay(run, for: request, local: access.local) else { return nil }
+                    // An excluded pair can establish a separately confirmed
+                    // local note's provenance. Both message projections check
+                    // visibility independently and can never return this pair.
+                    if !access.local || state.includesOriginal(user.id, through: request.cutoff) {
+                        guard state.canReplay(run, for: request, local: access.local) else { return nil }
+                    } else {
+                        guard scope.workspaceID == request.scope.workspaceID,
+                              scope.path == request.scope.path else { return nil }
+                    }
                 } else if !access.local {
                     // A cross-chat reference is never a history replay. Retain
                     // the original recipient ceiling without spoofing a scope.

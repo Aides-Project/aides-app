@@ -3,9 +3,22 @@ import Foundation
 import Vapor
 
 extension ServerState {
+    // Older direct reminders used the run ID and its 320-character summary
+    // as the proposed decision. A client may still hold that draft. Do not
+    // confirm it, or silently replace what the user saw with a longer text.
+    private func incompleteReminder(_ note: ContextNote) -> Bool {
+        guard note.automatic, note.status == .candidate, note.type == .decision,
+              note.value.count == 320, let origin = note.source,
+              let run = runs.first(where: { $0.id == note.id && $0.inputMessageID == origin }) else { return false }
+        let source = app.chats.first { $0.id == run.chatID }?.messages.first { $0.id == origin }
+        return source?.text != note.value
+    }
+
     var memorySettings: MemorySettings {
         var result = MemorySettings(revision: contextRevision ?? 0,
-            notes: context.notes.values.filter { $0.status != .superseded && !$0.isGoalPreview }.sorted { $0.updated > $1.updated },
+            notes: context.notes.values.filter {
+                $0.status != .superseded && !$0.isGoalPreview && !incompleteReminder($0)
+            }.sorted { $0.updated > $1.updated },
             disabled: disabledMemory ?? [])
         result.refinementModelID = refinementModelID
         result.excluded = Set((contextVisibility ?? [:]).compactMap { $0.value == 0 ? $0.key : nil })
@@ -89,6 +102,10 @@ extension ServerState {
         case .save(let proposal):
             try validateScope(proposal.scope)
             let prior = context.notes[proposal.id]
+            if let prior, prior.status == .candidate,
+               incompleteReminder(prior) || (prior.expires ?? .distantFuture) <= .now {
+                throw Abort(.conflict, reason: "Open the original message to review and save this memory again.")
+            }
             guard (prior?.version ?? 0) == proposal.version, proposal.status != .superseded,
                   prior?.status != .superseded else { throw Abort(.conflict) }
             var record = proposal
