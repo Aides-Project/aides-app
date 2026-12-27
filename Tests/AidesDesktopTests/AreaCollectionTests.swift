@@ -46,7 +46,8 @@ struct AreaCollectionTests {
         #expect(rows.map(\.title) == ["Calendar (11111111-1)", "Calendar (11111111-2)", "Notes"])
         #expect(rows.flatMap(\.copies) == [copies[0]])
         #expect(rows.last?.manager == nil)
-        let hidden = try #require(rows.first(where: \.paused))
+        let pausedRow = rows.first { $0.paused }
+        let hidden = try #require(pausedRow)
         #expect(hidden.managers(in: [docs]).isEmpty)
         let project = ComponentClient(area: area, project: UUID()) { _ in catalog }
         await project.refresh()
