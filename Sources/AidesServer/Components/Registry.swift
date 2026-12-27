@@ -168,6 +168,12 @@ extension ServerState {
         if let old = existing {
             guard old.area == proposal.area, old.component == proposal.component, old.id == proposal.id,
                   old.kind == proposal.kind, old.entry == proposal.entry, old.version == proposal.version else { throw Abort(.conflict) }
+            // Project widgets have no Dashboard placement. Moving one into
+            // an Area would masquerade as a visible pre-layout card, and the
+            // reverse would strand a hidden card outside the layout editor.
+            if old.kind == .widget, old.projects.isEmpty != proposal.projects.isEmpty {
+                throw Abort(.conflict, reason: "Create a separate widget binding for the new scope.")
+            }
         }
         if existing != nil {
             revokeFileLocations([proposal.id])
