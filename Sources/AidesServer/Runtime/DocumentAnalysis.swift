@@ -9,8 +9,10 @@ private struct DocumentWorker: Sendable {
     let plan: ContextPlan
     let sourceLabel: String
     let job: DocumentReview.Job
+    private let locate: Bool
 
     init(document: UUID, ordinal: Int, turn: TurnSession, model: ModelProfile, locate: Bool) throws {
+        self.locate = locate
         let pin = turn.request
         let parts = turn.items.filter { $0.required && $0.kind == .reference && $0.source.id == document }
         guard let source = turn.catalog.resources.first(where: { $0.document.id == document }),
@@ -50,7 +52,6 @@ private struct DocumentWorker: Sendable {
         let input = ModelContext(applicationInstructions: instructions, currentMessage: turn.base.currentMessage)
         let budget = ContextBudget(model: model, purpose: .lookup)
         let fitted = try budget.fit(input, blocks: blocks, scores: [:])
-        if locate, !budget.accommodates(fitted) { throw ModelExecutionError.inputLimit }
         var trace = ContextTrace()
         try dependencies.fit(fitted, trace: &trace)
         plan = ContextPlan(purpose: .lookup, input: fitted, trace: trace, dependencies: dependencies)
@@ -72,6 +73,11 @@ private struct DocumentWorker: Sendable {
         policy.clock = preparation.clock
         do {
             try policy.checkDeadline()
+            // An optional locator must fit independently. Do not trim either
+            // original, retry the worker or relax the parent's model limit.
+            if locate, !ContextBudget(model: model, purpose: .lookup).accommodates(plan.input) {
+                throw ModelExecutionError.inputLimit
+            }
             let result = try await preparation.lookup(policy, deadline: until)
             try await preparation.gateway.account(result, owner: preparation.claim.owner)
             try policy.validate(await preparation.gateway.store.snapshot())
@@ -84,7 +90,8 @@ private struct DocumentWorker: Sendable {
             return Result(id: progress.id, note: nil, stage: .timedOut, inputTokens: 0)
         } catch let error as URLError where error.code == .timedOut {
             return Result(id: progress.id, note: nil, stage: .timedOut, inputTokens: 0)
-        } catch let error as ModelExecutionError where [.unexpectedResponse, .outputLimit, .unavailable].contains(error) {
+        } catch let error as ModelExecutionError where [.unexpectedResponse, .outputLimit, .unavailable].contains(error)
+                || (locate && error == .inputLimit) {
             return Result(id: progress.id, note: nil, stage: .failed, inputTokens: 0)
         }
     }
