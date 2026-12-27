@@ -1,0 +1,98 @@
+@preconcurrency import AVFoundation
+import Foundation
+
+enum MaterialFrames {
+    static func targets(_ interval: MaterialTime, point: Double?, cues: [MaterialCue],
+                        query: String) throws -> [Double] {
+        if let point { return [point] }
+        let start = interval.start, duration = interval.end - start
+        guard duration > 0 else { throw SelectedMaterial.rangeError }
+        var result = [Double]()
+        func add(_ seconds: Double) {
+            let at = max(start,min(seconds,interval.end-min(0.1,duration/2)))
+            if result.count < 6, !result.contains(where: { abs($0-at) < min(0.32,duration/3) }) { result.append(at) }
+        }
+        for i in try MaterialRanking.hits(query,in:cues.map(\.text)).prefix(1) {
+            let cue = cues[i]
+            add(cue.time.start)
+            add(cue.time.end-0.25)
+        }
+        for fraction in [0.0,0.5,0.95,0.25,0.75,0.4] { add(start+fraction*duration) }
+        return result
+    }
+
+    static func read(_ asset: AVURLAsset, times: [Double], interval: MaterialTime,
+                     options: MaterialOptions, budget: Int, draft: inout MaterialDraft,
+                     deadline: ContinuousClock.Instant) async throws {
+        let generator = AVAssetImageGenerator(asset:asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width:2560,height:2160)
+        generator.requestedTimeToleranceAfter = .zero
+        generator.requestedTimeToleranceBefore = .zero
+        defer { generator.cancelAllCGImageGeneration() }
+        var seen = Set<String>(), attempted = [String](), excerpts = [(Double,String)]()
+        var unreadable = 0, duplicates = 0
+        for at in times {
+            try Task.checkCancellation()
+            guard ContinuousClock.now < deadline else { throw SelectedMaterial.narrow }
+            let began = Date()
+            let image: CGImage
+            let actual: CMTime
+            do {
+                (image,actual) = try await generator.image(at:CMTime(seconds:at,preferredTimescale:60000))
+            } catch {
+                try Task.checkCancellation()
+                unreadable += 1
+                continue
+            }
+            let time = actual.seconds
+            guard time.isFinite, time >= 0, time < interval.end, time >= interval.start,
+                  abs(time-at) <= 0.25, image.width <= 2560, image.height <= 2160 else {
+                unreadable += 1
+                continue
+            }
+            draft.timing["frame",default:0] += SelectedMaterial.ms(began)
+            let stamp = MaterialTime.format(time)
+            attempted.append(stamp)
+            let area = CGRect(x:0,y:0,width:image.width,height:image.height)
+            let start = Date()
+            let lines: [MaterialVision.Line]
+            do {
+                lines = try MaterialVision.inspect(image,region:area,deadline:deadline)
+            } catch {
+                try Task.checkCancellation()
+                unreadable += 1
+                continue
+            }
+            draft.timing["ocr",default:0] += SelectedMaterial.ms(start)
+            let rows = MaterialVision.rows(lines,positions:true)
+            let words = lines.map(\.value).joined(separator:"\n")
+            if !options.pixels, !words.isEmpty, !seen.insert(words).inserted {
+                duplicates += 1
+                continue
+            }
+            let label = "Frame " + stamp
+            let imageLimit = ChatImageSnapshot.maximumImageCount
+            if options.pixels, draft.images.count < imageLimit {
+                let encode = Date()
+                let bytes = try MaterialVision.jpeg(image,budget:ChatImageSnapshot.maximumGroupBytes / min(imageLimit,times.count))
+                draft.images.append((label.replacingOccurrences(of:":",with:"-"),bytes))
+                draft.timing["encode",default:0] += SelectedMaterial.ms(encode)
+            }
+            let selected = (try? SelectedMaterial.selectedRows(rows,query:options.query,
+                              budget:max(0,budget/times.count-100))) ?? []
+            var text = "[\(label) · \(image.width)×\(image.height), top left · OCR]"
+            if abs(time-at) > 0.001 { text += " Requested \(MaterialTime.format(at))." }
+            if rows.isEmpty { text += " No readable text." }
+            if selected.count < rows.count { text += " Some rows omitted." }
+            text += "\n" + selected.joined(separator:"\n")
+            excerpts.append((time,text))
+        }
+        draft.coverage.append("Video sampled at \(attempted.joined(separator:", ")). Brief changes may be missing.")
+        if unreadable > 0 { draft.coverage.append("Unavailable frames or OCR failures: \(unreadable).") }
+        if duplicates > 0 { draft.coverage.append("Repeated screen text skipped: \(duplicates).") }
+        draft.coverage.append(draft.images.isEmpty ? "No pixels provided. Shape and colour unverified." :
+            "Only separately attached frames provide pixels. Match version and time.")
+        draft.text += excerpts.sorted { $0.0 < $1.0 }.map(\.1)
+    }
+}

@@ -37,8 +37,15 @@ struct MaterialTime: Equatable, Sendable {
         return Double(offset*60) + seconds
     }
 
-    static func selection(_ value: String) throws -> Self? {
-        guard !value.isEmpty else { return nil }
+    static func selection(_ value: String, question: String = "") throws -> Self? {
+        if value.isEmpty {
+            // A single unambiguous time in the user's draft may suggest a
+            // preview. Never scan cue text for another request.
+            let times = question.lowercased().matches(of: /(?:^|[^0-9:.])((?:[0-9]{1,2}:){1,2}[0-9]{2}(?:\.[0-9]{1,3})?(?![0-9])|[0-9]{1,4}(?:\.[0-9]{1,3})?(?=\s*(?:秒|s\b|seconds?\b)))/)
+            guard times.count == 1, let match = times.first else { return nil }
+            let point = try parse(String(match.output.1))
+            return try Self(point,point)
+        }
         let parts = value.split(separator:"-", omittingEmptySubsequences:false)
         guard parts.count <= 2, let a = parts.first, let b = parts.last else { throw SelectedMaterial.rangeError }
         return try Self(parse(String(a)),parse(String(b)))
@@ -109,7 +116,7 @@ struct MaterialCue: Sendable {
     static func subtitles(_ data: Data, vtt: Bool, options: MaterialOptions) throws -> MaterialDraft {
         let start = Date()
         let cues = try parse(data,vtt:vtt)
-        let time = try MaterialTime.selection(options.range)
+        let time = try MaterialTime.selection(options.range,question:options.query)
         let budget = try options.previewBytes()
         let selected = try chosen(cues,time:time,query:options.query,byteLimit:min(8400,budget))
         guard selected.reduce(0,{ $0+$1.line.utf8.count+2 }) <= budget else { throw SelectedMaterial.narrow }

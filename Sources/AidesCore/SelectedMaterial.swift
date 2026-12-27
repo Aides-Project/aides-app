@@ -82,6 +82,17 @@ struct MaterialDraft {
 }
 
 package enum SelectedMaterial {
+    package enum Kind { case pdf, text, image, subtitles, audio, video }
+
+    package static func kind(_ url: URL) -> Kind {
+        let ext = url.pathExtension.lowercased()
+        if ext == "pdf" { return .pdf }
+        if ext == "srt" || ext == "vtt" { return .subtitles }
+        if MaterialMedia.video.contains(ext) { return .video }
+        if MaterialMedia.audio.contains(ext) { return .audio }
+        return ChatImageSnapshot.supports(url) ? .image : .text
+    }
+
     static let rangeError = StorageError("Invalid or excessive range. Choose a shorter range within the file.")
     static let narrow = StorageError("The selection is too long. Select fewer pages, lines or a shorter time range.")
     static let unsupported = StorageError("Use a PDF, a UTF-8 text export, or a connected format reader.")
@@ -89,25 +100,31 @@ package enum SelectedMaterial {
     static func ms(_ start: Date) -> Int { Int(Date().timeIntervalSince(start) * 1000) }
 
     package static func needsReview(_ url: URL) throws -> Bool {
-        let ext = url.pathExtension.lowercased()
         guard try ChatFileSnapshot.checked(url).isRegularFile == true else { return false }
-        if ext == "pdf" || ext == "srt" || ext == "vtt" || ChatImageSnapshot.supports(url) { return true }
+        if kind(url) != .text { return true }
         return (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) > ChatFileAttachment.maximumFileBytes
     }
 
     package static func read(_ url: URL, options: MaterialOptions) async throws -> MaterialReview {
         try Task.checkCancellation()
         let ext = url.pathExtension.lowercased()
-        let image = ChatImageSnapshot.supports(url)
-        guard image || ["pdf","srt","vtt"].contains(ext) || textFormats.contains(ext) else { throw unsupported }
+        let type = kind(url)
+        guard type != .text || textFormats.contains(ext) else { throw unsupported }
         let start = Date()
-        let data = try ChatFileSnapshot.data(url, limit: ext == "pdf" || image ? 32 << 20 : 4 << 20)
+        let limit: Int = switch type {
+        case .image,.pdf: 32 << 20
+        case .audio,.video: 128 << 20
+        case .subtitles,.text: 4 << 20
+        }
+        let data = try ChatFileSnapshot.data(url, limit: limit)
         let elapsed = ms(start)
         var draft: MaterialDraft
-        switch ext {
-        case "pdf": draft = try DocumentPages.excerpt(data, options)
-        case "srt","vtt": draft = try MaterialCue.subtitles(data,vtt:ext == "vtt",options:options)
-        default: draft = try image ? picture(data,options) : lines(data,options)
+        switch type {
+        case .pdf: draft = try DocumentPages.excerpt(data, options)
+        case .subtitles: draft = try MaterialCue.subtitles(data,vtt:ext == "vtt",options:options)
+        case .audio,.video: draft = try await MaterialMedia.read(data,ext:ext,options:options)
+        case .image: draft = try picture(data,options)
+        case .text: draft = try lines(data,options)
         }
         draft.timing["read"] = elapsed
         return try draft.finish(name: url.lastPathComponent, bytes: data)
