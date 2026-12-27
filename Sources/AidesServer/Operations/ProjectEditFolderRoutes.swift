@@ -3,6 +3,7 @@ import Foundation
 import Vapor
 
 func registerProjectEditFolders(_ api: RoutesBuilder, service: AidesService) {
+    registerRemoteProjectEdits(api, service: service)
     api.get("projects", ":id", "edit-folder") { req in
         let device = try await service.authenticatedDevice(req)
         guard ChatProjection.projectEditEnabled else { throw Abort(.upgradeRequired) }

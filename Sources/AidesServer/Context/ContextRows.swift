@@ -49,6 +49,7 @@ struct ContextRows: Sendable {
     var operationChange: (revision: Int, run: UUID, action: ProjectAction)?
     var checkpointFailure: UUID?
     var appleChoices = [UUID:AppleSourceChoice]()
+    let remoteEdits = RemoteEditRelay()
     var resourceChoices = [UUID:ResourceChoice]()
     // The old picker protocol has no issuer identity, so reject staging
     // files created before this process or the last host transition.
