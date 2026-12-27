@@ -46,7 +46,8 @@ struct AutomationMigrationTests {
         let active = try state.activeBinding(original.id)
         #expect(active.generation != original.generation)
         state.components.datasets[f.dataset]?.revision += 1
-        let row = try #require(state.automationProjection(#require(state.components.rules[id]), device: f.manager.id))
+        let migratedRule = try #require(state.components.rules[id])
+        let row = try #require(state.automationProjection(migratedRule, device: f.manager.id))
         #expect(row["bindingVersion"] == .int(active.version) && row["enabled"] == .bool(false))
         #expect(row["previousSelection"] == nil && row["lock"] == nil)
         #expect(try state.claimAutomation(id, now: .now) == nil)
