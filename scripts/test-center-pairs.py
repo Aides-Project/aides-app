@@ -2,6 +2,7 @@
 """Exercise persistent paired desktop windows against an isolated debug server.
 
 AIDES_PILOT_PACKS=/path/to/repositories /usr/bin/python3 -I scripts/test-center-pairs.py DEBUG_PRODUCTS
+Only for mixed-version tests with a pre-retirement desktop, set AIDES_TEST_LEGACY_DESKTOP=1.
 """
 import base64
 from concurrent.futures import ThreadPoolExecutor
@@ -64,6 +65,8 @@ class Link(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             return
         op = json.loads(body) if self.path == "/api/v1/components/manage" else {}
+        if op.get("action") in ("areaEnabled", "componentEnabled"):
+            self.server.retired_writes.append((op["action"], op.get("enabled")))
         if op.get("action") == "updates" and op.get("fresh"):
             self.server.checking.set()
             self.server.release.wait(timeout=15)
@@ -112,6 +115,7 @@ def desktop(root, server, name, presentation=True):
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Link) as link:
         link.upstream, link.offline, link.changes, link.page_revision = server.port, False, 0, None
         link.presentation = presentation
+        link.retired_writes = []
         link.checking, link.release = threading.Event(), threading.Event()
         link.release.set()
         link.socket = fixture["make_tls"](folder).wrap_socket(link.socket, server_side=True)
@@ -278,17 +282,27 @@ def reject_retired(peers, member):
     assert before["areaEnabled"] and before["componentsAlwaysOn"] == 1 and "componentPause" not in before
     assert all(item["pausedComponentAreas"] == [] for item in before["installations"])
     assert all(item["pausedMemberAreas"] == [] for item in call(peers[-1], "catalog")["installations"])
+    # A current desktop must stop a stale command before transport. A
+    # legacy desktop sends the same four commands to the updated server.
+    legacy = os.environ.get("AIDES_TEST_LEGACY_DESKTOP") == "1"
+    expected = []
+    assert all(legacy or not peer.link.retired_writes for peer in peers)
+    offsets = [len(peer.link.retired_writes) for peer in peers]
     for action, fields in (("areaEnabled", scope), ("componentEnabled", member)):
         for enabled in (False, True):
             request = dict(fields, revision=before["revision"], enabled=enabled)
             with ThreadPoolExecutor(len(peers)) as pool:
                 results = list(pool.map(lambda p: p.send("manage", operation=action, body=request), peers))
             assert all(result == {"http": 409} for result in results), action
-            for peer in peers:
+            if legacy:
+                expected.append((action, enabled))
+            for peer, offset in zip(peers, offsets):
+                assert peer.link.retired_writes[offset:] == expected
                 after = call(peer, "catalog", area=area)
                 for key in ("revision", "widgetRevision", "areaEnabled", "bindings", "datasets", "rules"):
                     assert before[key] == after[key], (peer.name, key)
-    print("retired toggle conflicts", len(peers) * 4, "revision unchanged", before["revision"], flush=True)
+    print("retired toggle conflicts", len(peers) * 4, "HTTP writes", len(peers) * len(expected),
+          "revision unchanged", before["revision"], flush=True)
 
 
 def change_view(actor, member, enabled):
