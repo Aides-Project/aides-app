@@ -78,6 +78,13 @@ struct TaskContextTests {
         }
         let follow = try await chat.reply("下一步呢？")
         #expect(follow.plan.input.history.last?.sourceMessageID == ask.run.id)
+        for text in ["按之前的安排继续", "继续", "接下来呢？"] {
+            let continuation = try await chat.reply(text)
+            let prior = continuation.plan.input.blocks.filter { $0.kind == .history }.map(\.text)
+            #expect(prior.contains(edit) && prior.contains(where: { $0.contains(title) }), "follow-up \(text)")
+        }
+        let unrelated = try await chat.reply("天气呢？")
+        #expect(!unrelated.plan.input.blocks.contains { $0.text.contains(edit) })
     }
 
     @Test func gapIsNotAnOlderMenu() async throws {

@@ -279,6 +279,23 @@ extension HistoryEvidenceTests {
         try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
     }
 
+    @Test func organizationIsNotNecessarilyADeviceRequest() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root, question: "Organize these ideas")
+        func resolve(_ question: String, target: UUID? = nil, cloud: Bool = false) throws -> DeviceTurn {
+            try Policy().resolveTurn(f.pin, text: question, selected: target, cloud: cloud, in: f.state)
+        }
+        for q in ["Organize these ideas", "整理工作思路"] {
+            #expect(try resolve(q).action == nil)
+            #expect(try resolve(q, target: f.pin.deviceID).action == .organize)
+            #expect(try resolve(q, cloud: true).action == .organize)
+        }
+        for q in ["Organize this folder", "整理下载目录", "整理照片文件", "Organize report.pdf", "整理后保存", "整理这台电脑上的照片"] {
+            #expect(try resolve(q).action == .organize)
+        }
+    }
+
     @Test func suffixOverridesGeneralDefaultAfterRepeatedInstructions() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -292,6 +309,9 @@ extension HistoryEvidenceTests {
         let ask = "南岸航标应该用哪个？只给代号，没有充分依据就给 NONE。"
         let claim = try await chat.submit(ask, peer: true)
         let state = await chat.service.store.snapshot()
+        let prior = try #require(state.context.requests[seed.claim.run.id])
+        #expect(prior.deviceTurn?.action == nil)
+        #expect(!seed.plan.trace.restricted)
         let base = try await chat.plan(claim)
         var small = f.model
         small.contextLength = 4096
