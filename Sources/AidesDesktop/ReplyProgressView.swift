@@ -127,7 +127,7 @@ struct ReplyProgressView: View {
             .accessibilityLabel(L10n.text("Elapsed time in seconds: \(seconds)"))
     }
 
-    private func coverage(_ event: TaskProgress) -> String {
+    static func coverage(_ event: TaskProgress) -> String {
         ccText("\(event.verified) checked, \(event.missing) missing",
                "已核对 \(event.verified) 项，缺少 \(event.missing) 项")
     }
@@ -138,7 +138,7 @@ struct ReplyProgressView: View {
             title = L10n.text("Task plan and results")
         } else if task.status == .completed, let final = event,
            final.verified > 0 || final.missing > 0 {
-            title = coverage(final)
+            title = Self.coverage(final)
         } else if task.status == .completed {
             title = L10n.text("Reply saved")
         } else {
@@ -188,7 +188,7 @@ struct ReplyProgressView: View {
                             Label(L10n.text("Verified"), systemImage: "checkmark")
                         }
                         if step.hasStep && step.operation == nil && (step.verified > 0 || step.missing > 0) {
-                            Text(verbatim: coverage(step))
+                            Text(verbatim: Self.coverage(step))
                         }
                     }
                 }
