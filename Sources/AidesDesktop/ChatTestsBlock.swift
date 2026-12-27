@@ -13,12 +13,13 @@ struct ChatTestsBlock: View {
 struct ChatTestResults: View {
     let report: JUnitReport?
     let operationID: UUID
+    var loadCases: (@MainActor () async throws -> JUnitReport?)? = nil
     @ViewState private var showLocalReport = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let report {
-                JUnitSummary(report: report, localLabels: nil)
+                JUnitSummary(report: report, loadCases: loadCases)
                     .id(operationID)
             } else {
                 Text(L10n.text("No complete test report is available for this command."))
@@ -36,76 +37,48 @@ struct ChatTestResults: View {
 
 private struct JUnitSummary: View {
     let report: JUnitReport
-    let localLabels: [Int: String]?
-    @ViewState private var expanded = true
-    @ViewState private var shown = 5
+    var localImport = false
+    var loadCases: (@MainActor () async throws -> JUnitReport?)? = nil
+    @ViewState private var expanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if localLabels == nil {
-                Label(ccText("JUnit results from this command", "本次命令的 JUnit 结果"), systemImage: "checklist")
-                    .desktopUIFont(.headline)
-            }
             if let warning {
                 Label(warning, systemImage: report.status == .missing ? "info.circle" : "exclamationmark.triangle")
                     .desktopUIFont(.callout)
                     .foregroundStyle(.secondary)
             }
-            if report.status == .complete || report.status == .exitMismatch {
-                SettingsActions {
-                    Text(ccText("Passed \(report.passed)", "通过 \(report.passed)"))
-                    Text(ccText("Failed \(report.failed)", "失败 \(report.failed)"))
-                    Text(ccText("Skipped \(report.skipped)", "跳过 \(report.skipped)"))
-                }
-                .desktopUIFont(.body, weight: .medium, monospacedDigit: true)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("junit-counts")
-                if !report.failures.isEmpty {
-                    DisclosureGroup(L10n.text("Failed cases"), isExpanded: $expanded) {
-                        VStack(alignment: .leading, spacing: 7) {
-                            ForEach(report.failures.prefix(shown)) { item in
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(verbatim: description(item)).desktopUIFont(.body)
-                                    if let label = localLabels?[item.id] {
-                                        Text(verbatim: label).desktopCodeFont()
-                                    }
-                                    Text(verbatim: location(item)).desktopUIFont(.caption).foregroundStyle(.secondary)
-                                }
-                                .accessibilityElement(children: .combine)
-                            }
-                            if shown < report.failures.count {
-                                Button(L10n.text("Show more failures")) { shown += 10 }
-                                    .desktopLink()
-                            } else if report.failed > report.failures.count {
-                                Text(L10n.text("Only the first \(shownCount) failures are listed."))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 3)
+            if report.status == .complete {
+                DisclosureGroup(isExpanded: $expanded) {
+                    if expanded {
+                        JUnitCaseList(report: report, localImport: localImport, loadCases: loadCases)
+                            .padding(.top, 6)
                     }
-                    .desktopUIFont(.body)
+                } label: {
+                    counts
                 }
+                .accessibilityIdentifier("junit-disclosure")
+            } else if report.status == .exitMismatch {
+                counts
             }
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
         .privacySensitive()
+        .textSelection(.disabled)
     }
 
-    private var shownCount: Int { report.failures.count }
-
-    private func description(_ failure: JUnitReport.Failure) -> String {
-        failure.isError ? ccText("Error in case #\(failure.id)", "用例 \(failure.id) 出错") :
-            ccText("Case #\(failure.id) failed", "用例 \(failure.id) 失败")
-    }
-
-    private func location(_ failure: JUnitReport.Failure) -> String {
-        if let line = failure.sourceLine {
-            return ccText("Reported source line \(line) (XML line \(failure.xmlLine))",
-                          "报告中的源代码第 \(line) 行（XML 第 \(failure.xmlLine) 行）")
+    private var counts: some View {
+        SettingsActions {
+            Label(localImport ? ccText("Local report", "本机报告") : ccText("Test results", "测试结果"),
+                  systemImage: "checklist")
+            Text(ccText("Passed \(report.passed)", "通过 \(report.passed)"))
+            Text(ccText("Failed \(report.failed)", "失败 \(report.failed)"))
+            Text(ccText("Skipped \(report.skipped)", "跳过 \(report.skipped)"))
         }
-        return L10n.text("XML line \(failure.xmlLine)")
+        .desktopUIFont(.body, weight: .medium, monospacedDigit: true)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("junit-counts")
     }
 
     private var warning: String? {
@@ -123,6 +96,122 @@ private struct JUnitSummary: View {
         case .exitMismatch:
             L10n.text("The exit code disagrees with the XML. Review the command before relying on these reported counts.")
         }
+    }
+}
+
+/// Created only while expanded. The parent removes the entire projection
+/// when the command lease, session, operation, or authorization changes.
+private struct JUnitCaseList: View {
+    let report: JUnitReport
+    let localImport: Bool
+    let loadCases: (@MainActor () async throws -> JUnitReport?)?
+    @ViewState private var items: [JUnitReport.TestCase]?
+    @ViewState private var unavailable = false
+    @ViewState private var start = 0
+    @ViewState private var failuresOnly = false
+    private let pageSize = 10
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let items {
+                if report.failed > 0 && report.failed < items.count {
+                    Button(failuresOnly ? ccText("Show all cases", "显示全部用例") :
+                            ccText("Show failures only", "只看失败用例")) {
+                        failuresOnly.toggle()
+                        start = 0
+                    }.desktopLink()
+                }
+                let rows = failuresOnly ? items.filter { $0.outcome == .failed || $0.outcome == .error } : items
+                page(rows)
+            } else if unavailable {
+                Text(ccText("Case details couldn’t be verified. Check access or reopen the results.",
+                            "无法核验用例明细，请检查权限或重新展开结果。"))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+            } else if !localImport && loadCases == nil {
+                Text(ccText("Only summary data is available for this report.", "这份报告仅有摘要。"))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                ForEach(report.failures.prefix(start + pageSize)) { failure in
+                    caseRow(failure.id, name: nil, outcome: failure.isError ? .error : .failed,
+                            xmlLine: failure.xmlLine, sourceLine: failure.sourceLine)
+                }
+                if start + pageSize < report.failures.count {
+                    Button(L10n.text("Show more failures")) { start += pageSize }.desktopLink()
+                } else if report.failed > report.failures.count {
+                    Text(L10n.text("Only the first \(report.failures.count) failures are listed."))
+                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                ProgressView().controlSize(.small)
+                    .accessibilityLabel(ccText("Loading test cases", "正在读取用例"))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task {
+            let detail: JUnitReport?
+            if localImport { detail = report }
+            else if let loadCases { detail = try? await loadCases() }
+            else { return }
+            guard !Task.isCancelled else { return }
+            items = detail?.details(matching: report)
+            unavailable = items == nil
+        }
+        .onDisappear {
+            items = nil
+            unavailable = false
+        }
+    }
+
+    @ViewBuilder
+    private func page(_ rows: [JUnitReport.TestCase]) -> some View {
+        ForEach(rows.dropFirst(start).prefix(pageSize)) { item in
+            caseRow(item.id, name: item.name, outcome: item.outcome,
+                    xmlLine: item.xmlLine, sourceLine: item.sourceLine)
+        }
+        if rows.count > pageSize {
+            SettingsActions {
+                Button(L10n.text("Previous")) { start = max(0, start - pageSize) }
+                    .disabled(start == 0)
+                Text(verbatim: "\(start + 1)–\(min(start + pageSize, rows.count)) / \(rows.count)").monospacedDigit()
+                Button(L10n.text("Next")) { start += pageSize }
+                    .disabled(start + pageSize >= rows.count)
+            }
+        }
+    }
+
+    private func caseRow(_ id: Int, name: String?, outcome: JUnitReport.TestCase.Outcome,
+                         xmlLine: Int, sourceLine: Int?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: JUnitCaseText.title(id, name: name, outcome: outcome))
+                .desktopContentFont().fixedSize(horizontal: false, vertical: true)
+            if outcome == .error || outcome == .failed {
+                Text(verbatim: JUnitCaseText.location(xmlLine, sourceLine: sourceLine))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("junit-case-\(id)")
+    }
+}
+
+@MainActor
+enum JUnitCaseText {
+    static func title(_ id: Int, name: String?, outcome: JUnitReport.TestCase.Outcome) -> String {
+        let state = switch outcome {
+        case .passed: ccText("Passed", "通过")
+        case .failed: ccText("Failed", "失败")
+        case .error: ccText("Error", "出错")
+        case .skipped: ccText("Skipped", "跳过")
+        }
+        let prefix = ccText("Case #\(id) — \(state)", "用例 \(id)　\(state)")
+        return name.map { "\(prefix)　\($0)" } ?? prefix
+    }
+
+    static func location(_ xmlLine: Int, sourceLine: Int?) -> String {
+        if let line = sourceLine {
+            return ccText("Reported source line \(line) (XML line \(xmlLine))",
+                          "报告中的源代码第 \(line) 行（XML 第 \(xmlLine) 行）")
+        }
+        return L10n.text("XML line \(xmlLine)")
     }
 }
 
@@ -156,7 +245,7 @@ struct ChatJUnitImportSheet: View {
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         .fixedSize(horizontal: false, vertical: true)
                     if let imported {
-                        JUnitSummary(report: imported.report, localLabels: imported.failureLabels)
+                        JUnitSummary(report: imported.report, localImport: true)
                     } else if failed {
                         Text(L10n.text("Couldn’t read this file. Choose an unchanged regular file up to 1 MiB, without links."))
                             .fixedSize(horizontal: false, vertical: true)
