@@ -7,7 +7,7 @@ import Vision
 /// Bitmap coordinates use a top-left origin once the source is oriented.
 /// Vision always gets an independent bitmap, even for a right-edge tile.
 package enum MaterialVision {
-    struct Line {
+    struct Line: Equatable {
         let value: String
         let box: CGRect
     }

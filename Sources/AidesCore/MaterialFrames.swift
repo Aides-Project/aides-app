@@ -2,6 +2,36 @@
 import Foundation
 
 enum MaterialFrames {
+    struct Screen {
+        let lines: [MaterialVision.Line]
+        let size: CGSize
+        var times: [Double]
+        var requested: [Double]
+        var first: Double { times.min() ?? 0 }
+        var stamps: String { times.sorted().map(MaterialTime.format).joined(separator:", ") }
+        var heading: String {
+            var text = "[Frame \(stamps) · \(Int(size.width))×\(Int(size.height)), top left · OCR]"
+            if !requested.isEmpty {
+                text += " Requested " + requested.sorted().map(MaterialTime.format).joined(separator:", ") + "."
+            }
+            if lines.isEmpty { text += " No readable text." }
+            return text
+        }
+    }
+
+    static func record(_ lines: [MaterialVision.Line], size: CGSize, time: Double, at: Double,
+                       pixels: Bool, screens: inout [Screen]) {
+        // Compare the actual recognized cells and all four edges. The same
+        // words in a different layout or image are a separate observation.
+        let requests = abs(time-at) > 0.001 ? [at] : []
+        if !pixels, !lines.isEmpty, let i = screens.firstIndex(where: { $0.size == size && $0.lines == lines }) {
+            screens[i].times.append(time)
+            screens[i].requested += requests
+        } else {
+            screens.append(.init(lines:lines,size:size,times:[time],requested:requests))
+        }
+    }
+
     static func targets(_ interval: MaterialTime, point: Double?, cues: [MaterialCue],
                         query: String) throws -> [Double] {
         if let point { return [point] }
@@ -32,11 +62,11 @@ enum MaterialFrames {
         generator.requestedTimeToleranceAfter = .zero
         generator.requestedTimeToleranceBefore = .zero
         defer { generator.cancelAllCGImageGeneration() }
-        var seen = Set<String>(), attempted = [String]()
-        var frames = [(time:Double, heading:String, rows:[MaterialVision.Row])]()
+        var attempted = [String]()
+        var screens = [Screen]()
         var images = [(time:Double, bytes:Data)]()
         var sampled = Set<String>()
-        var unreadable = 0, duplicates = 0
+        var unreadable = 0
         for at in times {
             try Task.checkCancellation()
             guard ContinuousClock.now < deadline else { throw SelectedMaterial.narrow }
@@ -74,13 +104,8 @@ enum MaterialFrames {
                 continue
             }
             draft.timing["ocr",default:0] += SelectedMaterial.ms(start)
-            let rows = MaterialVision.grouped(lines)
-            let words = lines.map(\.value).joined(separator:"\n")
-            if !options.pixels, !words.isEmpty, !seen.insert(words).inserted {
-                duplicates += 1
-                continue
-            }
-            let label = "Frame " + stamp
+            record(lines, size:CGSize(width:image.width,height:image.height), time:time, at:at,
+                   pixels:options.pixels, screens:&screens)
             let imageLimit = ChatImageSnapshot.maximumImageCount
             if options.pixels, images.count < imageLimit {
                 let encode = Date()
@@ -88,10 +113,6 @@ enum MaterialFrames {
                 images.append((time,bytes))
                 draft.timing["encode",default:0] += SelectedMaterial.ms(encode)
             }
-            var text = "[\(label) · \(image.width)×\(image.height), top left · OCR]"
-            if abs(time-at) > 0.001 { text += " Requested \(MaterialTime.format(at))." }
-            if rows.isEmpty { text += " No readable text." }
-            frames.append((time,text,rows))
         }
         // Prioritize relevant instants when selecting pixels, then present
         // those same instants in the chronological order used for OCR.
@@ -101,15 +122,20 @@ enum MaterialFrames {
         draft.coverage.append(attempted.isEmpty ? "No video frame was read in this interval." :
             "Video sampled at \(attempted.sorted().joined(separator:", ")). Brief changes may be missing.")
         if unreadable > 0 { draft.coverage.append("Unavailable frames or OCR failures: \(unreadable).") }
-        if duplicates > 0 { draft.coverage.append("Repeated screen text skipped: \(duplicates).") }
+        if screens.contains(where: { $0.times.count > 1 }) {
+            draft.coverage.append("Repeated OCR lists distinct sample times only. Intervening frames unverified.")
+        }
         draft.coverage.append(draft.images.isEmpty ? "No pixels provided. Shape and colour unverified." :
             "Only separately attached frames provide pixels. Match version and time.")
         // Reclaim space from unavailable frames, identical screens and short
         // outputs. Keep timestamps and omission notices with their own rows.
+        let frames = screens.sorted { $0.first < $1.first }.map {
+            (stamps: $0.stamps, heading: $0.heading, rows: MaterialVision.grouped($0.lines))
+        }
         let notice = " Some rows omitted."
         var room = budget - frames.reduce(0) { $0 + $1.heading.utf8.count + 2 }
         var remaining = frames.filter { !$0.rows.isEmpty }.count
-        for frame in frames.sorted(by: { $0.time < $1.time }) {
+        for frame in frames {
             var text = frame.heading
             if !frame.rows.isEmpty {
                 let allowance = max(0,room/remaining)
@@ -124,7 +150,7 @@ enum MaterialFrames {
                 }
                 for (i,index) in shown.enumerated() {
                     text += "\n" + values[index]
-                    draft.locations.append(MaterialTime.format(frame.time) + " · \(i+1) · " + frame.rows[index].position)
+                    draft.locations.append(frame.stamps + " · \(i+1) · " + frame.rows[index].position)
                 }
                 remaining -= 1
                 room -= text.utf8.count - frame.heading.utf8.count
