@@ -6,7 +6,7 @@ import Testing
 
 @MainActor
 struct ChatSettingsSheetTests {
-    @Test func archiveRequiresAReportForOneLiveChatWithNoUnfinishedTask() async throws {
+    @Test func archiveAllowsAnOptionalReportForOneLiveChatWithNoUnfinishedTask() async throws {
         let workspace = Workspace(preview: true)
         let chat = Chat(title: "同名", role: .task)
         let other = Chat(title: chat.title, role: .task)
@@ -14,7 +14,11 @@ struct ChatSettingsSheetTests {
         let edit = ChatSettingEdit.archive(chat: chat.id, area: nil, project: nil)
         let request = try #require(ChatSettingRequest(edit, in: workspace))
         var draft = SettingsFieldDraft("")
-        for value in ["", " \n\t ", String(repeating: "好", count: 3001), String(repeating: "👩‍💻", count: 1200)] {
+        for value in ["", " \n\t "] {
+            draft.value = value
+            #expect(edit.accepts(draft))
+        }
+        for value in [String(repeating: "好", count: 3001), String(repeating: "👩‍💻", count: 1200)] {
             draft.value = value
             #expect(!edit.accepts(draft))
         }
@@ -34,6 +38,9 @@ struct ChatSettingsSheetTests {
         #expect(workspace.state.chats.first { $0.id == chat.id }?.report == "已完成")
         #expect(workspace.state.chats.first { $0.id == other.id }?.archivedAt == nil)
         #expect(!request.current(in: workspace))
+        #expect(await workspace.archive(other.id, report: nil))
+        #expect(workspace.state.chats.first { $0.id == other.id }?.archivedAt != nil)
+        #expect(workspace.state.chats.first { $0.id == other.id }?.report == nil)
     }
 
     @Test func preferenceKeepsConflictingDraftAndRejectsChangedSessions() throws {

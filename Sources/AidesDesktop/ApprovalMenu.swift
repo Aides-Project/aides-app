@@ -63,7 +63,7 @@ struct ApprovalMenu: View {
         let title = L10n.text(mode.label)
         ChatToolbarSelector(title: title, warning: mode == .full) { choosing = true }
         .fixedSize()
-        .help(title + " · " + workspace.executionDevice)
+        .help(title + "\n" + workspace.executionDevice)
         .accessibilityLabel(title)
         .accessibilityIdentifier("approval-menu")
         .desktopPopover(isPresented: $choosing, width: 350) {
@@ -114,7 +114,7 @@ struct ApprovalMenu: View {
                         Button(L10n.text("Project check for next message…")) {
                             choosing = false
                             proposal = ProjectCheckReview(workspace: workspace, chat: current, model: model)
-                        }
+                        }.desktopLink()
                     }
                 }
             }
@@ -148,7 +148,7 @@ struct ApprovalMenu: View {
             } else {
                 VStack {
                     Text(L10n.text("Review the project check and select it again."))
-                    Button(L10n.text("Close")) { proposal = nil }.keyboardShortcut(.cancelAction)
+                    Button(L10n.text("Close")) { proposal = nil }.buttonStyle(.desktopFlat).keyboardShortcut(.cancelAction)
                 }.padding()
             }
         }
@@ -242,9 +242,9 @@ private struct ProjectCheckForm: View {
         ChatEditSheet(title: L10n.text("Project checks"), action: L10n.text("Add to next message"),
                       dirty: runCheck || write || report != "report.md", busy: false,
                       canSubmit: choice != nil && !workspace.isWorking, submit: add) {
-            SettingsDetail(L10n.text("Chat"), value: chatTitle(chat))
-            Text(verbatim: projectName).desktopUIFont(.body, weight: .semibold)
+            Label(projectName, systemImage: "folder").desktopUIFont(.body, weight: .semibold)
             Text(workspace.workspaceHostLabel).desktopUIFont(.callout)
+            SettingsDetail(L10n.text("Chat"), value: chatTitle(chat))
             Text(L10n.text("Inspect check.sh in the selected project folder for this message only."))
             Text(L10n.text(binding.platform.label)).foregroundStyle(DesktopSecondary())
             if binding.platform != .untrustedMac {

@@ -150,7 +150,7 @@ struct ChatView: View {
             } else {
                 VStack(spacing: 12) {
                     Text(L10n.text("Review sources after a model or permission change."))
-                    Button(L10n.text("Cancel")) { contextRequest = nil }.keyboardShortcut(.cancelAction)
+                    Button(L10n.text("Cancel")) { contextRequest = nil }.buttonStyle(.desktopFlat).keyboardShortcut(.cancelAction)
                 }.padding(20)
             }
         }
@@ -168,7 +168,7 @@ struct ChatView: View {
                 .lineLimit(1)
                 .allowsHitTesting(false)
             Spacer(minLength: 4)
-            Menu {
+            DesktopActionMenu(iconOnly: true) {
                 if chat.archivedAt == nil {
                     Button(L10n.text("Skills and references")) {
                         guard target.current(in: workspace) else { return }
@@ -180,18 +180,13 @@ struct ChatView: View {
                         edit(.archive(chat: chat.id, area: chat.areaID, project: chat.projectID))
                     }.disabled(ChatSession(workspace) == nil)
                 }
-                Button(L10n.text("Reply preferences…")) { edit(.preference) }
-                    .disabled(ChatSession(workspace) == nil)
+                Button(L10n.text("Reply preferences…")) {
+                    guard target.current(in: workspace) else { return }
+                    edit(.preference)
+                }.disabled(ChatSession(workspace) == nil)
             } label: {
-                // A borderless menu can announce the symbol's description before its SwiftUI label.
-                if let image = NSImage(systemSymbolName: "ellipsis.circle",
-                                       accessibilityDescription: L10n.text("Chat options")) {
-                    Image(nsImage: image)
-                } else {
-                    Text(L10n.text("Chat options"))
-                }
+                Label(L10n.text("Chat options"), systemImage: "ellipsis.circle")
             }
-            .menuIndicator(.hidden)
             .accessibilityIdentifier("chat-options")
             .help(L10n.text("Chat options"))
             .accessibilityLabel(L10n.text("Chat options"))
@@ -331,7 +326,8 @@ struct ChatView: View {
                         Text(selection.runCheck ? L10n.text("Run check.sh") : L10n.text("Inspect check.sh"))
                         if let report = selection.report { Text(verbatim: report).lineLimit(1) }
                     }
-                    Button(L10n.text("Clear")) { workspace.projectSelections[chat.id] = nil }.disabled(workspace.isWorking)
+                    Button(L10n.text("Clear")) { workspace.projectSelections[chat.id] = nil }
+                        .desktopLink().disabled(workspace.isWorking)
                 }.desktopUIFont(.caption)
             }
             if workspace.turnSelections[chat.id] != nil || sources.mention != nil ||
@@ -344,14 +340,17 @@ struct ChatView: View {
             if let target = workspace.files.targets[chat.id] {
                 Button { workspace.files.targets[chat.id] = nil } label: {
                     Label(workspace.deviceLabel(target),systemImage:"xmark.circle")
-                }.buttonStyle(.borderless).accessibilityLabel(L10n.text("Clear target device"))
+                }.desktopLink()
+                    .disabled(workspace.isWorking)
+                    .accessibilityLabel(L10n.text("Clear target device"))
+                    .accessibilityValue(workspace.deviceLabel(target))
             }
             if let turn = workspace.files.board.turns.first(where:{ $0.chat == chat.id }),
                turn.action != nil || turn.clarify || workspace.files.board.tickets.contains(where:{ $0.basis.run == turn.id }) {
-                Button { devicePanel = true } label: {
+                Button { editor.save(); devicePanel = true } label: {
                     Label(turn.clarify ? L10n.text("Which device should handle these files?") : L10n.text("Review device files"),
                           systemImage:"folder.badge.gearshape")
-                }.buttonStyle(.borderless)
+                }.desktopLink()
             }
             if !draftAttachments.isEmpty { draftAttachmentList }
             if let attachmentWarning {
@@ -447,7 +446,7 @@ struct ChatView: View {
         }
         .buttonStyle(ChatToolbarButtonStyle())
         .disabled(workspace.isWorking || turnTarget == nil)
-        .help(L10n.text("Skills and references · / for skills, @ for sources"))
+        .help(ccText("Skills and references\n/ for skills, @ for sources", "技能与引用\n输入 / 选择技能，输入 @ 选择来源"))
         .accessibilityLabel(L10n.text("Skills and references"))
     }
 
@@ -459,8 +458,8 @@ struct ChatView: View {
                 .contentShape(.rect)
         }
         .buttonStyle(ChatToolbarButtonStyle())
-        .help(L10n.text("Add images or files"))
-        .accessibilityLabel(L10n.text("Add images or files"))
+        .help(ccText("Attachments and devices", "附件与设备"))
+        .accessibilityLabel(ccText("Attachments and devices", "附件与设备"))
         .disabled(workspace.isWorking || isPickingFiles)
         .accessibilityIdentifier("chat-attachments")
         .onChange(of: workspace.connectionRevision) { showsFilesMenu = false }
@@ -475,7 +474,7 @@ struct ChatView: View {
                 }
                 Button { editor.save(); showsFilesMenu = false; devicePanel = true } label: {
                     Label(L10n.text("Device files"), systemImage: "folder")
-                }.buttonStyle(.borderless)
+                }.desktopLink()
                 if ChatPresentationMode.enabled {
                     if composition == nil {
                         ChatCanvasImportButton(workspace: workspace, chat: chat) { showsFilesMenu = false }
@@ -492,9 +491,13 @@ struct ChatView: View {
                     Label(L10n.text("Images and Files"), systemImage: "paperclip")
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .buttonStyle(.borderless)
+                .desktopLink()
                 .disabled(!canPickFiles)
                 .help(L10n.text("Choose local images or files"))
+                if !canPickFiles {
+                    Text(L10n.text("Choose an available local model to send attachments."))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                }
             }
         }
     }

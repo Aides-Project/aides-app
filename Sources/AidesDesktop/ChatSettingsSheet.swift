@@ -98,7 +98,7 @@ enum ChatSettingEdit: Equatable {
 
     func accepts(_ draft: SettingsFieldDraft<String>) -> Bool {
         let text = draft.value.trimmed
-        return !draft.conflict && text != draft.latest && withinLimit(text) && (self == .preference || !text.isEmpty)
+        return !draft.conflict && withinLimit(text) && (self != .preference || text != draft.latest)
     }
 
     func active(in state: AppState) -> Bool {
@@ -134,6 +134,7 @@ struct ChatSettingsSheet: View {
     let workspace: Workspace
     let request: ChatSettingRequest
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.desktopTypography) private var typography
     @ViewState private var draft = SettingsFieldDraft("")
     @ViewState private var submitting = false
     @ViewState private var failure: String?
@@ -154,10 +155,16 @@ struct ChatSettingsSheet: View {
                 case .archive(let id, _, _):
                     if let chat = workspace.state.chats.first(where: { $0.id == id }) {
                         Label(chatTitle(chat), systemImage: "bubble.left")
-                            .accessibilityLabel(L10n.text("Chat") + " · " + chatTitle(chat))
+                            .accessibilityLabel(L10n.text("Chat") + ", " + chatTitle(chat))
                             .fixedSize(horizontal: false, vertical: true)
+                        if let date = chat.messages.last?.createdAt {
+                            let value = date.formatted(.dateTime.year().month(.abbreviated).day().hour().minute().locale(L10n.locale))
+                            Text(verbatim: ccText("Last message on \(value)", "最后一条消息于 \(value)"))
+                                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                        }
                     }
-                    Text(L10n.text("Record the outcome and any work still outstanding."))
+                    Text(ccText("This chat becomes read-only on all workspace devices. You can include a short report.",
+                                "归档后，工作区所有设备上的这段对话都将变为只读。可附上一份简短报告。"))
                         .desktopUIFont(.callout)
                     if edit.hasPendingTask(in: workspace.state) {
                         Text(L10n.text("Finish or cancel the chat’s work before archiving.")).foregroundStyle(DesktopWarning())
@@ -165,13 +172,21 @@ struct ChatSettingsSheet: View {
                 case .preference:
                     Text(L10n.text("This preference applies to future replies in every chat on all workspace devices."))
                 }
-                DesktopEditableField(edit.field, text: $draft.value, kind: .multiline, onRevert: { [original = draft] in
-                    // A peer may have saved a newer value while this field was unlocked.
-                    var restored = original
-                    restored.receive(draft.latest)
-                    draft = restored
-                })
-                .accessibilityIdentifier(edit == .preference ? "chat-reply-preference" : "chat-archive-report")
+                if edit == .preference {
+                    DesktopEditableField(edit.field, text: $draft.value, kind: .multiline, onRevert: { [original = draft] in
+                        // A peer may have saved a newer value while this field was unlocked.
+                        var restored = original
+                        restored.receive(draft.latest)
+                        draft = restored
+                    })
+                    .accessibilityIdentifier("chat-reply-preference")
+                } else {
+                    TextEditor(text: $draft.value)
+                        .frame(height: typography.uiSize * 5)
+                        .accessibilityLabel(edit.field)
+                        .desktopInput(.multiline, label: ccText("Short report (optional)", "简短报告（可选）"))
+                        .accessibilityIdentifier("chat-archive-report")
+                }
                 if !edit.withinLimit(draft.value.trimmed) {
                     Text(L10n.text("Shorten this text to at most \(edit.limit) characters."))
                         .foregroundStyle(DesktopWarning())
@@ -197,7 +212,7 @@ struct ChatSettingsSheet: View {
                   !edit.hasPendingTask(in: workspace.state) else { return }
             let saved: Bool
             switch edit {
-            case .archive(let id, _, _): saved = await workspace.archive(id, report: value)
+            case .archive(let id, _, _): saved = await workspace.archive(id, report: value.isEmpty ? nil : value)
             case .preference: saved = await workspace.saveReplyPreference(value, expected: base)
             }
             guard current else { return }
