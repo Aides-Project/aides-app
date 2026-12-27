@@ -75,6 +75,9 @@ actor ReplyNotifications {
     private var events = ReplyEvents()
     private var owner: AttemptToken?
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var firstTextWaits: [UUID: Task<Void, Error>] = [:]
+
+    var waitingForFirstText: Int { firstTextWaits.count }
 
     func begin(_ token: AttemptToken, chatID: UUID, origin: UUID) {
         guard owner == nil else { return }
@@ -85,19 +88,29 @@ actor ReplyNotifications {
 
     func openStream(_ token: AttemptToken, previewsText: Bool = true) throws -> UUID {
         guard let id = events.openStream(token, previewsText: previewsText) else { throw CancellationError() }
+        if events.cursor != nil { wakeFirstText() } // empty replacement for a prior draft
         return id
     }
 
     @discardableResult
     func append(_ text: String, owner: AttemptToken, stream: UUID) -> Bool {
-        !Task.isCancelled && events.append(text, owner: owner, stream: stream)
+        guard !Task.isCancelled, events.append(text, owner: owner, stream: stream) else { return false }
+        wakeFirstText()
+        return true
     }
 
     func end(_ token: AttemptToken, status: WorkStatus) {
         guard owner == token, status.isTerminal || status == .waiting else { return }
+        if events.cursor != nil { wakeFirstText() }
         events.end(token, status: status)
         owner = nil
         wake()
+    }
+
+    private func wakeFirstText() {
+        guard !firstTextWaits.isEmpty else { return }
+        for timer in firstTextWaits.values { timer.cancel() }
+        firstTextWaits.removeAll()
     }
 
     private func wake() {
@@ -126,7 +139,22 @@ actor ReplyNotifications {
             if current?.attemptID != attemptID || (current?.text.utf8.count ?? 0) != byteCount || .now >= deadline {
                 return ReplyPreviewUpdate(preview: current)
             }
-            try await Task.sleep(for: current == nil ? .milliseconds(160) : .milliseconds(65))
+            if current?.text.isEmpty == false {
+                // Keep batching subsequent chunks rather than waking on every token.
+                try await Task.sleep(for: .milliseconds(65))
+            } else {
+                // Register before yielding. The timer carries no preview; on a
+                // wake, recheck the current cursor and generation on this actor.
+                let key = UUID()
+                let timer = Task { try await Task.sleep(until: deadline, clock: .continuous) }
+                firstTextWaits[key] = timer
+                await withTaskCancellationHandler {
+                    _ = await timer.result
+                } onCancel: {
+                    timer.cancel()
+                }
+                firstTextWaits[key] = nil
+            }
         }
     }
 }
