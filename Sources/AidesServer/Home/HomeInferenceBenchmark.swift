@@ -1,0 +1,116 @@
+#if DEBUG
+import AidesCore
+import AidesExecution
+import Darwin
+import Foundation
+
+/// Runs only the Home classifier, in a fresh temporary store. No Host,
+/// HTTP listener, user workspace, download, or notification is involved.
+enum HomeInferenceBenchmark {
+    struct Sample: Decodable {
+        let id: String
+        let evidence: [String]
+        let window: Int?
+    }
+
+    private struct Observation: Encodable {
+        let id: String
+        let model: String
+        let revision: String
+        let requestedWindow: Int?
+        let window: Int?
+        let reason: String?
+        let suggest: Bool?
+        let references: [String]?
+        let inputTokens: Int?
+        let outputTokens: Int?
+        let elapsedMS: Int
+        let peakRSSBytes: Int
+        let peakMLXBytes: Int
+        let error: String?
+    }
+
+    static func cases(_ data: Data) throws -> [Sample] {
+        var seen = Set<String>()
+        let lines = data.split(separator: 10)
+        guard (1...2_000).contains(lines.count) else { throw StorageError("Provide 1 to 2,000 synthetic cases.") }
+        return try lines.map { line in
+            let sample = try JSONDecoder().decode(Sample.self, from: line)
+            guard (1...128).contains(sample.id.utf8.count),
+                  [nil, 512, 1_024, 2_048, 4_096, 8_192].contains(sample.window),
+                  seen.insert("\(sample.id):\(sample.window ?? 0)").inserted else {
+                throw StorageError("Check case identifiers, comparison windows, and duplicate cases.")
+            }
+            return sample
+        }
+    }
+
+    static func temporaryPath(_ path: String?) throws -> URL {
+        guard let path, path.hasPrefix("/") else { throw StorageError("Provide absolute temporary paths.") }
+        let url = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
+        let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL
+        guard url.path.hasPrefix("/private/tmp/") || url.path.hasPrefix(temporary.path + "/") else {
+            throw StorageError("Use only an isolated temporary directory.")
+        }
+        return url
+    }
+
+    static func write(_ data: Data, to url: URL) throws {
+        try data.write(to: url, options: .withoutOverwriting)
+    }
+
+    static func run(environment: [String: String]) async throws {
+        let input = try temporaryPath(environment["AIDES_HOME_INPUT"])
+        let output = try temporaryPath(environment["AIDES_HOME_OUTPUT"])
+        let cache = try temporaryPath(environment["AIDES_MODEL_CACHE_DIR"])
+        let fm = FileManager.default
+        let properties = try input.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+        guard properties.isRegularFile == true, let bytes = properties.fileSize, bytes <= 8_388_608,
+              !fm.fileExists(atPath: output.path), !output.path.hasPrefix(cache.path + "/"),
+              let id = environment["AIDES_HOME_MODEL"], let artifact = LocalModelCatalog.artifacts[id],
+              try fm.contentsOfDirectory(atPath: cache.path) == [id],
+              LocalModelDownload.isComplete(artifact, in: cache.appending(path: id)) else {
+            throw StorageError("Use synthetic JSONL, a new output path and a temporary cache containing one verified model.")
+        }
+        let samples = try cases(Data(contentsOf: input))
+        let directory = fm.temporaryDirectory.appending(path: "aides-home-evaluation-" + UUID().uuidString)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: directory) }
+        let store = try StateStore(directory: directory, defaultState: ServerState.newWorkspace())
+        let library = LocalModelLibrary(directory: cache, store: store, artifacts: [id: artifact],
+                                        transfer: { _, _, _, _ in throw CancellationError() })
+        try await library.restoreProfiles()
+        let app = await store.snapshot().app
+        guard let profile = HomeInference.profile(app.models.first?.id, in: app) else { throw HomeInferenceError.unavailable }
+        let inference = HomeInference(library: library)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var reports = Data()
+        for sample in samples {
+            try Task.checkCancellation()
+            let started = ContinuousClock.now
+            var result: HomeAssessment?
+            var failure: String?
+            do {
+                result = try await inference.benchmark(model: profile, evidence: sample.evidence, window: sample.window)
+            } catch is CancellationError { throw CancellationError() }
+              catch let error as HomeInferenceError { failure = String(describing: error) }
+              catch let error as MLXRuntimeError { failure = String(describing: error) }
+              catch let error as ModelExecutionError { failure = String(describing: error) }
+              catch { failure = "withheld" }
+            let duration = (ContinuousClock.now - started).components
+            var usage = rusage()
+            getrusage(RUSAGE_SELF, &usage)
+            let row = Observation(id: sample.id, model: id, revision: artifact.revision,
+                requestedWindow: sample.window, window: result?.window, reason: result?.reason.rawValue,
+                suggest: result?.suggest, references: result?.references, inputTokens: result?.inputTokens,
+                outputTokens: result?.outputTokens,
+                elapsedMS: Int(duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000),
+                peakRSSBytes: Int(usage.ru_maxrss), peakMLXBytes: MLXRuntime.reviewBenchmarkPeakBytes, error: failure)
+            reports.append(try encoder.encode(row))
+            reports.append(10)
+        }
+        try write(reports, to: output)
+    }
+}
+#endif

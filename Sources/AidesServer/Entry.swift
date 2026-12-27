@@ -16,9 +16,14 @@ struct Entry {
         }
         if command == "--version" { print(AidesVersion.current); return }
         #if DEBUG
-        if command == "benchmark-operation-review" {
-            do { try await OperationReviewBenchmark.run(Array(CommandLine.arguments.dropFirst(2))) }
-            catch {
+        if command == "benchmark-operation-review" || command == "benchmark-home-inference" {
+            do {
+                if command == "benchmark-home-inference" {
+                    try await HomeInferenceBenchmark.run(environment: ProcessInfo.processInfo.environment)
+                } else {
+                    try await OperationReviewBenchmark.run(Array(CommandLine.arguments.dropFirst(2)))
+                }
+            } catch {
                 FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
                 exit(EXIT_FAILURE)
             }
