@@ -98,6 +98,9 @@ extension Run {
         if editSeal != nil {
             result.hasOperationDetails = hasDetails ? true : nil
             result.projectEditReview = status == .waiting && error == "projectEditApproval"
+            if status == .waiting, let error, let issue = ProjectEditPlanningIssue(rawValue: error) {
+                result.error = issue.rawValue
+            }
         }
         result.projectEditAccessNeeded = projectEditAccessNeeded
         return result
@@ -127,6 +130,7 @@ extension RunSummary {
         result.hasOperations = hasOperations
         result.hasOperationDetails = hasOperationDetails
         result.projectEditReview = projectEditReview
+        if let issue = projectEditPlanningIssue { result.error = issue.rawValue }
         result.projectEditAccessNeeded = projectEditAccessNeeded
         return result
     }

@@ -177,3 +177,31 @@ extension ProjectToolWindowTests {
         }
     }
 }
+
+extension ProjectToolWindowTests {
+    @Test(arguments: [ProjectEditPlanningIssue.size, .encoding])
+    func invalidSourceIsRejectedBeforeDispatchAndOnlyFixedHintsAreShared(_ issue: ProjectEditPlanningIssue) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let path = f.folder.appending(path: "daily.md")
+        let bytes = issue == .size ? Data(repeating: 65, count: ProjectEditBudget.hardFileBytes + 1) : Data([0xff])
+        try bytes.write(to: path)
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Edit daily.md")
+        let gateway = ModelGateway(host: f.service.host, store: f.service.store, chatGPT: f.service.chatGPT,
+                                   localModels: f.service.localModels, client: ModelClient())
+        let result = await AgentRuntime(tool.claim, gateway: gateway, notifications: ReplyNotifications(),
+                                        registry: .init(workspace: f.service.host.directory), useLoop: true).run()
+        let state = await f.service.store.snapshot()
+        var run = try #require(state.runs.first { $0.id == tool.claim.run.id })
+        #expect(result == .waiting && state.consumedLookups(for: run.id) == 0)
+        #expect(run.summary().projectEditPlanningIssue == issue)
+        #expect(try Data(contentsOf: path) == bytes)
+        let event = TaskProgress(workspaceID: UUID(), taskID: run.id, chatID: run.chatID,
+            originMessageID: run.inputMessageID, attemptID: UUID(), sequence: 1, status: .waiting, phase: .waiting,
+            verified: 0, missing: 0, date: .now)
+        #expect(run.summary().projected(for: event)?.projectEditPlanningIssue == issue)
+        run.error = issue.rawValue + " /private/path"
+        #expect(run.summary().projectEditPlanningIssue == nil)
+        #expect(!String(decoding: try AppJSON.encoder().encode(run.summary()), as: UTF8.self).contains("/private/path"))
+    }
+}

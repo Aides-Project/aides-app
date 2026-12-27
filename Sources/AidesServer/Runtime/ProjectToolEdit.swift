@@ -90,6 +90,7 @@ struct ProjectToolOffer: Sendable {
         let edits = try ProjectToolProposal.decode(text, nonce: nonce, offered: Set(files.map(\.reference)))
         let operation = try ProjectToolEdit.operation(run: run)
         guard edits.count <= ProjectEditBudget.hardItems else { throw ProjectToolProposal.Invalid() }
+        var cost = 0
         return try edits.map { edit in
             try Task.checkCancellation()
             guard let file = files.first(where: { $0.reference == edit.reference }) else {
@@ -108,6 +109,15 @@ struct ProjectToolOffer: Sendable {
                       userText.range(of: new, options: .literal) != nil else { throw ProjectToolProposal.Invalid() }
             }
             let proposed = try edit.candidate(original: file.original, visible: window?.excerpt(file)?.range)
+            // Reject an oversized proposal before sending candidates to a
+            // resource device. Each executor also rechecks the actual bytes.
+            let before = file.original ?? ""
+            let after = edit.kind == .move ? before : (proposed ?? "")
+            if edit.kind != .modify || !before.utf8.elementsEqual(after.utf8) {
+                cost += before.utf8.count + after.utf8.count
+                guard after.utf8.count <= ProjectEditBudget.hardFileBytes, cost <= ProjectEditBudget.hardTotalBytes
+                else { throw ComponentAdapterError.limit }
+            }
             let id = try OperationGateway.operationID(TaskBasis.fingerprint([operation.uuidString, source]))
             let input = ProjectEditInput(id: id, kind: edit.kind, name: source, destination: to, text: proposed)
             return ProjectToolEdit(input: input, offered: file.target, destination: destination)
@@ -186,7 +196,7 @@ extension OperationGateway {
                 return ProjectToolOffer.File(reference: ref, target: .host(snapshot.target), original: snapshot.text)
             }
             total += file.original?.utf8.count ?? 0
-            guard total <= ProjectEditBudget.hardTotalBytes else { throw Denied() }
+            guard total <= ProjectEditBudget.hardTotalBytes else { throw ComponentAdapterError.limit }
             files.append(file)
         }
         return ProjectToolOffer(nonce: String(UUID().uuidString.prefix(8)), files: files)

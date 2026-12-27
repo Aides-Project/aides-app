@@ -48,15 +48,19 @@ extension TurnPreparation {
         let loop = AgentLoop()
         let spent = await gateway.store.snapshot().consumedLookups(for: pin.taskID)
         guard case .lookup = loop.next(eligible: true, consumed: spent, reads: 0, now: clock.now(), deadline: deadline) else {
-            throw StorageError("Project planning reached its limit. Review the task and send a new message.")
+            throw StorageError(ProjectEditPlanningIssue.limit.rawValue)
         }
         let offer: ProjectToolOffer
         do {
             offer = try await operations.projectToolOffer(claim: claim, model: model, store: gateway.store)
         } catch is CancellationError { throw CancellationError() }
         catch is ObsoleteAttempt { throw ObsoleteAttempt() }
-        catch {
-            throw ApprovalExpired(StorageError("Review the project folder, exact file names and access. No changes were submitted."))
+        catch ComponentAdapterError.limit {
+            throw ApprovalExpired(StorageError(ProjectEditPlanningIssue.size.rawValue))
+        } catch ComponentAdapterError.invalid {
+            throw ApprovalExpired(StorageError(ProjectEditPlanningIssue.encoding.rawValue))
+        } catch {
+            throw ApprovalExpired(StorageError(ProjectEditPlanningIssue.unavailable.rawValue))
         }
         if let directory = intent.directoryPath {
             try Task.checkCancellation()
@@ -78,7 +82,7 @@ extension TurnPreparation {
                 let consumed = current.consumedLookups(for: pin.taskID)
                 guard case .lookup(let until) = loop.next(eligible: true, consumed: consumed, reads: reads,
                                                           now: clock.now(), deadline: deadline) else {
-                    throw StorageError("Project planning reached its limit. Review the task and send a new message.")
+                    throw StorageError(ProjectEditPlanningIssue.limit.rawValue)
                 }
                 let planning = try offer.planning(message, pin: pin, model: model, state: current, offsets: offsets)
                 guard let dispatch = planning.dependencies.projectTool else { throw UnconfirmedEffect() }
@@ -110,10 +114,12 @@ extension TurnPreparation {
                 try policy.checkDeadline()
                 break
             }
+        } catch ComponentAdapterError.limit {
+            throw ApprovalExpired(StorageError(ProjectEditPlanningIssue.size.rawValue))
         } catch is ProjectToolProposal.Invalid {
             // Do not fall through into a different operation, check or component
             // to compensate for an incomplete edit proposal.
-            throw StorageError("No files were written. Specify the exact file and unique text to change, or use a local model.")
+            throw StorageError(ProjectEditPlanningIssue.proposal.rawValue)
         }
         try Task.checkCancellation()
         let ready = loop.next(eligible: false, consumed: spent + calls, reads: reads, now: clock.now(), deadline: deadline,

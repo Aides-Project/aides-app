@@ -106,7 +106,13 @@ struct ReplyProgressView: View {
                     }
                 } else {
                     if turn == nil, edits, task.status != .completed {
-                        ChatProjectEditSummary(workspace: workspace, task: task)
+                        if let issue = task.projectEditPlanningIssue {
+                            Text(L10n.error(issue.rawValue))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("project-edit-planning-issue")
+                        } else {
+                            ChatProjectEditSummary(workspace: workspace, task: task)
+                        }
                     }
                     if project {
                         if turn != nil || expanded || !hasHistory || task.status == .waiting ||
