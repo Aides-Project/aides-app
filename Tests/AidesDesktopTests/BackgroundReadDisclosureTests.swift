@@ -24,7 +24,7 @@ extension BackgroundReadDisclosureTests {
         let account = ComponentJSON.object(["id":.string("abcdefgh-123"),"name":.string("Example"),
             "origin":.string("https://example.org"),"secret":.string("hidden")])
         let fields = BackgroundReadDisclosure.scope(binding,account:account,input:.object(["resource":.string("two")]))
-        #expect(fields.dropFirst() == ["Inbox","Example · abcdefgh · https://example.org","two"])
+        #expect(fields.dropFirst() == ["Inbox","Example","https://example.org","two"])
     }
 
     @Test func reportsLastSuccessStalenessProgressAndRateLimit() {
@@ -35,7 +35,7 @@ extension BackgroundReadDisclosureTests {
         #expect(english.count == 5)
         #expect(english.first?.hasPrefix("Last successful sync") == true)
         #expect(english.last?.hasPrefix("Retry after") == true)
-        #expect(english.contains("Pages saved · 2") && english.contains("Snapshot may be outdated"))
+        #expect(english.contains("Pages saved: 2") && english.contains("Snapshot may be outdated"))
         let chinese = BackgroundReadDisclosure.status(rule,at:.init(timeIntervalSince1970:2_000_000_001),language:.simplifiedChinese)
         #expect(chinese.count == 4)
         #expect(chinese.first?.hasPrefix("上次同步成功") == true)

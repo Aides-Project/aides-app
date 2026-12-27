@@ -183,7 +183,7 @@ extension ComponentMailWidgetTests {
         """#)
         let disclosure = BackgroundReadDisclosure.scope(link,account:account,input:.object([:]))
         #expect(disclosure.contains(Counter.pending.label))
-        #expect(disclosure.contains(Counter.today.label + " · " + TimeZone.current.identifier))
+        #expect(disclosure.contains(Counter.today.label + " (" + TimeZone.current.identifier + ")"))
         #expect(!disclosure.contains(Counter.important.label))
         let narrowed = link.updating("operations",.array([.string("refresh")]))
         #expect(!BackgroundReadDisclosure.scope(narrowed,account:account,input:.object([:])).contains(Counter.pending.label))

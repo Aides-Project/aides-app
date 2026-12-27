@@ -13,9 +13,9 @@ struct RuleDeviceTests {
             "target":.string(c.uuidString),"permission":.string("denied"),"preview":.bool(true)])
         let en = RuleDisclosure.devices(rule,language:.english) { labels[$0] ?? "" }
         let zh = RuleDisclosure.devices(rule,language:.simplifiedChinese) { labels[$0] ?? "" }
-        #expect(en.contains("Initiator · Laptop") && en.contains("Approved by · Other"))
-        #expect(en.contains("Run on · Studio") && en.contains("Notify on · Other"))
-        #expect(zh.contains("运行设备 · Studio") && zh.contains("通知接收设备 · Other"))
+        #expect(en.contains("Initiator: Laptop") && en.contains("Approved by: Other"))
+        #expect(en.contains("Run on: Studio") && en.contains("Notify on: Other"))
+        #expect(zh.contains("运行设备：Studio") && zh.contains("通知接收设备：Other"))
         #expect(zh.contains("通知中显示记录标题"))
         #expect(zh.last?.contains("接收通知的 Mac") == true && zh.last?.contains("系统设置") == true)
         #expect(en.last?.contains("System Settings") == true)

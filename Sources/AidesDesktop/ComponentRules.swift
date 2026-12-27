@@ -14,7 +14,7 @@ enum AreaRulePolicy {
 
     static func canRun(_ rule: ComponentJSON, area: Bool, issue: Bool) -> Bool {
         area && !issue && rule.flag("enabled") && configured(rule) && availableBudget(rule) &&
-        rule.text("trigger") != "record" && !["running", "queued", "revoked", "paused"].contains(rule.text("status"))
+        rule.text("trigger") != "record" && ["ready", "completed", "failed"].contains(rule.text("status"))
     }
 
     static func canToggle(_ rule: ComponentJSON, area: Bool, issue: Bool) -> Bool {
@@ -33,8 +33,11 @@ enum AreaRulePolicy {
                 parts.append(L10n.lookup("Daily", language: language))
             }
         }
-        parts += [rule.text("schedule"), rule.text("timeZone")]
-        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+        guard mode == "schedule" || mode == "record" else { return parts[0] }
+        if mode == "schedule", parts.count > 1 { parts.removeFirst() }
+        parts.append(rule.text("schedule"))
+        if !rule.text("timeZone").isEmpty { parts.append("(" + rule.text("timeZone") + ")") }
+        return parts.filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     static func modes(refresh: Bool, hasDataset: Bool, hasNotices: Bool) -> [String] {
@@ -56,7 +59,9 @@ enum AreaRulePolicy {
             guard binding.text("kind") == "connector", binding.flag("enabled"), binding.items("projects").isEmpty,
                   client.accountIssue(for: binding) == nil,
                   let package = client.installations.first(where: { $0.fieldID == binding.text("installation") }),
-                  !package.flag("invalid") else { return false }
+                  package.canJoinArea, client.isMember(package), !client.isPaused(package),
+                  binding["connection"]?.stringValue == nil || client.accountStatus(binding.text("connection")) == .active
+            else { return false }
             return !operations(binding, connector: package["connectors"]?[binding.text("entry")]).isEmpty
         }
     }
@@ -290,7 +295,7 @@ enum RuleDisclosure {
                                ("executor","Run on"), ("target","Notify on")] {
             guard let id = UUID(uuidString:rule.text(field)) else { continue }
             if field == "approvedBy", rule[field] == rule["creator"] { continue }
-            lines.append(text(title) + " · " + label(id))
+            lines.append(text(title) + (language.resolved == .simplifiedChinese ? "：" : ": ") + label(id))
         }
         if rule.text("trigger") == "record" {
             if rule.flag("preview") { lines.append(text("Include record title in notifications")) }
@@ -312,11 +317,10 @@ enum RecordRuleGuidance {
 }
 
 enum BackgroundReadDisclosure {
-    static func scope(_ binding: ComponentJSON, account: ComponentJSON?, input: ComponentJSON) -> [String] {
+    static func scope(_ binding: ComponentJSON, account: ComponentJSON?, input: ComponentJSON, accountName: String? = nil) -> [String] {
         var fields = [L10n.text("Read-only sync"), binding.fieldName]
         if let account {
-            fields.append([account.fieldName, String(account.fieldID.prefix(8)), account.text("origin")]
-                .filter { !$0.isEmpty }.joined(separator:" · "))
+            fields += [accountName ?? account.fieldName, account.text("origin")]
             let provider = binding.text("entry")
             if binding["connection"] == account["id"], binding["installation"] == account["installation"],
                account["entry"] == binding["entry"], binding.strings("operations").contains("refresh"),
@@ -325,7 +329,7 @@ enum BackgroundReadDisclosure {
                 let scopes = Set(account.strings("scopes"))
                 for count in MailWidgetCounter.allCases where count.allowed(by:scopes) &&
                     (count == .snapshot || binding.strings("operations").contains(count.rawValue)) {
-                    fields.append(count == .today ? count.label + " · " + TimeZone.current.identifier : count.label)
+                    fields.append(count == .today ? count.label + " (" + TimeZone.current.identifier + ")" : count.label)
                 }
             }
         }
@@ -356,7 +360,7 @@ enum BackgroundReadDisclosure {
             if rule.flag("stale") { fields.append(label("Snapshot may be outdated")) }
         }
         if let pages = rule["pages"]?.intValue {
-            fields.append(label(rule.flag("rebuilding") ? "Rebuilding snapshot" : "Pages saved") + " · " + String(pages))
+            fields.append(label(rule.flag("rebuilding") ? "Rebuilding snapshot" : "Pages saved") + (language.resolved == .simplifiedChinese ? "：" : ": ") + String(pages))
         }
         let issue: String? = switch rule.text("issue") {
         case "conflict": "Sync conflict"
