@@ -28,11 +28,17 @@ struct RSSContent: View {
         VStack(alignment:.leading,spacing:12) {
             Text(verbatim:reader.source).desktopUIFont(.callout).textSelection(.enabled)
                 .foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
-            if !reader.widget { controls }
             summary
-            let rows = snapshot.filtered(query.trimmed,unread:unreadOnly,favorites:favoritesOnly)
+            if !reader.widget { controls }
+            let rows = snapshot.filtered(query.trimmed,unread: snapshot.marks != nil && unreadOnly,
+                                         favorites: snapshot.marks != nil && favoritesOnly)
             if rows.isEmpty && !snapshot.rows.isEmpty {
                 Text(text("label.noMatch")).foregroundStyle(DesktopSecondary())
+                Button(ccText("Clear filters", "清除筛选条件")) {
+                    query = ""
+                    unreadOnly = false
+                    favoritesOnly = false
+                }
             }
             ForEach(rows,id:\.fieldID) { row in
                 if reader.widget {
@@ -42,6 +48,10 @@ struct RSSContent: View {
             }
         }
         .desktopUIFont(.body)
+        .buttonStyle(.desktopFlat)
+        .onChange(of: snapshot.marks == nil) {
+            if snapshot.marks == nil { unreadOnly = false; favoritesOnly = false }
+        }
         .environment(\.layoutDirection,page.copy.direction)
         .frame(maxWidth:.infinity,alignment:.leading)
         .onChange(of:snapshot.feed,initial:true) { resetGroup() }
@@ -51,7 +61,7 @@ struct RSSContent: View {
     @ViewBuilder private var summary: some View {
         let status = snapshot.cache.text("status")
         if let count = snapshot.unread {
-            Text(verbatim:text("label.unread") + " · " + String(count))
+            HStack { Text(text("label.unread")); Text(verbatim: String(count)) }
                 .desktopUIFont(reader.widget ? .title2 : .headline,weight:.semibold).monospacedDigit()
         } else if !snapshot.rows.isEmpty {
             Text(text("label.unknownRead")).foregroundStyle(DesktopSecondary())
@@ -60,8 +70,7 @@ struct RSSContent: View {
             Text(text("help.widget")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         }
         if !snapshot.cache.text("asOf").isEmpty {
-            Text(verbatim:text("label.asOf") + " · " + date(snapshot.cache.text("asOf")))
-                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
+            ServiceFacts([text("label.asOf"), date(snapshot.cache.text("asOf"))])
         }
         if snapshot.cache.flag("stale") && !snapshot.rows.isEmpty {
             Label(text("status.stale"),systemImage:"clock").foregroundStyle(DesktopWarning())
@@ -92,19 +101,29 @@ struct RSSContent: View {
         }
         if snapshot.groupLoaded {
             let name = snapshot.feed?.text("group") ?? ""
-            DisclosureGroup(name.isEmpty ? text("label.group") : text("label.group") + " · " + name,isExpanded:$editing) {
+            DisclosureGroup(isExpanded:$editing) {
                 VStack(alignment:.leading,spacing:10) {
                     if reader.allowed.contains("save-feed") {
                         DesktopEditableField(text("label.group"), text: $group).help(text("label.groupHelp"))
                         Toggle(text("label.retained"),isOn:$retain).toggleStyle(.switch)
+                        let invalid = group.count > 80 || !ComponentContentText.safe(group,multiline:false)
+                        if invalid {
+                            Text(ccText("Use a single line of up to 80 characters.", "请在一行内输入不超过 80 个字符。"))
+                                .foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
+                        }
                         Button(text("action.saveFeed")) {
                             perform("save-feed",.object(["group":.string(group),"retain":.bool(retain)]))
-                        }.disabled(group.count > 80 || !ComponentContentText.safe(group,multiline:false))
+                        }.disabled(invalid || (snapshot.feed != nil && group.trimmed == name && retain == snapshot.feed?.flag("retain")))
                     } else { Text(text("label.restricted")).foregroundStyle(DesktopSecondary()) }
                     if reader.allowed.contains("delete-feed"), snapshot.feed != nil {
                         Button(text("action.deleteFeed"),role:.destructive) { perform("delete-feed",.null) }
                     }
                 }.padding(.vertical,8)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(text("label.group"))
+                    if !name.isEmpty { Text(verbatim: name).foregroundStyle(DesktopSecondary()) }
+                }
             }
         }
         if !snapshot.rows.isEmpty {
@@ -142,34 +161,40 @@ struct RSSContent: View {
                     .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
             }
             if !row.text("link").isEmpty {
-                Text(verbatim:row.text("link")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                    .textSelection(.enabled).lineLimit(2).help(row.text("link"))
+                DisclosureGroup(ccText("Article URL", "文章地址")) {
+                    Text(verbatim:row.text("link")).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                }.desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
-            HStack(spacing:12) {
-                if reader.allowed.contains("article") {
-                    Button(text("action.article")) { perform("article",row) }.accessibilityIdentifier("rss-open-" + row.fieldID)
-                }
-                if snapshot.marks != nil {
-                    markButton("read",read ? "checkmark.circle.fill" : "circle",
-                               text(read ? "label.markUnread" : "label.read"),row)
-                    markButton("favorite",star ? "star.fill" : "star",
-                               text(star ? "label.unfavorite" : "label.favorite"),row)
-                    if reader.allowed.contains("delete-mark"), mark != nil {
-                        Menu {
-                            Button(text("action.deleteMark"),role:.destructive) { perform("delete-mark",row) }
-                        } label: {
-                            Label(text("action.deleteMark"),systemImage:"ellipsis.circle")
-                        }.labelStyle(.iconOnly).menuStyle(.borderlessButton).fixedSize()
-                    }
-                }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { articleActions(row, mark: mark, read: read, star: star) }.fixedSize()
+                VStack(alignment: .leading, spacing: 6) { articleActions(row, mark: mark, read: read, star: star) }
             }
         }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+
+    @ViewBuilder private func articleActions(_ row: ComponentJSON, mark: ComponentJSON?, read: Bool, star: Bool) -> some View {
+        if reader.allowed.contains("article") {
+            Button(text("action.article")) { perform("article",row) }.accessibilityIdentifier("rss-open-" + row.fieldID)
+        }
+        if snapshot.marks != nil {
+            markButton("read",read ? "checkmark.circle.fill" : "circle",
+                       text(read ? "label.markUnread" : "label.read"),row)
+            markButton("favorite",star ? "star.fill" : "star",
+                       text(star ? "label.unfavorite" : "label.favorite"),row)
+            if reader.allowed.contains("delete-mark"), mark != nil {
+                DesktopActionMenu(iconOnly: true) {
+                    Button(text("action.deleteMark"),role:.destructive) { perform("delete-mark",row) }
+                } label: {
+                    Label(text("action.deleteMark"),systemImage:"ellipsis.circle")
+                }.help(text("action.deleteMark"))
+            }
+        }
     }
 
     private func markButton(_ key:String, _ symbol:String, _ label:String, _ row:ComponentJSON) -> some View {
         Button { perform("save-mark",row.updating("toggle",.string(key))) } label: {
             Label(label,systemImage:symbol).frame(minWidth:24,minHeight:24)
-        }.labelStyle(.iconOnly).buttonStyle(.plain).help(label)
+        }.buttonStyle(DesktopIconButtonStyle()).labelStyle(.iconOnly).help(label)
             .disabled(!reader.allowed.contains("save-mark"))
             .accessibilityIdentifier("rss-" + key + "-" + row.fieldID)
     }

@@ -69,6 +69,7 @@ struct RSSGroups: View {
             Button { presented = true } label: {
                 Label(L10n.text("Subscriptions by group"), systemImage: "folder")
             }
+            .buttonStyle(.desktopFlat)
             .accessibilityIdentifier("rss-groups")
             .desktopPopover(isPresented: $presented, width: 360) {
                 RSSGroupPicker(client: client, current: current) { id in
@@ -115,7 +116,7 @@ private struct RSSGroupPicker: View {
                                 if selection?.id == entry.id { ProgressView().controlSize(.small) }
                             }
                         }
-                        .buttonStyle(.link)
+                        .desktopLink()
                         .disabled(selection != nil || entry.binding == current)
                         .accessibilityAddTraits(entry.binding == current ? .isSelected : [])
                     }
@@ -135,7 +136,7 @@ private struct RSSGroupPicker: View {
             guard let selection, let index else { return }
             await client.refresh()
             guard !Task.isCancelled else { return }
-            if index.valid(selection, in: client, from: current) {
+            if !client.busy, index.valid(selection, in: client, from: current) {
                 open(selection.id)
             } else {
                 self.selection = nil

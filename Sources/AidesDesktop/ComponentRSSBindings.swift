@@ -132,7 +132,8 @@ struct RSSUnsubscribe: View {
         Button(L10n.text("Unsubscribe…")) {
             choice = RSSRemoval(client:client,connector:connector,datasetRevision:datasetRevision)
             if choice == nil { error = L10n.text("Reload before saving.") }
-        }.accessibilityIdentifier("rss-unsubscribe")
+        }.buttonStyle(.desktopFlat)
+        .accessibilityIdentifier("rss-unsubscribe")
         .disabled(client.busy || performing)
         .preference(key: SettingsBusyKey.self, value: performing || choice != nil || destructive != nil)
         .onChange(of: client.epoch) { choice = nil; destructive = nil }
@@ -150,7 +151,9 @@ struct RSSUnsubscribe: View {
             Button(L10n.text("Unsubscribe and delete history"),role:.destructive) { perform(request,delete:true) }
             Button(L10n.text("Cancel"),role:.cancel) {}.keyboardShortcut(.defaultAction)
         } message: { request in
-            Text(verbatim:[request.label,request.source,request.datasetName ?? "",L10n.text("This removes this feed’s group, reading history and favorites from the selected dataset. You cannot undo this.")].joined(separator:"\n"))
+            Text(verbatim:[request.label,request.source,request.datasetName ?? "",
+                L10n.text("This revokes the connector and removes its refresh schedules. Other feeds stay connected."),
+                L10n.text("This removes this feed’s group, reading history and favorites from the selected dataset. You cannot undo this.")].joined(separator:"\n"))
         }
     }
 
