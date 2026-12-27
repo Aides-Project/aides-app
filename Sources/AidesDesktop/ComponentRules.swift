@@ -615,6 +615,8 @@ struct ComponentRuleEditor: View {
     @ViewState private var operation = ""
     @ViewState private var trigger = "manual"
     @ViewState private var time = Date()
+    @ViewState private var draftClock = AutomationDraftClock(zone: .current)
+    @FocusState private var editingName: Bool
     @ViewState private var weekday = 0
     @ViewState private var template: ComponentJSON?
     @ViewState private var model = ""
@@ -624,6 +626,8 @@ struct ComponentRuleEditor: View {
     @ViewState private var showPreview = false
     @ViewState private var receiver: UUID?
     @ViewState private var supportsRemoteNotices: Bool?
+    @ViewState private var noticeError: String?
+    @ViewState private var noticeAttempt = 0
     @ViewState private var network = false
     @ViewState private var error: String?
 
@@ -683,6 +687,7 @@ struct ComponentRuleEditor: View {
                             renewed = current
                             network = false
                             showPreview = false
+                            supportsRemoteNotices = nil
                             error = nil
                         }
                     }
@@ -703,6 +708,7 @@ struct ComponentRuleEditor: View {
                 Button(L10n.text("Cancel"), action: cancel)
                     .disabled(saving).accessibilityIdentifier("area-automation-cancel")
                 Button(L10n.text("Authorize and enable"), action: save)
+                    .buttonStyle(.desktopFlatProminent)
                     .disabled(!canSave).accessibilityIdentifier("area-automation-save")
             }.padding(12)
         }
@@ -716,11 +722,6 @@ struct ComponentRuleEditor: View {
             Button(L10n.text("Keep editing"), role: .cancel) {}.keyboardShortcut(.defaultAction)
             Button(L10n.text("Discard changes"), role: .destructive, action: close)
         }
-        .task(id: approvedScope.epoch) {
-            do { supportsRemoteNotices = try await client.request("revision").flag("remoteNotifications") }
-            catch is CancellationError { return }
-            catch { self.error = L10n.error(error.localizedDescription) }
-        }
         .onChange(of: binding) { old, new in
             guard old != nil, old != new, !saving else { return }
             // Never carry approval or private inputs over to a different grant.
@@ -728,7 +729,7 @@ struct ComponentRuleEditor: View {
         }
         .onChange(of: trigger) { _, value in
             if value == "record" { model = "" }
-            else { receiver = nil; showPreview = false }
+            else { receiver = nil; showPreview = false; supportsRemoteNotices = nil }
         }
     }
 
@@ -751,9 +752,13 @@ struct ComponentRuleEditor: View {
     private var sourceSection: some View {
         Section {
             VStack(alignment: .leading, spacing: 6) {
-                DesktopEditableField(L10n.text("Name"), text: $name, kind: .name)
+                Text(L10n.text("Name"))
+                TextField(L10n.text("Name"), text: $name)
+                    .labelsHidden().desktopInput(.name)
+                    .focused($editingName)
+                    .onAppear { editingName = name.isEmpty }
                     .accessibilityIdentifier("area-automation-name")
-                if name.trimmed.count > 80 {
+                if name.trimmed.count > 80 || (!name.isEmpty && name.trimmed.isEmpty) {
                     Text(L10n.text("Use 1 to 80 characters after trimming spaces.")).foregroundStyle(DesktopWarning())
                 }
             }
@@ -762,14 +767,16 @@ struct ComponentRuleEditor: View {
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     let sources = choices
-                    DesktopPicker(L10n.text("Connector"), selection: $bindingID,
+                    DesktopPicker(L10n.text("Source"), selection: $bindingID,
                                   options: [DesktopOption("", L10n.text("None"))] + sources.map {
                                       DesktopOption($0.fieldID, ComponentConfiguration.choiceLabel($0, in: sources))
                                   })
                         .accessibilityIdentifier("area-automation-source")
                     if let binding {
-                        Text(verbatim: client.bindingSource(binding, workspace: workspace))
-                            .fixedSize(horizontal: false, vertical: true).foregroundStyle(DesktopSecondary())
+                        let source = client.bindingSource(binding, workspace: workspace)
+                        if !source.isEmpty && source != binding.fieldName {
+                            Text(verbatim: source).fixedSize(horizontal: false, vertical: true).foregroundStyle(DesktopSecondary())
+                        }
                     }
                 }
             }
@@ -818,8 +825,10 @@ struct ComponentRuleEditor: View {
                           options: modes.map { DesktopOption($0, L10n.lookup($0.capitalized)) })
                 .accessibilityIdentifier("area-automation-trigger")
             if trigger == "record" {
-                DesktopPicker(L10n.text("Record"), selection: $notice,
-                              options: notices.map { DesktopOption($0.fieldID, $0.fieldID) })
+                if notices.count > 1 {
+                    DesktopPicker(L10n.text("Record"), selection: $notice,
+                                  options: notices.map { DesktopOption($0.fieldID, source?.copy.resolve($0.fieldName) ?? $0.fieldName) })
+                }
                 notificationTarget
                 Toggle(L10n.text("Include record title in notifications"), isOn: $showPreview).toggleStyle(.switch)
                 VStack(alignment: .leading, spacing: 6) {
@@ -837,6 +846,10 @@ struct ComponentRuleEditor: View {
                               options: [DesktopOption(0, L10n.text("Daily"))] + weekdayNames.enumerated().map {
                                   DesktopOption($0.offset + 1, $0.element)
                               })
+                if let preview = draftClock.preview(time, weekday: weekday) {
+                    SettingsDetail(ccText("First run if enabled now", "现在启用后的首次运行"),
+                                   value: AutomationPresentation.timestamp(Int(preview.timeIntervalSince1970), zone: draftClock.zone.identifier))
+                }
             }
             Stepper(L10n.text("Run limit \(budget)"), value: $budget, in: 1...100)
             if !refresh && trigger != "record" {
@@ -860,19 +873,39 @@ struct ComponentRuleEditor: View {
                 }, placeholder: L10n.text("Choose device"))
                 Text(L10n.text("Open Aides on the receiving Mac and allow notifications when prompted."))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            } else if supportsRemoteNotices == false {
+                SettingsDetail(L10n.text("Notify only on this device"), value: workspace.deviceLabel(workspace.deviceID))
+                Text(L10n.text("Update the App Server to send notifications to another device."))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            } else if let noticeError {
+                Text(verbatim: noticeError).foregroundStyle(DesktopWarning())
+                Button(L10n.text("Retry")) { noticeAttempt += 1 }
+                    .buttonStyle(.desktopFlat)
             } else {
-                Text(L10n.text("Notify only on this device") + " · " + workspace.deviceLabel(workspace.deviceID))
-                if supportsRemoteNotices == false {
-                    Text(L10n.text("Update the App Server to send notifications to another device."))
-                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                }
+                ProgressView(ccText("Checking notification devices…", "正在核实通知接收设备…")).controlSize(.small)
             }
         }
+        .task(id: noticeAttempt) {
+            let epoch = approvedScope.epoch
+            supportsRemoteNotices = nil
+            noticeError = nil
+            do {
+                let response = try await client.request("revision")
+                guard approvedScope.epoch == epoch else { return }
+                guard response["revision"]?.intValue != nil else { throw ServerError.invalidResponse }
+                supportsRemoteNotices = response.flag("remoteNotifications")
+            } catch {
+                guard !Task.isCancelled, approvedScope.epoch == epoch else { return }
+                noticeError = error is CancellationError ? L10n.text("Reload before saving.") : L10n.error(error.localizedDescription)
+            }
+        }
+        .id(approvedScope.epoch)
     }
 
     private var clock: some View {
-        SettingsField(TimeZone.current.identifier) {
-            DatePicker(TimeZone.current.identifier, selection: $time, displayedComponents: .hourAndMinute)
+        SettingsField(ccText("Time", "时间") + " (" + draftClock.zone.identifier + ")") {
+            DatePicker(draftClock.zone.identifier, selection: $time, displayedComponents: .hourAndMinute)
+                .environment(\.timeZone, draftClock.zone)
                 .labelsHidden().desktopSelectionControl()
         }
     }
@@ -884,7 +917,8 @@ struct ComponentRuleEditor: View {
                     if let execution = selected?["execution"] {
                         if HostCapability.isSync(execution), let binding {
                             let account = client.connections.first { $0.fieldID == binding.text("connection") }
-                            let scope = BackgroundReadDisclosure.scope(binding, account:account, input:input)
+                            let scope = BackgroundReadDisclosure.scope(binding, account: account, input: input,
+                                accountName: account.map { client.accountLabel($0) })
                             Text(verbatim: scope.joined(separator:"\n"))
                                 .desktopUIFont(.caption).textSelection(.enabled)
                                 .onChange(of:scope) { network = false }
@@ -899,10 +933,12 @@ struct ComponentRuleEditor: View {
                         .onChange(of:input) { network = false }
                 }
             }
+            if let area = workspace.state.areas.first(where: { $0.id == client.area }) {
+                SettingsDetail(L10n.text("Area"), value: area.name)
+            }
             SettingsDetail(L10n.text("Initiator"), value: workspace.deviceLabel(workspace.deviceID))
             VStack(alignment: .leading, spacing: 6) {
-                SettingsDetail(L10n.text("Run on"), value: workspace.files.board.host.map { workspace.deviceLabel($0) }
-                    ?? L10n.text("Workspace host"))
+                SettingsDetail(L10n.text("Run on"), value: workspace.componentHostName)
                 Text(L10n.text("This permission applies to background runs, independently of your chats."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
@@ -915,14 +951,14 @@ struct ComponentRuleEditor: View {
         receiver = nil
         showPreview = false
         operation = item.text("operation")
-        name = item.fieldName
+        name = source?.copy.resolve(item.fieldName) ?? item.fieldName
         input = item["input"]?.objectValue.map(ComponentJSON.object) ?? .object([:])
         let mode = item.text("trigger")
         trigger = modes.contains(mode) ? mode : modes[0]
         weekday = min(max(0, item["weekday"]?.intValue ?? 0), 7)
         let parts = item.text("schedule").split(separator: ":").compactMap { Int($0) }
         if parts.count == 2, (0...23).contains(parts[0]), (0...59).contains(parts[1]) {
-            time = Calendar.current.date(bySettingHour: parts[0], minute: parts[1], second: 0, of: Date()) ?? Date()
+            time = draftClock.calendar.date(bySettingHour: parts[0], minute: parts[1], second: 0, of: Date()) ?? Date()
         }
         // Defaults cannot select a model, raise the limit or change the account.
         model = ""
@@ -935,23 +971,19 @@ struct ComponentRuleEditor: View {
         let notification = trigger == "record"
         var body: ComponentClient.Payload = ["binding": .string(bindingID), "name": .string(name.trimmed),
             "trigger": .string(trigger), "operation": .string(operation), "input": input, "budget": .number(Double(budget)),
-            "timeZone": .string(TimeZone.current.identifier)]
+            "timeZone": .string(draftClock.zone.identifier)]
         body["workspaceID"] = client.catalog?["workspaceID"]
         if let host = workspace.files.board.host { body["expectedHost"] = .string(host.uuidString) }
         if trigger == "schedule" {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.dateFormat = "HH:mm"
-            body["schedule"] = .string(formatter.string(from: time))
+            body["schedule"] = .string(draftClock.wallTime(time))
             if weekday > 0 { body["weekday"] = .number(Double(weekday)) }
         }
         if refresh { body["network"] = .bool(network) }
         else if trigger == "record" {
             guard let target = receivingDevice else { return }
-            let parts = Calendar.current.dateComponents([.hour,.minute],from:time)
             body["input"] = .object([:])
             body["notice"] = .string(notice)
-            body["time"] = .string(String(format:"%02d:%02d",parts.hour ?? 9,parts.minute ?? 0))
+            body["time"] = .string(draftClock.wallTime(time))
             body["target"] = .string(target.uuidString)
             body["preview"] = .bool(showPreview)
         } else if !model.isEmpty { body["model"] = .string(model) }

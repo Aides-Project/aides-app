@@ -95,3 +95,17 @@ extension AutomationPresentationTests {
         #expect(client.epoch == epoch && client.revision == 4)
     }
 }
+
+extension AutomationPresentationTests {
+    @Test func draftAndScheduleKeepTheSelectedWallTimeAcrossDST() throws {
+        let clock = AutomationDraftClock(zone: try #require(TimeZone(identifier: "Australia/Melbourne")))
+        let parser = ISO8601DateFormatter()
+        let time = try #require(parser.date(from: "2024-10-04T16:30:00Z"))
+        #expect(clock.wallTime(time) == "02:30")
+        // Melbourne skips 02:30 on Oct 6. The next real 02:30 is Monday.
+        let preview = try #require(clock.preview(time, weekday: 0, after: time))
+        #expect(parser.string(from: preview) == "2024-10-06T15:30:00Z")
+        let sunday = try #require(clock.preview(time, weekday: 1, after: time))
+        #expect(parser.string(from: sunday) == "2024-10-12T15:30:00Z")
+    }
+}

@@ -88,3 +88,29 @@ struct AutomationPresentation {
         return display(source) + "\n" + ccText("This Mac: ", "这台 Mac：") + display(local)
     }
 }
+
+/// Keep the time zone shown in the editor fixed through authorization, even
+/// when this Mac changes time zones with a draft open.
+struct AutomationDraftClock {
+    let zone: TimeZone
+
+    var calendar: Calendar {
+        var value = Calendar(identifier: .gregorian)
+        value.timeZone = zone
+        return value
+    }
+
+    func wallTime(_ time: Date) -> String {
+        let parts = calendar.dateComponents([.hour, .minute], from: time)
+        return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+    }
+
+    /// Mirrors the server's strict wall-clock schedule for preview purposes.
+    /// Only a saved rule can supply the authoritative next trigger.
+    func preview(_ time: Date, weekday: Int, after now: Date = .now) -> Date? {
+        var match = calendar.dateComponents([.hour, .minute], from: time)
+        match.weekday = (1...7).contains(weekday) ? weekday : nil
+        match.second = 0
+        return calendar.nextDate(after: now, matching: match, matchingPolicy: .strict, repeatedTimePolicy: .first)
+    }
+}
