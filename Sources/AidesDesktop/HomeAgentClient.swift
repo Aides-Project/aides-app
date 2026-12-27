@@ -1,0 +1,283 @@
+import AidesCore
+import Foundation
+import Observation
+
+@MainActor
+struct HomeAgentAPI {
+    let fetch: () async throws -> HomeAgentSnapshot
+    let action: (HomeAgentAction) async throws -> HomeAgentSnapshot
+    let claim: (HomeAgentAction) async throws -> HomeAgentClaim
+
+    static func server(_ client: ServerClient) -> Self {
+        Self(fetch: { try await client.get(["home"]) },
+             action: { try await client.homeAction($0) },
+             claim: { try await client.post(["home", "claim"], body: $0) })
+    }
+}
+
+/// One Home projection per paired desktop, independent of every chat, scene,
+/// and open page. The bearer lease still owns every network request.
+@MainActor
+@Observable
+final class HomeAgentClient {
+    static let selected = Notification.Name("Aides.HomeAgentSelected")
+    private(set) var snapshot: HomeAgentSnapshot?
+    private(set) var supported = false
+    private(set) var notificationPermission: String?
+    @ObservationIgnored private var session: Session?
+    @ObservationIgnored private var viewing = Set<UUID>()
+
+    @MainActor
+    private final class Session {
+        let workspaceID: UUID
+        let deviceID: UUID
+        let api: HomeAgentAPI
+        let notices: HomeAgentNotices
+        var minimumRevision: Int
+        var reading: Task<Void, Never>?
+        var expiry: Task<Void, Never>?
+        var delivering: Task<Void, Never>?
+        var reconcile = false
+        var previousNotices: Set<String>?
+        var attempted = Set<String>()
+        var checkPermissionAfter = Date.distantPast
+
+        init(workspaceID: UUID, deviceID: UUID, revision: Int, api: HomeAgentAPI, notices: HomeAgentNotices) {
+            self.workspaceID = workspaceID
+            self.deviceID = deviceID
+            self.minimumRevision = revision
+            self.api = api
+            self.notices = notices
+        }
+
+        func identifier(_ item: HomeAgentItem) -> String {
+            HomeAgentNotices.identifier(workspaceID: workspaceID, deviceID: deviceID, item: item)
+        }
+    }
+
+    #if DEBUG
+    func preview(_ state: HomeAgentSnapshot) {
+        guard session == nil else { return }
+        supported = true
+        snapshot = state
+    }
+    #endif
+
+    func connect(workspaceID: UUID, deviceID: UUID, revision: Int, api: HomeAgentAPI, notices: HomeAgentNotices) {
+        disconnect()
+        session = Session(workspaceID: workspaceID, deviceID: deviceID, revision: revision, api: api, notices: notices)
+        supported = true
+        observe(revision)
+    }
+
+    func disconnect() {
+        if let session {
+            session.reading?.cancel()
+            session.expiry?.cancel()
+            session.delivering?.cancel()
+            if let prior = session.previousNotices { session.notices.withdraw(prior) }
+        }
+        session = nil
+        snapshot = nil
+        notificationPermission = nil
+        supported = false
+    }
+
+    /// Coalesce changes behind one reader. A preview stream or a repeated
+    /// changes-page heartbeat must not continually fetch Home.
+    func observe(_ revision: Int) {
+        guard let session else { return }
+        session.minimumRevision = max(session.minimumRevision, revision)
+        if let snapshot, snapshot.revision >= session.minimumRevision {
+            if snapshot.settings.notifications && Date.now >= session.checkPermissionAfter {
+                scheduleNotices(session)
+            }
+            return
+        }
+        guard session.reading == nil else { return }
+        session.reading = Task { [weak self] in
+            defer { session.reading = nil }
+            while !Task.isCancelled, self?.session === session {
+                let requested = session.minimumRevision
+                if self?.snapshot != nil {
+                    do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                    if let revision = self?.snapshot?.revision, revision >= session.minimumRevision { return }
+                }
+                await self?.refresh()
+                guard requested < session.minimumRevision,
+                      (self?.snapshot?.revision ?? -1) < session.minimumRevision else { return }
+            }
+        }
+    }
+
+    @discardableResult
+    func refresh() async -> HomeAgentSnapshot? {
+        guard let session else { return nil }
+        let before = snapshot?.revision
+        do {
+            let projection = try await session.api.fetch()
+            return try accept(projection, for: session)
+        } catch is CancellationError {
+            return nil
+        } catch {
+            // A late failed fetch must not erase a newer successful action.
+            guard self.session === session, !Task.isCancelled, before == snapshot?.revision else { return nil }
+            snapshot = nil
+            session.expiry?.cancel()
+            scheduleNotices(session)
+            return nil
+        }
+    }
+
+    @discardableResult
+    func perform(_ action: HomeAgentAction) async throws -> HomeAgentSnapshot {
+        guard let session, action.workspaceID == session.workspaceID, action.action != .claim else {
+            throw CancellationError()
+        }
+        let enabling = action.action == .settings && action.settings?.notifications == true &&
+            snapshot?.settings.notifications == false
+        let response: HomeAgentSnapshot
+        do {
+            response = try await session.api.action(action)
+        } catch {
+            guard self.session === session, !Task.isCancelled else { throw CancellationError() }
+            if case ServerError.response(409, _) = error { await refresh() }
+            throw error
+        }
+        let updated = try accept(response, for: session)
+        if enabling, updated.settings.notifications {
+            // Only this user's explicit change may open a system permission prompt.
+            let permission = await session.notices.permission()
+            guard self.session === session, snapshot?.settings.notifications == true else { throw CancellationError() }
+            if permission == "notDetermined" { await session.notices.authorize() }
+            guard self.session === session else { throw CancellationError() }
+            scheduleNotices(session)
+        }
+        return updated
+    }
+
+    private func accept(_ value: HomeAgentSnapshot, for session: Session) throws -> HomeAgentSnapshot {
+        guard self.session === session, !Task.isCancelled else { throw CancellationError() }
+        let all = value.items + value.snoozed
+        guard value.workspaceID == session.workspaceID, Set(all.map(\.id)).count == all.count else {
+            throw ServerError.invalidResponse
+        }
+        guard value.revision >= session.minimumRevision, value.revision >= (snapshot?.revision ?? -1) else {
+            throw CancellationError()
+        }
+        var next = value
+        let now = Date.now
+        next.items.removeAll { $0.expiresAt.map { $0 <= now } == true }
+        next.snoozed.removeAll { $0.expiresAt.map { $0 <= now } == true }
+        let visible = next.items + next.snoozed
+        next.conversations.removeAll { conversation in
+            guard let id = conversation.itemID else { return conversation.itemVersion != nil }
+            return !visible.contains { $0.id == id && $0.version == conversation.itemVersion }
+        }
+        let changed = next.items != snapshot?.items || next.snoozed != snapshot?.snoozed || next.settings != snapshot?.settings
+        snapshot = next
+        if changed {
+            scheduleNotices(session)
+            session.expiry?.cancel()
+            if let expiry = visible.compactMap(\.expiresAt).min() {
+                session.expiry = Task { [weak self, weak session] in
+                    while expiry > .now {
+                        do { try await Task.sleep(for: .seconds(max(0, min(86400, expiry.timeIntervalSinceNow)))) }
+                        catch { return }
+                    }
+                    guard let self, let session, let snapshot = self.snapshot, self.session === session else { return }
+                    session.expiry = nil
+                    _ = try? self.accept(snapshot, for: session)
+                    await self.refresh()
+                }
+            }
+        }
+        return next
+    }
+
+    func setVisible(_ visible: Bool, window: UUID) {
+        if visible { viewing.insert(window) } else { viewing.remove(window) }
+    }
+
+    private var activeItems: [HomeAgentItem] {
+        guard let snapshot, snapshot.settings.enabled, snapshot.settings.notifications,
+              (snapshot.settings.pausedUntil ?? .distantPast) <= .now else { return [] }
+        return snapshot.items.filter {
+            !$0.isRead && ($0.expiresAt ?? .distantFuture) > .now && !snapshot.settings.muted.contains($0.kind)
+        }
+    }
+
+    func canPresent(_ identifier: String) -> Bool {
+        guard let session, viewing.isEmpty else { return false }
+        return activeItems.contains { session.identifier($0) == identifier }
+    }
+
+    /// Tapping a notification never follows a cached destination. Re-fetch
+    /// the device projection, then open that exact version on the host.
+    func resolveNotification(_ identifier: String) async -> HomeAgentItem? {
+        guard let session, identifier.hasPrefix(HomeAgentNotices.prefix),
+              await refresh() != nil, self.session === session,
+              let item = activeItems.first(where: { !$0.eligible && session.identifier($0) == identifier }),
+              let updated = try? await perform(.init(workspaceID: session.workspaceID, action: .open, item: item)),
+              self.session === session else { return nil }
+        return updated.items.first { $0.id == item.id && $0.version == item.version }
+    }
+
+    private func scheduleNotices(_ session: Session) {
+        session.reconcile = true
+        guard session.delivering == nil else { return }
+        session.delivering = Task { [weak self] in
+            defer { session.delivering = nil }
+            while session.reconcile, !Task.isCancelled, self?.session === session {
+                session.reconcile = false
+                await self?.updateNotices(session)
+            }
+        }
+    }
+
+    private func updateNotices(_ session: Session) async {
+        let notices = session.notices
+        if session.previousNotices == nil {
+            let prior = await notices.delivered()
+            guard self.session === session else { return }
+            session.previousNotices = prior.filter { $0.hasPrefix(HomeAgentNotices.prefix) }
+        }
+        let enabled = snapshot?.settings.notifications == true
+        let permission = enabled ? await notices.permission() : nil
+        guard self.session === session else { return }
+        notificationPermission = permission
+        session.checkPermissionAfter = Date.now.addingTimeInterval(60)
+        let active = Set(activeItems.map { session.identifier($0) })
+        let stale = (session.previousNotices ?? []).subtracting(permission == "authorized" ? active : [])
+        notices.withdraw(stale)
+        session.previousNotices?.subtract(stale)
+        session.attempted.formIntersection(active)
+        guard permission == "authorized", viewing.isEmpty,
+              let item = activeItems.first(where: { $0.eligible && !session.attempted.contains(session.identifier($0)) })
+        else { return }
+        let identifier = session.identifier(item)
+        session.attempted.insert(identifier)
+        let request = HomeAgentAction(workspaceID: session.workspaceID, action: .claim, item: item)
+        guard let claim = try? await session.api.claim(request), claim.granted, self.session === session else { return }
+
+        // An acknowledgement can race the claim, permission dialog or the
+        // add itself. Eligibility ends at claim, validity ends at withdrawal.
+        var result = HomeAgentAction.Action.failed
+        let access = await notices.permission()
+        guard self.session === session else { return }
+        notificationPermission = access
+        if access == "authorized", canPresent(identifier) {
+            do {
+                try await notices.post(identifier)
+                if self.session === session, canPresent(identifier) {
+                    session.previousNotices?.insert(identifier)
+                    result = .delivered
+                } else {
+                    notices.withdraw([identifier])
+                }
+            } catch { notices.withdraw([identifier]) }
+        }
+        guard self.session === session else { return }
+        _ = try? await perform(.init(workspaceID: session.workspaceID, action: result, item: item))
+    }
+}

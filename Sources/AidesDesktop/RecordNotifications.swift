@@ -36,7 +36,7 @@ final class RecordNotifications: NSObject, UNUserNotificationCenterDelegate {
     static let enabled = Notification.Name("AidesRecordNotificationsEnabled")
     static let selected = Notification.Name("AidesRecordNotificationSelected")
 
-    private var center: UNUserNotificationCenter? {
+    var center: UNUserNotificationCenter? {
         guard Bundle.main.bundleURL.pathExtension == "app" else { return nil }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
@@ -49,6 +49,10 @@ final class RecordNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let identifier = response.notification.request.identifier
+        if identifier.hasPrefix(HomeAgentNotices.prefix) {
+            if response.actionIdentifier == UNNotificationDefaultActionIdentifier { await openHome(identifier) }
+            return
+        }
         if identifier.hasPrefix(AccountReminderSession.prefix) {
             await MainActor.run { NSApp.activate(ignoringOtherApps: true) }
             await openAccountReminder(identifier)
@@ -61,7 +65,13 @@ final class RecordNotifications: NSObject, UNUserNotificationCenterDelegate {
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner,.sound]
+        let identifier = notification.request.identifier
+        if identifier.hasPrefix(HomeAgentNotices.prefix) {
+            return await MainActor.run {
+                self.activeWorkspace?.home.canPresent(identifier) == true ? [.banner] : []
+            }
+        }
+        return [.banner,.sound]
     }
 
     private func permission(_ center: UNUserNotificationCenter?) async -> String {
@@ -77,6 +87,28 @@ final class RecordNotifications: NSObject, UNUserNotificationCenterDelegate {
     func localPermission() async -> String { await permission(center) }
 
     private weak var activeWorkspace: Workspace?
+
+    private var pendingHomeIdentifier: String?
+
+    /// A notification can launch the app before its first pairing is restored.
+    /// Keep only the opaque identifier until that first verified lease.
+    func homeConnected(_ workspace: Workspace) {
+        activeWorkspace = workspace
+        guard let identifier = pendingHomeIdentifier else { return }
+        pendingHomeIdentifier = nil
+        Task { await openHome(identifier) }
+    }
+
+    private func openHome(_ identifier: String) async {
+        guard let workspace = activeWorkspace, workspace.home.supported else {
+            if activeWorkspace?.finishedInitialRestore != true { pendingHomeIdentifier = identifier }
+            return
+        }
+        guard let item = await workspace.home.resolveNotification(identifier),
+              activeWorkspace === workspace, workspace.home.snapshot?.items.contains(item) == true else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        NotificationCenter.default.post(name: HomeAgentClient.selected, object: item)
+    }
 
     private func openAccountReminder(_ identifier: String) async {
         guard let workspace = activeWorkspace, workspace.isConnected, !workspace.isPreview,

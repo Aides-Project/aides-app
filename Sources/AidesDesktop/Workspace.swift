@@ -13,6 +13,8 @@ struct ChatSubmissionApproval: Equatable {
 @Observable
 final class Workspace {
     var state = AppState()
+    let home = HomeAgentClient()
+    @ObservationIgnored private var hostSupportsHome = false
     let sourceRevocations = ChatSourceRevocations()
     @ObservationIgnored private var privateExpiry: Task<Void,Never>?
     private(set) var address = ServerEndpoint.localAddress
@@ -115,7 +117,9 @@ final class Workspace {
     private(set) var pendingFollowUps: [UUID: ChatFollowUpDelivery] = [:]
     var cloudError: String?
     var error: String?
-    var connectionError: String?
+    var connectionError: String? {
+        didSet { if connectionError != nil { home.disconnect() } }
+    }
     private(set) var localRecovery: LocalPairingRecovery?
     private(set) var connectionActionError: String?
     var isWorking = false
@@ -332,6 +336,7 @@ final class Workspace {
             workspaceResetRevision += 1
         }
         connection = next
+        if next.transition != nil { home.disconnect() }
         if case .remote(let remote) = next.mode { address = remote }
         UserDefaults.standard.removeObject(forKey: "aides.serverAddress")
     }
@@ -344,7 +349,10 @@ final class Workspace {
         connectionActionError = nil
         let previousConnectionError = connectionError
         connectionError = nil
-        defer { isConnectionBusy = false }
+        defer {
+            isConnectionBusy = false
+            synchronizeHome()
+        }
         do {
             let lock = try connectionStore.lock()
             defer { close(lock) }
@@ -608,6 +616,7 @@ final class Workspace {
         localRecovery = nil
         connectionError = nil
         connectionRevision += 1
+        synchronizeHome()
         subscribe(service, after: initial.sync)
         if previewHost == nil, !isPreview, let id = currentWorkspaceID {
             // start stops the old poller, bridge and scoped file access first.
@@ -615,6 +624,27 @@ final class Workspace {
         } else if previewHost == nil, !isPreview {
             files.stop()
         }
+    }
+
+    /// The view lease (not the unscoped long-poll client) authenticates all
+    /// Home calls, including clicks and notification delivery receipts.
+    private func synchronizeHome() {
+        guard hostSupportsHome, isConnected, connectionError == nil, !hasPendingTransition,
+              let workspaceID = currentWorkspaceID, let deviceID, let client else {
+            if home.supported { home.disconnect() }
+            return
+        }
+        if home.supported {
+            home.observe(state.revision)
+            return
+        }
+        var systemNotices = !isPreview && previewHost == nil
+        #if DEBUG
+        systemNotices = systemNotices && testingAppleRegistry == nil && ServerClient.testSession == nil
+        #endif
+        home.connect(workspaceID: workspaceID, deviceID: deviceID, revision: state.revision,
+                     api: .server(client), notices: systemNotices ? .system : .disabled)
+        if systemNotices { RecordNotifications.shared.homeConnected(self) }
     }
 
     private func subscribe(_ service: ServerClient, after sync: WorkspaceSync?) {
@@ -629,6 +659,8 @@ final class Workspace {
         // A journal restart can leave an unsent draft in its window. Retain
         // only a restriction with no grants, on the very same paired host.
         // The composer must check the new host options before enabling Send.
+        home.disconnect()
+        hostSupportsHome = initial.sync?.supportsHomeAgent == true
         let sameHost = service.endpoint.url == client?.endpoint.url && service.credential?.deviceID == deviceID &&
             currentWorkspaceID == initial.sync?.cursor.workspaceID
         serviceReviews.values.forEach { $0.discard() }
@@ -657,6 +689,8 @@ final class Workspace {
     }
 
     private func disconnect() {
+        hostSupportsHome = false
+        home.disconnect()
         files.stop()
         localRecovery = nil
         draftApprovals.removeAll()
@@ -696,6 +730,7 @@ final class Workspace {
             if let previous = syncCursor, let next = initial.sync?.cursor,
                previous.workspaceID == next.workspaceID, previous.generation == next.generation,
                next.position >= previous.position {
+                hostSupportsHome = initial.sync?.supportsHomeAgent == true
                 apply(initial.state)
                 syncCursor = next
                 taskProgress = initial.sync?.progress
@@ -723,6 +758,7 @@ final class Workspace {
             connectionError = nil
         case .draft(let preview):
             drafts.receive(preview)
+            return
         case .interrupted:
             privateExpiry?.cancel()
             state.expirePrivateReplies(through:.distantFuture)
@@ -731,6 +767,7 @@ final class Workspace {
         case .revoked:
             pairingRevoked()
         }
+        synchronizeHome()
     }
 
     private func pairingRevoked() {
@@ -769,6 +806,7 @@ final class Workspace {
         }
         drafts.discardStopped(in: newState)
         installProjection(newState)
+        home.observe(newState.revision)
     }
 
     private func installProjection(_ projection: AppState) {
