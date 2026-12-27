@@ -276,7 +276,7 @@ struct FollowUpInteractionTests {
                 let expected = L10n.text("This host cannot guarantee a reply limited to this message.")
                 try await view.waitForElement { node in
                     node.accessibilityLabel?() == expected || node.accessibilityTitle?() == expected ||
-                        (node.accessibilityValue?() as? String) == expected
+                        ((node.accessibilityValue?() as Any?) as? String) == expected
                 }
                 try pressReturn(editor)
                 try await view.settle()
