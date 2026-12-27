@@ -195,7 +195,7 @@ def race_resume(server, client, peer, task, chat, wait, records):
     print("PASS interrupted lookup #2, durable checkpoint, two-client race, one remaining lookup, one reply")
 
 
-def exercise(server, root, preview):
+def exercise(server, root, preview, selected_only=False):
     server.environment["AIDES_TEST_COMPONENT_ROOT"] = str(server.data.resolve())
     anonymous = server.start()
     owner = anonymous.post("/pair", {"code": server.invite(), "name": "Context Preview"})
@@ -236,7 +236,11 @@ def exercise(server, root, preview):
         join(area)
         folder = root / name
         folder.mkdir()
-        (folder / "验收标准.md").write_text(content)
+        if selected_only and area == coding:
+            (folder / "WD19.md").write_text("验收标准 Drawing WD19 uses material OUTSIDE77.")
+            (folder / "Zebra.md").write_text("Drawing WD19 uses material INSIDE19.")
+        else:
+            (folder / "验收标准.md").write_text(content)
         for kind, entry in (("connector", "documents"), ("skill", "review-spec")):
             binding = {"id": uid(), "area": area, "component": "library", "kind": kind, "entry": entry,
                        "enabled": True, "manual": False, "eligible": False, "version": 0, "projects": []}
@@ -252,6 +256,47 @@ def exercise(server, root, preview):
                 "value": content, "status": "confirmed", "automatic": False, "eligible": False,
                 "version": 0, "revision": 0, "updated": "2026-12-13T00:00:00Z"}
         edit("save", note, target="memory")
+    if selected_only:
+        edit("save",dict(note,id=uid(),topic="WD19",value="MEMORY82"),target="memory")
+        results = []
+        for i,text in enumerate([
+            "只用附件。请查一下 WD19 的资料，编号是什么？",
+            "只按所选文件回答，WD19 的编号是什么？不要使用记忆。",
+            "What is the value of WD19 in the selected document only?",
+            "仅分析附件、不要参考过去信息。请查一下 WD19 的资料，编号是什么？",
+            "请以附件为唯一来源。WD19 的编号是什么？",
+            "不要只看附件，请对照其他材料，查一下 WD19 的资料。",
+            "不要读项目记忆，请查阅其他资料核对 WD19。"
+        ]):
+            chat = uid()
+            client.post("/chats",{"id":chat,"title":"Only this source","role":"task","projectID":project})
+            caller = client if i%2 == 0 else peer
+            options = caller.post("/context/options",{"id":chat})
+            docs = [item["id"] for item in options["items"] if item["kind"]=="reference"]
+            chosen = next(d for d in docs if "INSIDE19" in caller.post(
+                "/context/preview/"+d+"/"+str(revision),{"id":chat})["text"])
+            selection = dict(revision=revision,modelID=model,documents=[chosen],approved=[chosen],lookup=False)
+            if i == 1:
+                selection["skill"] = next(item["id"] for item in options["items"] if item["kind"]=="skill")
+            task = caller.post("/chats/"+chat+"/messages",
+                {"text":text,"modelID":model,"selection":selection})["tasks"][-1]["id"]
+            fixtures["wait_for_task"](client,task,"completed")
+            trace = peer.request("GET","/context/trace/"+task)
+            evidence = [peer.request("GET","/context/source/"+task+"/"+r["id"])["text"]
+                        for r in trace["sources"] if r["kind"] in ["reference","memory"]]
+            matches = tuple(any(piece in value for value in evidence)
+                            for piece in ["INSIDE19","OUTSIDE77","MEMORY82"])
+            print("scope",i,"sources",matches,"calls",trace["calls"],
+                  [x["label"] for x in trace["sources"]],flush=True)
+            results.append((matches,trace["calls"]))
+            if i == 1:
+                require(any(r["kind"]=="skill" for r in trace["sources"]),"Explicit method lost")
+        require(all(flags==(True,False,False) and calls==1 for flags,calls in results[:5]),
+                "Exclusive document selection expanded")
+        require(all(flags[0] and flags[1] and calls>1 for flags,calls in results[5:]),
+                "Explicit comparison no longer searched other documents")
+        require(not results[6][0][2],"Memory veto ignored")
+        return
     require(peer.request("GET", "/context/components")["revision"] == revision, "Binding sync failed")
     options = client.post("/context/options", {"id": review})
     directory = json.dumps(options, ensure_ascii=False)
@@ -384,12 +429,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path)
     parser.add_argument("--preview", action="store_true")
+    parser.add_argument("--selected-only", action="store_true")
     args = parser.parse_args()
+    if args.preview and args.selected_only:
+        parser.error("The selected-source checks require a disposable server.")
     tmp = None if args.preview else tempfile.TemporaryDirectory()
     root = Path(tempfile.mkdtemp(prefix="aides-context-preview-", dir="/private/tmp") if args.preview else tmp.name)
     server = Server(args.binary.resolve(), root)
     try:
-        exercise(server, root, args.preview)
+        exercise(server, root, args.preview, args.selected_only)
     finally:
         server.stop()
         if tmp:

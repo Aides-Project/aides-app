@@ -164,6 +164,59 @@ extension LookupTests {
         #expect(try await cloudSession.consume(#"{"requests":[{"op":"search_resources","handle":"r1","query":"验收标准"}]}"#, latest: fixedState(export)))
         let outgoing = try cloudSession.plan(.reply, model: cloudModel).input.reviewableText()
         #expect(outgoing.contains("断网恢复") && !outgoing.contains("交付前要验证") && !outgoing.contains("SIBLING-47"))
+        // Even with a broad prior cloud approval, the current message
+        // can narrow the entire turn to the one explicitly selected copy.
+        let extra = LibraryDocument(binding: docs[0].binding, name: "WD19.md",
+            digest: LocalImport.digest(Data("WD19 THIRD81".utf8)),version:1)
+        export.documents = docs + [extra]
+        for provider in [model,cloudModel] {
+            let local = provider.kind.isLocal
+            var snapshot = export
+            snapshot.app.models = [provider]
+            let query = Message("Check WD19 using only the selected document.",role:.user)
+            snapshot.app.chats[0].messages = [Message("WD19 SECRET29",role:.user),Message("Agreed",role:.assistant),query]
+            var task = Run(chatID:chat.id,input:query,modelID:provider.id,
+                           authority:.frozen(cutoff:snapshot.app.revision),approvedCloud:!local)
+            task.status = .running
+            snapshot.runs = [task]
+            var choice = choiceForCloud
+            choice.modelID = provider.id
+            choice.connectionID = local ? nil : connection.id
+            choice.approved = [docs[0].id,extra.id,enabled.id]
+            var strict = ContextRequest(scope:pin.scope,deviceID:device.id,taskID:task.id,origin:query.id,
+                modelID:provider.id,connectionID:choice.connectionID,credentialRevision:nil,preferenceRevision:0,
+                cutoff:snapshot.app.revision,selection:choice)
+            strict.attemptID = UUID()
+            var empty = strict
+            #expect(throws: StorageError.self) { try empty.freeze(work:task,model:provider,in:snapshot) }
+            strict.selection?.documents = [docs[0].id]
+            try strict.freeze(work:task,model:provider,in:snapshot)
+            snapshot.context.requests = [task.id:strict]
+            #expect(strict.basis?.allows(extra) == false)
+            #expect(strict.basis?.workspaceRead == nil && strict.basis?.operationGrants == nil)
+            let input = try ChatContextPreparation.prepare(work:task,model:provider,snapshot:snapshot)
+            #expect(input.history.isEmpty && input.preference == nil)
+            let access = try TurnAccess(strict,state:snapshot,registry:registry,local:local)
+            #expect(!access.lookupAllowed)
+            #expect(access.catalog.resources.map(\.document.id) == [docs[0].id])
+            #expect(access.catalog.skills.isEmpty && access.catalog.notes.isEmpty)
+            var only = try await TurnSession(strict,latest:fixedState(snapshot),work:task,model:provider,
+                                             registry:registry,base:input)
+            #expect(!only.needsLookup && only.reads == 0)
+            #expect(throws: StorageError.self) { try only.plan(.lookup,model:provider) }
+            for op in [#"{"op":"search_resources","handle":"r1","query":"WD19"}"#,
+                       #"{"op":"search_workspace","query":"WD19"}"#,
+                       #"{"op":"read_operation","handle":"o1","input":{}}"#] {
+                await #expect(throws: (any Error).self) {
+                    try await only.evaluate("{\"requests\":[\(op)]}",latest:fixedState(snapshot))
+                }
+            }
+            let final = try only.plan(.reply,model:provider)
+            let visible = try final.input.reviewableText()
+            #expect(visible.contains("断网恢复") && !visible.contains("SECRET29") && !visible.contains("THIRD81"))
+            #expect(only.reads == 0)
+            try final.dependencies.validate(strict,state:snapshot,registry:registry)
+        }
         try Data("changed".utf8).write(to: registry.file(docs[0].id))
         #expect(throws: StorageError.self) { try plan.dependencies.validate(pin, state: state, registry: registry) }
         try state.editContext(3, device: device.id)
