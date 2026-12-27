@@ -4,6 +4,7 @@ import AidesExecution
 import Foundation
 import FoundationModels
 import Testing
+import Vapor
 @testable import AidesServer
 
 struct OfflinePlanningProbe {
@@ -39,6 +40,7 @@ struct OfflinePlanningProbe {
     }
     struct Sample: Encodable {
         let id: String
+        var admissionError: String?
         var steps = [Step]()
         var reply = ""
         var delivered = [ResultRow]()
@@ -156,7 +158,14 @@ struct OfflinePlanningProbe {
             }
             selection = chosen
         }
-        let claim = try await chat.submit(row.ask, peer: true, selection: selection)
+        let claim: ClaimedReply
+        do {
+            claim = try await chat.submit(row.ask, peer: true, selection: selection)
+        } catch let error as AbortError where error.status == .badRequest {
+            // A rejected submission has no planning step or delivered reply.
+            // Preserve its actual reason and continue the independent corpus.
+            return Sample(id:row.id,admissionError:"400 " + error.reason)
+        }
         let state = await store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
