@@ -132,3 +132,60 @@ struct WeeklyReportProjectTests {
         #expect(try Data(contentsOf: f.folder.appending(path: "已确认.md")) == original.data)
     }
 }
+
+extension WeeklyReportProjectTests {
+    /// The relay is in-process. Its resource-side writer and journal run in
+    /// a separate helper with a real folder unrelated to the host folder.
+    @Test(.timeLimit(.minutes(1)), arguments: [ProjectEditMode.direct, .ask])
+    func targetMacOwnsSaveAndUndo(_ mode: ProjectEditMode) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = f.service
+        let session = try await RemoteProjectEditRunTests.Session(f, mode: mode)
+        _ = try await service.cancelTask(session.claim.run.id, deviceID: f.owner)
+        let report = try await WeeklyReportRevisionTests().createReport(f, allowExport: true)
+        let access = report.access(report.report.reference, for: .saveAs)
+        let peer = try await service.pair(code: service.host.createInvite(), name: "Writer")
+        let original = try await service.authorizedArtifact(access, deviceID: peer.deviceID)
+        let folder = f.root.appending(path: "peer/Project")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let target = try await RemoteProjectEditRelayRunTests.Device(f, session, folder: folder)
+        let save = WeeklyReportProjectRequest(id: UUID(), report: access, digest: original.sha256,
+            project: f.project.id, binding: session.grant.binding.revision, target: f.peer, name: "Report.md")
+        let path = folder.appending(path: save.name)
+        let listener = Task { try await target.listen() }
+        do {
+            var result = try await service.saveWeeklyReport(save, device: peer.deviceID,
+                                                             credentialHash: Host.digest(peer.token))
+            if mode == .ask {
+                let review = try #require(result.reviews.first)
+                #expect(!FileManager.default.fileExists(atPath: path.path))
+                let decision = ProjectEditReviewRequest(revision: result.revision, id: review.id,
+                    fingerprint: review.fingerprint, sequence: review.sequence, selected: review.selected)
+                result = try await service.store.routedEditResult(result.run, device: f.owner,
+                                                                  command: .decide(decision)).summary
+            }
+            let file = try #require(result.files.first)
+            #expect(file.status == .verified)
+            #expect(await service.store.snapshot().runs.last?.status == .completed)
+            #expect(try Data(contentsOf: path) == original.data)
+            #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: save.name).path))
+            let undo = ProjectEditReverseRequest(id: UUID(), revision: result.revision, action: .undo, selected: [file.id])
+            var reversed = try await service.store.routedEditResult(result.run, device: f.peer, command: .reverse(undo)).summary
+            if let review = reversed.reviews.first {
+                let decision = ProjectEditReviewRequest(revision: reversed.revision, id: review.id,
+                    fingerprint: review.fingerprint, sequence: review.sequence, selected: review.selected)
+                reversed = try await service.store.routedEditResult(result.run, device: f.owner,
+                                                                    command: .decide(decision)).summary
+            }
+            #expect(reversed.files.first?.undone == true)
+            #expect(!FileManager.default.fileExists(atPath: path.path))
+        } catch {
+            listener.cancel()
+            _ = try await listener.value
+            throw error
+        }
+        listener.cancel()
+        #expect(try await listener.value == 2)
+    }
+}
