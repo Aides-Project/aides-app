@@ -74,7 +74,9 @@ import Testing
         state.areas = [Area(id: f.area, name: "Reading", icon: .book, sortOrder: 0)]
         state.projects = [Project(name: "Reading log", areaID: f.area, id: f.project)]
         var chat = Chat(title: "Reading", role: .task, projectID: f.project, areaID: f.area, id: f.chat)
-        let input = Message("Update the report.", role: .user)
+        // This peer's ISO 8601 response carries whole seconds. Start with the
+        // same precision so we can compare the entire message after cancel.
+        let input = Message("Update the report.", role: .user, now: Date(timeIntervalSince1970: 1_700_000_000))
         chat.messages = [input]
         state.chats = [chat]
         var task = RunSummary(title: "Edit", chatID: chat.id, id: f.run, inputMessageID: input.id)
@@ -89,6 +91,7 @@ import Testing
                                           credential: .init(token: "synthetic", deviceID: UUID()))
             try workspace.activateLoopbackPeer(.init(state: state, cursor: cursor, progress: []), using: client, local: false)
         }
+        workspace.files.board.profiles = [.init(f.target, alias: "Studio", enabled: false)]
         state.tasks[0].status = .cancelled
         state.revision += 1
         InterruptedEditTransport.cancelled = state
@@ -103,6 +106,8 @@ import Testing
         try await view.settle { workspace.state.tasks.first?.status == .cancelled }
         try await view.waitForElement { $0.accessibilityIdentifier?() == "chat-project-edits" }
         #expect(InterruptedEditTransport.calls.filter { $0.hasPrefix("POST") } == ["POST cancel"])
+        #expect(workspace.state.tasks.first?.id == f.run)
+        #expect(workspace.state.tasks.first?.inputMessageID == input.id)
         #expect(workspace.state.chats.first?.messages == [input])
     }
 }
