@@ -1,6 +1,21 @@
 import AidesCore
 import SwiftUI
 
+extension OperationDetails {
+    func reviewedHomeEvent(workspace: UUID?, task: UUID, at date: Date) -> HomeEventReference? {
+        guard let target = homeEvent, target.workspace == workspace, target.task == task,
+              target.sequence == sequence, let row = componentReview,
+              row["operationID"]?.stringValue.flatMap(UUID.init(uuidString:)) == target.receipt,
+              row["digest"]?.stringValue == target.digest, control(at: date) == .review
+        else { return nil }
+        if target.linked != nil {
+            guard let start = target.startsAt, start > date, let version = target.eventVersion, version > 0
+            else { return nil }
+        } else if target.startsAt != nil || target.eventVersion != nil { return nil }
+        return target
+    }
+}
+
 /// A relationship is chosen on the review itself. Its query and title stay
 /// outside the conversation, composer, tool arguments and notification body.
 struct HomeEventLinkPicker: View {
@@ -95,7 +110,9 @@ struct HomeEventLinkPicker: View {
                             Text(item.startsAt, format: .dateTime.year().month().day().hour().minute().timeZone())
                             Button(ccText("Link this event", "关联此日程")) { begin(.link(item.source)) }
                                 .desktopLink()
-                                .accessibilityHint(Text(verbatim: item.title))
+                                .accessibilityHint(Text(verbatim: [item.title, item.calendar,
+                                    item.startsAt.formatted(.dateTime.year().month().day().hour().minute().timeZone())
+                                ].joined(separator: ", ")))
                         }
                         .accessibilityElement(children: .contain)
                     }
