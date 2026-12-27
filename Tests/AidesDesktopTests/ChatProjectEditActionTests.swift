@@ -15,7 +15,8 @@ struct EditActionFixture {
               path: String = "folder/resume.txt", id: UUID = UUID()) -> ProjectEditFile {
         let eligible = reason == nil && status == .verified
         return .init(id: id, operation: operation, order: 1, kind: .modify, name: path,
-                     destination: nil, status: status, reason: reason, added: nil, removed: nil, undone: undone,
+                     destination: nil, status: status, reason: reason, added: status == .verified ? 1 : nil,
+                     removed: status == .verified ? 1 : nil, undone: undone,
                      canUndo: eligible && !undone, canRedo: eligible && undone, expires: deadline, action: action)
     }
 
@@ -46,6 +47,7 @@ struct EditActionFixture {
             try workspace.activateLoopbackPeer(.init(state: state, cursor: cursor, progress: [progress]),
                                                using: client, local: true)
         }
+        workspace.files.board.profiles = [.init(target, alias: "Studio", enabled: false)]
         return thread
     }
 
@@ -80,8 +82,7 @@ struct EditActionFixture {
         let workspace = Workspace()
         workspace.testingAppleRegistry = { AppleServiceRegistry([], session: { .interactive }, permits: { _, _ in false }) }
         defer {
-            try? workspace.authenticated().requests?.invalidate()
-            workspace.files.stop()
+            workspace.stopTestPeer()
             transport.invalidateAndCancel()
             EditActionTransport.peer = nil
         }
@@ -133,7 +134,16 @@ struct EditActionFixture {
         try await primary.settle { primary.window.attachedSheet != nil }
         try await pressSheet(primary, id: "edit-approve-\(pending[1].id)")
         #expect(peer.posts.count == 5)
-        peer.updated = fixture.result([originals[2], fixture.item(.denied)], revision: 15)
+        // A revision invalidates the sheet and the selection, even before
+        // the next projection arrives. The user must choose anew.
+        workspace.state.revision += 1
+        try await primary.settle { primary.window.attachedSheet == nil }
+        try await primary.press("edit-review-\(fixture.operation)")
+        try await primary.settle { primary.window.attachedSheet != nil }
+        try await pressSheet(primary, id: "edit-approve-\(pending[1].id)")
+        #expect(peer.posts.count == 5)
+        let rejected = fixture.item(.denied, action: .redo, path: pending[0].name, id: pending[0].id)
+        peer.updated = fixture.result([originals[2], rejected], revision: 15)
         try await pressSheet(primary, id: "edit-confirm-review", capture: output.appending(path: "review.png"))
         try await second.settle { peer.posts.count == 6 }
         guard case .decision(let bound) = peer.posts.last else { throw ServerError.invalidResponse }
