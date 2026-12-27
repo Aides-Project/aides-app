@@ -124,15 +124,39 @@ struct ComponentPauseStorageTests {
         await #expect(throws: StorageError.self) {
             try await store.update { $0.components.memberPauses = f.original.components.memberPauses }
         }
-        await #expect(throws: StorageError.self) {
-            try await store.update { state in
-                state.schemaVersion = 6
-                state.components.pauseMigrationVersion = nil
+        for version in [6, 10] {
+            await #expect(throws: StorageError.self) {
+                try await store.update { state in
+                    state.schemaVersion = version
+                    state.components.pauseMigrationVersion = nil
+                }
             }
         }
         let after = try #require(try Store.readExisting(directory: f.host.directory))
         #expect(after.workspaceID == before.workspaceID && after.schemaVersion == 8)
         #expect(after.components.pausedAreas == nil && after.components.memberPauses == nil)
         #expect(after.app.revision == 0 && after.contextRevision == 0)
+    }
+
+    @Test(arguments: ["pausedAreas", "memberPauses", "pauseMigrationVersion"])
+    func inconsistentBackupCannotOpenOrRewriteItsPayload(_ field: String) async throws {
+        let f = try Fixture(version: 6)
+        defer { f.cleanup() }
+        let store = try Store(directory: f.host.directory, defaultState: ServerState.newWorkspace())
+        let damaged = try await store.auxiliary { _, tx -> Data in
+            let payload = try #require(try tx.rows("SELECT payload FROM state WHERE id=1").first)
+            var row = try #require(try JSONSerialization.jsonObject(with: payload) as? [String: Any])
+            var components = try #require(row["components"] as? [String: Any])
+            if field == "pauseMigrationVersion" { components[field] = 2 }
+            else { components[field] = [Any]() }
+            row["components"] = components
+            let bytes = try JSONSerialization.data(withJSONObject: row)
+            try tx.write("UPDATE state SET payload=? WHERE id=1", [.blob(bytes)])
+            return bytes
+        }
+        #expect(throws: StorageError.self) { _ = try Store.readExisting(directory: f.host.directory) }
+        await #expect(throws: StorageError.self) { _ = try await AidesService(host: f.host) }
+        let after = try await store.inspect { _, tx in try tx.rows("SELECT payload FROM state WHERE id=1").first }
+        #expect(after == damaged)
     }
 }

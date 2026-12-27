@@ -6,8 +6,9 @@ extension ServerState {
     // an import or retry cannot remove the migration stamp or write an old
     // restriction into the new format after startup.
     func validateComponentStorage(after previous: ServerState?) throws {
-        if let previous, previous.schemaVersion >= Self.componentSchema, schemaVersion < previous.schemaVersion {
-            throw StorageError("A workspace cannot return to an earlier permissions format.")
+        if let previous, previous.schemaVersion >= Self.componentSchema,
+           schemaVersion < previous.schemaVersion || schemaVersion > Self.componentEditSchema {
+            throw StorageError("The workspace permissions format cannot be downgraded or replaced.")
         }
         if schemaVersion == Self.componentSchema || schemaVersion == Self.componentEditSchema {
             let editing = schemaVersion == Self.componentEditSchema
