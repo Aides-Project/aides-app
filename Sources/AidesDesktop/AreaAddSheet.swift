@@ -12,9 +12,14 @@ struct AreaAddSheet: View {
     @Environment(\.desktopPalette) private var palette
 
     init(workspace: Workspace, area: Area, client: ComponentClient) {
+        self.init(workspace: workspace, area: area,
+                  session: AreaAddSession(workspace: workspace, area: area, client: client))
+    }
+
+    init(workspace: Workspace, area: Area, session: AreaAddSession) {
         self.workspace = workspace
         self.area = area
-        _session = ViewState(initialValue: AreaAddSession(workspace: workspace, area: area, client: client))
+        _session = ViewState(initialValue: session)
     }
 
     private var client: ComponentClient { session.client }
@@ -47,6 +52,7 @@ struct AreaAddSheet: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("area-add-sheet")
         .managementFocusRestore(coveredBy: session.review != nil)
+        .modalBackdropDismiss(disabled: session.review != nil) { done() }
         .task { if !session.ready { await session.reload() } }
         .onChange(of: client.epoch) { session.reconcile() }
         .onDisappear { if session.review == nil { session.close() } }
@@ -59,6 +65,12 @@ struct AreaAddSheet: View {
         }
     }
 
+    private func done() {
+        guard session.review == nil else { return }
+        session.close()
+        dismiss()
+    }
+
     private var heading: some View {
         HStack(spacing: 12) {
             let title = ccText("Add components to “\(area.name)”", "将组件添加到「\(area.name)」")
@@ -67,14 +79,10 @@ struct AreaAddSheet: View {
                 .lineLimit(2).truncationMode(.middle).help(title)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
-            Button(L10n.text("Done")) {
-                guard session.review == nil else { return }
-                session.close()
-                dismiss()
-            }
-            .keyboardShortcut(.cancelAction)
-            .desktopUIFont(.body, weight: .semibold)
-            .accessibilityIdentifier("area-add-done")
+            Button(L10n.text("Done"), action: done)
+                .keyboardShortcut(.cancelAction)
+                .desktopUIFont(.body, weight: .semibold)
+                .accessibilityIdentifier("area-add-done")
         }
         .padding(.horizontal, 20)
         .frame(minHeight: 58)
