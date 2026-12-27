@@ -1,5 +1,6 @@
 import AidesCore
 import Foundation
+import Vapor
 
 enum ProjectEditBlock: String, Codable, Sendable {
     case authorization, target, followup, scope, localModel
@@ -37,6 +38,9 @@ struct ProjectEditIntent: Codable, Equatable, Sendable {
     // Nil for host-held folders, including pre-remote requests.
     private let remoteHost: UUID?
     let setting: ApprovalSetting?
+    // Old queued messages may have frozen a newer policy that the sender
+    // never saw. Only an unversioned chat can safely match missing proof.
+    private let observedApproval: UUID?
     private let submitDigest, grantDigest: String
     private let directive: ProjectEditDirective
 
@@ -64,7 +68,7 @@ struct ProjectEditIntent: Codable, Equatable, Sendable {
     }
 
     fileprivate init(_ command: ProjectEditDirective, grant: ProjectEditGrant, request: ContextRequest,
-                     chat: Chat, submission: UUID, digest: String) throws {
+                     chat: Chat, submission: UUID, digest: String, observedApproval: UUID?) throws {
         version = ProjectEditProtocol.version
         turnVersion = ChatPresentationProtocol.turnVersion
         workspace = grant.workspace
@@ -79,6 +83,7 @@ struct ProjectEditIntent: Codable, Equatable, Sendable {
         device = request.deviceID
         self.submission = submission
         setting = chat.approval
+        self.observedApproval = observedApproval
         submitDigest = digest
         grantDigest = try TaskBasis.fingerprint(grant)
         directive = command
@@ -107,6 +112,7 @@ struct ProjectEditIntent: Codable, Equatable, Sendable {
         self.device = device
         submission = save.id
         setting = chat.approval
+        observedApproval = nil // Separately authenticated save, never a queued message.
         submitDigest = try TaskBasis.fingerprint(save)
         grantDigest = try TaskBasis.fingerprint(grant)
         directive = .init(changes: [.init(kind: .create, name: save.name)])
@@ -132,6 +138,7 @@ struct ProjectEditIntent: Codable, Equatable, Sendable {
     func validate(request: ContextRequest, run: Run, state: ServerState, workspace directory: URL) throws -> ProjectEditGrant {
         try Task.checkCancellation()
         guard ChatProjection.available, turnVersion == ChatPresentationProtocol.turnVersion,
+              observedApproval == setting?.version,
               let current = state.runs.first(where: { $0.id == task }),
               current.status == .running || (current.status == .waiting && current.error == "projectEditApproval"),
               run.id == current.id, run.editSeal == current.editSeal, run.inputDigest == current.inputDigest,
@@ -187,6 +194,13 @@ extension ContextRequest {
             }
             return
         }
+        // The optional check already pins the same version in Policy.freeze.
+        // A nil version only matches a chat that has never had a policy set.
+        // Reject inside admission so no turn or attachments survive a race.
+        let observed = input.expectedApproval ?? projectWork?.intent.policy
+        guard observed == chat.approval?.version else {
+            throw Abort(.conflict, reason: "The original message, model or approval changed. Send a new message.")
+        }
         guard !run.approvedCloud || (input.approveCloud == true && selection?.lookup == true &&
               command.discovery.isEmpty && !command.followsProposal && command.changes.allSatisfy({ $0.kind == .create || $0.kind == .modify }))
         else { editBlock = .localModel; return }
@@ -218,7 +232,7 @@ extension ContextRequest {
             return
         }
         editIntent = try ProjectEditIntent(command, grant: grant, request: self, chat: chat,
-                                           submission: submission, digest: digest)
+                                           submission: submission, digest: digest, observedApproval: observed)
     }
 
     fileprivate func projectProposal(_ command: ProjectEditDirective, in chat: Chat,

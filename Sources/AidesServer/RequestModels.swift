@@ -32,6 +32,7 @@ struct NewMessage: Codable, Sendable {
     var componentTimeZone: String? = nil
     var componentLocale: String? = nil
     var expectedRoute: ChatModelRoute? = nil
+    var expectedApproval: UUID? = nil
     var sensitiveReply: SensitiveReplyConsent? = nil
     var requestID: UUID? = nil
 }

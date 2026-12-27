@@ -24,9 +24,10 @@ struct ProjectEditToolGatewayTests {
                 state.revise()
                 return try Policy().editGrant(project: f.project.id, device: f.peer, state: state, workspace: workspace)
             }
+            let seen = await f.service.store.snapshot().app.chats.first { $0.id == f.chat.id }?.approval?.version
             let input = NewMessage(text: prompt, modelID: f.model.id, approveCloud: false,
                 cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
-                toolkitMailAccountID: nil, requestID: UUID())
+                toolkitMailAccountID: nil, expectedApproval: seen, requestID: UUID())
             _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
                 try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
             }
