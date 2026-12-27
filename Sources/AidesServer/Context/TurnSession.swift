@@ -60,6 +60,25 @@ private struct ReadConditions: Sendable {
     func blocks(_ action: ComponentContextRead) -> Bool {
         (readOnly && action.mutatingAction) || scope?.contains(action.binding.id) == false
     }
+
+    /// A shared subject can rank an excerpt. It cannot establish that the
+    /// user actually decided anything. Accept only a short direct statement
+    /// or imperative, never a matching substring inside other material.
+    static func decision(_ text: String) -> Bool {
+        guard text.utf8.count <= 256, !text.contains(where: \.isNewline),
+              !text.contains(where: { "\"“”‘’「」『』<>?？\u{60}".contains($0) }) else { return false }
+        let body = text.lowercased().trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: correction, with: "", options: .regularExpression)
+        let direct = #"^(?:(?:(?:i|we) )?(?:choose|chose|pick|picked|selected|prefer|switch to|use|take|(?:only )?inspect) |(?:我(?:们)?)?(?:现在|最后|最终|就)?(?:选(?:择|定)?|改[成为用]|换成|用|采用|(?:约定|决定)(?:的)?是))\S"#
+        guard body.range(of: direct, options: .regularExpression) != nil else { return false }
+        // A trailing numeric comparison ("use 4, not 2") does not
+        // negate the preceding choice. Leave other mixed cases unresolved.
+        let assertion = body.replacingOccurrences(of: #",\s*not\s+\d+[.!]?$"#, with: "", options: .regularExpression)
+        return assertion.range(of: #"\b(?:not|if|unless|undecided|example|quote)\b|n't|未|没|不|如果|举例|引用"#,
+                               options: .regularExpression) == nil
+    }
+
+    static let correction = #"^(?:更正|更新|修改|correction|update)\s*[:：,，]\s*"#
 }
 
 private enum ReadBarrier: Equatable {
@@ -399,7 +418,8 @@ struct TurnSession: Sendable {
                   $0.descriptor["execution"]?["adapter"] == .string("storage") }) else { return [] }
         if history.previousUnavailable { return [] }
         let pairs = history.planningTurns
-        guard !pairs.isEmpty, question.utf8.count <= 1024 else { return [] }
+        guard let lastUser = pairs.last?.first, question.utf8.count <= 1024,
+              conditions?.prior != true || ReadConditions.decision(lastUser.text) else { return [] }
         let selectionNow = TaskContext.hasChoice(question)
         let refers = selectionNow || conditions?.prior == true || TaskContext.continues(question) ||
             question.range(of: #"上次|之前|刚才|选定|原先|更正|刚选|\b(chosen|selected|updated|previous|same|that|those)\b"#,
@@ -444,7 +464,7 @@ struct TurnSession: Sendable {
             let user = pair[0]
             guard user.text.utf8.count <= 256 else { break }
             let choice = TaskContext.hasChoice(user.text)
-            let update = user.text.range(of: #"^(?:更正|更新|修改|correction|update)\s*[:：]"#,
+            let update = user.text.range(of: ReadConditions.correction,
                                           options: [.regularExpression, .caseInsensitive]) != nil
             guard (refers && (choice || update)) || (clues.isEmpty && linked(user.text)) else { break }
             clues.append(user)
@@ -468,8 +488,10 @@ struct TurnSession: Sendable {
     private var readBarrier: ReadBarrier {
         guard let conditions else { return .ready }
         if conditions.forbidden { return .denied }
-        if conditions.prior && !consulted.contains(where: { if case .recentChoice = $0 { true } else { false } }) {
-            return .missing
+        if conditions.prior {
+            guard let user = history.planningTurns.last?.first, ReadConditions.decision(user.text),
+                  let revision = history.planningRevision(user.id),
+                  consulted.contains(.recentChoice(user.id, revision, .user, user.text)) else { return .missing }
         }
         guard conditions.method || selection?.skill != nil else { return .ready }
         let eligible = catalog.skills.filter { skill in
