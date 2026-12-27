@@ -46,7 +46,7 @@ package final class DocumentPages {
         guard let dictionary = ref.dictionary, CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources), let resources,
               CGPDFDictionaryGetDictionary(resources, "XObject", &objects), let objects else { return nil }
         guard CGPDFDictionaryGetCount(objects) <= 128 else { throw SelectedMaterial.narrow }
-        var found: CGSize?, pixels = 0
+        var found: CGSize?, inset: CGSize?, pixels = 0
         CGPDFDictionaryApplyBlock(objects, { key, _, _ in
             var stream: CGPDFStreamRef?
             guard CGPDFDictionaryGetStream(objects, key, &stream), let stream,
@@ -59,12 +59,21 @@ package final class DocumentPages {
             guard (700...2400).contains(max(w,h)) else { return true }
             if (w > h) != (original.width > original.height) { swap(&w,&h) }
             let candidate = CGSize(width: w, height: h)
-            if abs(candidate.width / candidate.height - original.width / original.height) < 0.003,
-               candidate.height > (found?.height ?? 0) { found = candidate }
+            let ratio = candidate.width / candidate.height
+            let pageRatio = original.width / original.height
+            if abs(ratio - pageRatio) < 0.003 {
+                if candidate.height > (found?.height ?? 0) { found = candidate }
+            } else if abs(ratio / pageRatio - 1) < 0.12 {
+                // A scan inset under a native heading has page margins.
+                // Keep the page aspect, fitting within the scan resolution.
+                let scale = min(candidate.width / original.width, candidate.height / original.height)
+                let size = CGSize(width:floor(original.width * scale),height:floor(original.height * scale))
+                if size.height > (inset?.height ?? 0) { inset = size }
+            }
             return true
         }, nil)
         guard pixels <= 50_000_000 else { throw SelectedMaterial.narrow }
-        return found
+        return found ?? inset
     }
 
     private func render(_ number: Int) throws -> CGImage {
