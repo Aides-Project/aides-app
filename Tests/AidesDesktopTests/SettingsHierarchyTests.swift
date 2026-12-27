@@ -4,6 +4,28 @@ import Testing
 @testable import AidesDesktop
 
 struct SettingsHierarchyTests {
+    @Test func commonTaskLabelsFindTheRightPageInBothLanguages() {
+        let queries: [(SettingsPane, String, String)] = [
+            (.general, "Language", "语言"),
+            (.appearance, "Theme", "主题"),
+            (.models, "Global reply preference", "全局回复偏好"),
+            (.usage, "Input tokens", "输入 Token"),
+            (.memory, "Standing instructions", "常驻指令"),
+            (.permissions, "Operation reviewer", "操作审查模型"),
+            (.server, "Server address", "服务器地址"),
+            (.devices, "Pairing code", "配对码"),
+            (.accounts, "Add account", "添加账户"),
+            (.archivedChats, "Read only", "只读"),
+            (.application, "check for updates", "检查更新")
+        ]
+        #expect(queries.map { $0.0 } == SettingsPane.allCases)
+        for (page, english, chinese) in queries {
+            for query in [english, chinese] {
+                #expect(SettingsPane.allCases.filter { $0.matches(query) } == [page])
+            }
+        }
+    }
+
     @Test func discardingNamesTheEditorAndActualHistoryDestinationWithoutSecrets() throws {
         var state = AppState()
         let connection = CloudConnection(method: .openAIKey, account: "private@example.test", credentialRevision: 3)

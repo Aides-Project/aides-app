@@ -157,7 +157,8 @@ struct SettingsOverlay: View {
     }
 
     private var navigation: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let results = SettingsPane.allCases.filter { $0.matches(query) }
+        return VStack(alignment: .leading, spacing: 0) {
             ManagementSidebarHeader(title: L10n.text("Settings"), identifier: "settings", back: { leave(.close) }) {
                 HStack(spacing: 5) {
                     Image(systemName: "magnifyingglass").foregroundStyle(palette.secondary.color).accessibilityHidden(true)
@@ -181,12 +182,14 @@ struct SettingsOverlay: View {
             ScrollViewReader { reader in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        if !SettingsPane.allCases.contains(where: { $0.matches(query) }) {
+                        if results.isEmpty {
                             Text(L10n.text("No results")).desktopUIFont(.sidebar).foregroundStyle(palette.secondary.color)
                                 .padding(.horizontal, 10)
+                        } else if !results.contains(where: { isAvailable($0) }) {
+                            unavailableResults
                         }
                         ForEach(SettingsGroup.allCases, id: \.self) { group in
-                            let matches = group.panes.filter { $0.matches(query) }
+                            let matches = group.panes.filter { results.contains($0) }
                             if !matches.isEmpty {
                                 VStack(alignment: .leading, spacing: 2) {
                                     if let title = group.title {
@@ -215,6 +218,25 @@ struct SettingsOverlay: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var unavailableResults: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !isAvailable(.server) {
+                Text(ccText("Unavailable in preview", "预览中不可用"))
+            } else if workspace.isConnectionBusy {
+                Text(L10n.text("Connecting to the workspace…"))
+            } else {
+                Text(L10n.text("Not connected"))
+                Button(L10n.text("Server")) { select(.server) }
+                    .desktopLink()
+                    .accessibilityIdentifier("settings-search-open-server")
+            }
+        }
+        .desktopUIFont(.sidebar)
+        .foregroundStyle(palette.secondary.color)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 10)
     }
 
     private func select(_ category: SettingsPane) {
@@ -261,14 +283,25 @@ struct SettingsOverlay: View {
 
     @ViewBuilder
     private var content: some View {
-        if !isAvailable(pane) && !(workspace.isConnected && workspace.isConnectionBusy &&
-                                  workspace.connectionError == nil && !workspace.hasPendingTransition &&
-                                  !workspace.isPreview && workspace.previewHost == nil) {
-            ContentUnavailableView {
-                Label(L10n.text("Not connected"), systemImage: "wifi.slash")
-            } actions: {
-                if isAvailable(.server) {
+        let needsConnection = !isAvailable(pane) || (pane == .devices && !connectionIsReady)
+        let refreshing = workspace.isConnected && workspace.isConnectionBusy &&
+            workspace.connectionError == nil && !workspace.hasPendingTransition &&
+            !workspace.isPreview && workspace.previewHost == nil
+        if needsConnection && !refreshing {
+            if !isAvailable(.server) {
+                ContentUnavailableView(ccText("Unavailable in preview", "预览中不可用"), systemImage: "eye.slash")
+            } else if workspace.isConnectionBusy {
+                ProgressView(L10n.text("Connecting to the workspace…"))
+            } else {
+                ContentUnavailableView {
+                    Label(L10n.text("Not connected"), systemImage: "wifi.slash")
+                } description: {
+                    Text(ccText("Reconnect to review the current workspace before trying again.",
+                                "请重新连接，核对工作区的当前状态后再重试。"))
+                } actions: {
                     Button(L10n.text("Server")) { leave(.pane(.server)) }
+                        .buttonStyle(.desktopFlatProminent)
+                        .accessibilityIdentifier("settings-open-server")
                 }
             }
         } else if !valid(history.visit) {
@@ -276,6 +309,8 @@ struct SettingsOverlay: View {
                 Label(L10n.text("This item is no longer available."), systemImage: "exclamationmark.circle")
             } actions: {
                 Button(pane.title) { leave(history.parentTarget(pane)) }
+                    .buttonStyle(.desktopFlatProminent)
+                    .accessibilityIdentifier("settings-return-to-list")
             }
         } else {
             selectedContent.disabled(pane.requiresConnection && !connectionIsReady)
@@ -395,7 +430,30 @@ enum SettingsPane: String, CaseIterable {
                     $0.title(in: .english).localizedCaseInsensitiveContains(query) ||
                         $0.title(in: .simplifiedChinese).localizedCaseInsensitiveContains(query)
                 }
-        default: return false
+        case .models:
+            return ["Download model", "Connect provider", "API Key", "Default local chat model", "Global reply preference"]
+                .contains(where: matchesKey)
+        case .usage:
+            return ["Requests", "Input tokens", "Output tokens", "Current connections and billing methods"]
+                .contains(where: matchesKey)
+        case .memory:
+            return ["Add memory", "Automatic chat memory", "Standing instructions", "Local refinement"]
+                .contains(where: matchesKey)
+        case .permissions:
+            return ["Operation reviewer", "Cloud request review", "Local review model"].contains(where: matchesKey)
+        case .server:
+            return ["Server address", "Pair with a Server", "Saved on this Mac", "Create local workspace"]
+                .contains(where: matchesKey)
+        case .devices:
+            return ["Create pairing code", "Paired devices", "Revoke this device?"].contains(where: matchesKey)
+        case .accounts:
+            return ["Add account…", "Pause access?", "Resume access?", "Disconnects and removals"]
+                .contains(where: matchesKey)
+        case .archivedChats:
+            return matchesKey("Read only")
+        case .application:
+            return ["Version", "Check for Updates…", "Changelog", "Website", "Aides Help", "GitHub"]
+                .contains(where: matchesKey)
         }
     }
 
