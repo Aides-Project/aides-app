@@ -86,20 +86,17 @@ struct ChatDataTable: View {
         VStack(alignment: .leading, spacing: 6) {
             if projection?.request.table == table {
                 if let chartSelection {
-                    ScrollViewReader { reader in
-                        data
-                            .onChange(of: chartSelection.wrappedValue, initial: true) { _, id in
-                                if let id, rows.contains(where: { $0.id == id }) {
-                                    selected = [id]
-                                    reader.scrollTo(id, anchor: .leading)
-                                } else if selected.count == 1 {
-                                    selected = []
-                                }
+                    data
+                        .onChange(of: chartSelection.wrappedValue, initial: true) { _, id in
+                            if let id, rows.contains(where: { $0.id == id }) {
+                                selected = [id]
+                            } else if selected.count == 1 {
+                                selected = []
                             }
-                            .onChange(of: selected) { _, ids in
-                                chartSelection.wrappedValue = ids.count == 1 ? ids.first : nil
-                            }
-                    }
+                        }
+                        .onChange(of: selected) { _, ids in
+                            chartSelection.wrappedValue = ids.count == 1 ? ids.first : nil
+                        }
                 } else {
                     data
                 }
@@ -144,30 +141,20 @@ struct ChatDataTable: View {
     }
 
     private var tableHeight: CGFloat {
-        let count = CGFloat(max(1, min(context.isExpanded ? 16 : 7, table.rows.count)))
-        return count * (typography.contentSize + 11) + typography.uiSize + 26
+        let count = CGFloat(max(2, min(context.isExpanded ? 16 : 7, table.rows.count)))
+        let metrics = ChatReadingMetrics(typography)
+        return count * ceil(metrics.tableBodySize * 2.8) + ceil(metrics.tableHeaderSize * 2.8)
     }
 
     private var data: some View {
-        Table(rows, selection: $selected, sortOrder: $query.sort) {
-            TableColumnForEach(table.columns.indices, id: \.self) { column in
-                TableColumn(table.columns[column], sortUsing: ChatTable.Sort(column: column)) { row in
-                    let value = row.cells[column]
-                    let raw = ChatTable.text(value)
-                    let text = value == .null ? label("No value", "空值") : (raw.isEmpty ? "“”" : raw)
-                    Text(verbatim: text)
-                        .desktopContentFont().monospacedDigit().lineLimit(1)
-                        .italic(value == .null)
-                        .foregroundStyle(value == .null ? .secondary : .primary)
-                        .help(text)
-                        .accessibilityLabel(Text(verbatim: table.columns[column] + (chinese ? "，" : ", ") + text))
-                }
-                .width(min: typography.contentSize * 6, ideal: typography.contentSize * 9)
-            }
+        ChatNativeTable(table: table, rows: rows, selected: $selected, sort: $query.sort,
+                        missing: label("No value", "空值"),
+                        copyRows: { if !busy, !selected.isEmpty { copy(chosen) } },
+                        menu: { NSHostingMenu(rootView: selectionActions($0)) }) { id in
+            selected = [id]
+            detailOpen = true
         }
         .frame(height: tableHeight)
-        .environment(\.defaultMinListRowHeight, typography.contentSize + 11)
-        .tableStyle(.inset)
         .overlay {
             if !updating && rows.isEmpty {
                 Text(table.rows.isEmpty ? label("No rows loaded", "没有已载入的行") :
@@ -175,17 +162,6 @@ struct ChatDataTable: View {
             }
         }
         .accessibilityHint(L10n.text("Select rows with the arrow keys. Press Command-C to copy the selection."))
-        .onKeyPress("c", phases: .down) { key in
-            guard key.modifiers == .command, !busy, !selected.isEmpty else { return .ignored }
-            copy(chosen)
-            return .handled
-        }
-        .contextMenu(forSelectionType: Int.self) { ids in
-            if !ids.isEmpty { selectionActions(ids) }
-        } primaryAction: { ids in
-            selected = ids
-            detailOpen = ids.count == 1
-        }
     }
 
     @ViewBuilder private var controls: some View {
