@@ -12,7 +12,7 @@ struct HubSpotNativeAccess: Equatable {
         "activities":["resource","pipeline","deal"], "due":["resource"]
     ]
     let portal: String
-    let accountLabel: String
+    let accountLabel, accountID: String
     let allowed: Set<String>
 
     static func record(_ value: String) -> Bool {
@@ -71,7 +71,8 @@ struct HubSpotNativeAccess: Equatable {
               item["manifest"]?.fieldID == "hubspot",
               let declared = item["connectors"]?["hubspot"] else { return nil }
         portal = resource
-        accountLabel = client.accountLabel(account) + " · " + account.fieldID
+        accountID = account.fieldID
+        accountLabel = client.reportAccount(account)
         allowed = Set(Self.inputs.keys.compactMap { name -> String? in
             guard let action = page.action(name),
                   declared["purposeUses"]?.strings(name).contains("display") == true,

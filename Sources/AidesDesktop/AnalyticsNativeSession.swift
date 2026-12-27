@@ -33,9 +33,7 @@ struct AnalyticsNativeAccess: Equatable {
         self.lease = lease
         self.source = source
         accountID = account.fieldID
-        let nameOrID = client.accountLabel(account)
-        let shortID = String(account.fieldID.prefix(8))
-        accountLabel = nameOrID == account.fieldID ? shortID : nameOrID + " · " + shortID
+        accountLabel = client.reportAccount(account)
         resources = policy.resources.filter { id in
             guard selection.validID(id), policy.choices(for:id).contains(.display),
                   connector.strings("resources").contains(where:{ $0.utf8.elementsEqual(id.utf8) }) else { return false }

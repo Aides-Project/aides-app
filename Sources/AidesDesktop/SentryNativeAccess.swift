@@ -74,8 +74,7 @@ struct SentryNativeAccess: Equatable {
         resource = selected
         connector = grant
         account = actor.fieldID
-        let name = client.accountLabel(actor)
-        label = (name == actor.fieldID ? "Sentry" : name) + " · " + actor.fieldID.prefix(8)
+        label = client.reportAccount(actor)
         allowed = Set(Self.fields.keys.filter { name in
             guard kind == "view" || name == "trend",
                   grant.strings("operations").contains(name), actor.strings("serviceOperations").contains(name),

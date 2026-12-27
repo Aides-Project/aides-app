@@ -12,7 +12,7 @@ struct XeroNativeAccess: Equatable {
 
     let tenants: [String]
     let allowed: Set<String>
-    let accountLabel: String
+    let accountLabel, accountID: String
 
     static func accepts(_ page: ComponentPage) -> Bool {
         guard page.content["presentationVersion"]?.intValue == 4,
@@ -63,7 +63,8 @@ struct XeroNativeAccess: Equatable {
               let item = client.installations.first(where: { $0["id"] == binding["installation"] }),
               let declared = item["connectors"]?["xero"] else { return nil }
         tenants = ids
-        accountLabel = client.accountLabel(account) + " · " + account.fieldID
+        accountID = account.fieldID
+        accountLabel = client.reportAccount(account)
         allowed = Set(Self.inputs.keys.compactMap { name -> String? in
             guard let action = page.action(name),
                   connector["availableOperations"] == nil || connector.strings("availableOperations").contains(name),

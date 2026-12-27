@@ -18,7 +18,7 @@ struct HealthReviewChoice: Identifiable, Equatable {
     }
 
     @MainActor static func candidates(_ client: ComponentClient, item: ComponentJSON) -> [Self] {
-        guard item["manifest"]?.fieldID == "health", item.canJoinArea, client.members.contains(item),
+        guard item["manifest"]?.fieldID == "health", item.canJoinArea, !client.isPaused(item), client.members.contains(item),
               client.areaEnabled, client.project == nil, client.chatProject == nil else { return [] }
         var result = [Self]()
         for page in client.pages("view") where page["installation"] == item["id"] {
@@ -43,8 +43,8 @@ struct HealthReviewChoice: Identifiable, Equatable {
                 guard policy.choices(for: resource).contains(.display),
                       account.strings("serviceOperations").contains(op.fieldID),
                       page["configuration"]?["resource"].map({ $0 == .string(resource) }) ?? true else { continue }
-                let label = [source, presentation.sourceSummary, String(account.fieldID.prefix(8))]
-                    .filter { !$0.isEmpty }.joined(separator: " · ")
+                let name = client.reportAccount(account)
+                let label = name == source ? source : "\(source) (\(name))"
                 result.append(Self(page: page, connector: connector, metric: metric, label: label))
             }
         }

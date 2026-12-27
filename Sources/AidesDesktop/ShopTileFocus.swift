@@ -26,7 +26,7 @@ struct ShopTileAccess: Equatable {
         else { return nil }
         self.lease = scope
         self.filter = filter
-        self.accountLabel = client.accountLabel(account) + " · " + String(account.fieldID.prefix(8))
+        self.accountLabel = client.reportAccount(account)
     }
 }
 

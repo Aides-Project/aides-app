@@ -30,7 +30,7 @@ struct XeroTileAccess: Equatable {
         else { return nil }
         self.lease = lease
         self.tenant = tenant
-        self.accountLabel = client.accountLabel(account) + " · " + String(account.fieldID.prefix(8))
+        self.accountLabel = client.reportAccount(account)
     }
 
     @MainActor

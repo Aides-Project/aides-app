@@ -82,7 +82,7 @@ struct ShopNativeAccess: Equatable {
               let declared = item["connectors"]?["shopify"] else { return nil }
         shop = resource
         accountID = account.fieldID
-        accountLabel = client.accountLabel(account) + " · " + accountID.prefix(8)
+        accountLabel = client.reportAccount(account)
         allowed = Set(Self.inputs.compactMap { name, keys -> String? in
             guard let action = page.action(name), ProjectNativeAction.matches(action,keys:keys),
                   let result = page.resultNode(for:name), result.text("itemsKey") == "items",
