@@ -18,12 +18,20 @@ struct ChatArtifactSaveButton: View {
 
     var body: some View {
         if let ext = Self.suffix(for: outputFormat) {
+            if format == .csv && saveCSVAsText {
+                Label(fileLabel("Possible formulas or unsupported CSV layout. Save as plain text to keep formulas inactive.",
+                                "CSV 可能含公式或不受支持的格式。将存为纯文本，避免激活公式。"),
+                      systemImage: "exclamationmark.triangle")
+                    .desktopUIFont(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Button {
                 save(ext)
             } label: {
-                Label(saved ? fileLabel("Saved on this Mac", "已存到本机") : fileLabel("Save to this Mac…", "存到本机…"),
+                Label(saveTitle,
                       systemImage: saved ? "checkmark.circle" : "square.and.arrow.down")
             }
+            .buttonStyle(.desktopFlat)
             .help(fileLabel("Save a new copy on this Mac", "在本机另存为新文件"))
             .accessibilityIdentifier("chat-file-save")
             .disabled(pending != nil || !context.isCurrent)
@@ -40,6 +48,12 @@ struct ChatArtifactSaveButton: View {
                 panel = nil
             }
         }
+    }
+
+    private var saveTitle: String {
+        if saved { return fileLabel("Saved on this Mac", "已存到本机") }
+        if format == .csv && saveCSVAsText { return fileLabel("Save as text on this Mac…", "存为本机文本…") }
+        return fileLabel("Save to this Mac…", "存到本机…")
     }
 
     private var outputFormat: ArtifactFormat { format == .csv && saveCSVAsText ? .text : format }

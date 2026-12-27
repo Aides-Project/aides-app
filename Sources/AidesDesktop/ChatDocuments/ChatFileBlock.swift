@@ -31,20 +31,11 @@ struct ChatFileBlock: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(verbatim: loaded.document.name)
                                 .desktopUIFont(.headline).lineLimit(2).truncationMode(.middle)
-                            Text(verbatim: detail(loaded)).desktopUIFont(.caption)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .foregroundStyle(.secondary)
+                                .help(loaded.document.name)
+                            DocumentDetails(document: loaded.document, source: source(loaded))
                         }
                     }
-                    ViewThatFits(in: .horizontal) {
-                        HStack { actions(loaded) }
-                        VStack(alignment: .leading) { actions(loaded) }
-                    }
-                    if loaded.document.saveCSVAsText {
-                        Text(fileLabel("This CSV may contain formulas or an unsupported layout. Save as plain text to preserve the original without activating formulas.",
-                                       "此 CSV 可能含公式或不受支持的格式。将按原内容保存为纯文本，以避免激活公式。"))
-                            .desktopUIFont(.callout)
-                    }
+                    SettingsActions { actions(loaded) }
                     if preview || context.isExpanded {
                         Divider()
                         Group {
@@ -57,7 +48,7 @@ struct ChatFileBlock: View {
                     Text(fileLabel("Cannot open this file. Check the connection and access. The file may have expired or its format may be unsupported.",
                                    "无法打开此文件。请检查连接和访问权限，文件可能已过期或格式不受支持。"))
                         .foregroundStyle(.secondary)
-                    Button(L10n.text("Retry")) { attempt += 1 }
+                    Button(L10n.text("Retry")) { attempt += 1 }.buttonStyle(.desktopFlat)
                 } else {
                     HStack {
                         ProgressView().controlSize(.small)
@@ -79,7 +70,7 @@ struct ChatFileBlock: View {
             .sheet(isPresented: $reader) {
                 if let loaded, context.isCurrent {
                     ChatFileReader(context: context, document: loaded.document, digest: loaded.sha256,
-                                   bookmark: bookmark)
+                                   format: loaded.format, bookmark: bookmark)
                         .managementSheetSize()
                 }
             }
@@ -99,20 +90,18 @@ struct ChatFileBlock: View {
                                saveCSVAsText: file.document.saveCSVAsText)
     }
 
-    private func detail(_ file: Loaded) -> String {
-        let size = Int64(file.document.size).formatted(.byteCount(style: .file).locale(L10n.locale))
+    private func source(_ file: Loaded) -> String {
         let source: String
         if context.message.role == .user {
             if file.format == .text && file.document.name.lowercased().hasSuffix(".pdf") {
-                source = fileLabel("Attachment · PDF text only", "附件 · 仅 PDF 文字")
+                source = fileLabel("Text from PDF attachment", "PDF 附件的文字快照")
             } else {
                 source = fileLabel("Attachment snapshot", "附件快照")
             }
         } else {
             source = fileLabel("Workspace result", "工作区结果")
         }
-        return [file.document.type, size, source, fileLabel("Available on this Mac", "本机可查看")]
-            .joined(separator: " · ")
+        return source
     }
 
     private func icon(_ format: ArtifactFormat) -> String {
@@ -147,14 +136,32 @@ struct ChatFileBlock: View {
     }
 }
 
+private struct DocumentDetails: View {
+    let document: ChatDocument
+    let source: String
+
+    var body: some View {
+        SettingsActions {
+            Text(verbatim: source)
+            Text(verbatim: document.type)
+            Text(verbatim: Int64(document.size).formatted(.byteCount(style: .file).locale(L10n.locale)))
+        }
+        .desktopUIFont(.caption)
+        .foregroundStyle(DesktopSecondary())
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// Reauthorize the same revision when the user opens a separate reader.
 /// The parent block bounds the sheet's lifetime, including on device switch.
 private struct ChatFileReader: View {
     let context: ChatBlockContext
     let document: ChatDocument
     let digest: String
+    let format: ArtifactFormat
     let bookmark: DocumentBookmark
     @Environment(\.dismiss) private var dismiss
+    @ViewState private var attempt = 0
     @ViewState private var permitted = false
     @ViewState private var failed = false
 
@@ -162,10 +169,13 @@ private struct ChatFileReader: View {
         VStack(alignment: .leading, spacing: 12) {
             ReadingHeader(title: document.name, symbol: "doc.text", identifier: "chat-file-reader") { dismiss() }
             if permitted && context.isCurrent {
+                ChatArtifactSaveButton(context: context, format: format, sha256: digest,
+                                       saveCSVAsText: document.saveCSVAsText)
                 ChatDocumentPreview(document: document, bookmark: bookmark)
             } else if failed {
                 Text(fileLabel("This file is no longer available. Check access and reconnect.",
                                "此文件已不可用，请检查权限并重新连接。"))
+                Button(L10n.text("Retry")) { attempt += 1 }.buttonStyle(.desktopFlat)
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -173,7 +183,8 @@ private struct ChatFileReader: View {
         .padding(16)
         .desktopUIFont(.body)
         .onChange(of: context.isCurrent) { if !context.isCurrent { permitted = false; dismiss() } }
-        .task {
+        .task(id: attempt) {
+            failed = false
             do {
                 let fresh = try await context.artifact(for: .display)
                 guard !Task.isCancelled, context.isCurrent, fresh.sha256 == digest else { throw CancellationError() }
@@ -196,7 +207,7 @@ struct ChatLocalDocumentButton: View {
         } label: {
             Label(fileLabel("Preview a local document…", "预览本机文档…"), systemImage: "doc.text.magnifyingglass")
         }
-        .buttonStyle(.borderless)
+        .desktopLink()
         .accessibilityIdentifier("chat-document-local")
     }
 
@@ -233,9 +244,7 @@ struct ChatLocalDocumentButton: View {
                     { [weak parent, weak panel] in
                         if let panel, let parent, panel.sheetParent === parent { parent.endSheet(panel) }
                     }
-                let size = Int64(document.size).formatted(.byteCount(style: .file).locale(L10n.locale))
-                Text(verbatim: [document.type, size, fileLabel("Only on this Mac", "仅本机")].joined(separator: " · "))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                DocumentDetails(document: document, source: fileLabel("Only on this Mac", "仅本机"))
                 ChatDocumentPreview(document: document)
             }
             .padding(16)

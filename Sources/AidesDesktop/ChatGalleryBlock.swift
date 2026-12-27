@@ -134,7 +134,7 @@ private struct ChatGallerySlide: View {
                 } else if failed {
                     VStack(spacing: 8) {
                         Text(L10n.text("Image unavailable")).foregroundStyle(.secondary)
-                        Button(L10n.text("Retry")) { request += 1 }
+                        Button(L10n.text("Retry")) { request += 1 }.buttonStyle(.desktopFlat)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -194,7 +194,14 @@ private struct ChatGallerySlide: View {
 
     private func controls(_ image: ChatGalleryImage) -> some View {
         let scale = ChatGalleryScale(pixels: image.pixels, viewport: viewport, displayScale: displayScale)
-        return HStack(spacing: 4) {
+        return SettingsActions {
+            zoomControls(scale)
+            ChatArtifactSaveButton(context: context, format: image.format, sha256: image.digest)
+        }
+    }
+
+    private func zoomControls(_ scale: ChatGalleryScale) -> some View {
+        HStack(spacing: 4) {
             Button { setZoom(scale.step(zoom, by: 0.5)) } label: {
                 Label(L10n.text("Zoom out"), systemImage: "minus.magnifyingglass")
             }
@@ -216,11 +223,8 @@ private struct ChatGallerySlide: View {
             .accessibilityIdentifier("chat-gallery-fit")
             Text(verbatim: "\(Int(((zoom ?? scale.fit) * 100).rounded()))%")
                 .monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
-            Spacer(minLength: 0)
-            ChatArtifactSaveButton(context: context, format: image.format, sha256: image.digest)
         }
         .labelStyle(.iconOnly)
-        .buttonStyle(.desktopFlat)
     }
 
     private func setZoom(_ value: CGFloat?) {

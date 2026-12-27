@@ -34,6 +34,7 @@ struct ChatDocumentPreview: View {
 
     @ViewState private var result: ChatDocumentWorker.Result?
     @ViewState private var failed = false
+    @ViewState private var retry = 0
 
     var body: some View {
         Group {
@@ -47,11 +48,12 @@ struct ChatDocumentPreview: View {
                     if failed {
                         Text(fileLabel("Cannot preview this document. The reader may be unavailable, or the file may be protected, damaged or too complex.",
                                        "暂时无法预览。阅读器可能不可用，或文件受保护、已损坏或过于复杂。"))
+                        Button(L10n.text("Retry")) { retry += 1 }
                     } else if let result {
                         projection(result, as: format)
                     } else { ProgressView().controlSize(.small) }
                 }
-                .task(id: Request(sheet: sheet, page: format == .pdf ? index + 1 : 1)) {
+                .task(id: Request(sheet: sheet, retry: retry, page: format == .pdf ? index + 1 : 1)) {
                     result = nil
                     failed = false
                     do {
@@ -64,6 +66,7 @@ struct ChatDocumentPreview: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .desktopUIFont(.body)
+        .buttonStyle(.desktopFlat)
         .privacySensitive()
         .textSelection(.disabled)
         .onChange(of: zoom) { bookmark.zoom = zoom }
@@ -72,7 +75,7 @@ struct ChatDocumentPreview: View {
         .onDisappear { result = nil }
     }
 
-    private struct Request: Equatable { let sheet: String?; let page: Int }
+    private struct Request: Equatable { let sheet: String?; let retry: Int; let page: Int }
 
     @ViewBuilder private func projection(_ result: ChatDocumentWorker.Result, as format: ChatDocumentWorker.Format) -> some View {
         let data = result.metadata
@@ -87,7 +90,7 @@ struct ChatDocumentPreview: View {
                 GeometryReader { geo in
                     let ratio = min(geo.size.width / CGFloat(bitmap.width), geo.size.height / CGFloat(bitmap.height))
                     ScrollView([.vertical, .horizontal]) {
-                        Image(bitmap, scale: 1, label: Text(verbatim: document.name + " · " + pageLabel(pages)))
+                        Image(bitmap, scale: 1, label: Text(verbatim: document.name + "\n" + pageLabel(pages)))
                             .resizable()
                             .frame(width: CGFloat(bitmap.width) * ratio * zoom,
                                    height: CGFloat(bitmap.height) * ratio * zoom)
@@ -115,7 +118,7 @@ struct ChatDocumentPreview: View {
                 DesktopPicker(fileLabel("Worksheet", "工作表"), selection: Binding(
                     get: { selected }, set: { sheet = $0 }
                 ), options: names.map { DesktopOption($0, $0) })
-                Text(fileLabel("A1–H20 · Uncalculated formulas show …", "A1–H20 · 未计算公式显示为 …"))
+                Text(fileLabel("Only A1–H20 is shown. Uncalculated formulas show …", "仅预览 A1–H20。未计算公式显示为 …"))
                     .desktopUIFont(.caption)
                 table(Self.sheetRows(fields))
             }
