@@ -119,6 +119,44 @@ struct LongRevisionTests {
         #expect(try !plan.input.reviewableText().contains(custodian))
         state = pristine
 
+        // Keep the actual proposal and the user's separate decision in
+        // source order. An assistant cannot grant itself that decision.
+        let prompt = "港湾地图的大字版还有一个印刷方案 ZG28。夜间航线标记不明显，值得试吗？"
+        let suggestion = "我的建议是为港湾地图改用印刷方案 ZG28，看夜间航线是否更清晰。"
+        let acceptance = "我采纳你的建议。港湾地图的夜间航线就用这个印刷方案。"
+        let lookup = "港湾地图的夜间航线后来采纳了哪个印刷方案？"
+        try await append("港湾地图目前还没有确定印刷方案。")
+        try await advance(6)
+        try await append(prompt, reply: suggestion)
+        try await advance(3)
+        let considering = state
+        for decision in [acceptance, "我不采纳你的建议。港湾地图的印刷方案还没选。",
+                         "请翻译‘我采纳你的建议’。港湾地图的印刷方案还没选。"] {
+            state = considering
+            try await append(decision)
+            try await advance(25)
+            if decision == acceptance {
+                try await probe(lookup, requiring: [prompt, acceptance])
+            }
+            var snapshot = state
+            let request = try submit(lookup, to: &snapshot, device: f.peer)
+            var proposal = try await prepare(request, in: snapshot)
+            var model = f.model
+            model.contextLength = 4096
+            while !ContextBudget(model: model, purpose: .reply).accommodates(proposal.input) {
+                try #require(try proposal.trimOptional())
+            }
+            let sent = proposal.input.blocks.filter { $0.kind == .history }
+            #expect(sent.contains { $0.text == suggestion && $0.label.contains("unverified") } == (decision == acceptance))
+            if decision == acceptance {
+                try await append("撤回上次的决定。港湾地图的印刷方案重新考虑。")
+                let request = try submit(lookup, to: &state, device: f.peer)
+                let checked = try await prepare(request, in: state)
+                #expect(try !checked.input.reviewableText().contains(suggestion))
+            }
+        }
+        state = pristine
+
         try await append(initial)
         try await advance(5)
         try await append(agreed)
