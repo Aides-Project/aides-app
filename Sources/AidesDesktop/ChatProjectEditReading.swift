@@ -90,8 +90,8 @@ struct EditReading {
         }
         return switch file.action {
         case .apply: name
-        case .undo: ccText("Undo ", "撤销") + name
-        case .redo: ccText("Redo ", "重做") + name
+        case .undo: ccText("Undo by performing ", "撤销时执行") + name
+        case .redo: ccText("Redo by performing ", "重做时执行") + name
         }
     }
 }
