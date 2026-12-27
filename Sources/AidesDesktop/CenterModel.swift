@@ -42,7 +42,7 @@ final class CenterModel {
     var checkFailure: String? {
         guard let manualCheckFailure else { return historyFailure }
         guard let historyFailure else { return manualCheckFailure }
-        return manualCheckFailure + " · " + historyFailure
+        return manualCheckFailure + "\n" + historyFailure
     }
     private(set) var checkedAt: Date?
     private var loadID = UUID()
