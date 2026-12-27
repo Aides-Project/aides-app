@@ -86,3 +86,46 @@ struct ProjectEditFolderDraftTests {
         }
     }
 }
+
+extension ProjectEditFolderDraftTests {
+    @Test func remoteSelectionIsPinnedAndCannotFallBackToHost() throws {
+        let remote = UUID(), other = UUID()
+        var draft = ProjectEditFolderDraft()
+        draft.target = remote
+        draft.mode = .direct
+        let resource = try selection(draft)
+        #expect(resource.scope.target == remote)
+        #expect(!draft.choose(resource, host: host, project: project, area: area,
+                              requester: requester, remoteDevices: [other]) == true)
+        #expect(draft.choose(resource, host: host, project: project, area: area,
+                             requester: requester, remoteDevices: [remote]) == true)
+        #expect(draft.change(in: state(), host: host, requester: requester) == nil)
+        let request = try #require(draft.change(in: state(), host: host, requester: requester, remoteDevices: [remote]))
+        #expect(request.target == remote && request.ticket == resource.id)
+        draft.target = other
+        draft.target = remote
+        #expect(draft.requiresSelection && draft.selected == nil)
+        #expect(draft.change(in: state(), host: host, requester: requester, remoteDevices: [remote]) == nil)
+    }
+
+    @Test func offlinePeerCanOnlyReduceOrRevokeAnExistingRemoteGrant() throws {
+        let remote = UUID()
+        let binding = ProjectEditBinding(revision: UUID(), target: remote, folder: "Books",
+            access: ProjectEditAccess(mode: .ask, recursive: true, exclusions: ["private"]))
+        var draft = ProjectEditFolderDraft(binding)
+        #expect(draft.target == remote)
+        draft.exclusions = ""
+        #expect(draft.needsPicker(host: host))
+        #expect(draft.change(in: state(binding, available: true), host: host, requester: requester) == nil)
+        draft.exclusions = "private\ndrafts"
+        draft.mode = .direct
+        #expect(draft.change(in: state(binding, available: true), host: host, requester: requester) == nil)
+        draft.mode = .readOnly
+        let restricted = try #require(draft.change(in: state(binding), host: host, requester: requester))
+        #expect(restricted.target == remote && restricted.previous == binding.revision && restricted.ticket == nil)
+        draft.target = host
+        #expect(draft.change(in: state(binding, available: true), host: host, requester: requester) == nil)
+        let revoked = try #require(draft.change(in: state(binding), host: host, requester: requester, remove: true))
+        #expect(revoked.remove && revoked.target == remote && revoked.previous == binding.revision)
+    }
+}
