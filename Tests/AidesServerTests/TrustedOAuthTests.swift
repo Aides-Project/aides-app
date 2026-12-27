@@ -160,3 +160,53 @@ struct TrustedOAuthTests {
     }
     #endif
 }
+
+#if DEBUG && !AIDES_RELEASE_BUILD
+extension TrustedOAuthTests {
+    @Test func testClientsAreReservationsNotApprovals() throws {
+        let clients = TrustedOAuth.TestClient.reserved
+        #expect(clients.count == 6 && Set(clients.map(\.clientID)).count == 6)
+        #expect(Set(clients.compactMap(\.googleProject)) == ["701536319955","656960311391","698527671404","654180342696"])
+        #expect(Set(clients.map(\.service)) == [.gmail,.gmailagent,.googledrive,.googledriveagent,.outlook,.onedrive])
+        for client in clients {
+            let service = client.service
+            let selected = client.local
+            let remote: Set<String>
+            switch service {
+            case .gmail: remote = try GmailOAuth.requested(selected)
+            case .gmailagent: remote = try GmailAgentOAuth.requested(selected)
+            case .googledrive,.googledriveagent:
+                let purpose = try #require(GoogleDrivePurpose(rawValue:service.rawValue))
+                #expect(selected == purpose.required)
+                remote = Set(GoogleDrivePurpose.providerScopes)
+            case .outlook: remote = try OutlookOAuth.requested(selected)
+            case .onedrive: remote = try OneDriveOAuth.requested(selected)
+            default: Issue.record("Unexpected reservation"); continue
+            }
+            #expect(remote == client.external)
+            #expect(TrustedOAuth.registration(service) == nil)
+            #expect(!OAuthProvider.installed.contains { $0.id == service.rawValue })
+            // No review or Agent evidence is synthesized for any real ID.
+            let pending = TrustedOAuth.Registration(review:.init(environment:.testing,service:service,
+                reference:"",checks:[],scopes:remote),clientID:client.clientID)
+            #expect(TrustedOAuth.TestClient.allows(pending))
+            #expect(!pending.valid(now:now))
+            for environment in [TrustedOAuth.Environment.testing,.production] {
+                let other = service == .gmail ? TrustedOAuth.Service.gmailagent : .gmail
+                for (slot,id,scopes) in [(service,client.clientID,remote),(other,client.clientID,remote),
+                                         (service,client.clientID,remote.union(["mail.send"]))] {
+                    let record = TrustedOAuth.Registration(review:.init(environment:environment,service:slot,
+                        reference:"",checks:[],scopes:scopes),clientID:id)
+                    #expect(TrustedOAuth.TestClient.allows(record) ==
+                            (environment == .testing && service == slot && scopes == remote))
+                }
+            }
+            if let project = client.googleProject {
+                let sibling = TrustedOAuth.Registration(review:pending.review,
+                    clientID:String(project) + "-other.apps.googleusercontent.com")
+                #expect(!TrustedOAuth.TestClient.allows(sibling))
+            }
+        }
+    }
+}
+#endif

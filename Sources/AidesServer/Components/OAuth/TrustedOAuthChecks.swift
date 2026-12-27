@@ -9,6 +9,9 @@ extension TrustedOAuth.Registration {
     }
 
     func valid(now: Date) -> Bool {
+        #if DEBUG && !AIDES_RELEASE_BUILD
+        guard TrustedOAuth.TestClient.allows(self) else { return false }
+        #endif
         let service = review.service
         // A public review record is indexed by service, environment and a
         // non-secret numeric reference. No URLs, free text or credential blobs.
