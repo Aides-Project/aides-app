@@ -100,6 +100,19 @@ struct ChatLongHistoryNativeTests {
         #expect(ChatReplyCopy.text(for: chat.messages[1]) == source)
     }
 
+    @Test func tablePlaceholderTracksRowCapAndReadingFontBeforeMount() {
+        let row = ComponentJSON.array([.number(1)])
+        func estimate(_ count: Int, size: Int = 16) -> CGFloat {
+            let payload: ComponentJSON = .object(["rows": .array(Array(repeating: row, count: count))])
+            let block = MessageBlock(id: "data", kind: "table", fallback: "Data", payload: payload)
+            return ChatBlockKind.table.estimatedHeight(for: block, typography: DesktopTypography(content: size))
+        }
+        #expect(abs(estimate(5_000) - 420) <= 4)
+        #expect(estimate(7) == estimate(5_000))
+        #expect(estimate(1) < estimate(7))
+        #expect(estimate(7, size: 28) > estimate(7))
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TIMELINE_SCALE"] == "1"))
     func offscreenTablesReleaseTheirViewsAndSupportScrollingToTheFinalRow() async throws {
         let workspace = Workspace(preview: true)

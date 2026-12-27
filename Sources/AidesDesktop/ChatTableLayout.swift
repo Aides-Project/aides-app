@@ -14,6 +14,11 @@ struct ChatTableLayout {
     let bodySize: CGFloat
     let columns: [Column]
 
+    static func viewportHeight(rows: Int, metrics: ChatReadingMetrics, expanded: Bool = false) -> CGFloat {
+        let count = CGFloat(max(2, min(expanded ? 16 : 7, rows)))
+        return count * ceil(metrics.tableBodySize * 2.8) + ceil(metrics.tableHeaderSize * 2.8)
+    }
+
     static func isDecimal(_ value: String) -> Bool {
         // Intentionally conservative. IDs, dates, currency strings, leading zeroes
         // and mixed columns must remain verbatim, left aligned and unspecialized.

@@ -37,6 +37,19 @@ enum ChatBlockKind: String, CaseIterable {
         }
     }
 
+    /// An inline table can be several times taller than a generic placeholder.
+    /// Starting near its final size prevents a long lazy history from estimating
+    /// the bottom beyond the last row. Count inline rows without decoding them
+    /// or retrieving a source before the block has actually become visible.
+    func estimatedHeight(for block: MessageBlock, typography: DesktopTypography) -> CGFloat {
+        guard self == .table, block.artifact == nil, let count = block.payload?["rows"]?.arrayValue?.count else {
+            return estimatedHeight
+        }
+        let viewport = ChatTableLayout.viewportHeight(rows: count, metrics: ChatReadingMetrics(typography))
+        // Reading frame control, row count and compact actions, with their gaps.
+        return viewport + 30 + 12 + max(44, ceil(typography.uiSize * 3))
+    }
+
     /// Only expand blocks that can use the extra space. Canvas keeps a
     /// single player and presents its own sheet. Task controls stay on the run.
     var usesReadingFrame: Bool {
@@ -284,6 +297,7 @@ final class ChatBlockLifetime {
 /// A tall message may span several viewports. Keep a measured placeholder so
 /// scrolling past it can release expensive resources without collapsing the row.
 private struct ChatBlockSlot: View {
+    @Environment(\.desktopTypography) private var typography
     let workspace: Workspace
     let chat: Chat
     let message: Message
@@ -328,7 +342,7 @@ private struct ChatBlockSlot: View {
                         if measured.isFinite, measured > 0 { height = measured }
                     }
             } else {
-                Color.clear.frame(height: height ?? kind.estimatedHeight)
+                Color.clear.frame(height: height ?? kind.estimatedHeight(for: block, typography: typography))
                     .accessibilityElement()
                     .accessibilityLabel(Text(verbatim: block.fallback))
             }
