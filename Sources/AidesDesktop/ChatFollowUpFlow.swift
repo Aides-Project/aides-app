@@ -63,6 +63,7 @@ struct ChatFollowUpFlow {
                         // A progress-derived answer must not survive a scope mismatch.
                         entry.progress = nil
                         entry.answer = nil
+                        entry.continued = nil
                     } else if previous?.sequence == event.sequence {
                         entry.progress = nil
                     } else {
@@ -70,10 +71,14 @@ struct ChatFollowUpFlow {
                     }
                 } else if entry.status != .applied {
                     entry.answer = nil
+                    entry.continued = nil
                 }
                 // The host can answer a progress question while approval is
                 // pending. That observation does not mean work has resumed.
-                if entry.status != .applied { entry.continued = nil }
+                if entry.status == .received { entry.continued = nil }
+                // A separate question can fail validation while its original
+                // task continues. Never render an answer for this disposition.
+                if entry.status == .unapplied && entry.continued == true { entry.answer = nil }
                 if entry.answer == answers[entry.taskID] { entry.answer = nil }
                 ordered.append(entry)
             }
@@ -123,12 +128,12 @@ struct ChatFollowUpSegments: View {
                             .accessibilityIdentifier("chat-steer-user-" + entry.id.uuidString)
                     }
                     HStack(spacing: 4) {
-                        Text(verbatim:status(entry))
+                        Text(verbatim:Self.status(entry))
                             .desktopUIFont(.caption)
                             .foregroundStyle(DesktopSecondary())
                             .fixedSize(horizontal:false,vertical:true)
                             .accessibilityIdentifier("chat-steer-status-" + entry.id.uuidString)
-                        if entry.status == .unapplied, let selection {
+                        if entry.status == .unapplied, entry.continued != true, let selection {
                             ChatCopyButton(value: entry.text, label: ccText("Copy follow-up","复制追加消息")) {
                                 selection.active() && selection.workspace.state.chatFollowUps.contains {
                                     $0.id == entry.id && $0.taskID == entry.taskID && $0.chatID == entry.chatID &&
@@ -167,10 +172,12 @@ struct ChatFollowUpSegments: View {
         return L10n.text(event.headline)
     }
 
-    private func status(_ entry: ChatFollowUp) -> String {
+    static func status(_ entry: ChatFollowUp) -> String {
         switch entry.status {
         case .received: ccText("Received · Pending next step","已追加 · 等待下一步")
         case .applied: ccText("Applied","已采纳")
+        case .unapplied where entry.continued == true:
+            ccText("No verified answer to the side question","插问没有可核验的答复")
         default: ccText("Not applied · Send again if still needed","未采纳 · 如仍需要，请重新发送")
         }
     }

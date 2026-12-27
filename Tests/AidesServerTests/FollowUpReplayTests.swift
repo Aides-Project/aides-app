@@ -216,6 +216,16 @@ struct FollowUpReplayTests {
                 missing.context.requests[parent.run.id]?.followUps?[0].sideReplyID = nil
                 let incomplete = try ChatContextPreparation.prepare(work:successor.run,model:model,snapshot:missing)
                 #expect(incomplete.history.isEmpty)
+                var replaced = ready
+                var edited = ChatFollowUp(id:receipt.id,chatID:receipt.chatID,taskID:receipt.taskID,
+                    originMessageID:receipt.originMessageID,attemptID:receipt.attemptID,mode:.steer,
+                    text:receipt.text + " Use a different format.",sequence:receipt.sequence,
+                    status:receipt.status,queuedTaskID:nil)
+                edited.progress = receipt.progress
+                edited.continued = receipt.continued
+                replaced.context.requests[parent.run.id]?.followUps?[0].display = edited
+                let changed = try ChatContextPreparation.prepare(work:successor.run,model:model,snapshot:replaced)
+                #expect(changed.history.isEmpty)
             }
         }
         #expect(await run(live,models,successor) == .completed)

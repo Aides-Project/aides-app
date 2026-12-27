@@ -79,7 +79,7 @@ struct ChatFollowUpFlowTests {
         #expect(ChatFollowUpFlow(chat:chat,state:state).byOrigin.isEmpty)
     }
 
-    @Test func rejectedSideAnswerDoesNotMarkTheWholeMessageUnused() throws {
+    @Test @MainActor func rejectedSideAnswerDoesNotMarkTheWholeMessageUnused() throws {
         var (chat,state) = fixture()
         var request = ChatFollowUp(id:UUID(),chatID:chatID,taskID:task,originMessageID:origin.id,
                                    attemptID:attempt,mode:.steer,text:"插问：一打是多少？继续用中文。",
@@ -97,11 +97,15 @@ struct ChatFollowUpFlowTests {
         let receipt = try #require(display.byOrigin[origin.id]?.first)
         #expect(receipt.text == request.text && receipt.answer == nil)
         #expect(receipt.status == .unapplied && receipt.continued == true)
+        #expect(ChatFollowUpSegments.status(receipt) ==
+                ccText("No verified answer to the side question","插问没有可核验的答复"))
         #expect(display.visibleMessages(in:chat.messages).map(\.text) == [origin.text,"两份报告均已核对。"])
         request.continued = nil
         state.chatFollowUps = [request]
         let ordinary = ChatFollowUpFlow(chat:chat,state:state,workspaceID:workspace)
-        #expect(ordinary.byOrigin[origin.id]?.first?.continued == nil)
+        let unaccepted = try #require(ordinary.byOrigin[origin.id]?.first)
+        #expect(unaccepted.continued == nil)
+        #expect(ChatFollowUpSegments.status(unaccepted) != ChatFollowUpSegments.status(receipt))
     }
 
     @Test func repeatedProgressIsCompactAndADifferentWorkspaceCannotSupplyAnAnswer() throws {
