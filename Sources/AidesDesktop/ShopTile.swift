@@ -9,6 +9,7 @@ struct ShopTile: View {
     let binding: ComponentJSON
     let title: String
     let navigate: (String) -> Bool
+    @Environment(\.dashboardWidgetSize) private var widgetSize
     @Environment(\.shopTileFocus) private var focus
     @Environment(\.scenePhase) private var phase
     @Environment(\.appearsActive) private var active
@@ -165,7 +166,7 @@ struct ShopTile: View {
         if stock.variants.isEmpty {
             Text(label("No measured matches on this page.", "本页没有可确认的低库存项。")).foregroundStyle(DesktopSecondary())
         }
-        let limit = binding.widgetSize == "large" ? 6 : 3
+        let limit = WidgetPresentation.rowLimit(for: widgetSize)
         ForEach(stock.variants.prefix(limit)) { row in
             VStack(alignment:.leading,spacing:2) {
                 Text(verbatim:row.title).lineLimit(2)
