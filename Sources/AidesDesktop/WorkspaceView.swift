@@ -46,6 +46,10 @@ struct WorkspaceView: View {
     }
 
     private var currentArea: Area? { workspace.state.areas.first { $0.id == navigation.location.areaID } }
+    private var locationTitle: String {
+        currentArea.map { SidebarName.area($0, in: workspace.state.areas) } ?? L10n.text("Home")
+    }
+
     private var scope: AreaScope? {
         guard let area = currentArea, let session = ChatSession(workspace) else { return nil }
         return AreaScope(id: area.id, session: session)
@@ -404,7 +408,7 @@ struct WorkspaceView: View {
             if showsChatSearch {
                 let lease = routeLease
                 ChatSearchOverlay(workspace: workspace, chat: searchChat, area: currentArea?.id,
-                                  chats: scopedChats, scope: currentArea?.name ?? L10n.text("Home"),
+                                  chats: scopedChats, scope: locationTitle,
                                   close: { showsChatSearch = false }) { id in
                     guard showsChatSearch, lease == routeLease, workspace.isConnected,
                           let destination = WorkspaceLocation.searchDestination(chat: id, in: workspace.state)
@@ -510,7 +514,7 @@ struct WorkspaceView: View {
                                 selectPage(page, in: area.id, lease: lease, manage: false)
                             }
                             if page.installation != nil, navigation.page == .component(page.id) {
-                                Button(AreaFeatureShortcut.title) {
+                                Button(ccText("Manage features for \(page.name)", "管理“\(page.name)”的功能")) {
                                     selectPage(page, in: area.id, lease: lease, manage: true)
                                 }
                             }
@@ -538,13 +542,13 @@ struct WorkspaceView: View {
                         showsChatSearch = true
                     }
                 } label: {
-                    Label(currentArea?.name ?? L10n.text("Home"), systemImage: "rectangle.stack")
-                        .lineLimit(1).desktopUIFont(.callout)
+                    Label(locationTitle, systemImage: "rectangle.stack")
+                        .lineLimit(1).truncationMode(.middle).desktopUIFont(.callout)
                         .foregroundStyle(palette.glyph.color)
                 }
                 .controlSize(.small)
                 .frame(maxWidth: 220, alignment: .trailing)
-                .help(currentArea?.name ?? L10n.text("Home"))
+                .help(locationTitle)
                 .accessibilityIdentifier("compact-pages")
             }
             .frame(height: windowControlsInset).padding(.trailing, 20)
@@ -663,7 +667,7 @@ struct WorkspaceView: View {
         let lease = routeLease
         let area = currentArea.map { area in
             ChatSidebarArea(
-                id: area.id, name: area.name,
+                id: area.id, name: locationTitle,
                 projects: workspace.state.projects.filter { $0.areaID == area.id },
                 legacyProjects: workspace.state.projects.filter { $0.areaID == nil },
                 workspace: workspace, pages: pages, current: navigation.page, show: { showPage($0, in: area.id) },
@@ -910,7 +914,7 @@ struct WorkspaceView: View {
             let lease = routeLease
             ForEach(ordered) { area in
                 let selected = navigation.location == .area(area.id)
-                NavigationRailButton(area.name, icon: area.icon.displaySymbol, highlighted: selected,
+                NavigationRailButton(SidebarName.area(area, in: ordered), icon: area.icon.displaySymbol, highlighted: selected,
                                      tint: area.tint == .monochrome ? nil : palette.areaIcon(area.tint).color) {
                     navigate(to: .area(area.id))
                 }

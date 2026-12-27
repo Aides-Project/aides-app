@@ -27,7 +27,8 @@ struct NavigationRailButton: View {
         Button(action: action) {
             Image(systemName: icon)
                 .desktopUIFont(.title3, weight: highlighted ? .semibold : .medium)
-                .foregroundStyle(tint ?? (highlighted ? palette.selection.foreground : palette.glyph.color))
+                .foregroundStyle(enabled ? (tint ?? (highlighted ? palette.selection.foreground : palette.glyph.color)) :
+                                 palette.action(enabled: false).foreground)
                 .frame(width: side, height: side)
                 .background(fill, in: .rect(cornerRadius: DesktopSurface.rowRadius))
                 .contentShape(.rect)
@@ -75,6 +76,9 @@ struct SidebarHint: View {
         Text(verbatim: caption)
             .desktopUIFont(.callout)
             .foregroundStyle(palette.surface.color)
+            .lineLimit(2).truncationMode(.middle)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: 246)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(palette.text.color, in: .capsule)

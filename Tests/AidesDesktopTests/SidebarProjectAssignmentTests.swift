@@ -28,10 +28,20 @@ struct SidebarProjectAssignmentTests {
         #expect(!request.current(in: workspace))
     }
 
+    @Test func matchingAreaPrefixesDoNotCollapseIdenticalNames() throws {
+        let first = Area(id: try #require(UUID(uuidString: "12345678-0000-0000-0000-000000000001")),
+                         name: "Coding", icon: .folder, sortOrder: 0)
+        let other = Area(id: try #require(UUID(uuidString: "12345678-0000-0000-0000-000000000002")),
+                         name: "Coding", icon: .folder, sortOrder: 1)
+        let all = [first, other]
+        #expect(SidebarName.area(first, in: all) != SidebarName.area(other, in: all))
+        #expect(SidebarName.area(first, in: [first]) == first.name)
+    }
+
     @Test func duplicateNamesNeedDisambiguationButUniqueNamesDoNot() {
         let project = Project(name: "Lab"), twin = Project(name: "Lab")
-        #expect(SidebarProjectAssignment.label(project, in: [project]) == "Lab")
+        #expect(SidebarName.project(project, in: [project]) == "Lab")
         let both = [project, twin]
-        #expect(SidebarProjectAssignment.label(project, in: both) != SidebarProjectAssignment.label(twin, in: both))
+        #expect(SidebarName.project(project, in: both) != SidebarName.project(twin, in: both))
     }
 }

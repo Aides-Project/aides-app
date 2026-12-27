@@ -78,7 +78,7 @@ struct ChatSidebar: View {
         return HStack(spacing: 4) {
             Text(name)
                 .font(.system(size: typography.uiSize + 1, weight: .medium))
-                .lineLimit(1)
+                .lineLimit(1).truncationMode(.middle)
                 .help(name)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier(area == nil ? "home-sidebar-heading" : "area-sidebar-heading")

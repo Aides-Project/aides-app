@@ -99,7 +99,7 @@ struct AreaSidebar: View {
             if !area.legacyProjects.isEmpty {
                 DesktopActionMenu {
                     ForEach(area.legacyProjects) { project in
-                        Button(SidebarProjectAssignment.label(project, in: area.workspace.state.projects)) {
+                        Button(SidebarName.project(project, in: area.workspace.state.projects)) {
                             assignment = SidebarProjectAssignment(project: project, area: area.id, workspace: area.workspace)
                         }
                     }
@@ -115,7 +115,7 @@ struct AreaSidebar: View {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(area.projects) { project in
                     ProjectSidebarRow(workspace: area.workspace, project: project,
-                        title: SidebarProjectAssignment.label(project, in: area.projects), chats: chatsByProject[project.id, default: []],
+                        title: SidebarName.project(project, in: area.projects), chats: chatsByProject[project.id, default: []],
                         selection: selection, canEdit: canEdit,
                         collapsed: area.$collapsedProjects,
                         newChat: { newChat(project.id) }, archiveChat: archiveChat, openChat: openChat)
