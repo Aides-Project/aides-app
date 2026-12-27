@@ -68,7 +68,7 @@ extension StateStore where State == ServerState {
     }
 }
 
-private extension RemoteDiskHistory {
+extension RemoteDiskHistory {
     static func members(_ state: ServerState, run: UUID) -> Set<String> {
         Set(state.app.devices.map { member($0.id, run: run) })
     }
@@ -81,7 +81,7 @@ private extension RemoteDiskHistory {
         }
         let permit: ProjectEditReviewRequest?
         switch action {
-        case .summary, .page, .reverse:
+        case .summary, .page, .reverse, .original:
             permit = nil
         case .commit(let request):
             permit = request

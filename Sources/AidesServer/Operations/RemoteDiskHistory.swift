@@ -6,6 +6,7 @@ import Foundation
 struct RemoteDiskHistory: Codable, Sendable {
     enum Action: Codable, Sendable {
         case summary
+        case original(ProjectEditOriginalRequest)
         case page(Int, UUID, Int)
         case reverse(ProjectEditReverseRequest)
         case commit(ProjectEditReviewRequest)
@@ -58,6 +59,8 @@ extension RemoteEditDisk {
         var latest = batches
         switch command.action {
         case .summary, .page: break
+        case .original(let request):
+            return try AppJSON.encoder().encode(scope.original(request, batches: batches, grant: grant, workspace: directory))
         case .reverse(let request):
             let prepared = try gateway.prepareReversal(scope: scope, grant: grant, request: request,
                                                       batches: batches, device: job.requester, journal: journal)
