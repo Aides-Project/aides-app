@@ -147,9 +147,12 @@ private extension ServerState {
             if let task = change.task {
                 guard let event = events.first(where: { $0.taskID == task.id }) else { continue }
                 guard event.chatID == chat.id, event.originMessageID == change.origin,
-                      let metadata = task.projected(for: event) else {
+                      var metadata = task.projected(for: event) else {
                     invalidate = true
                     continue
+                }
+                if !metadata.status.isTerminal {
+                    metadata.followUpModes = context.requests[task.id]?.followUpModes(in: self)
                 }
                 summary = metadata
             }

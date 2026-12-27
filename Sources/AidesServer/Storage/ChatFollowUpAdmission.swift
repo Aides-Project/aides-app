@@ -87,6 +87,28 @@ private extension StateStore where State == ServerState {
 }
 
 extension ContextRequest {
+    /// A hint for paired composers, derived from the same restrictions used
+    /// on receipt. No selection, source or authority is sent to the client.
+    /// Device, attempt, consent and operation checks still run on submission.
+    func followUpModes(in state: ServerState) -> [ChatFollowUpMode]? {
+        guard let basis, sensitiveReply == nil, handoffDigest == nil, state.context.mail[taskID] == nil,
+              selection?.handoffChatID == nil, selection?.canvasRevision == nil, selection?.canvasSummary == nil,
+              selection?.analysisDocuments == nil, selection?.reportCanvas == nil, selection?.analysisConnector == nil
+        else { return [] }
+        if selection?.messageOnly == true { return basis.target.provider.isLocal ? [.queue] : [] }
+        if !basis.target.provider.isLocal {
+            guard permitsCloudFollowUp(contextRevision: state.contextRevision),
+                  basis.attachmentDigest == nil, projectWork == nil, editIntent == nil,
+                  deviceTurn?.target == nil, deviceTurn?.action == nil,
+                  (lookupCount ?? 0) == 0, basis.operationGrants == nil else { return [] }
+        }
+        if (deviceTurn?.target != nil && projectWork == nil && editIntent == nil) ||
+            editIntent.map({ state.editFolders?[$0.project]?.remoteSelection != nil }) == true {
+            return [.queue]
+        }
+        return nil
+    }
+
     /// An empty review and a preference-only review carry no source grants.
     /// Match the entire frozen selection so new fields fail closed.
     func permitsCloudFollowUp(contextRevision: Int?) -> Bool {
@@ -123,13 +145,12 @@ private extension ServerState {
               pin.needsNewApproval != true, runs[index].error != "componentUnknown",
               (try? validateRequest(runs[index], model:model)) != nil else { throw FollowUpError.changed }
         let text = try AidesService.required(input.text,max:4000)
-        guard CloudBoundary.classify(text) == .ordinary, pin.sensitiveReply == nil,
-              pin.handoffDigest == nil, context.mail[task] == nil, pin.selection?.handoffChatID == nil,
-              pin.selection?.canvasRevision == nil, pin.selection?.canvasSummary == nil,
-              pin.selection?.analysisDocuments == nil, pin.selection?.reportCanvas == nil,
-              pin.selection?.analysisConnector == nil else { throw FollowUpError.unsupported }
-        if pin.selection?.messageOnly == true, input.mode == .steer || !model.kind.isLocal {
-            throw Abort(.badRequest, reason: "This task uses only its original message. Send a separate message instead.")
+        guard CloudBoundary.classify(text) == .ordinary else { throw FollowUpError.unsupported }
+        if pin.followUpModes(in: self)?.contains(input.mode) == false {
+            if pin.selection?.messageOnly == true {
+                throw Abort(.badRequest, reason: "This task uses only its original message. Send a separate message instead.")
+            }
+            throw FollowUpError.unsupported
         }
         if model.kind.isLocal {
             guard !input.approveCloud, input.cloudPreferenceRevision == nil else { throw FollowUpError.changed }
@@ -145,19 +166,11 @@ private extension ServerState {
                   basis.method == input.expectedRoute.method else {
                 throw Abort(.forbidden, reason: "Review this message and the receiving model again.")
             }
-            guard pin.permitsCloudFollowUp(contextRevision: contextRevision),
-                  basis.attachmentDigest == nil, pin.projectWork == nil,
-                  pin.editIntent == nil, pin.deviceTurn?.target == nil, pin.deviceTurn?.action == nil,
-                  (pin.lookupCount ?? 0) == 0, basis.operationGrants == nil else {
-                throw FollowUpError.unsupported
-            }
             do { try CloudBoundary.validate(text) }
             catch { throw FollowUpError.unsupported }
         }
         if input.mode == .steer {
-            guard input.expectedApproval == nil, editInquiryLanguage(runs[index]) == nil, handoff(forTargetTask: task) == nil,
-                  pin.deviceTurn?.target == nil || pin.projectWork != nil || pin.editIntent != nil,
-                  pin.editIntent.map({ editFolders?[$0.project]?.remoteSelection == nil }) ?? true
+            guard input.expectedApproval == nil, editInquiryLanguage(runs[index]) == nil, handoff(forTargetTask: task) == nil
             else { throw FollowUpError.unsupported }
             // A local method can use its existing on-host resources. A network
             // connector or a private copy needs a separate send review.
