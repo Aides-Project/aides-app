@@ -255,7 +255,7 @@ struct ChatView: View {
                 }
                 .frame(maxWidth: metrics.columnWidth)
                 .padding(.horizontal, 16)
-                .padding(.vertical, 34)
+                .padding(.vertical, ChatReadingSpace.inset)
                 .frame(maxWidth: .infinity)
                 .coordinateSpace(name: ChatReadingSpace.transcript)
             }
