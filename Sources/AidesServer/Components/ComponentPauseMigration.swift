@@ -65,8 +65,15 @@ extension ServerState {
             components.areaEpochs?[area] = UUID()
             components.memberEpochs?[area] = nil
         }
-        for binding in bindings ?? [] where whole.contains(binding.area) {
-            affected[binding.area, default: []].insert(binding.component)
+        for binding in bindings ?? [] {
+            // An explicit roster also restricted access, even when the Area
+            // was never paused. Do not carry dormant grants across a future
+            // join. A missing legacy roster still derives members from grants.
+            let excluded = components.areaMembers != nil &&
+                members[binding.area]?.contains(binding.component) != true
+            if whole.contains(binding.area) || excluded {
+                affected[binding.area, default: []].insert(binding.component)
+            }
         }
 
         var retired = [UUID:ComponentBinding]()

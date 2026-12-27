@@ -131,7 +131,33 @@ struct ComponentPauseMigrationTests {
         #expect(state.components.datasets[dataset.id]?.name == "Retained")
         #expect(state.components.activationChoices?.contains { $0.installation.uuidString == f.second } != true)
         #expect(state.bindings?.first { $0.area == area }?.enabled == false)
+        #expect(state.bindings?.first { $0.area == f.other.id }?.enabled == false)
         #expect(throws: (any Error).self) { try state.requireMember(f.key, in: area) }
+    }
+
+    @Test func excludedGrantIsClosedWithoutChangingOtherMembers() throws {
+        let f = Fixture()
+        var state = try f.original()
+        state.components.areaMembers = [f.area.id: [f.second], f.other.id: [f.key]]
+        let old = try #require(state.bindings)
+        let excluded = try #require(old.first { $0.area == f.area.id && $0.component == f.key })
+        try state.migratePausedComponents(registry: f.registry)
+        let closed = try #require(state.bindings?.first { $0.id == excluded.id })
+        #expect(!closed.enabled && closed.version == excluded.version + 1)
+        #expect(closed.projects == excluded.projects && closed.generation == excluded.generation)
+        #expect(state.componentEpoch(closed) != f.oldArea)
+        #expect(state.components.pauseMigrationNotices == nil)
+        for sibling in old where sibling.id != excluded.id {
+            let active = try state.activeBinding(sibling.id)
+            #expect(active.version == sibling.version && active.generation == sibling.generation)
+        }
+        let request = CJ.object(["action": .string("join"), "area": .id(f.area.id),
+            "installation": .string(f.key), "workspaceID": .id(try #require(state.workspaceID)),
+            "generation": .id(try #require(state.installed?[f.key]?.generation))])
+        try state.editAreaComponents(request, registry: f.registry)
+        try state.requireMember(f.key, in: f.area.id)
+        #expect(throws: (any Error).self) { try state.activeBinding(excluded.id) }
+        #expect(state.bindings?.first { $0.id == excluded.id }?.version == closed.version)
     }
 
     @Test func departureWithoutBindingRetiresChoicesAndNeverReusesAnEpoch() throws {
