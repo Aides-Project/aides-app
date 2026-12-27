@@ -699,6 +699,14 @@ extension AgentScaleTests {
         ("Use the Reading guide. Only inspect the first two rows of Catalog 0.", 2, 1, true, true),
         ("按所选方法只查 Catalog 0 的前两条。", 2, 1, true, true),
         ("Check the first two rows of Catalog 0.", 1, 1, false, false),
+        ("Check the first two rows of Catalog 0.", 2, 1, false, true),
+        ("Read the first 5 rows of Catalog 0 only.", 5, 1, false, true),
+        ("Only inspect at most two rows of Catalog 0.", 2, 1, false, false),
+        ("只看 Catalog 0，最多读两条。", 2, 1, false, false),
+        ("Only inspect the first two rows of Catalog 0. Then verify all records.", 2, 1, false, false),
+        ("只读 Catalog 0 的前两行，再核对下一页。", 2, 1, false, false),
+        ("Only inspect the first two rows of Catalog 0 and compare two queries.", 2, 1, false, false),
+        ("Only inspect the first two rows of Catalog 0.", 2, 2, false, false),
         ("Check Catalog 0. I may need a larger sample.", 2, 1, false, false),
         ("Inspect two rows of each item in Catalog 0.", 2, 2, false, false)
     ])
@@ -755,10 +763,20 @@ extension AgentScaleTests {
         let row = try #require(receipts.first?.1)
         #expect(receipts.count == 1 && row["status"] == .string("excerpt"))
         let actual = try #require(row["preview"]?.text)
-        #expect(actual.contains("proof-\(size)") && !actual.contains("proof-\(size + 1)"))
+        #expect(actual.contains("proof-\(min(size, 4))") && !actual.contains("proof-\(size + 1)"))
         let reply = try turn.plan(.reply, model: f.model)
         let source = try #require(reply.trace.sources.first { $0.location.position.hasPrefix("operation/") })
         #expect(reply.input.blocks.contains { $0.citation == source.id && $0.text == actual })
-        try reply.dependencies.validate(pin, state: await latest(), registry: chat.registry)
+        let live = await latest()
+        try reply.dependencies.validate(pin, state: live, registry: chat.registry)
+        if exhausted {
+            var trimmed = reply
+            while try trimmed.trimOptional() {}
+            #expect(trimmed.input.blocks.contains { $0.citation == source.id && $0.text == actual })
+            var stale = live
+            let dataset = try #require(stale.components.datasets.keys.first)
+            stale.components.datasets[dataset]?.revision += 1
+            #expect(throws: (any Error).self) { try reply.dependencies.validate(pin, state: stale, registry: chat.registry) }
+        }
     }
 }
