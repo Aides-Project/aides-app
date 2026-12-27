@@ -66,6 +66,9 @@ struct AidesDesktopApp: App {
             WorkspaceCommands()
             CommandGroup(after: .appInfo) {
                 if !ComponentPreview.requested && !workspace.isPreview && workspace.previewHost == nil {
+                    if ComponentUpdateHost.current(workspace)?.workspace != nil {
+                        Text(verbatim: ComponentUpdateNotice(hostName: workspace.componentHostName).message)
+                    }
                     CheckForUpdatesButton(workspace: workspace, updates: updates)
                         .accessibilityIdentifier("menu-check-for-updates")
                 }

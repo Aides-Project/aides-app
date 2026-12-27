@@ -83,19 +83,21 @@ extension ComponentJSON {
         }
     }
 
-    var updateDescription: String {
-        let label: String
+    var updateStatusTitle: String {
         switch text("status") {
-        case "current": label = L10n.text("Up to date")
-        case "available": label = L10n.text("Update available")
-        case "installed": label = L10n.text("Updated automatically")
-        case "review": label = L10n.text("Review required before updating")
-        case "incompatible": label = L10n.text("Update the App Server before installing this version.")
-        case "withdrawn": label = L10n.text("No longer listed. Your existing data is unchanged.")
-        case "blocked": label = L10n.text("Update blocked. Check the component source and release integrity.")
-        default: label = L10n.text("Could not check for updates.")
+        case "current": L10n.text("Up to date")
+        case "available": L10n.text("Update available")
+        case "installed": L10n.text("Updated automatically")
+        case "review": L10n.text("Review required before updating")
+        case "incompatible": L10n.text("Update the App Server before installing this version.")
+        case "withdrawn": L10n.text("No longer listed. Your existing data is unchanged.")
+        case "blocked": L10n.text("Update blocked. Check the component source and release integrity.")
+        default: L10n.text("Could not check for updates.")
         }
-        return text("version").isEmpty ? label : label + " · " + text("version")
+    }
+
+    var updateDescription: String {
+        [updateStatusTitle, text("version")].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     var updateNeedsAttention: Bool {

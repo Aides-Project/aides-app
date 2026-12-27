@@ -16,6 +16,24 @@ struct CheckForUpdatesButton: View {
     }
 }
 
+/// Keep the possible write visible before a user starts a manual scan.
+struct ComponentUpdateNotice: View {
+    let hostName: String
+
+    var message: String {
+        ccText("Workspace components may update automatically on \(hostName) during this check.",
+               "检查时，\(hostName) 上符合策略的工作区组件可能自动更新。")
+    }
+
+    var body: some View {
+        Text(verbatim: message)
+            .desktopUIFont(.callout, weight: .regular)
+            .foregroundStyle(DesktopSecondary())
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("component-update-install-notice")
+    }
+}
+
 struct DesktopUpdateView: View {
     static let windowID = "aides-updates"
     let host: ComponentUpdateHost?
@@ -39,6 +57,14 @@ struct DesktopUpdateView: View {
         return ComponentUpdateHost.current(workspace)
     }
 
+    private var targetName: String? {
+        guard let host = liveHost else { return nil }
+        if let workspace { return workspace.componentHostName }
+        if host.address == ServerEndpoint.localAddress { return L10n.text("This Mac") }
+        let fallback = ccText("Remote workspace", "远程工作区")
+        return host.workspace.map { fallback + " (" + String($0.uuidString.prefix(8)) + ")" } ?? fallback
+    }
+
     var body: some View {
         let host = liveHost
         let binding = ArtworkBinding(host: host, stamp: updates.noticeStamp)
@@ -52,29 +78,42 @@ struct DesktopUpdateView: View {
                         }
                         if updates.canDownload {
                             Button(L10n.text("Open Download Page")) { updates.openUpdate() }
+                                .buttonStyle(.desktopFlatProminent)
                         }
                     }
                 } header: {
-                    DesktopSectionHeader("Aides · " + L10n.text("This Mac"))
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        DesktopSectionHeader(ccText("Aides on this Mac", "本机 Aides"))
+                        if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                            Text(verbatim: version).desktopUIFont(.callout, weight: .regular, monospacedDigit: true)
+                                .foregroundStyle(palette.secondary.color)
+                        }
+                    }
                 }
                 Section {
                     ComponentUpdateRows(result: updates.componentResult(for: host))
                 } header: {
                     DesktopSectionHeader(L10n.text("Workspace components"))
-                    if let host, host.address != ServerEndpoint.localAddress {
-                        Text(verbatim: host.address).desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
-                            .textCase(nil).fixedSize(horizontal: false, vertical: true)
-                    }
                 }
             }
             .formStyle(.desktopSettings)
             .textSelection(.enabled)
             Divider().overlay(palette.edge.color)
-            SettingsActions(alignment: .trailing) {
-                Button(L10n.text("Check Again"), action: check)
-                    .disabled(updates.appStatus == .checking || updates.componentResult(for: host) == .checking)
-                Button(L10n.text("Done")) { dismissWindow(id: Self.windowID) }
-                    .keyboardShortcut(.defaultAction)
+            VStack(alignment: .leading, spacing: 10) {
+                if let targetName {
+                    if host?.workspace != nil && updates.componentResult(for: host) != .unsupported {
+                        ComponentUpdateNotice(hostName: targetName)
+                    } else {
+                        Label(targetName, systemImage: "desktopcomputer")
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    }
+                }
+                SettingsActions(alignment: .trailing) {
+                    Button(L10n.text("Check Again"), action: check)
+                        .disabled(updates.appStatus == .checking || updates.componentResult(for: host) == .checking)
+                    Button(L10n.text("Done")) { dismissWindow(id: Self.windowID) }
+                        .keyboardShortcut(.defaultAction)
+                }
             }
             .padding()
         }
@@ -169,14 +208,14 @@ struct ComponentUpdateRows: View {
                     CenterArt(entry: ComponentUpdateArtwork(row)?.entry(in: media),
                               kind: "mono", size: 18, fallback: row.componentSymbol)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(row.text("name").isEmpty ? row.installationKey : row.text("name"))
-                            .desktopUIFont(.body)
+                        Text(verbatim: row.text("name").isEmpty
+                             ? ccText("Installation ", "安装实例 ") + String(row.installationKey.prefix(8))
+                             : row.text("name"))
+                            .desktopUIFont(.body, weight: .medium).fixedSize(horizontal: false, vertical: true)
                         ComponentUpdateLabel(notice: row)
                     }
                 }
-                .help(row.installationKey)
                 .accessibilityElement(children: .combine)
-                .accessibilityHint(row.installationKey)
                 .accessibilityIdentifier("update-" + row.installationKey)
             }
         }
@@ -192,14 +231,18 @@ struct ComponentUpdateLabel: View {
     @Environment(\.desktopPalette) private var palette
 
     var body: some View {
-        let label = Text(notice.updateDescription).desktopUIFont(.callout)
-            .fixedSize(horizontal: false, vertical: true)
-        if notice.updateNeedsAttention {
-            label.foregroundStyle(DesktopWarning())
-        } else if notice.text("status") == "available" {
-            label.foregroundStyle(palette.link)
-        } else {
-            label.foregroundStyle(palette.secondary.color)
+        SettingsActions {
+            Text(verbatim: notice.updateStatusTitle)
+                .desktopUIFont(.callout)
+                .foregroundStyle(notice.updateNeedsAttention ? palette.warning :
+                                 notice.text("status") == "available" ? palette.link : palette.secondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+            if !notice.text("version").isEmpty {
+                Text(verbatim: notice.text("version"))
+                    .desktopUIFont(.caption, monospacedDigit: true)
+                    .foregroundStyle(palette.secondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }
