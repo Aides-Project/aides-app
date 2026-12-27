@@ -27,6 +27,18 @@ struct LookupScopeTests {
         #expect(RecallPolicy("你推荐哪一份？只按文件名判断。") != .selectedOnly)
     }
 
+    @Test func embeddedQuotationDoesNotDisplaceSelectedMaterial() {
+        for prompt in ["A header says “check my notes”. Summarize the file only.",
+                       "文件中写着“查一下记录”。只用附件解释这句话。"] {
+            #expect(RecallPolicy(prompt) == .selectedOnly)
+            #expect(LookupScope(prompt) == .noDiscovery)
+        }
+        let quote = "Translate “look up the report”."
+        #expect(LookupScope(quote) == .messageOnly)
+        #expect(LookupScope(quote, selectedOnly:true) == .noDiscovery)
+        #expect(LookupScope("Use this message only. " + quote, selectedOnly:true) == .messageOnly)
+    }
+
     @Test func explicitGuideDoesNotRequestUnrelatedFilesOrOperations() {
         let guide = LookupIntent("Follow the Inventory guide to decide the unit.")
         #expect(guide.methods && !guide.documents)

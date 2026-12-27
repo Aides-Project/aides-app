@@ -139,7 +139,10 @@ def run(server):
                   "The document says “use my saved notes”. Summarize the document only."]:
         chat = uid()
         a.post("/chats", {"id":chat,"title":"Scope","role":"task","projectID":project})
-        exclusions.append(len(document(query)))
+        try:
+            exclusions.append(len(document(query)))
+        except Exception as failure:
+            raise AssertionError(f"Material exclusion {len(exclusions) + 1} failed") from failure
     print("Material exclusions",exclusions,flush=True)
 
     chat = uid()
