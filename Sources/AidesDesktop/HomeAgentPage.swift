@@ -12,12 +12,13 @@ struct HomeAgentPage: View {
     @Environment(\.appearsActive) private var active
     @ViewState private var focus = ChatComposerFocus()
     @ViewState private var mounted = false
-    @ViewState private var sending = false
     @ViewState private var removing: UUID?
     @ViewState private var order: [String]?
+    @ViewState private var readingBelowTop = false
     private var metrics: ChatReadingMetrics { ChatReadingMetrics(type) }
     private var visible: Bool { mounted && active && !covered && !reading.history && !reading.managing }
     private var session: WorkspaceRouteLease { WorkspaceRouteLease(workspace) }
+    private var sending: Bool { reading.sending }
     private var selected: Bool { reading.target != .init() }
 
     var body: some View {
@@ -58,8 +59,8 @@ struct HomeAgentPage: View {
         Canvas { context, size in
             guard !palette.increased else { return }
             var marks = Path()
-            for x in stride(from: 9.0, to: size.width, by: 18) {
-                for y in stride(from: 9.0, to: size.height, by: 18) {
+            for x in stride(from: CGFloat(9), to: size.width, by: 18) {
+                for y in stride(from: CGFloat(9), to: size.height, by: 18) {
                     marks.addEllipse(in: CGRect(x: x, y: y, width: 1.3, height: 1.3))
                 }
             }
@@ -100,7 +101,10 @@ struct HomeAgentPage: View {
                     .padding(.vertical, 24)
                     .frame(maxWidth: .infinity)
                 }
-                .scrollPosition($reading.position)
+                .scrollPosition(reading.scroll)
+                .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 2 } action: { _, below in
+                    readingBelowTop = below
+                }
             }
             if let failure = reading.failure {
                 Text(verbatim: failure).desktopUIFont(.callout)
@@ -114,7 +118,7 @@ struct HomeAgentPage: View {
             if quiet { Spacer() }
         }
         .onChange(of: snapshot.items.map(\.id), initial: true) { _, ids in
-            if order == nil || (!focus.isFocused && reading.expanded == nil && !selected) { order = ids }
+            if order == nil || (!focus.isFocused && reading.expanded == nil && !selected && !readingBelowTop) { order = ids }
         }
         .confirmationDialog(L10n.text("Delete Home conversation?"), isPresented: Binding(
             get: { removing != nil }, set: { if !$0 { removing = nil } }
@@ -198,7 +202,7 @@ struct HomeAgentPage: View {
             .desktopLink()
             .accessibilityIdentifier("home-agent-expand-all")
         }
-        if !snapshot.snoozed.isEmpty, reading.lastSnoozed == nil {
+        if !snapshot.snoozed.isEmpty, !snapshot.snoozed.contains(where: { reading.lastSnoozed?.matches($0) == true }) {
             Button(L10n.text("Later (\(snapshot.snoozed.count))")) { reading.managing = true }
                 .desktopLink()
         }
@@ -443,15 +447,15 @@ private extension HomeAgentPage {
               focus.field?.hasMarkedText() != true,
               let snapshot = workspace.home.snapshot, let action = reading.question(in: snapshot) else { return }
         guard (action.question?.count ?? 0) <= 4096 else {
-            reading.failure = L10n.text("Keep your question under 4,097 characters.")
+            reading.failure = L10n.text("Use 4,096 characters or fewer.")
             return
         }
         let lease = session
         let draft = reading.draft
-        sending = true
+        reading.sending = true
         reading.failure = nil
         Task {
-            defer { sending = false }
+            defer { reading.sending = false }
             guard session == lease else { return }
             do {
                 let result = try await workspace.home.perform(action)
@@ -463,7 +467,7 @@ private extension HomeAgentPage {
                 original.wrappedValue = ""
                 if mounted && reading.target == destination && !reading.history && !reading.managing {
                     reading.select(conversation)
-                    reading.position.scrollTo(edge: .bottom)
+                    reading.scroll.wrappedValue.scrollTo(edge: .bottom)
                 }
             } catch {
                 if session == lease { reading.failure = HomeAgentCopy.failure(error) }

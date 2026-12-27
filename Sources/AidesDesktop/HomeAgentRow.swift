@@ -32,7 +32,7 @@ struct HomeAgentRow: View {
                 }
             }
             .accessibilityElement(children: .combine)
-            .accessibilityValue(item.isRead ? L10n.text("Read") : L10n.text("Unread"))
+            .accessibilityValue(item.isRead ? L10n.text("Read, still pending") : L10n.text("Unread"))
 
             sourceLine
             if expanded { evidence }
@@ -64,7 +64,7 @@ struct HomeAgentRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: item.isRead ? "circle" : "circle.fill").desktopUIFont(.caption2)
                 .foregroundStyle(item.isRead ? palette.secondary.color : palette.link)
-                .help(item.isRead ? L10n.text("Read") : L10n.text("Unread"))
+                .help(item.isRead ? L10n.text("Read, still pending") : L10n.text("Unread"))
                 .accessibilityHidden(true)
             Text(verbatim: source).fixedSize(horizontal: false, vertical: true)
         }
@@ -142,7 +142,7 @@ struct HomeAgentRow: View {
     /// Never offer a reminder after the last known opportunity to act.
     static func snoozeDates(for item: HomeAgentItem, now: Date) -> [Date] {
         let deadline = min(item.expiresAt ?? .distantFuture, item.eventDate ?? .distantFuture)
-        return [2, 15, 60, 240].map { now.addingTimeInterval(Double($0 * 60)) }.filter { $0 < deadline }
+        return [1, 2, 15, 60, 240].map { now.addingTimeInterval(Double($0 * 60)) }.filter { $0 < deadline }
     }
 }
 

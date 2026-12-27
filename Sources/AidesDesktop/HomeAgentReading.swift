@@ -26,7 +26,16 @@ final class HomeAgentReading {
     var history = false
     var failure: String?
     var lastSnoozed: Reference?
-    var position = ScrollPosition(idType: String.self)
+    var sending = false
+    private enum Section: Hashable {
+        case main(Target), history, management
+    }
+    private var positions = [Section: ScrollPosition]()
+    var scroll: Binding<ScrollPosition> {
+        let key: Section = history ? .history : managing ? .management : .main(target)
+        return Binding(get: { self.positions[key] ?? ScrollPosition(idType: String.self) },
+                       set: { self.positions[key] = $0 })
+    }
     private var drafts = [Target: String]()
 
     var draft: String {

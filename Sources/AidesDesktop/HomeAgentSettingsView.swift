@@ -33,6 +33,7 @@ struct HomeAgentSettingsView: View {
     @ViewState private var failure: String?
     @ViewState private var cleared = false
     @ViewState private var clearing = false
+    @ViewState private var disabling = false
 
     static func options(current: UUID?, models: [ModelProfile]) -> [DesktopOption<UUID?>] {
         let installed = models.filter { $0.kind == .mlx && $0.canRun && $0.connectionID == nil && !$0.model.isEmpty }
@@ -50,8 +51,10 @@ struct HomeAgentSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else if let snapshot = workspace.home.snapshot {
                 form(snapshot)
-            } else {
+            } else if workspace.home.loadFailed {
                 HomeAgentUnavailable(workspace: workspace)
+            } else {
+                ProgressView(L10n.text("Loading Home…")).controlSize(.small)
             }
         }
         .preference(key: SettingsBusyKey.self, value: busy)
@@ -60,6 +63,7 @@ struct HomeAgentSettingsView: View {
             busy = false
             cleared = false
             clearing = false
+            disabling = false
         }
     }
 
@@ -68,8 +72,20 @@ struct HomeAgentSettingsView: View {
         let paused = settings.pausedUntil.flatMap { $0 > .now ? $0 : nil }
         return Form {
             Section {
-                Toggle(L10n.text("Enable Home Agent"), isOn: binding(snapshot, \.enabled))
-                    .accessibilityIdentifier("home-agent-enabled")
+                Toggle(L10n.text("Enable Home Agent"), isOn: Binding(get: { settings.enabled }, set: { enabled in
+                    if enabled { change(snapshot) { $0.enabled = true } }
+                    else { disabling = true }
+                }))
+                .accessibilityIdentifier("home-agent-enabled")
+                .confirmationDialog(L10n.text("Turn off Home Agent for this workspace?"), isPresented: $disabling,
+                                    titleVisibility: .visible) {
+                    Button(L10n.text("Turn off Home Agent"), role: .destructive) {
+                        change(snapshot) { $0.enabled = false }
+                    }
+                    Button(L10n.text("Cancel"), role: .cancel) {}
+                } message: {
+                    Text(L10n.text("This removes links, followed items and conversations based on those items across all devices. Pause instead to keep them."))
+                }
                 if settings.enabled {
                     SettingsActions {
                         if let paused {
@@ -96,9 +112,14 @@ struct HomeAgentSettingsView: View {
                     }
                     Button(L10n.text("Manage models"), action: manageModels)
                 }
-                Toggle(L10n.text("Proactive suggestions"), isOn: binding(snapshot, \.suggestions))
-                    .accessibilityIdentifier("home-agent-suggestions")
-                    .accessibilityHint(L10n.text("Review related changes with the local model."))
+                Toggle(isOn: binding(snapshot, \.suggestions)) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(L10n.text("Proactive suggestions"))
+                        Text(L10n.text("Review related changes with the local model."))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    }
+                }
+                .accessibilityIdentifier("home-agent-suggestions")
             } footer: {
                 Text(L10n.text("Choose a model installed on the workspace host. Home never switches to a cloud model."))
                     .fixedSize(horizontal: false, vertical: true)
@@ -146,6 +167,10 @@ struct HomeAgentSettingsView: View {
             }
         }
         .formStyle(.desktopSettings)
+        .onChange(of: settings.version) {
+            disabling = false
+            clearing = false
+        }
         .toggleStyle(.switch)
         .disabled(busy)
         .safeAreaInset(edge: .bottom) {
@@ -186,7 +211,6 @@ struct HomeAgentSettingsView: View {
             } catch {
                 guard lease == WorkspaceRouteLease(workspace) else { return }
                 failure = HomeAgentCopy.failure(error)
-                await workspace.home.refresh()
             }
         }
     }

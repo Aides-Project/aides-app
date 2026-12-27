@@ -49,7 +49,7 @@ struct HomeAgentDesktopTests {
         #expect(SettingsPane.homeAgent.requiresConnection)
         #expect(!SettingsPane.homeAgent.isAvailable(connected: false, preview: false, previewHost: false))
         #expect(SettingsPane.homeAgent.entry(connected: false, preview: false, previewHost: false) == .server)
-        for term in ["Home Agent", "首页助手", "主动建议", "Home notifications"] {
+        for term in ["Home Agent", "主页助手", "主动建议", "Home notifications"] {
             #expect(SettingsPane.allCases.filter { $0.matches(term) } == [.homeAgent])
         }
     }
