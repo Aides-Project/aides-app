@@ -1,0 +1,34 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct ServiceRowTextTests {
+    @Test func preservesFileNameAndOpaqueVersion() {
+        let name = "Report · 预算.pdf"
+        let item = OneDrive.Item(id: "selected", parent: "folder", ancestors: [], name: name,
+                                 size: 0, etag: "opaque", contentTag: nil, tenantHost: nil,
+                                 modified: Date(timeIntervalSince1970: 0), directory: false, version: "v1")
+        let row = item.row("folder")
+        #expect(row["title"] == .string(name))
+        #expect(row["path"] == .string("folder/selected"))
+        #expect(row["version"] == .string("v1"))
+        #expect(row["size"] == .int(0))
+        #expect(row["detail"] == .string("1970-01-01T00:00:00Z\n0 B"))
+        #expect(row["modified"] == .string("1970-01-01T00:00:00Z"))
+    }
+
+    @Test func unavailableSizeIsNotZero() throws {
+        let date = "2026-01-01T00:00:00Z"
+        let file = try GoogleDriveItem(.object([
+            "id":.string("valid"), "name":.string("设计 · Design"), "mimeType":.string("text/plain"),
+            "modifiedTime":.string(date), "version":.string("1"), "size":.string("45"),
+            "trashed":.bool(false), "isAppAuthorized":.bool(true)
+        ]), scope:"isolated")
+        let row = file.row(folder:"")
+        #expect(row["title"] == .string("设计 · Design"))
+        #expect(row["detail"] == .string(date))
+        #expect(row["size"] == nil)
+        #expect(row["downloadable"] == .bool(false))
+    }
+}

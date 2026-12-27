@@ -22,7 +22,7 @@ extension OneDrive {
         func row(_ folder: String) -> CJ {
             let time = modified.ISO8601Format()
             return .object(["id":.string(id),"title":.string(name),"type":.string(directory ? "folder":"file"),
-                            "size":.int(size),"modified":.string(time),"detail":.string(time + " · \(size) B"),
+                            "size":.int(size),"modified":.string(time),"detail":.string(ServiceRowText.fileDetails(time, bytes: size)),
                             "path":.string(folder.isEmpty ? id : folder + "/" + id),"version":.string(version)])
         }
     }
@@ -201,7 +201,7 @@ extension OneDrive {
             guard id.wholeMatch(of:/[0-9A-Za-z._-]{1,100}/) != nil, let size = row["size"]?.intValue, size >= 0
             else { throw ComponentAdapterError.invalid }
             return .object(["id":.string(entry.id),"title":.string(id),"type":.string("version"),
-                            "size":.int(size),"modified":.string(modified),"detail":.string(modified + " · \(size) B"),
+                            "size":.int(size),"modified":.string(modified),"detail":.string(ServiceRowText.fileDetails(modified, bytes: size)),
                             "path":entry.row(folder)["path"] ?? .string(""),"version":.string(id)])
         }
         _ = try await selected()

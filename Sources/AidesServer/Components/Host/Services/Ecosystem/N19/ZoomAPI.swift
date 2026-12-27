@@ -126,7 +126,7 @@ struct ZoomAPI: Sendable {
                 let type = try file.field("file_type")
                 guard type.wholeMatch(of: /[A-Za-z0-9_]{1,32}/) != nil, let size = file["file_size"]?.intValue,
                       size >= 0 else { throw ComponentAdapterError.invalid }
-                return type + " · " + String(size) + " B"
+                return "\(type) (\(size) B)"
             }
             return output(entries.isEmpty ? "pending" : (entries.count == files.count ? "ready" : "partial"),
                           entries.joined(separator:"\n"))

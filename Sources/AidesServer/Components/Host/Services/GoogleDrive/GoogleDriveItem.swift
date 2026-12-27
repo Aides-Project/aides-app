@@ -110,7 +110,7 @@ struct GoogleDriveItem: Sendable {
         var result: [String:CJ] = [
             "id":.string(id),"title":.string(name),"type":.string(directory ? "folder":"file"),
             "version":.string(version),"modified":.string(modified),"mimeType":.string(mime),
-            "detail":.string(modified + (size.map { " · \($0) B" } ?? "")),
+            "detail":.string(ServiceRowText.fileDetails(modified, bytes: size)),
             "path":.string(folder.isEmpty ? id : folder + "/" + id),
             "downloadable":.bool(size != nil),"exportFormats":.array(formats.map(CJ.string))
         ]

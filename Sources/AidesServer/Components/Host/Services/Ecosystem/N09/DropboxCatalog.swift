@@ -72,7 +72,9 @@ struct DropboxItem: Sendable, Equatable {
     }
 
     func row(_ folder: String, history: Bool = false) -> CJ {
-        let detail = rev.map { "rev " + $0 + " · \(size) B" } ?? ""
+        let detail = rev.map { revision in
+            ServiceRowText.details(["\(size) B", history ? "" : "rev " + revision])
+        } ?? ""
         return .object(["id":.string(id),"title":.string(history ? rev ?? "" : name),
             "type":.string(history ? "version" : directory ? "folder" : "file"),"detail":.string(detail),
             "size":.int(size),"modified":.string(modified),"downloadable":.bool(downloadable && !history),
