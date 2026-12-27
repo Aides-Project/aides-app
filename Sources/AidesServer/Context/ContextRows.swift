@@ -60,6 +60,10 @@ struct ContextRows: Sendable {
     // Rebuilt from the private request rows. Ordinary sends can reject a
     // reused follow-up key without rescanning every conversation.
     var followUpOwners = [FollowUpKey: UUID]()
+    // Ephemeral indexes, rebuilt once at startup. Runs are append-only.
+    var homeWaiting: Set<Int>?
+    var homeRevision: Int?
+    var homePageReviews: Set<UUID>?
     var transitions: (revision: Int, indices: Set<Int>)?
     var titleChange: (revision: Int, chatID: UUID, origin: UUID)?
     var requests: [UUID: ContextRequest] = [:]

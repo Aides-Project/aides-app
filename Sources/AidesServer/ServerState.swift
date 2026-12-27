@@ -80,6 +80,8 @@ struct ServerState: Codable, Sendable {
     var editRevisions: [UUID: UUID]?
     var bindings: [ComponentBinding]?
     var documents: [LibraryDocument]?
+    var homeAgent: HomeAgentLedger?
+    var homeEventLinks: [UUID: HomeEventLink]?
     var operationReviewer: OperationReviewerSelection?
     var refinementModelID: UUID?
     var refinementEpoch: UUID?
@@ -105,7 +107,8 @@ struct ServerState: Codable, Sendable {
     var cloudCredentialIDs: [UUID: UUID]?
 
     func containsUserData(ignoringLocalDevice deviceID: UUID?) -> Bool {
-        let hasWorkspaceContent = operationReviewer != nil || refinementModelID != nil || disabledMemory?.isEmpty == false ||
+        let hasWorkspaceContent = homeAgent?.conversations.isEmpty == false || (homeAgent?.settings.version ?? 0) != 0 ||
+            operationReviewer != nil || refinementModelID != nil || disabledMemory?.isEmpty == false ||
             !context.isEmpty || !app.areas.isEmpty || app.chats.contains { !isEmptySecretary($0) } ||
             !app.projects.isEmpty || !runs.isEmpty ||
             !app.models.isEmpty || app.chatGPTAccount != nil || app.cloudConnections?.isEmpty == false ||
@@ -245,6 +248,8 @@ struct ServerState: Codable, Sendable {
         guard runs[index].status != status else { return }
         if status == .cancelled, runs[index].handoffID != nil { cancelHandoff(runs[index]) }
         runs[index].status = status
+        if status == .waiting { context.homeWaiting?.insert(index) }
+        else { context.homeWaiting?.remove(index) }
         reflectFollowUpTransition(runs[index])
         if status.isTerminal {
             let task = runs[index].id

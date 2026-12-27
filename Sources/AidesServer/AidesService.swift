@@ -93,6 +93,14 @@ struct AidesService: Sendable {
                 state.revise()
             }
         }
+        // Rebuild only after recovery, migration and model availability are final.
+        try await store.update { state in
+            state.context.homeWaiting = Set(state.runs.indices.filter { state.runs[$0].status == .waiting })
+            state.context.homePageReviews = Set(state.components.receipts.compactMap {
+                $0.value["page"] != nil && $0.value["status"] == .string("waiting") ? $0.key : nil
+            })
+            state.reconcileHome(now: .now, force: true)
+        }
         _ = try? await store.collectArtifactFiles(directory: host.directory)
     }
 

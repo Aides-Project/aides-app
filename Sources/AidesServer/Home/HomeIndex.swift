@@ -1,0 +1,179 @@
+import AidesCore
+import Foundation
+import Vapor
+
+/// Private to the SQLite workspace snapshot. No copy of a receipt, title,
+/// prompt, credential, source text or model rationale is needed for replay.
+struct HomeAgentLedger: Codable, Equatable, Sendable {
+    struct Entry: Codable, Equatable, Sendable {
+        enum Delivery: String, Codable, Sendable { case claimed, delivered, failed }
+        var read = false
+        var dismissed = false
+        var snoozedUntil: Date?
+        var deliveredTo: UUID?
+        var delivery: Delivery?
+        var assessedBy: UUID?
+        var suggested = false
+    }
+
+    struct Conversation: Codable, Equatable, Sendable {
+        let owner: UUID
+        var value: HomeAgentConversation
+    }
+
+    let workspace: UUID
+    var settings = HomeAgentSettings()
+    var devices: Set<UUID> = []
+    // The version includes workspace, source, instance and visibility epoch.
+    var entries: [String: Entry] = [:]
+    var claims: [Date] = []
+    var conversations: [Conversation] = []
+    var nextCheck: Date?
+
+    func active(_ now: Date) -> Bool {
+        settings.enabled && (settings.pausedUntil ?? .distantPast) <= now
+    }
+
+    func visible(_ item: HomeCandidate, now: Date) -> Bool {
+        guard active(now), !settings.muted.contains(item.kind) else { return false }
+        let entry = entries[item.version]
+        return entry?.dismissed != true && (entry?.snoozedUntil ?? .distantPast) <= now
+    }
+
+    // Ordinary approvals retain their existing notification policy. Only a
+    // newly advanced, linked deadline can justify an additional interruption.
+    func eligible(_ item: HomeCandidate, for device: UUID, now: Date) -> Bool {
+        guard devices.contains(device), visible(item, now: now), item.kind == .meeting,
+              let date = item.eventDate, let previous = item.previousEventDate, date < previous,
+              date > now, date.timeIntervalSince(now) <= 3600,
+              (item.expiresAt ?? .distantFuture) > now,
+              let entry = entries[item.version], !entry.read, entry.delivery == nil else { return false }
+        return !claims.contains { now.timeIntervalSince($0) < 1800 } &&
+            claims.filter { now.timeIntervalSince($0) < 86400 }.count < 3
+    }
+}
+
+extension ServerState {
+    func homeCandidates(for device: UUID, now: Date) -> [HomeCandidate] {
+        guard let workspaceID, homeAgent?.settings.enabled != false,
+              app.devices.contains(where: { $0.id == device }) else { return [] }
+        var seen = Set<String>()
+        return homeFacts(for: device, now: now).compactMap { source -> HomeCandidate? in
+            var item = homeLinked(source, for: device, now: now)
+            guard (item.expiresAt ?? .distantFuture) > now else { return nil }
+            item.id = Host.digest(workspaceID.uuidString + "/" + item.id)
+            item.version = Host.digest(item.id + "/" + item.version)
+            guard seen.insert(item.id).inserted else { return nil }
+            return item
+        }
+    }
+
+    /// Called inside prepareWorkspaceCommit after authorization changes. The
+    /// index is updated in the source transaction, even with no Home clients.
+    /// Stream previews and side-table writes never trigger this path.
+    mutating func reconcileHome(now: Date, force: Bool = false) {
+        guard let workspaceID, context.homeWaiting != nil,
+              force || context.homeRevision != app.revision else { return }
+        context.homeRevision = app.revision
+        if let ids = context.homePageReviews, !ids.isEmpty {
+            context.homePageReviews = ids.filter { components.receipts[$0]?["status"] == .string("waiting") }
+        }
+        if homeAgent?.workspace != workspaceID { homeAgent = nil }
+        guard homeAgent != nil || homeEventLinks != nil || context.homeWaiting?.isEmpty == false ||
+                context.homePageReviews?.isEmpty == false || !components.rules.isEmpty else { return }
+        var ledger = homeAgent ?? HomeAgentLedger(workspace: workspaceID)
+        let peers = Set(app.devices.map(\.id))
+        ledger.devices.formIntersection(peers)
+        ledger.claims.removeAll { now.timeIntervalSince($0) >= 86400 }
+        if let until = ledger.settings.pausedUntil, until <= now {
+            ledger.settings.pausedUntil = nil
+            ledger.settings.version += 1
+        }
+        var versions = Set<String>()
+        var authorized: [UUID: Set<String>] = [:]
+        var wake: Date?
+        func consider(_ date: Date?) {
+            if let date, date > now, date < (wake ?? .distantFuture) { wake = date }
+        }
+        if ledger.settings.enabled {
+            consider(ledger.settings.pausedUntil)
+            consider(nextHomeFactCheck(after: now))
+            for device in peers {
+                for item in homeCandidates(for: device, now: now) {
+                    authorized[device, default: []].insert(item.version)
+                    guard versions.insert(item.version).inserted else { continue }
+                    var entry = ledger.entries[item.version] ?? .init()
+                    if let until = entry.snoozedUntil, until <= now {
+                        entry.snoozedUntil = nil
+                        entry.read = false
+                    }
+                    ledger.entries[item.version] = entry
+                    consider(entry.snoozedUntil)
+                    consider(item.expiresAt)
+                    if let event = item.eventDate {
+                        consider(event)
+                        consider(event.addingTimeInterval(-3600))
+                        if entry.delivery == nil && !ledger.devices.isEmpty {
+                            consider(ledger.claims.last?.addingTimeInterval(1800))
+                            if ledger.claims.count >= 3 { consider(ledger.claims.first?.addingTimeInterval(86400)) }
+                        }
+                    }
+                }
+            }
+        }
+        ledger.entries = ledger.entries.filter { versions.contains($0.key) }
+        ledger.conversations.removeAll { record in
+            guard peers.contains(record.owner) else { return true }
+            guard let version = record.value.itemVersion else { return false }
+            return authorized[record.owner]?.contains(version) != true
+        }
+        ledger.nextCheck = wake
+        if homeAgent != nil || !ledger.entries.isEmpty || wake != nil { homeAgent = ledger }
+    }
+
+    func homeSnapshot(for device: UUID, now: Date) throws -> HomeAgentSnapshot {
+        try requirePairedDevice(device)
+        guard let workspaceID else { throw Abort(.conflict) }
+        var result = HomeAgentSnapshot(workspaceID: workspaceID, revision: app.revision)
+        guard let ledger = homeAgent, ledger.workspace == workspaceID else { return result }
+        result.settings = ledger.settings
+        result.settings.notifications = ledger.devices.contains(device)
+        result.modelAvailable = HomeInference.profile(ledger.settings.modelID, in: app) != nil
+        guard ledger.active(now) else { return result }
+        let candidates = homeCandidates(for: device, now: now)
+        result.items = candidates.filter { ledger.visible($0, now: now) }.map { source in
+            var item = HomeAgentItem(id: source.id, version: source.version, kind: source.kind)
+            item.chatID = source.chatID
+            item.taskID = source.taskID
+            item.areaID = source.areaID
+            item.projectID = source.projectID
+            item.pageID = source.pageID
+            item.receiptID = source.receiptID
+            item.connectionID = source.connectionID
+            item.count = source.count
+            item.expiresAt = source.expiresAt
+            item.eventDate = source.eventDate
+            item.previousEventDate = source.previousEventDate
+            let entry = ledger.entries[source.version]
+            item.isRead = entry?.read == true
+            item.eligible = ledger.eligible(source, for: device, now: now)
+            item.suggested = ledger.settings.suggestions && result.modelAvailable &&
+                entry?.assessedBy == ledger.settings.modelID && entry?.suggested == true
+            return item
+        }.sorted { a, b in
+            if (a.kind == .meeting) != (b.kind == .meeting) { return a.kind == .meeting }
+            let left = min(a.eventDate ?? .distantFuture, a.expiresAt ?? .distantFuture)
+            let right = min(b.eventDate ?? .distantFuture, b.expiresAt ?? .distantFuture)
+            if left != right { return left < right }
+            if a.suggested != b.suggested { return a.suggested }
+            if a.count != b.count { return a.count > b.count }
+            return a.id < b.id
+        }
+        let visible = Set(result.items.map(\.version))
+        result.conversations = ledger.conversations.compactMap { record in
+            guard record.owner == device, record.value.itemVersion.map(visible.contains) ?? true else { return nil }
+            return record.value
+        }
+        return result
+    }
+}
