@@ -1,0 +1,133 @@
+import AidesCore
+import Foundation
+
+private struct HomeRuleSource {
+    let id: UUID
+    let binding: ComponentBinding
+    let version: Int
+    let name: String?
+    let connection: UUID?
+
+    /// Rule names are management labels visible in the paired account
+    /// directory. Classify before shortening. Never use a label as evidence,
+    /// as a link to a different source or as part of a model request.
+    private static func label(_ text: String?) -> String? {
+        guard let text, text.utf8.count <= 512, ModelContent.classify(text) == .ordinary,
+              text.range(of: #"[\p{C}@/\\]"#, options: .regularExpression) == nil else { return nil }
+        let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !line.isEmpty else { return nil }
+        return line.count <= 48 ? line : String(line.prefix(47)) + "…"
+    }
+
+    init?(_ id: UUID, raw: CJ, in state: ServerState, now: Date) {
+        guard raw["id"]?.uuid == id, raw["workspace"]?.uuid == state.workspaceID,
+              let version = raw["version"]?.intValue, let device = raw["device"]?.uuid,
+              (try? state.requirePairedDevice(device)) != nil,
+              let key = raw["binding"]?.uuid, state.bindingInTime(key, now: now),
+              let binding = state.bindings?.first(where: { $0.id == key && $0.enabled }),
+              binding.kind == .connector, binding.projects.isEmpty,
+              binding.area == raw["area"]?.uuid, binding.version == raw["bindingVersion"]?.intValue,
+              (try? state.requireMember(binding.component, in: binding.area)) != nil,
+              let settings = state.components.settings[key], let operation = raw["operation"]?.stringValue,
+              settings["operations"]?.strings.contains(operation) == true,
+              let descriptor = state.installed?[binding.component]?.definition(binding)?["operations"]?.list.first(where: {
+                  $0["id"] == .string(operation) && $0["availability"]?.strings.contains("automation") == true
+              }) else { return nil }
+        if let actor = raw["approvedBy"]?.uuid, (try? state.requirePairedDevice(actor)) == nil { return nil }
+        if let executor = raw["executor"]?.uuid {
+            guard state.devices?.host == executor, (try? state.requirePairedDevice(executor)) != nil,
+                  state.devices?.profiles.contains(where: { $0.id == executor && $0.verifiedHost == true }) == true
+            else { return nil }
+        }
+        self.id = id
+        self.binding = binding
+        self.version = version
+        self.name = Self.label(raw["name"]?.stringValue)
+        // Mixed connectors can also have independent local operations.
+        self.connection = descriptor["connection"] == nil ? nil : settings["connection"]?.uuid
+    }
+
+    var pin: String {
+        "\(id)/\(version)/\(binding.id)/\(binding.version)/\(binding.generation?.uuidString ?? "")/\(name ?? "")"
+    }
+}
+
+extension ServerState {
+    /// Only a configured grant expiry can wake an otherwise idle workspace.
+    /// OAuth refresh timing, retry dates and estimated account dates are not
+    /// evidence of a problem and belong to their original owners.
+    func nextHomeFactCheck(after now: Date) -> Date? {
+        var next: Date?
+        func consider(_ seconds: Int?) {
+            guard let seconds else { return }
+            let date = Date(timeIntervalSince1970: Double(seconds))
+            if date > now, date < (next ?? .distantFuture) { next = date }
+        }
+        for raw in components.rules.values {
+            guard raw["enabled"] == .bool(true) || raw["status"] == .string("interrupted"),
+                  raw["trigger"] != .string("record"),
+                  let id = raw["binding"]?.uuid, let settings = components.settings[id] else { continue }
+            consider(settings["expires"]?.intValue)
+            if let connection = settings["connection"]?.uuid, accountState(connection) == .active {
+                consider(components.connections[connection]?["expiresAt"]?.intValue)
+            }
+        }
+        return next
+    }
+
+    func homeAutomationFacts(now: Date) -> [HomeCandidate] {
+        var grouped: [UUID: [HomeRuleSource]] = [:]
+        var result: [HomeCandidate] = []
+        for (id, raw) in components.rules {
+            guard raw["trigger"] != .string("record"), raw["current"] == nil,
+                  let status = raw["status"]?.stringValue else { continue }
+            if status == "interrupted" || (status == "failed" && raw["network"] != .bool(true)) {
+                if let item = homeFailedAutomation(id, raw: raw, now: now) { result.append(item) }
+                continue
+            }
+            guard raw["enabled"] == .bool(true), ["ready", "completed", "queued", "failed"].contains(status),
+                  let budget = raw["budget"]?.intValue, let spent = raw["spent"]?.intValue, spent < budget,
+                  let source = HomeRuleSource(id, raw: raw, in: self, now: now), let key = source.connection,
+                  let row = components.connections[key], row["id"]?.uuid == key,
+                  row["workspace"]?.uuid == workspaceID, row["entry"]?.text == source.binding.entry,
+                  row["installation"]?.text == source.binding.component, trustsCredential(row) else { continue }
+            let state = accountState(key)
+            let expired = row["expiresAt"]?.intValue.map { Double($0) <= now.timeIntervalSince1970 } ?? false
+            guard state == .reauthorizationRequired || (state == .active && expired) else { continue }
+            grouped[key, default: []].append(source)
+        }
+        for (connection, sources) in grouped {
+            guard let link = accounts.links[connection], link.cleanup == nil else { continue }
+            let ordered = sources.sorted { $0.id < $1.id }
+            let areas = Set(ordered.map(\.binding.area)).count
+            let evidence = areas > 1 ? [
+                "One connection requires reauthorization.",
+                "\(ordered.count) configured automations depend on this connection across \(areas) areas.",
+                "The user can review the connection in Accounts. No automatic recovery is confirmed."
+            ] : []
+            let pins = [link.generation.uuidString] + ordered.map(\.pin)
+            guard let version = try? TaskBasis.fingerprint(pins) else { continue }
+            result.append(HomeCandidate(id: "connection/\(connection)", version: version, kind: .connection,
+                                        connectionID: connection, count: ordered.count, evidence: evidence,
+                                        sourceNames: Array(ordered.compactMap(\.name).prefix(6))))
+        }
+        return result
+    }
+
+    /// Interrupted operations have no verified outcome. Never announce that
+    /// they failed or suggest a retry, and never surface a normal backoff.
+    private func homeFailedAutomation(_ id: UUID, raw: CJ, now: Date) -> HomeCandidate? {
+        guard let source = HomeRuleSource(id, raw: raw, in: self, now: now),
+              let rule = try? automation(raw), rule.current == nil, rule.pending.isEmpty,
+              let event = rule.events.last(where: { $0.started != nil }),
+              (rule.status == .interrupted && !rule.enabled) ||
+              (rule.status == .failed && rule.enabled && rule.trigger != .schedule &&
+               rule.retryAfter == nil && event.outcome == .failed),
+              let binding = try? activeBinding(rule.binding),
+              let lock = try? automationLock(binding: binding, operation: rule.operation, input: rule.input,
+                  device: rule.device, model: rule.model, executor: rule.executor, recipient: rule.recipient),
+              lock == rule.lock else { return nil }
+        return HomeCandidate(id: "automation/\(id)/\(event.id)", version: "\(source.version)/\(rule.status.rawValue)",
+                             kind: .automation, areaID: rule.area)
+    }
+}

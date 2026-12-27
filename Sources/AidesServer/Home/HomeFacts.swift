@@ -1,0 +1,104 @@
+import AidesCore
+import Foundation
+
+extension ServerState {
+    /// The two sets are acceleration hints only. A stale entry can never grant
+    /// access or make a decision actionable after the source changed.
+    func homeFacts(for device: UUID, now: Date) -> [HomeCandidate] {
+        guard workspaceID != nil, (try? requirePairedDevice(device)) != nil else { return [] }
+        let waiting = context.homeWaiting ?? Set(runs.indices.filter { runs[$0].status == .waiting })
+        var result = waiting.compactMap { index -> HomeCandidate? in
+            guard runs.indices.contains(index) else { return nil }
+            return homeTask(runs[index], for: device, now: now)
+        }
+        let pages = context.homePageReviews ?? Set(components.receipts.keys)
+        for id in pages {
+            if let review = homePage(id, for: device, now: now) { result.append(review) }
+        }
+        result.append(contentsOf: homeAutomationFacts(now: now))
+        return result.sorted { $0.id < $1.id }
+    }
+
+    func homeTask(_ run: Run, for device: UUID, now: Date) -> HomeCandidate? {
+        guard run.status == .waiting, let request = context.requests[run.id],
+              let attempt = request.attemptID, request.scope.workspaceID == workspaceID,
+              request.sensitiveReply == nil, request.selection?.messageOnly != true,
+              request.selection?.selectedOnly != true, request.needsNewApproval != true,
+              context.mail[run.id] == nil, pendingChatAttachments?[run.id] == nil,
+              context.forgotten[run.inputMessageID] == nil,
+              includesOriginal(run.inputMessageID, through: request.cutoff),
+              (try? requirePairedDevice(request.deviceID)) != nil,
+              let chat = app.chats.first(where: { $0.id == run.chatID && $0.archivedAt == nil }),
+              let scope = try? resolve(chat), request.accepts(scope),
+              let input = try? run.acceptedInput(in: chat, request: request).message,
+              input.privateReplyExpiry == nil, CloudBoundary.classify(input.text) == .ordinary,
+              (try? request.steering.validateDevices(in: self)) != nil else { return nil }
+
+        // A waiting run alone is not proof of a live approval. In particular,
+        // never downgrade an expired or revoked component review to a generic
+        // request to take action.
+        let key = "task/\(run.id)/\(attempt)"
+        if run.error == "componentApproval" {
+            guard let (id, row) = try? componentReview(run.id, device: device),
+                  row["operationID"]?.uuid == id, row["task"]?.uuid == run.id,
+                  let deadline = homeReviewDeadline(row, now: now),
+                  let digest = row["digest"]?.stringValue else { return nil }
+            return HomeCandidate(id: "\(key)/\(id)", version: digest, kind: .approval,
+                                 chatID: chat.id, taskID: run.id, areaID: scope.areaID, projectID: scope.projectID,
+                                 receiptID: id, expiresAt: deadline)
+        }
+
+        // The check and edit journals, not the text of an error, own their
+        // approval and expiry details. Offer only a link back to the task.
+        if request.projectWork != nil, (try? Policy().current(request, in: self)) == nil { return nil }
+        if let edit = request.editIntent {
+            guard let grant = editFolders?[edit.project], grant.workspace == workspaceID,
+                  grant.area == edit.area, grant.grantor == edit.target, grant.binding.revision == edit.revision,
+                  edit.setting == chat.approval, (try? requirePairedDevice(grant.grantor)) != nil else { return nil }
+        }
+        guard run.error != "componentUnknown", request.handoffDigest == nil else { return nil }
+        return HomeCandidate(id: key, version: request.followUps?.last?.requestID.uuidString ?? attempt.uuidString,
+                             kind: .waiting, chatID: chat.id, taskID: run.id,
+                             areaID: scope.areaID, projectID: scope.projectID)
+    }
+
+    private func homePage(_ id: UUID, for device: UUID, now: Date) -> HomeCandidate? {
+        guard let workspaceID, let row = components.receipts[id], let page = row["page"]?.uuid,
+              let area = row["area"]?.uuid, let version = row["pageVersion"]?.intValue,
+              let grant = row["pageGrant"]?.stringValue, let digest = row["digest"]?.stringValue,
+              let deadline = homeReviewDeadline(row, now: now) else { return nil }
+        var lookup: [String: CJ] = ["workspaceID": .id(workspaceID), "area": .id(area),
+                                     "binding": .id(page), "version": .int(version)]
+        lookup["project"] = row["project"]
+        // Reuse the exact review check, including project, execution device,
+        // retained source, original arguments and binding generations. Neither
+        // the review details nor the per-device approval proof leave this call.
+        guard (try? reviewPage(id, payload: .object(lookup), device: device)) != nil else { return nil }
+        return HomeCandidate(id: "page/\(id)", version: "\(grant)/\(digest)", kind: .approval,
+                             areaID: area, projectID: row["project"]?.uuid, pageID: page,
+                             receiptID: id, expiresAt: deadline)
+    }
+
+    private func homeReviewDeadline(_ row: CJ, now: Date) -> Date? {
+        guard row["status"] == .string("waiting"), row["approved"] == nil,
+              row["mail"] == nil, row["driveView"] == nil, row["gmailView"] == nil,
+              row["serviceView"] == nil, row["draftView"] == nil, row["modelTask"] == nil,
+              let binding = row["binding"]?.uuid,
+              let stamp = row["timestamp"]?.intValue, Double(stamp) <= now.timeIntervalSince1970 else { return nil }
+        if let executor = row["executionDevice"]?.uuid, (try? requirePairedDevice(executor)) == nil { return nil }
+        var deadline = Date(timeIntervalSince1970: Double(stamp) + OperationLimits.approvalLifetime)
+        for source in [binding, row["page"]?.uuid].compactMap({ $0 }) {
+            let settings = components.settings[source]
+            if let expiry = settings?["expires"]?.intValue {
+                deadline = min(deadline, Date(timeIntervalSince1970: Double(expiry)))
+            }
+            if let connection = settings?["connection"]?.uuid {
+                guard accountState(connection) == .active else { return nil }
+                if let expiry = components.connections[connection]?["expiresAt"]?.intValue {
+                    deadline = min(deadline, Date(timeIntervalSince1970: Double(expiry)))
+                }
+            }
+        }
+        return now < deadline ? deadline : nil
+    }
+}
