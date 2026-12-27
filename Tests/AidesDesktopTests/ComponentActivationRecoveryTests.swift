@@ -36,7 +36,7 @@ struct ComponentActivationRecoveryTests {
                     return JSON.object(["workspaceID": .string(workspace.uuidString), "memberships": .bool(true),
                                         "areaEnabled": .bool(true), "revision": .number(Double(revision)),
                                         "installations": .array([item]), "bindings": .array([])])
-                        .updating("activationVersion", api)
+                        .updating("activationVersion", api).updating("featureSwitchVersion", api)
                 case "join":
                     #expect(api != .number(1))
                     #expect(input["workspaceID"] == .string(workspace.uuidString))
@@ -47,7 +47,7 @@ struct ComponentActivationRecoveryTests {
                     return .object([:])
                 case "activationPreview":
                     let row = JSON.object(["kind": .string("skill"), "entry": .string("example"), "status": .string("disabled")])
-                    return scoped.updating("entries", .array([row])).updating("digest", .string(String(repeating: "e", count: 64)))
+                    return scoped.updating("featureSwitchVersion", api).updating("entries", .array([row])).updating("digest", .string(String(repeating: "e", count: 64)))
                 case "activate":
                     #expect(input["intent"]?["enabled"]?["skill:example"] == .bool(false))
                     member = true

@@ -55,7 +55,7 @@ struct ComponentFeatureWindowTests {
         let installed = JSON.object(["id": .string(UUID().uuidString), "entry": .string("plan"), "kind": .string("skill"),
                                      "version": .number(1), "enabled": .bool(true), "installation": .string(id),
                                      "area": .string(area.id.uuidString)])
-        let catalog = JSON.object(["activationVersion": .number(1), "revision": .number(2),
+        let catalog = JSON.object(["activationVersion": .number(1), "featureSwitchVersion": .number(1), "revision": .number(2),
                                    "workspaceID": .string(UUID().uuidString), "memberships": .bool(true),
                                    "areaEnabled": .bool(true), "installations": .array([item]), "bindings": .array([installed])])
         var toggled = false
@@ -74,7 +74,7 @@ struct ComponentFeatureWindowTests {
             let waiting = JSON.object(["kind": .string("view"), "entry": .string("results"),
                                        "status": .string("unavailable"), "reason": .string("dependency"),
                                        "dependencies": .array([.string("connector:stream")])])
-            return JSON.object(request).updating("digest", .string("preview")).updating("entries", .array([blocked, active, waiting]))
+            return JSON.object(request).updating("featureSwitchVersion", .number(1)).updating("digest", .string("preview")).updating("entries", .array([blocked, active, waiting]))
         }
         await client.refresh()
         let target = try #require(ComponentSetupTarget(item, device: device, reset: workspace.workspaceResetRevision))

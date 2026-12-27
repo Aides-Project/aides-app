@@ -14,6 +14,9 @@ struct ComponentActivationClientTests {
         var generation = UUID()
         var revision = 37
         var version: JSON? = .number(1)
+        var switches: JSON? = .number(1)
+        var previewSwitches: JSON? = .number(1)
+        var history = "first"
         var calls = [String]()
         var dropped = false
         var duringWrite: (@MainActor () async throws -> Void)?
@@ -54,6 +57,7 @@ struct ComponentActivationClientTests {
                         "workspaceID": .string(workspace.uuidString), "revision": .number(Double(revision)),
                         "installations": .array([item]), "bindings": .array(committed == nil || mismatched ? [] : [connector]),
                         "datasets": .array(committed == nil ? [] : [data])]).updating("activationVersion", version)
+                        .updating("featureSwitchVersion", switches)
                 }
                 #expect(input["hostCapabilities"] == HostCapability.advertisement)
                 #expect(!input.items("presentationVersions").isEmpty)
@@ -66,7 +70,8 @@ struct ComponentActivationClientTests {
                     let resource: JSON = .object(["create": .bool(true), "key": .string("calendar"),
                                                   "permissions": .array([.string("read")])])
                     let source = connector.updating("status", .string("ready")).updating("resources", .array([resource]))
-                    return JSON.object(common).updating("entries", .array([source]))
+                    return JSON.object(common).updating("entries", .array([source.updating("history", .string(history))]))
+                        .updating("featureSwitchVersion", previewSwitches)
                         .updating("digest", .string(String(repeating: "a", count: 64)))
                 case "activate":
                     try await duringWrite?()
@@ -88,6 +93,70 @@ struct ComponentActivationClientTests {
                 }
             }
         }
+    }
+
+    @Test func activationV1AloneAllowsOnlyTheFirstFullReview() async throws {
+        let host = Host()
+        host.switches = nil
+        host.previewSwitches = nil
+        let client = host.makeClient()
+        await client.refresh()
+        #expect(client.supportsActivation && !client.supportsFeatureSwitches)
+        let target = host.target
+        for key in ["enabled", "operations", "sources", "bindings", "configurations", "datasets", "repair"] {
+            let intent = JSON.object([key: key == "repair" ? .bool(true) : .object([:])])
+            await #expect(throws: ComponentActivationError.self) {
+                try await ComponentActivationReview.preview(client, target: target, intent: intent)
+            }
+        }
+        #expect(host.calls == ["catalog"])
+        let first = JSON.object(["timeZone": .string("UTC")])
+        for history in ["removed", "reviewed", "legacy", ""] {
+            host.history = history
+            await #expect(throws: ComponentActivationError.self) {
+                try await ComponentActivationReview.preview(client, target: target, intent: first)
+            }
+        }
+        host.history = "first"
+        let review = try await ComponentActivationReview.preview(client, target: target, intent: first)
+        #expect(review.supported(by: client))
+        _ = try await review.commit(client, journal: .init(client: client, target: target, store: nil))
+        #expect(client.isMember(host.item))
+        let calls = host.calls
+        await #expect(throws: ComponentActivationError.self) {
+            try await ComponentActivationReview.preview(client, target: target, intent: first)
+        }
+        #expect(host.calls == calls)
+        #if DEBUG
+        let source = ComponentActivationSource(workspace: Workspace(preview: true), client: client, item: host.item, row: host.connector)
+        #expect(source == nil)
+        #endif
+    }
+
+    @Test func bothCatalogAndCurrentPreviewMustAuthorizeFeatureChanges() async throws {
+        let host = Host()
+        let client = host.makeClient()
+        await client.refresh()
+        let target = host.target
+        let intent = JSON.object(["repair": .bool(true), "operations": .object(["calendar": .array([.string("list")])])])
+        for value: JSON? in [nil, .number(2), .bool(true), .string("1")] {
+            host.previewSwitches = value
+            await #expect(throws: ComponentActivationError.self) {
+                try await ComponentActivationReview.preview(client, target: target, intent: intent)
+            }
+        }
+        host.previewSwitches = .number(1)
+        let review = try await ComponentActivationReview.preview(client, target: target, intent: intent)
+        #expect(review.supported(by: client))
+        #expect(review.fields["featureSwitchVersion"] == nil)
+        let epoch = client.epoch
+        host.switches = nil
+        await client.refresh(force: true)
+        #expect(client.epoch == epoch && !review.supported(by: client))
+        await #expect(throws: ComponentActivationError.self) {
+            try await review.commit(client, journal: .init(client: client, target: target, store: nil))
+        }
+        #expect(!host.calls.contains("activate"))
     }
 
     @Test func oneConfirmationEvenWhenAcknowledgementIsLost() async throws {
@@ -328,6 +397,7 @@ extension ComponentActivationClientTests {
             #expect(fields["action"] == .string("catalog"))
             return .object(["workspaceID": .string(host.workspace.uuidString), "revision": .number(1),
                             "memberships": .bool(true), "areaEnabled": .bool(true), "installations": .array([item]),
+                            "activationVersion": .number(1), "featureSwitchVersion": .number(1),
                             "bindings": .array(catalog.grants)])
         }
         let workspace = Workspace(preview: true)

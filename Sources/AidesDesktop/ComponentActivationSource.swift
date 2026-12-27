@@ -17,7 +17,8 @@ final class ComponentActivationSource: Identifiable {
     private var serial = UUID()
 
     init?(workspace: Workspace, client: ComponentClient, item: ComponentJSON, row: ComponentJSON) {
-        guard let area = client.area, client.project == nil, client.isMember(item), client.areaEnabled,
+        guard client.supportsFeatureSwitches, let area = client.area, client.project == nil,
+              client.isMember(item), client.areaEnabled, !client.isPaused(item), client.installations.contains(item),
               let revision = client.revision, row.text("kind") == "connector",
               let entry = item["manifest"]?.items("connectors").first(where: { $0["id"] == row["entry"] })
         else { return nil }
@@ -52,7 +53,8 @@ final class ComponentActivationSource: Identifiable {
     }
 
     func current(_ client: ComponentClient) -> Bool {
-        connection == workspace.connectionRevision && epoch == client.epoch && revision == client.revision
+        client.supportsFeatureSwitches && client.areaEnabled && connection == workspace.connectionRevision &&
+            epoch == client.epoch && revision == client.revision
     }
 
     static func selection(_ value: ComponentJSON, in intent: ComponentJSON) throws -> ComponentJSON {
@@ -144,7 +146,7 @@ final class ComponentActivationSource: Identifiable {
                 let summary = ComponentActivationCopy.confirmation(rows, item: item, workspace: workspace, client: client, source: selected)
                 return ComponentConfirmation(title: ccText("Enable selected access?", "启用所选权限？"),
                     summary: summary, button: ccText("Enable", "启用")) { [self] in
-                    guard nonce == serial, current(client), target.valid(in: workspace) else { throw ComponentActivationError.changed }
+                    guard nonce == serial, current(client), target.valid(in: workspace), review.supported(by: client) else { throw ComponentActivationError.changed }
                     try await confirm(review)
                 }
             } catch {

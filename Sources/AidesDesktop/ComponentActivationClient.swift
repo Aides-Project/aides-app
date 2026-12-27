@@ -2,10 +2,12 @@ import AidesCore
 import Foundation
 
 enum ComponentActivationError: LocalizedError {
-    case changed, unknown, access, selection, unverified, invalid
+    case changed, unknown, access, selection, unverified, invalid, upgrade
 
     var errorDescription: String? {
         switch self {
+        case .upgrade: ccText("Update Aides on the workspace host to change individual features without changing other permissions.",
+                              "请更新工作区主机上的 Aides，以便单独修改功能并保留其他权限。")
         case .changed: ccText("Setup changed. Review the latest settings before continuing.", "设置已变化，请重新核对后再继续。")
         case .unknown: ccText("The host has not confirmed this change. Check the result before saving again.", "主机尚未确认本次更改。请先核实结果，再决定是否重新保存。")
         case .access: ccText("Access is unavailable. Check the account, device and resource permissions.", "访问不可用，请检查账户、设备和资源权限。")
@@ -29,6 +31,28 @@ enum ComponentActivationError: LocalizedError {
 extension ComponentClient {
     var supportsFeatureSwitches: Bool {
         supportsActivation && catalog?["featureSwitchVersion"] == .number(1)
+    }
+
+    // An activation-v1 host can add an installation after a full first-use
+    // review. Its repair planner may silently change unrelated grants. Never
+    // send a scoped edit to it, even for an installation without bindings.
+    func permitsActivation(_ item: ComponentJSON, intent: ComponentJSON, preview: ComponentJSON? = nil) -> Bool {
+        guard supportsActivation, areaEnabled, !isPaused(item), let keys = intent.objectValue?.keys else { return false }
+        if supportsFeatureSwitches {
+            return preview == nil || preview?["featureSwitchVersion"] == .number(1)
+        }
+        guard catalog?["featureSwitchVersion"] == nil,
+              item["memberAreas"]?.arrayValue != nil, !isMember(item),
+              catalog?["bindings"]?.arrayValue != nil,
+              !bindings.contains(where: { $0["installation"] == item["id"] }),
+              keys.allSatisfy({ $0 == "timeZone" }) else { return false }
+        guard let preview else { return true }
+        guard preview["featureSwitchVersion"] == nil, let rows = preview["entries"]?.arrayValue,
+              !rows.isEmpty else { return false }
+        return rows.allSatisfy { row in
+            row.text("history") == "first" && row["binding"] == nil &&
+                !row.flag("shouldDisable") && !row.flag("restoring") && !row.flag("unchanged")
+        }
     }
 
     var supportsActivation: Bool {
@@ -156,6 +180,8 @@ final class ComponentActivationReview {
               let revision = client.revision, revision >= 0, revision < Int.max, matching.count == 1,
               let item = matching.first, let version = item["manifest"]?["version"], version.stringValue?.isEmpty == false,
               intent.objectValue != nil else { throw ComponentActivationError.changed }
+        guard client.permitsActivation(item, intent: intent) else { throw ComponentActivationError.upgrade }
+        let featureVersion = client.catalog?["featureSwitchVersion"]
         var fields: Payload = [
             "workspaceID": workspace, "area": .string(area.uuidString), "installation": .string(target.id.uuidString),
             "generation": .string(target.generation.uuidString), "version": version, "activationVersion": .number(1),
@@ -171,9 +197,16 @@ final class ComponentActivationReview {
               Set(keys).count == keys.count,
               entries.allSatisfy({ ["ready","review","needsChoice","disabled","unavailable"].contains($0.text("status")) })
         else { throw ComponentActivationError.changed }
+        guard featureVersion == client.catalog?["featureSwitchVersion"],
+              client.permitsActivation(item, intent: intent, preview: plan) else { throw ComponentActivationError.upgrade }
         fields["digest"] = digest
         fields["requestID"] = .string(UUID().uuidString)
         return .init(fields: fields, plan: plan, epoch: epoch, target: target, revision: revision)
+    }
+
+    func supported(by client: ComponentClient) -> Bool {
+        guard let intent = fields["intent"], let item = client.installations.first(where: target.matches) else { return false }
+        return client.permitsActivation(item, intent: intent, preview: plan)
     }
 
     func commit(_ client: ComponentClient, journal: ComponentActivationJournal) async throws -> ComponentJSON {
@@ -181,6 +214,7 @@ final class ComponentActivationReview {
               client.supportsActivation, client.areaEnabled, client.catalog?["workspaceID"] == fields["workspaceID"],
               client.area?.uuidString == fields["area"]?.stringValue,
               client.installations.filter(target.matches).count == 1 else { throw ComponentActivationError.changed }
+        guard supported(by: client) else { throw ComponentActivationError.upgrade }
         consumed = true
         try journal.begin(fields)
         defer { journal.end() }
