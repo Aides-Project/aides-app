@@ -60,7 +60,7 @@ struct ProjectEditLocalPlan {
         let names = commands.flatMap { [$0.input.name, $0.input.destination].compactMap { $0 } }
         guard (step == 0 ? intent.covers(names) : intent.directoryPath == nil), Set(try names.map { try ProjectRelativePath($0).key }).count == names.count,
               names.allSatisfy({ ProjectEditRiskPolicy.target($0) != .blocked }) else { throw ProjectIO.changed }
-        let dependency = try step == 0 ? nil : ProjectEditStep(step, grant: grant, intent: intent, history: history)
+        let dependency = try step == 0 ? nil : ProjectEditStepDependency(step, grant: grant, intent: intent, history: history)
         let prior = dependency?.prior ?? history.filter { $0.plan.run == intent.task && $0.action == .apply }
             .sorted { $0.revision < $1.revision }.flatMap { $0.plan.items }
         var targets = [UUID: ProjectEditTarget]()

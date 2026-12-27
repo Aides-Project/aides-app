@@ -86,7 +86,7 @@ extension OperationGateway {
         if !decision.selected.isEmpty {
             let history = try journal.batches(project: scope.grant.project)
             try batch.rejectUnresolvedOverlap(history)
-            let prior = try ProjectEditStepDependency.recheck(batch, intent: scope.intent, history: history)
+            let prior = try ProjectEditStepDependencyDependency.recheck(batch, intent: scope.intent, history: history)
             let items = batch.plan.items
             let risk = ProjectEditRiskPolicy.risk(items, prior: prior)
             guard try policy.editRule(grant: scope.grant, setting: scope.intent.setting,

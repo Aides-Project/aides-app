@@ -223,7 +223,7 @@ struct RemoteEditDisk {
         if decision?.selected.isEmpty != true {
             let all = try journal.batches(project: grant.project)
             try batch.rejectUnresolvedOverlap(all)
-            let prior = try ProjectEditStep.recheck(batch, intent: intent, history: all)
+            let prior = try ProjectEditStepDependency.recheck(batch, intent: intent, history: all)
             let items = batch.plan.items
             let risk = ProjectEditRiskPolicy.risk(items, prior: prior)
             let rule = try gateway.policy.editRule(grant: grant, setting: intent.setting,

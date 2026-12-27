@@ -22,7 +22,7 @@ extension ServerState {
 /// Only the execution owner can establish exact continuity, using its private
 /// journal. A fresh model offer alone cannot authorize overwriting a version
 /// that a person or another task installed between two steps.
-struct ProjectEditStep {
+struct ProjectEditStepDependency {
     let prior: [ProjectEditItem]
     private var latest = [String: ProjectEditVersion]()
 
