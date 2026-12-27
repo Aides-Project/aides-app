@@ -52,14 +52,21 @@ struct FileSuiteIntegrationTests {
             let registry = ComponentRegistry(workspace:f.service.host.directory, testImports:true)
             let area = try #require(f.chat.areaID)
             try LocalImport.makeDirectory(registry.data)
-            let bindings = try await store.update { state -> [String:Access] in
+            try await store.update { state in
                 var devices = DeviceBoard()
                 devices.host = f.owner
                 devices.profiles = [DeviceProfile(f.owner, alias:"Isolated Mac", enabled:true)]
                 state.devices = devices
                 state.contextRevision = 0
+            }
+            let names = ["documents", "spreadsheets", "presentations", "pdf", "files"]
+            for name in names {
+                let package = try ComponentArchive.unpack(Data(contentsOf:root.appending(path:name + ".zip")))
+                try await f.service.installFixtureArchive(package, as: f.owner)
+            }
+            let bindings = try await store.update { state -> [String:Access] in
                 var result = [String:Access]()
-                for name in ["documents", "spreadsheets", "presentations", "pdf", "files"] {
+                for name in names {
                     let folder = f.root.appending(path:name)
                     try LocalImport.makeDirectory(folder)
                     if name == "pdf" {
@@ -67,20 +74,16 @@ struct FileSuiteIntegrationTests {
                             try FileManager.default.copyItem(at:root.appending(path:file), to:folder.appending(path:file))
                         }
                     }
-                    let package = try ComponentArchive.unpack(Data(contentsOf:root.appending(path:name + ".zip")))
-                    func json(_ path: String) throws -> CJ {
-                        try JSONDecoder().decode(CJ.self, from:#require(package.files[path]))
-                    }
-                    let manifest = try json("component.json")
-                    let entry = try #require(manifest["connectors"]?.list.first)
-                    let definition = try json(entry.field("entry"))
-                    let skill = try #require(manifest["skills"]?.list.first?["id"])
+                    let package = try #require(state.installed?.values.first { $0.manifest.id == name })
+                    try registry.verifyContents(package)
+                    let id = package.storageKey
+                    // Only the original local format skill can receive a file
+                    // grant. Provider-specific skills remain unbound.
+                    let definition = try package.fixtureConnector(name)
+                    let skill = try #require(package.manifest.skills?.first { $0.requires == ["connector:" + name] })
                     let ops = try #require(definition["operations"]?.list.filter {
                         $0["availability"]?.strings.contains("agent") == true
                     }.compactMap { $0["id"] })
-                    try registry.install(package, state:&state)
-                    let id = try #require(state.installed?.first { $0.value.manifest.id == name }?.key)
-                    try registry.verifyContents(try #require(state.installed?[id]))
                     state.components.areaMembers = [area:Array(state.installed!.keys)]
                     func grant(_ actions: Set<String>) throws -> CJ {
                         let value = ComponentFileGrant(pin:try ComponentFilePin.choose(folder,directory:true), actions:actions,
@@ -96,7 +99,7 @@ struct FileSuiteIntegrationTests {
                         "operations":.array(ops)]),registry:registry)
                     let source = try #require(state.bindings?.last)
                     try state.saveBinding(.object(["installation":.string(id),"area":.id(area),"kind":.string("skill"),
-                        "entry":skill,"connector":.id(source.id)]),registry:registry)
+                        "entry":.string(skill.id),"connector":.id(source.id)]),registry:registry)
                     result[name] = Access(folder:folder,connector:source.id,skill:try #require(state.bindings?.last?.id))
                 }
                 return result
