@@ -102,6 +102,9 @@ extension OperationGateway {
         var results = WorkspaceCandidates()
         for adapter in WorkspaceAdapters.all {
             if let kind = search.kind, !adapter.kinds.contains(kind) { continue }
+            // A broad search may still have legitimate non-history targets.
+            if reader.request?.basis?.recall == .excluded,
+               adapter.kinds.contains(.message) || adapter.kinds.contains(.memory) { continue }
             try Task.checkCancellation()
             let current = await store?.snapshot() ?? state
             try reader.recheck(caller, gateway: self, in: current)

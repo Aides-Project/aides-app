@@ -97,13 +97,6 @@ struct TaskContext {
         matches(question, #"上次|之前|回顾|earlier|last time|previous|recall|remember"#)
     }
 
-    /// Only the user's own request can ask to cross-reference selections
-    /// with saved context. A filename, excerpt or tool response cannot.
-    static func combinesMemory(_ question: String) -> Bool {
-        guard question.utf8.count <= 2048 else { return false }
-        return matches(question, #"(?:结合|沿用|对照|根据|参照)(?:本?项目的?|我[们的]*)?(?:记忆|上次|之前|以往|已保存)|\b(?:using|use|apply|against|with|compare to)\s+(?:(?:my|our|the|project)\s+)*(?:saved|prior|previous|last|memor(?:y|ies))\b"#)
-    }
-
     /// A broken adjacency still allows an independently named saved fact.
     /// Require a subject in the current question, never in a retrieved hint.
     static func namesFact(_ question: String, topic: String, value: String) -> Bool {

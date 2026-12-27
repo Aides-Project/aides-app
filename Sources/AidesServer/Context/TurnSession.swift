@@ -293,7 +293,7 @@ struct TurnSession: Sendable {
         // attachments are not implicit requests for more personal context.
         let selectedFacts = Set((selection?.workspaceSources ?? []).filter { $0.kind == .memory }.map(\.id))
         let eligible = catalog.notes.filter { $0.type == .instruction || !selectedFacts.contains($0.id) }
-        let blend = local && TaskContext.combinesMemory(question)
+        let blend = local && request.basis?.recall == .compare
         let hints = blend ? base.attachments.compactMap { $0.text.map { String($0.prefix(500)) } } : []
         items = try NoteSource(notes: eligible, question: ([question]+hints).joined(separator:" "), cutoff: request.cutoff,
                                excluded: recent).items(in: request.scope, purpose: .reply, budget: 4096)

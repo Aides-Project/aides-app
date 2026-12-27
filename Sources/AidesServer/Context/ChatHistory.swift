@@ -120,7 +120,7 @@ struct ChatHistory {
 
     init(_ state: ServerState, chat: Chat, before index: Int, work: Run, local: Bool) {
         let request = state.context.requests[work.id]
-        let messages = chat.messages.prefix(index)
+        let messages = chat.messages.prefix(request?.basis?.recall == .excluded ? 0 : index)
         let replies = state.runs.filter { $0.chatID == chat.id }
         var byUser: [UUID: Run] = [:]
         for task in replies {

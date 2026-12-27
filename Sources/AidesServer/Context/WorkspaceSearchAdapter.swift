@@ -114,9 +114,11 @@ struct WorkspaceReadBasis: Codable, Sendable {
         adapter.kinds.map(\.rawValue).sorted().joined(separator: "/")
     }
 
-    init(in state: ServerState, scope: ResolvedScope? = nil, local: Bool = true, cloudLookup: Bool = false) throws {
+    init(in state: ServerState, scope: ResolvedScope? = nil, local: Bool = true, cloudLookup: Bool = false,
+         recall: Bool = true) throws {
         var entries: [String: [String: String]] = [:]
         for adapter in WorkspaceAdapters.all {
+            if !recall && (adapter.kinds.contains(.memory) || adapter.kinds.contains(.message)) { continue }
             entries[Self.name(adapter)] = try adapter.freeze(in: state)
         }
         grants = entries
@@ -141,7 +143,7 @@ struct WorkspaceReadBasis: Codable, Sendable {
             if local { return scope?.path.contains(note.scope) != true && note.modelContentLevel != .credential }
             return note.eligible && note.source == nil && note.modelContentLevel == .ordinary
         }
-        let otherChats = state.runs.contains { run in
+        let otherChats = recall && state.runs.contains { run in
             run.chatID != scope?.chatID && run.status == .completed &&
             state.context.traces[run.id]?.restricted == false &&
             state.app.chats.contains { $0.id == run.chatID && $0.archivedAt == nil }

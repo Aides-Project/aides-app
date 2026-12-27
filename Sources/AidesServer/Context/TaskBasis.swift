@@ -59,6 +59,7 @@ struct TaskBasis: Codable, Sendable {
     }
     // Absent on pre-upgrade turns. Resume must never infer a new ceiling.
     var workspaceRead: WorkspaceReadBasis?
+    var recall: RecallPolicy?
     var displayWidgetStamp: String?
 
     static func fingerprint(_ value: some Encodable) throws -> String {
@@ -111,6 +112,11 @@ extension ContextRequest {
               work.chatID == chat.id, work.matches(message) else {
             throw StorageError("The original request could not be verified.")
         }
+        let recall = RecallPolicy(message.text)
+        if recall == .excluded, selection?.reference != nil ||
+            selection?.workspaceSources?.contains(where: { $0.kind == .memory || $0.kind == .message }) == true {
+            throw StorageError("Remove the prior source or clarify which material to use.")
+        }
         let approved = Set(selection?.approved ?? [])
         let local = model.kind.isLocal
         let report = selection?.analysisConnector != nil || selection?.reportCanvas != nil
@@ -127,6 +133,7 @@ extension ContextRequest {
         var grants = [String: String]()
         var selected = [UUID]()
         for note in state.context.notes.values where scope.path.contains(note.scope) &&
+            (recall != .excluded || note.type == .instruction) &&
             note.availableForRead(through: cutoff) &&
             (local || (note.eligible && approved.contains(note.id))) {
             notes[note.id.uuidString] = try TaskBasis.fingerprint(note)
@@ -185,12 +192,13 @@ extension ContextRequest {
             let stamp = try state.analysisWidgetGrant(id, scope: scope).stamp
             basis?.displayWidgetStamp = stamp
         }
+        basis?.recall = recall
         if !skipCatalog, !report, sensitiveReply == nil, work.handoffID == nil, projectWork == nil,
            selection?.analysisDocuments == nil, selection?.canvasSummary == nil, selection?.canvasRevision == nil,
            local || selection?.lookup == true || selection?.workspaceSources != nil ||
             (try? AreaHandoffIntent.parse(message.text, areas: state.app.areas)) != nil {
             let workspaceRead = try WorkspaceReadBasis(in: state, scope: scope, local: local,
-                cloudLookup: work.approvedCloud && selection?.lookup == true)
+                cloudLookup: work.approvedCloud && selection?.lookup == true, recall: recall != .excluded)
             basis?.workspaceRead = workspaceRead
         }
         for source in selection?.workspaceSources ?? [] {

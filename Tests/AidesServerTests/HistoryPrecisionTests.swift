@@ -26,8 +26,8 @@ struct HistoryPrecisionTests {
         let base = try ChatContextPreparation.prepare(work:claim.run,model:f.model,snapshot:state)
         var session = try await TurnSession(request,latest:fixedState(state),work:claim.run,model:f.model,
                                              registry:chat.registry,base:base)
-        let planner = try session.plan(.lookup,model:f.model)
-        #expect(try !planner.input.reviewableText().contains("search_memory"))
+        #expect(!session.needsLookup)
+        #expect(throws: StorageError.self) { try session.plan(.lookup,model:f.model) }
         await #expect(throws: (any Error).self) {
             try await session.evaluate(#"{"requests":[{"op":"search_memory","query":"JL82"}]}"#,latest:fixedState(state))
         }

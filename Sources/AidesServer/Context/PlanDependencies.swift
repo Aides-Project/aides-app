@@ -217,6 +217,12 @@ struct TurnAccess {
               let chat = state.app.chats.first(where: { $0.id == work.chatID }) else {
             throw StorageError("The operation does not belong to this chat or model.")
         }
+        if request.basis?.recall == nil, let original = chat.messages.first(where: { $0.id == request.origin }),
+           RecallPolicy(original.text) == .excluded {
+            // An attempt frozen before per-turn exclusions may already
+            // contain verified evidence. Do not resume that wider grant.
+            throw StorageError("The source selection changed. Review the request and send it again.")
+        }
         self.local = local
         lookupAllowed = local || request.selection?.lookup == true
         selectedSkill = request.selection?.skill

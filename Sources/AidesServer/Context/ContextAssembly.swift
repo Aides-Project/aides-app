@@ -25,7 +25,7 @@ extension TurnSession {
         }
         if let id = request.selection?.reference { dependencies.mandatory.insert(.selectedMessage(id)) }
         var derived = [SourceLocation: Set<SourceUse>]()
-        if local, !lookup, !privateTurn, TaskContext.combinesMemory(base.currentMessage.text) {
+        if local, !lookup, !privateTurn, request.basis?.recall == .compare {
             let references = items.filter { $0.kind == .reference && !mailSources.contains($0.source.id) &&
                 $0.source.workspaceSource?.kind != .memory }.prefix(3)
             let hints = references.map { String($0.text.prefix(500)) }
