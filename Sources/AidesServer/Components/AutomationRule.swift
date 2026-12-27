@@ -332,7 +332,8 @@ extension ServerState {
               (op["execution"]?["refresh"] != .bool(true) && !HostCapability.isSync(op["execution"])) || model == nil, let schema = op["input"] else { throw Abort(.forbidden) }
         try ComponentSchema.check(input, schema)
         var pins = [try TaskBasis.fingerprint(binding), try TaskBasis.fingerprint(settings), generation.uuidString,
-                    try TaskBasis.fingerprint(op), try TaskBasis.fingerprint(input), device.uuidString]
+                    try TaskBasis.fingerprint(ActivationChoice.reviewedOperation(op)),
+                    try TaskBasis.fingerprint(input), device.uuidString]
         // Old grants had no routing pins. Keep their original fingerprint
         // and invocation identity instead of migrating them to a new device.
         if let executor {
