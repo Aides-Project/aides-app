@@ -20,6 +20,31 @@ extension EnvironmentValues {
     }
 }
 
+/// The declarative "sheet" is an inline editor. Its Back button retains the
+/// fields, so its enclosing native sheet still needs to know about edits.
+/// Keep only field names, never another copy of mail, contacts or credentials.
+struct InlineComponentDraft {
+    private var fields = Set<String>()
+    var dirty: Bool { !fields.isEmpty }
+
+    mutating func reset(_ nodes: [ComponentJSON]) {
+        for node in nodes {
+            fields.remove(node.fieldID)
+            reset(node.items("children"))
+        }
+    }
+
+    mutating func edit(_ node: ComponentJSON, value: ComponentJSON?, defaults: ComponentJSON?) {
+        let key = node.fieldID
+        guard !key.isEmpty, node.text("type") != "search", node.text("action").isEmpty else { return }
+        if value == defaults?[key] || (defaults?[key] == nil && value == .string("")) {
+            fields.remove(key)
+        } else {
+            fields.insert(key)
+        }
+    }
+}
+
 struct ComponentRenderer: View {
     @Environment(\.desktopTypography) private var typography
     @Environment(\.selectionContext) private var selectionContext
@@ -96,6 +121,7 @@ struct ComponentRenderer: View {
     @Environment(\.recordOffer) private var offer
 
     @ViewState private var editing: ComponentJSON?
+    @ViewState private var inlineDraft = InlineComponentDraft()
     @ViewState private var submittedRow: ComponentJSON?
     @Environment(\.componentReference) private var reference
 
@@ -144,6 +170,7 @@ struct ComponentRenderer: View {
         }
         .frame(maxWidth:.infinity,alignment:.leading)
         .buttonStyle(.desktopFlat)
+        .preference(key: SettingsDraftKey.self, value: inlineDraft.dirty)
         .alert(L10n.text("Discard unsaved changes?"), isPresented: Binding(
             get: { replacement != nil }, set: { if !$0 { replacement = nil } }
         ), presenting:replacement) { pending in
@@ -172,8 +199,8 @@ struct ComponentRenderer: View {
         .onChange(of: cards) {
             if cards?.canCreate == false { editing = nil; submittedRow = nil }
         }
-        .onChange(of: binding) { replacement = nil }
-        .onChange(of: page.content) { replacement = nil }
+        .onChange(of: binding) { replacement = nil; inlineDraft = InlineComponentDraft() }
+        .onChange(of: page.content) { replacement = nil; inlineDraft = InlineComponentDraft() }
         .onChange(of:drive?.paging.generation) { submittedRow = nil }
         .onChange(of: resultAction) {
             if userEdited != nil && resultAction == nil { submittedRow = nil; replacement = nil }
@@ -189,6 +216,7 @@ struct ComponentRenderer: View {
             self.editing = nil
             submittedRow = nil
             state = ComponentPage.reset(editing.items("children"),in:state,defaults:page.content["state"])
+            inlineDraft.reset(editing.items("children"))
         }
         .environment(\.componentMessages, page.localized ? page.copy : nil)
         .environment(\.layoutDirection, page.copy.direction)
@@ -285,19 +313,24 @@ struct ComponentRenderer: View {
     }
 
     private func userInput(_ node: ComponentJSON) -> Binding<ComponentJSON> {
-        guard let userEdited else { return inputState }
+        guard userEdited != nil || editing != nil else { return inputState }
         return Binding(get: { state }, set: { next in
             let changed = state[node.fieldID] != next[node.fieldID]
             inputState.wrappedValue = next
-            if changed { userEdited(node) }
+            if changed { trackEdit(node, value: next[node.fieldID]) }
         })
+    }
+
+    private func trackEdit(_ node: ComponentJSON, value: ComponentJSON?) {
+        userEdited?(node)
+        if editing != nil { inlineDraft.edit(node, value: value, defaults: page.content["state"]) }
     }
 
     private func value(_ node: ComponentJSON) -> Binding<String> {
         let key = node.fieldID
         return Binding(get: { state[key]?.printable ?? "" }, set: {
             state = state.updating(key, .string($0))
-            userEdited?(node)
+            trackEdit(node, value: .string($0))
         })
     }
 
@@ -526,7 +559,7 @@ struct ComponentRenderer: View {
             return AnyView(TextField(title,text:value(node),axis:.vertical)
                 .lineLimit(2...8).desktopInput(.multiline).accessibilityLabel(title))
         case "toggle":
-            return AnyView(Toggle(title,isOn:Binding(get:{state.flag(key)},set:{state = state.updating(key,.bool($0)); userEdited?(node)})).toggleStyle(.switch))
+            return AnyView(Toggle(title,isOn:Binding(get:{state.flag(key)},set:{state = state.updating(key,.bool($0)); trackEdit(node, value: .bool($0))})).toggleStyle(.switch))
         case "picker":
             let labels = node.strings("optionLabels")
             let options = node.strings("options").enumerated().map { index, value in

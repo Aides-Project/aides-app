@@ -5,6 +5,23 @@ import Testing
 @testable import AidesDesktop
 
 struct ComponentEditorDepartureTests {
+    @Test func inlineSheetDraftTracksOnlyTypedDataAndTheSavedSection() {
+        let title = ComponentJSON.object(["type": .string("input"), "id": .string("title")])
+        let note = ComponentJSON.object(["type": .string("multiline"), "id": .string("note")])
+        let original = ComponentJSON.object(["title": .string("Initial")])
+        var draft = InlineComponentDraft()
+        draft.edit(title.updating("type", .string("search")), value: .string("filter"), defaults: original)
+        draft.edit(title.updating("action", .string("search")), value: .string("filter"), defaults: original)
+        #expect(!draft.dirty)
+        draft.edit(title, value: .string("Edit"), defaults: original)
+        draft.edit(note, value: .string("保留"), defaults: original)
+        #expect(draft.dirty)
+        draft.reset([.object(["children": .array([title])])])
+        #expect(draft.dirty)
+        draft.edit(note, value: .string(""), defaults: original)
+        #expect(!draft.dirty)
+    }
+
     @Test func bloggerTracksEditsRelativeToTheOpenedCopy() throws {
         let target = try #require(BloggerEditor.Target(.object(["resource": .string("12"), "id": .string("34")])))
         var editor = BloggerEditor()
