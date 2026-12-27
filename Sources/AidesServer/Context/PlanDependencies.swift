@@ -13,7 +13,6 @@ enum SourceUse: Hashable, Sendable {
     case skill(UUID, Int, MethodUse)
     case note(UUID, Int)
     case history(UUID, MessageRole, String)
-    case summary(UUID, Int)
     case selectedMessage(UUID)
     case record(UUID)
     case attachmentStatus(UUID)
@@ -119,7 +118,7 @@ struct PlanDependencies: Sendable {
 private extension SourceUse {
     var usesHistory: Bool {
         switch self {
-        case .history, .historyAvailable, .summary: true
+        case .history, .historyAvailable: true
         default: false
         }
     }
@@ -131,7 +130,6 @@ struct TurnAccess {
     let catalog: TurnCatalog
     let history: ChatHistory?
     let reference: Message?
-    let summaries: [UUID: TurnSummary]
     let priorAttachment: UUID?
     let fullDocuments: Set<UUID>
     let local: Bool
@@ -179,7 +177,6 @@ struct TurnAccess {
         if !includeHistory && !includeAttachments {
             priorAttachment = nil
             history = nil
-            summaries = [:]
             return
         }
         guard let index = chat.messages.firstIndex(where: { $0.id == request.origin && $0.role == .user }) else {
@@ -188,14 +185,8 @@ struct TurnAccess {
         priorAttachment = includeAttachments ? chat.messages.prefix(index).last { $0.attachments?.isEmpty == false }?.id : nil
         if includeHistory {
             history = ChatHistory(state, chat: chat, before: index, work: work, local: local)
-            let old = Set(history?.earlier.map(\.id) ?? [])
-            summaries = old.isEmpty ? [:] : state.context.summaries.filter {
-                local && $0.value.chatID == chat.id && old.contains($0.value.user) &&
-                    $0.value.revision <= request.cutoff && state.context.forgotten[$0.value.user] == nil
-            }
         } else {
             history = nil
-            summaries = [:]
         }
     }
 
@@ -253,8 +244,6 @@ struct TurnAccess {
                 guard catalog.notes.contains(where: { $0.id == id && $0.version == version }) else { throw changed }
             case let .history(id, role, text):
                 guard let message = messages[id], message.role == role, message.text == text else { throw changed }
-            case let .summary(id, revision):
-                guard summaries[id]?.revision == revision else { throw changed }
             case let .record(token):
                 guard record?.token == token else { throw changed }
             case let .selectedMessage(id):

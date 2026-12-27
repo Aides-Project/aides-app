@@ -66,8 +66,8 @@ struct VerifiedEvidence: Codable, Sendable {
             case .memoryAvailable: self = .memoryAvailable
             case .historyAvailable: self = .historyAvailable
             case let .record(token): self = .record(token)
-            case .attachmentStatus, .selectedMessage, .summary:
-                // The planner never receives attachments, cross-chat references or summaries.
+            case .attachmentStatus, .selectedMessage:
+                // The planner never receives attachments or cross-chat references.
                 throw CheckpointError()
             }
         }

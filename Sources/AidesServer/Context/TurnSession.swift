@@ -125,13 +125,10 @@ struct TurnSession: Sendable {
         items = try NoteSource(notes: catalog.notes, question: clues, cutoff: request.cutoff,
                                excluded: recent).items(in: request.scope, purpose: .reply, budget: 4096)
         let used = Set(items.compactMap { state.context.notes[$0.source.id]?.source })
+        // Goals are quotations from these same originals. A summary's
+        // recency alone is not evidence that it belongs in this reply.
         for message in history.search(question) where !used.contains(message.id) && message.id != selection?.reference {
             addHistory(message, full: false)
-        }
-        for turn in access.summaries.values.sorted(by: { $0.revision > $1.revision })
-            .filter({ !used.contains($0.user) && $0.user != selection?.reference }).prefix(3) {
-            add(.history, .init(turn.user), "Earlier user goal", turn.excerpt,
-                use: .summary(turn.reply, turn.revision))
         }
         if let message = access.reference, !recent.contains(message.id) {
             add(.reference, .init(message.id), "Selected message · " + message.role.rawValue, message.text,
