@@ -79,6 +79,31 @@ struct ChatFollowUpFlowTests {
         #expect(ChatFollowUpFlow(chat:chat,state:state).byOrigin.isEmpty)
     }
 
+    @Test func rejectedSideAnswerDoesNotMarkTheWholeMessageUnused() throws {
+        var (chat,state) = fixture()
+        var request = ChatFollowUp(id:UUID(),chatID:chatID,taskID:task,originMessageID:origin.id,
+                                   attemptID:attempt,mode:.steer,text:"插问：一打是多少？继续用中文。",
+                                   sequence:1,status:.unapplied,queuedTaskID:nil)
+        request.progress = TaskProgress(workspaceID:workspace,taskID:task,chatID:chatID,originMessageID:origin.id,
+                                        attemptID:attempt,sequence:1,status:.running,phase:.started,
+                                        verified:0,missing:0,date:.now)
+        request.continued = true
+        state.chatFollowUps = [request]
+        state.tasks[0].status = .completed
+        chat.messages.append(Message("两份报告均已核对。",role:.assistant,id:task))
+        state.chats = [chat]
+        let restored = try JSONDecoder().decode(AppState.self,from:JSONEncoder().encode(state))
+        let display = ChatFollowUpFlow(chat:chat,state:restored,workspaceID:workspace)
+        let receipt = try #require(display.byOrigin[origin.id]?.first)
+        #expect(receipt.text == request.text && receipt.answer == nil)
+        #expect(receipt.status == .unapplied && receipt.continued == true)
+        #expect(display.visibleMessages(in:chat.messages).map(\.text) == [origin.text,"两份报告均已核对。"])
+        request.continued = nil
+        state.chatFollowUps = [request]
+        let ordinary = ChatFollowUpFlow(chat:chat,state:state,workspaceID:workspace)
+        #expect(ordinary.byOrigin[origin.id]?.first?.continued == nil)
+    }
+
     @Test func repeatedProgressIsCompactAndADifferentWorkspaceCannotSupplyAnAnswer() throws {
         let (chat, initial) = fixture()
         var state = initial

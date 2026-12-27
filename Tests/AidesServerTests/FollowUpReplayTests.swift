@@ -11,6 +11,15 @@ import Testing
 struct FollowUpReplayTests {
     @Test(arguments:["apples","tail","implicit","plain","combined","reminder","retain","language","brief"],[false,true])
     func independentAnswerReachesOnlyTheLocalSuccessor(_ sample: String, _ restart: Bool) async throws {
+        try await replay(sample, restart, invalidSide: false)
+    }
+
+    @Test(arguments:["language","brief","plain"],[false,true])
+    func invalidSideReplyKeepsOnlyTheVerifiedMainAmendment(_ sample: String, _ restart: Bool) async throws {
+        try await replay(sample, restart, invalidSide: true)
+    }
+
+    private func replay(_ sample: String, _ restart: Bool, invalidSide: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let reminder = sample == "reminder" || sample == "retain"
@@ -45,8 +54,9 @@ struct FollowUpReplayTests {
             question = "How many wheels does a bicycle have?"
             supplement = "Side question: " + question
         }
-        let combined = ["combined", "language", "brief"].contains(sample)
-        let afterDispatch = sample == "apples" || sample == "plain" || combined || reminder
+        let combined = !invalidSide && ["combined", "language", "brief"].contains(sample)
+        let afterDispatch = !invalidSide && (sample == "apples" || sample == "plain" || combined || reminder)
+        let change = sample == "language" ? ["继续用中文。"] : sample == "brief" ? ["Then continue briefly."] : []
         let next = sample == "apples" ? "刚才插问的答案是什么？只答数字，没有依据答 NONE。" : "复述刚才插问的答复，然后给出清单里的编号。"
         let marker = sample == "apples" ? String(Int.random(in:10000000...99999999)) : "Side answer " + String(UUID().uuidString.prefix(8))
         let answer = "1. 取票。2. 排队。3. 出示编号 MU58。" + (sample == "combined" ? "WY14" : "")
@@ -91,12 +101,19 @@ struct FollowUpReplayTests {
                     let assistant = try #require(history.first { $0.sourceMessageID == parent.run.id })
                     #expect(user.role == .user && assistant.role == .assistant)
                     #expect(user.localOnly == true && assistant.localOnly == true)
-                    #expect(user.text.contains(original) && user.text.contains(question))
+                    #expect(user.text.contains(original))
                     #expect(!user.text.contains(marker) && !input.applicationInstructions.contains(marker))
-                    let first = try #require(assistant.text.range(of:marker))
-                    let last = try #require(assistant.text.range(of:answer))
-                    #expect(first.upperBound <= last.lowerBound)
-                    #expect(body.components(separatedBy:marker).count == 2)
+                    if invalidSide {
+                        let text = try ModelContext.priorUserText(original,updates:change)
+                        #expect(user.text == text && assistant.text == answer)
+                        #expect(!body.contains(question) && !body.contains(marker) && !body.contains("[R1]"))
+                    } else {
+                        #expect(user.text.contains(question))
+                        let first = try #require(assistant.text.range(of:marker))
+                        let last = try #require(assistant.text.range(of:answer))
+                        #expect(first.upperBound <= last.lowerBound)
+                        #expect(body.components(separatedBy:marker).count == 2)
+                    }
                     output = "Successor complete."
                 } else if input.currentMessage.text == original {
                     let count = steps.withLock { $0.append("main"); return $0.count }
@@ -106,6 +123,9 @@ struct FollowUpReplayTests {
                     }
                     if sample == "tail" {
                         #expect(input.userUpdates.contains { $0.contains("不要省略最后的编号") })
+                    }
+                    if invalidSide {
+                        #expect(input.userUpdates == change && !body.contains(question))
                     }
                     #expect(!body.contains(next) && !body.contains(marker))
                     if combined {
@@ -125,7 +145,7 @@ struct FollowUpReplayTests {
                     #expect(input.currentMessage.role == .user && input.localOnly)
                     #expect(input.history.isEmpty && input.attachments.isEmpty && input.blocks.isEmpty)
                     #expect(!body.contains("MU58") && !body.contains("不要省略最后的编号"))
-                    output = marker
+                    output = invalidSide ? marker + " [R1]" : marker
                 }
                 return ModelOutput(text:output,inputTokens:nil,outputTokens:nil)
             })
@@ -143,7 +163,15 @@ struct FollowUpReplayTests {
         let state = await live.store.snapshot()
         let accepted = state.chatState(for:f.owner).chatFollowUps
         let receipt = try #require(accepted.first)
-        #expect(receipt.answer == (combined ? nil : marker) && receipt.continued == true && receipt.status == .applied)
+        #expect(receipt.answer == (combined || invalidSide ? nil : marker) && receipt.continued == true)
+        #expect(receipt.status == (invalidSide ? .unapplied : .applied))
+        if invalidSide {
+            let pin = try #require(state.context.requests[parent.run.id])
+            let item = try #require(pin.followUps?.first)
+            #expect(item.questionDelivery == .separate && item.steeringText == change.first)
+            #expect(item.sideReplyID != nil && item.sideReplyID == item.sideDispatchID && item.sideReplyDigest == nil)
+            #expect(pin.steeredReplyID != nil && pin.steeredReplyID != item.sideReplyID)
+        }
         if reminder {
             let pin = try #require(state.context.requests[parent.run.id])
             let item = try #require(pin.followUps?.first)
@@ -167,7 +195,7 @@ struct FollowUpReplayTests {
         if restart { try await submit(live,text:next) }
         let successor = try #require(try await live.store.claimQueuedReply())
         if !restart { #expect(successor.run.id == accepted.last?.queuedTaskID) }
-        if combined {
+        if combined || (invalidSide && !change.isEmpty) {
             let ready = await live.store.snapshot()
             let chat = try #require(ready.app.chats.first { $0.id == f.chat.id })
             let before = try #require(chat.messages.firstIndex { $0.id == successor.origin })
@@ -179,6 +207,16 @@ struct FollowUpReplayTests {
             withdrawn.context.forgotten[receipt.id] = true
             let rebuilt = try ChatContextPreparation.prepare(work: successor.run, model: model, snapshot: withdrawn)
             #expect(rebuilt.history.isEmpty)
+            if invalidSide {
+                var tampered = ready
+                tampered.context.requests[parent.run.id]?.followUps?[0].display.answer = marker
+                let altered = try ChatContextPreparation.prepare(work:successor.run,model:model,snapshot:tampered)
+                #expect(altered.history.isEmpty)
+                var missing = ready
+                missing.context.requests[parent.run.id]?.followUps?[0].sideReplyID = nil
+                let incomplete = try ChatContextPreparation.prepare(work:successor.run,model:model,snapshot:missing)
+                #expect(incomplete.history.isEmpty)
+            }
         }
         #expect(await run(live,models,successor) == .completed)
         #expect(steps.withLock { $0 } == order + ["successor"])
