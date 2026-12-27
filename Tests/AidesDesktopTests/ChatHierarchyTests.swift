@@ -32,6 +32,26 @@ struct ChatHierarchyTests {
         #expect(state.models.first?.name == "Note · Model · 4-bit")
     }
 
+    @Test func referencesOnlyAddContextForMatchingLiveNames() {
+        let area = Area(name: "Lab", icon: .book, sortOrder: 0)
+        let project = Project(name: "Study", areaID: area.id)
+        let home = Chat(title: "Notes", role: .task)
+        let first = Chat(title: "Notes", role: .project, projectID: project.id, areaID: area.id)
+        let second = Chat(title: "Notes", role: .project, projectID: project.id, areaID: area.id)
+        var state = AppState()
+        state.areas = [area]
+        state.projects = [project]
+        state.chats = [home, first]
+        #expect(ChatReferenceNames(state).title(first) == "Notes (Lab / Study)")
+        state.chats.append(second)
+        let names = ChatReferenceNames(state)
+        #expect(names.title(first) != names.title(second))
+        #expect(!names.title(home).contains("#"))
+        state.chats[1].archivedAt = .now
+        state.chats[2].archivedAt = .now
+        #expect(ChatReferenceNames(state).title(home) == "Notes")
+    }
+
     @Test func searchShowsTheSameProviderAndBillingAsReview() throws {
         var state = AppState()
         let plan = CloudPreviewData.save(.chatGPTSubscription, to: &state)

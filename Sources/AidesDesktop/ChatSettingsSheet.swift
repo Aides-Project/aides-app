@@ -154,8 +154,9 @@ struct ChatSettingsSheet: View {
                 switch edit {
                 case .archive(let id, _, _):
                     if let chat = workspace.state.chats.first(where: { $0.id == id }) {
-                        Label(chatTitle(chat), systemImage: "bubble.left")
-                            .accessibilityLabel(L10n.text("Chat") + ", " + chatTitle(chat))
+                        let name = ChatReferenceNames(workspace.state).title(chat)
+                        Label(name, systemImage: "bubble.left")
+                            .accessibilityLabel(L10n.text("Chat") + ", " + name)
                             .fixedSize(horizontal: false, vertical: true)
                         if let date = chat.messages.last?.createdAt {
                             let value = date.formatted(.dateTime.year().month(.abbreviated).day().hour().minute().locale(L10n.locale))

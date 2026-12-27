@@ -40,6 +40,8 @@ struct ChatContextPicker: View {
     @ViewState private var previewErrors = [UUID: String]()
     @ViewState private var previewTasks = [UUID: Task<Void, Never>]()
     @ViewState private var search = ""
+    @ViewState private var reload = 0
+    @ViewState private var canRetry = false
     @FocusState private var finding: Bool
 
     private var live: Bool {
@@ -84,6 +86,7 @@ struct ChatContextPicker: View {
     }
 
     var body: some View {
+        let names = ChatReferenceNames(workspace.state)
         VStack(alignment: .leading, spacing: 10) {
             DesktopSectionHeader(L10n.text("Context for next message"))
             if let options, live {
@@ -91,7 +94,7 @@ struct ChatContextPicker: View {
                 Form {
                     Section {
                         if let origin { Text(verbatim: origin).desktopUIFont(.body, weight: .semibold) }
-                        SettingsDetail(L10n.text("Chat"), value: chatTitle(chat))
+                        SettingsDetail(L10n.text("Chat"), value: names.title(chat))
                         SettingsDetail(L10n.text("Model"), value: model.localPickerName)
                         if model.kind.isLocal {
                             SettingsDetail(L10n.text("Workspace host"), value: ModelHost.label(workspace))
@@ -132,8 +135,9 @@ struct ChatContextPicker: View {
                     Section {
                         let visible = ChatReviewOptions.visible(options.items, search: search, requested: requested?.id,
                                                                 approved: selection.approved)
-                        if visible.isEmpty && !search.trimmed.isEmpty {
-                            Text(L10n.text("No matching sources."))
+                        if !search.trimmed.isEmpty && !visible.contains(where: { $0.displayTitle.localizedStandardContains(search.trimmed) }) {
+                            Text(visible.isEmpty ? L10n.text("No matching sources.") :
+                                ccText("No matches. Selected sources remain visible.", "没有匹配项，仍显示已选来源。"))
                         }
                         ForEach(visible) { item in optionRow(item) }
                         ForEach(options.unavailableAccounts ?? []) { issue in
@@ -172,7 +176,7 @@ struct ChatContextPicker: View {
                             let none = DesktopOption<UUID?>(nil, L10n.text("None"))
                             let chats = workspace.state.chats.filter { $0.archivedAt == nil }
                             DesktopPicker(L10n.text("Chat"), selection: $fromChat, options: [none] + chats.map {
-                                DesktopOption(Optional($0.id), chatTitle($0))
+                                DesktopOption(Optional($0.id), names.title($0))
                             })
                             .onChange(of: fromChat) { old, _ in if old != nil { selection.reference = nil } }
                             if let source = workspace.state.chats.first(where: { $0.id == fromChat && $0.archivedAt == nil }) {
@@ -201,7 +205,12 @@ struct ChatContextPicker: View {
                 Text(L10n.text("Review sources after a model or permission change.")).foregroundStyle(DesktopSecondary())
                 Spacer()
             } else if let error {
-                ScrollView { Text(verbatim: error).foregroundStyle(DesktopWarning()) }
+                ScrollView {
+                    Text(verbatim: error).foregroundStyle(DesktopWarning())
+                    if canRetry {
+                        Button(L10n.text("Retry")) { reload += 1 }.buttonStyle(.desktopFlat)
+                    }
+                }
             } else {
                 ProgressView(L10n.text("Checking selected sources")).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -228,7 +237,9 @@ struct ChatContextPicker: View {
             previewTasks.removeAll()
             previews.removeAll()
         }
-        .task {
+        .task(id: reload) {
+            error = nil
+            canRetry = false
             do {
                 opened = target
                 guard live else { return }
@@ -271,6 +282,7 @@ struct ChatContextPicker: View {
             } catch {
                 guard live, !Task.isCancelled else { return }
                 self.error = L10n.error(error.localizedDescription)
+                canRetry = true
             }
         }
     }
@@ -385,6 +397,39 @@ struct ChatContextPicker: View {
     }
 }
 
+/// A short ID appears only when the visible project and Area still collide.
+struct ChatReferenceNames {
+    private let titles: [UUID: String]
+
+    init(_ state: AppState) {
+        let chats = state.chats.filter { $0.archivedAt == nil }
+        let byName = Dictionary(grouping: chats, by: chatTitle)
+        var result = [UUID: String]()
+        for (name, group) in byName where group.count > 1 {
+            let scopes = Dictionary(grouping: group) { chat in
+                let project = state.projects.first { $0.id == chat.projectID }
+                let areaID = project?.areaID ?? chat.areaID
+                let area = state.areas.first { $0.id == areaID }?.name
+                let root = area ?? (areaID == nil && chat.projectID == nil ? L10n.text("Home") : nil)
+                return [root, project?.name].compactMap { $0 }.joined(separator: " / ")
+            }
+            for (scope, duplicates) in scopes {
+                for chat in duplicates {
+                    let context = scope.isEmpty ? name : "\(name) (\(scope))"
+                    result[chat.id] = duplicates.count > 1 || scope.isEmpty ?
+                        context + " #" + chat.id.uuidString.prefix(8) : context
+                }
+            }
+        }
+        titles = result
+    }
+
+    func title(_ chat: Chat) -> String {
+        if chat.title.trimmed.isEmpty { return L10n.text("New Chat") }
+        return titles[chat.id] ?? chatTitle(chat)
+    }
+}
+
 enum ChatReviewOptions {
     /// Keep every approved item visible during filtering so the review cannot
     /// conceal a previously authorized source. Filtering never changes the grant.
@@ -406,22 +451,31 @@ struct UsedContext: View {
     @ViewState private var hasContext = false
     @ViewState private var trace: ContextTrace?
     @ViewState private var loaded: ChatSourceScope?
+    @ViewState private var failed = false
+    @ViewState private var retryID = 0
 
     private struct Request: Equatable {
         let message: UUID
         let session: ChatSession?
         let expandedScope: ChatSourceScope?
+        let retryID: Int
     }
 
     var body: some View {
         let scope = ChatSourceScope(workspace, messageID)
-        let request = Request(message: messageID, session: scope.session, expandedScope: expanded ? scope : nil)
+        let request = Request(message: messageID, session: scope.session, expandedScope: expanded ? scope : nil, retryID: retryID)
         let chinese = DesktopLocalization.shared.language.resolved == .simplifiedChinese
         Group {
-            if hasContext, scope.session != nil {
+            if failed, scope.session != nil {
+                Button(ccText("Retry loading sources", "重新读取来源")) { retryID += 1 }
+                    .desktopLink().desktopUIFont(.callout)
+            } else if hasContext, scope.session != nil {
                 DisclosureGroup(L10n.text("Context used"), isExpanded: $expanded) {
                     if loaded == scope, let trace {
                         VStack(alignment: .leading, spacing: 6) {
+                            if trace.calls > 1 {
+                                Text(verbatim: ccText("\(trace.calls) model requests", "调用模型 \(trace.calls) 次"))
+                            }
                             ForEach(trace.attachmentLabels ?? [], id: \.self) { Text(verbatim: $0) }
                             ForEach(trace.sources.filter { $0.kind != .progress }) { source in
                                 ChatSourceButton(workspace: workspace, messageID: messageID, key: source.id, source: source) {
@@ -439,11 +493,12 @@ struct UsedContext: View {
             // revision change must not refetch the trace for every old reply.
             trace = nil
             loaded = nil
+            failed = false
             guard !workspace.isPreview, request.session != nil else { hasContext = false; return }
             let value: ContextTrace? = try? await workspace.authenticated().get(["context","trace",messageID.uuidString])
             guard !Task.isCancelled, request.session == ChatSession(workspace) else { return }
-            guard let value else { hasContext = false; expanded = false; return }
-            hasContext = !value.sources.isEmpty || !value.omissions.isEmpty || value.calls > 1 ||
+            guard let value else { hasContext = false; failed = true; return }
+            hasContext = value.sources.contains(where: { $0.kind != .progress }) || !value.omissions.isEmpty || value.calls > 1 ||
                 value.attachmentLabels?.isEmpty == false
             if request.expandedScope == ChatSourceScope(workspace, messageID) {
                 loaded = scope
