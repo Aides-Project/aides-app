@@ -47,7 +47,9 @@ struct ProjectTrelloColumns: View {
                     ForEach(board.lists,id:\.fieldID) { list in
                         VStack(alignment:.leading,spacing:8) {
                             Text(verbatim:list.text("title")).desktopUIFont(.headline)
-                            Text(verbatim:list.fieldID).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                            if board.lists.contains(where: { $0.fieldID != list.fieldID && $0["title"] == list["title"] }) {
+                                Text(verbatim:list.fieldID).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                            }
                             if writable { gap(list,after:nil) }
                             ForEach(board.cards.filter { $0.text("section") == list.fieldID },id:\.fieldID) { item in
                                 if writable, let token = drag?.token(for:item.fieldID) {
@@ -65,6 +67,7 @@ struct ProjectTrelloColumns: View {
                 }
             }
         }
+        .buttonStyle(.desktopFlat)
         .onAppear { drag = ProjectTrelloDrag(board) }
         .onDisappear { drag = nil; selection = nil; target = nil }
     }
@@ -82,10 +85,14 @@ struct ProjectTrelloColumns: View {
                     Label(item.text("title"),systemImage:chosen ? "checkmark.circle.fill" : "circle")
                         .multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
                 }
-                .accessibilityLabel(text("Select card ","选择卡片 ") + item.text("title") + " · " + item.fieldID)
+                .buttonStyle(.plain)
+                .accessibilityLabel(text("Select card ","选择卡片 ") + item.text("title"))
+                .accessibilityValue(item.fieldID)
                 .accessibilityAddTraits(chosen ? .isSelected : [])
             } else { Text(verbatim:item.text("title")).desktopUIFont(.headline) }
-            Text(verbatim:item.fieldID).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            if chosen || board.cards.contains(where: { $0.fieldID != item.fieldID && $0["title"] == item["title"] }) {
+                Text(verbatim:item.fieldID).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            }
             if !item.text("labels").isEmpty { Label(item.text("labels"),systemImage:"tag") }
             if !item.text("memberName").isEmpty { Label(item.text("memberName"),systemImage:"person.2") }
             Label(due,systemImage:"calendar")
@@ -110,7 +117,7 @@ struct ProjectTrelloColumns: View {
         let after = item?.fieldID ?? "top"
         let key = list.fieldID + "." + after
         let label = item == nil ? text("Top of list","列表顶部") : text("After this card","放在此卡片后")
-        let title = item.map { text("After ","放在此卡片后 ") + $0.text("title") + " · " + $0.fieldID } ?? label
+        let title = item.map { text("After ","放在此卡片后 ") + $0.text("title") + " (" + $0.fieldID + ")" } ?? label
         // The drop destination remains active before keyboard selection.
         return ZStack {
             Button {
@@ -119,7 +126,8 @@ struct ProjectTrelloColumns: View {
                 Label(label,systemImage:"arrow.right.to.line").frame(maxWidth:.infinity,minHeight:26)
             }
             .disabled(selection == nil || selection == after)
-            .accessibilityLabel(list.text("title") + " · " + list.fieldID + " · " + title)
+            .accessibilityLabel(title)
+            .accessibilityValue(list.text("title") + " (" + list.fieldID + ")")
         }
         .padding(3)
         .background(target == key ? palette.selection.background : .clear,in:.rect(cornerRadius:6))

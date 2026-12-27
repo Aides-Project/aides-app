@@ -81,6 +81,25 @@ struct ProjectPickerResponse: Hashable {
     }
 }
 
+/// The services return a one-based *page number*, never a token to submit.
+/// Only offer adjacent numbers within the bounds enforced by each route.
+struct ProjectPanelPages: Equatable {
+    let current: Int
+    let previous, next: Int?
+
+    init?(profile: String, action: String, fields: ComponentJSON, result: ComponentJSON) {
+        let limit = profile == "trello" ? 40 : 10
+        let value = fields.text("page")
+        guard ProjectRowSelection.lists[profile] == action,
+              ["ok", "partial", "empty"].contains(result.text("status")),
+              fields["resource"] == result["resource"], !fields.text("resource").isEmpty,
+              let page = Int(value.isEmpty ? "1" : value), (1...limit).contains(page) else { return nil }
+        current = page
+        previous = page > 1 ? page - 1 : nil
+        next = page < limit && result.text("next") == String(page + 1) ? page + 1 : nil
+    }
+}
+
 /// No perform closure. Picking an option only updates the active local form.
 /// All reads, proposals and approvals still require their own explicit actions.
 struct ProjectSelectionPanel: View {
@@ -111,20 +130,49 @@ struct ProjectSelectionPanel: View {
             }
             if let id = form.actionID, let action = page.action(id), let result = form.result,
                ProjectRowSelection.preservesResult(form,binding:binding,client:client,page:page) {
-                status(result)
+                status(result, action: id)
                 if form.submittedFields == form.fields, form.submittedRow == .null,
                    ["ok","partial"].contains(result.text("status")),
                    let requested = ProjectRowSelection.resources(profile:profile,fields:form.fields),
                    requested.isSubset(of:grants(action)), !result.items("items").isEmpty {
                     choices(action,result:result)
                 }
+                if form.submittedFields == form.fields, form.submittedRow == .null,
+                   let pages = ProjectPanelPages(profile: profile, action: id, fields: form.fields, result: result),
+                   pages.previous != nil || pages.next != nil {
+                    pagination(pages, action: action, result: result)
+                }
             }
         }
         .desktopUIFont(.body)
+        .buttonStyle(.desktopFlat)
         .frame(maxWidth:.infinity,alignment:.leading)
         .fixedSize(horizontal:false,vertical:true)
         .privacySensitive()
         .accessibilityElement(children:.contain)
+    }
+
+    private func pagination(_ pages: ProjectPanelPages, action: ComponentJSON, result: ComponentJSON) -> some View {
+        func setPage(_ number: Int) {
+            guard form.actionID == action.fieldID, form.result == result, form.fields == form.submittedFields,
+                  let requested = ProjectRowSelection.resources(profile: profile, fields: form.fields),
+                  requested.isSubset(of: grants(action)) else { return }
+            change("page", to: String(number))
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            NativePanelActions {
+                if let previous = pages.previous {
+                    Button(label("Set previous page", "填入上一页")) { setPage(previous) }
+                }
+                Text(label("Page \(pages.current)", "第 \(pages.current) 页")).monospacedDigit()
+                if let next = pages.next {
+                    Button(label("Set next page", "填入下一页")) { setPage(next) }
+                }
+            }
+            Text(label("Changing the page clears edits. Run the search again to load it.",
+                       "切换页码将清除编辑内容。再次查询后读取该页。"))
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+        }
     }
 
     private func change(_ key: String, to value: String) {
@@ -141,11 +189,12 @@ struct ProjectSelectionPanel: View {
             set: { resource in
                 if grants(action).contains(resource) { change("resource", to: resource) }
             }
-        ), options: resources.map { DesktopOption($0, $0) }, showsLabel: false)
+        ), options: resources.map { DesktopOption($0, $0) }, placeholder: title)
         .accessibilityIdentifier("project-select-resource")
         let zone = TimeZone.current.identifier
         if zone != form.fields.text("zone") {
-            Button(label("Use my time zone","使用本机时区") + " · " + zone) {
+            NativePanelFact(label("Local time zone","本机时区"), zone)
+            Button(label("Use my time zone","使用本机时区")) {
                 if !grants(action).isEmpty { change("zone",to:zone) }
             }.desktopLink()
         }
@@ -162,10 +211,8 @@ struct ProjectSelectionPanel: View {
 
     private var selected: some View {
         VStack(alignment:.leading,spacing:4) {
-            Text(verbatim:label("Selected for editing","已选择编辑对象") + " · " + form.fields.text("previous"))
-                .desktopUIFont(.headline)
-            Text(verbatim:form.fields.text("resource") + " · " + form.fields.fieldID)
-                .foregroundStyle(DesktopSecondary())
+            NativePanelFact(label("Selected for editing","已选择编辑对象"), form.fields.text("previous"))
+            NativePanelFact("ID", form.fields.fieldID)
             if profile == "jira" {
                 Text(label("Read issue details to load workflow transitions.","请先查看问题详情，再读取工作流转换。"))
                     .foregroundStyle(DesktopSecondary())
@@ -176,7 +223,7 @@ struct ProjectSelectionPanel: View {
         }
     }
 
-    @ViewBuilder private func status(_ result: ComponentJSON) -> some View {
+    @ViewBuilder private func status(_ result: ComponentJSON, action: String) -> some View {
         let message = switch result.text("status") {
         case "ok": label("Loaded","已读取")
         case "empty": label("No results","没有结果")
@@ -185,9 +232,20 @@ struct ProjectSelectionPanel: View {
         case "offline": label("Offline","离线")
         default: label("Unavailable","暂不可用")
         }
-        let verified = result.flag("verified")
-        Text(verbatim:verified ? label("Verified by the service","服务已回读核实") : message)
-            .desktopUIFont(.headline)
+        // Jira and Trello own these receipts. A generic flag must not
+        // contradict their stricter per-item readback checks.
+        let specific = (profile == "jira" && ["create", "transition"].contains(action)) ||
+            (profile == "trello" && action == "move")
+        if !specific {
+            if result.flag("verified") && result.text("status") == "ok" {
+                Label(label("Verified by the service","服务已回读核实"), systemImage: "checkmark.circle")
+            } else if ["create", "move", "assign", "due", "comment", "complete", "reopen", "archive"].contains(action) {
+                Text(label("Change unconfirmed. Check the original before retrying.",
+                           "变更未核实。请在重试前先核对原件。")).foregroundStyle(DesktopWarning())
+            } else {
+                Text(verbatim: message).desktopUIFont(.headline)
+            }
+        }
         let visibility = switch result.text("visibility") {
         case "public": label("Public","公开")
         case "private": label("Private","私密")
@@ -195,18 +253,16 @@ struct ProjectSelectionPanel: View {
         case "enterprise": label("Visible to enterprise","企业可见")
         default: ""
         }
-        let values = [result.text("site"),result.text("project"),result.text("resource"),visibility,result.text("asOf")]
-        let info = values.filter { !$0.isEmpty }
-        Text(verbatim:info.joined(separator:" · ")).foregroundStyle(DesktopSecondary())
+        NativePanelFact(label("Site","站点"), result.text("site"))
+        NativePanelFact(profile == "trello" ? label("Board","看板") : label("Project","项目"), result.text("project"))
+        NativePanelFact(label("Visibility","可见范围"), visibility)
+        NativePanelFact(label("As of","更新时间"), result.text("asOf"))
         if profile == "asana", let completed = result["completed"]?.intValue, let total = result["total"]?.intValue {
             let partial = result.flag("progressPartial") ? label(" (partial count)","（部分统计）") : ""
             Text(verbatim:label("Completed","已完成") + " \(completed) / \(total)" + partial)
         }
         if let seconds = result["retryAfter"]?.intValue {
             Text(verbatim:label("Retry after \(seconds) seconds","请在 \(seconds) 秒后重试"))
-        }
-        if !result.text("next").isEmpty {
-            Text(verbatim:label("Next page","下一页") + " · " + result.text("next"))
         }
     }
 
@@ -224,8 +280,11 @@ struct ProjectSelectionPanel: View {
             let rows = result.items("items")
             let response = ProjectPickerResponse(action: action.fieldID, result: result)
             let options = rows.map { row in
-                let caption = ["key", "id", "projectResource", "title"].map { row.text($0) }.filter { !$0.isEmpty }
-                return DesktopOption<String?>(row.fieldID, caption.joined(separator: " · "))
+                let key = row.text("key")
+                let name = key.isEmpty ? row.text("title") : key + "  " + row.text("title")
+                let project = row.text("projectResource")
+                let detail = project.isEmpty || form.fields.text("also").isEmpty ? row.fieldID : project + " (#" + row.fieldID + ")"
+                return DesktopOption<String?>(row.fieldID, name, detail: detail)
             }
             DesktopPicker(title, selection: Binding<String?>(
                 get: { nil },
@@ -235,7 +294,7 @@ struct ProjectSelectionPanel: View {
                     _ = ProjectRowSelection.fill(&form, binding: binding, action: action, granted: grants(action),
                                                  index: index, row: rows[index])
                 }
-            ), options: options, showsLabel: false)
+            ), options: options, placeholder: title, showsLabel: false)
             .accessibilityIdentifier("project-select-" + action.fieldID)
             .id(response)
             if !members && !sections {

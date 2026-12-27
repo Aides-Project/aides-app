@@ -69,6 +69,8 @@ struct ProjectTrelloBoard: View {
                 }
             }
         }
+        .buttonStyle(.desktopFlat)
+        .disabled(working)
         .privacySensitive()
         .onChange(of:form.fields) { pending = nil }
         .onChange(of:working) {
@@ -144,16 +146,23 @@ struct ProjectTrelloBoard: View {
         default: text("Private","私密")
         }
         let old = board.cards.first { $0.fieldID == input.fieldID }
-        let after = input.text("after") == "top" ? text("Top of list","列表顶部") : input.text("afterName") + " · " + input.text("after")
-        let before = input.text("before") == "bottom" ? text("End of list","列表末尾") : input.text("beforeName") + " · " + input.text("before")
+        let after = input.text("after") == "top" ? text("Top of list","列表顶部") : input.text("afterName")
+        let before = input.text("before") == "bottom" ? text("End of list","列表末尾") : input.text("beforeName")
         return VStack(alignment:.leading,spacing:6) {
-            Text(verbatim:"Trello · " + board.page.text("project") + " · " + visibility).desktopUIFont(.headline)
-            if let account { Text(verbatim:client.accountLabel(account)) }
-            Text(verbatim:board.resource).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-            Text(verbatim:(old?.text("sectionName") ?? "") + " → " + input.text("sectionName") + " · " + input.text("section"))
+            NativePanelFact(text("Trello board","Trello 看板"), board.page.text("project"))
+            NativePanelFact(text("Visibility","可见范围"), visibility)
+            if let account { NativePanelFact(text("Account","账号"), client.accountLabel(account)) }
+            NativePanelFact(text("List","列表"), (old?.text("sectionName") ?? "") + " → " + input.text("sectionName"))
             Label(after,systemImage:"arrow.up").foregroundStyle(DesktopSecondary())
-            Text(verbatim:input.text("previous") + " · " + input.fieldID).desktopUIFont(.body,weight:.semibold)
+            Text(verbatim:input.text("previous")).desktopUIFont(.body,weight:.semibold)
             Label(before,systemImage:"arrow.down").foregroundStyle(DesktopSecondary())
+            DisclosureGroup(text("Check board and card IDs","核对看板和卡片 ID")) {
+                NativePanelFact(text("Board","看板"), board.resource)
+                NativePanelFact(text("List","列表"), input.text("section"))
+                if input.text("after") != "top" { NativePanelFact(text("Above","上方卡片"), input.text("after")) }
+                NativePanelFact(text("Card","移动卡片"), input.fieldID)
+                if input.text("before") != "bottom" { NativePanelFact(text("Below","下方卡片"), input.text("before")) }
+            }.textSelection(.enabled)
         }.fixedSize(horizontal:false,vertical:true)
     }
 
@@ -164,10 +173,10 @@ struct ProjectTrelloBoard: View {
             Text(text("Board members and watchers may be notified. Trello cannot lock this position against simultaneous edits. Check the result before retrying.",
                       "看板成员及关注者可能收到通知。Trello 无法锁定位置来阻止并发修改，请先核对结果再重试。"))
                 .fixedSize(horizontal:false,vertical:true)
-            HStack {
+            NativePanelActions {
                 Button(text("Cancel","取消")) { cancelled = true }
                 Button(text("Confirm and request move","确认并提交移动申请")) { send(board,"move",input) }
-                    .accessibilityIdentifier("trello-confirm-move")
+                    .buttonStyle(.desktopFlatProminent).accessibilityIdentifier("trello-confirm-move")
             }
         }.padding(12).background(.quaternary,in:.rect(cornerRadius:10))
     }
