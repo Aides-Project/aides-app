@@ -108,7 +108,8 @@ struct ProjectEditHistoryScope: Codable, Equatable, Sendable {
                                            kind: item.kind, name: item.name, destination: item.destination,
                                            status: unavailable ? .unavailable : item.status, reason: reason,
                                            added: nil, removed: nil, undone: false, canUndo: false, canRedo: false,
-                                           expires: plan.expires, action: direction)
+                                           expires: item.status == .unknown ? batch.expires : plan.expires,
+                                           action: direction)
                 details.append(.init(file: file, before: item.before, after: item.after))
             }
         }

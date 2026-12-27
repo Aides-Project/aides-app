@@ -127,6 +127,35 @@ struct ProjectEditWitness {
         }
     }
 
+    /// Read-only proof for an ambiguous dispatch. The new target may now
+    /// belong to someone else. Check only the original inode and all bytes,
+    /// without finalizing the receipt or consuming the recovery reservation.
+    func original(_ receipt: ProjectEditReceipt) throws -> Data {
+        guard item.status == .unknown, receipt.status == .unknown,
+              let prior = source.pin, let text = item.before,
+              text.utf8.count == item.beforeBytes, item.beforeBytes <= ProjectEditBudget.hardFileBytes,
+              LocalImport.digest(Data(text.utf8)) == item.beforeDigest,
+              item.beforeDigest == source.digest else { throw ProjectIO.changed }
+        if item.kind == .move, let destination {
+            let (moved, current) = try ProjectEditTarget.read(grant: grant, path: destination.path.value)
+            guard moved.parents == destination.parents, let pin = moved.pin,
+                  current.utf8.elementsEqual(text.utf8) else { throw ProjectIO.changed }
+            try confirm(pin, prior: prior, recovery: false)
+        } else {
+            guard item.kind == .modify || item.kind == .delete,
+                  let operation = UUID(uuidString: receipt.storage.root.lastPathComponent),
+                  try ComponentFilePin.withRecoveryFolder(workspace: workspace, workspaceID: grant.workspace,
+                      operation: operation, create: false, { folder, _, fd in
+                          guard folder == receipt.storage else { throw ProjectIO.changed }
+                          let original = try folder.child(slot, at: fd)
+                          try check(original, text: text)
+                          try confirm(original, prior: prior, recovery: true)
+                          return true
+                      }) == true else { throw ProjectIO.changed }
+        }
+        return Data(text.utf8)
+    }
+
     func verified(_ receipt: ProjectEditReceipt) throws -> ProjectEditReceipt {
         var result = receipt
         if item.kind == .delete || item.kind == .move {
