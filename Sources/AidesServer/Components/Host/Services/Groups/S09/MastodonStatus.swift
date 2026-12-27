@@ -76,7 +76,7 @@ struct MastodonStatus: Sendable {
     }
 
     func item(reveal: Bool = false) -> CJ {
-        .object(["id": .string(id), "title": .string(author + " · " + updated),
+        .object(["id": .string(id), "title": .string(ServiceRowText.details([author, updated])),
                  "author": .string(author), "link": .string(link), "visibility": .string(visibility),
                  "language": .string(language), "warning": .string(warning),
                  "body": .string(reveal ? body : visibleBody), "updated": .string(updated),

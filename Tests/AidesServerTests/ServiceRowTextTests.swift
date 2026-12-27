@@ -32,3 +32,24 @@ struct ServiceRowTextTests {
         #expect(row["downloadable"] == .bool(false))
     }
 }
+
+extension ServiceRowTextTests {
+    @Test func separatesFactsWithoutSplittingProviderData() {
+        let name = "East · 西"
+        #expect(ServiceRowText.details([name, "", "v2"]) == "East · 西\nv2")
+        #expect(ServiceRowText.details([]).isEmpty)
+        #expect(ServiceRowText.qualified(name, by: "production") == "East · 西 (production)")
+    }
+
+    @Test func invoiceSummaryKeepsEachExactBalanceWithItsInvoice() async throws {
+        let api = XeroSample.api(try XeroSample.scope("payables")) { _ in
+            let bill = XeroSample.bill(1, due: "1234567890123456.01")
+                .replacingOccurrences(of: "B-1", with: "A · B")
+            return XeroSample.bills([XeroSample.bill(2), bill])
+        }
+        let result = try await api.run(api.invoices)
+        let group = try #require(result["items"]?.list.first)
+        #expect(group["largest"] == .string("A · B (2024-02-29)\nEUR 1234567890123456.01\n\nB-1 (2024-02-29)\nEUR 79.99"))
+        #expect(group["top"]?.list.first?["number"] == .string("A · B"))
+    }
+}

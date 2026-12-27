@@ -164,14 +164,14 @@ extension CloudflareAPI {
                 let counts = try await measure(metric,start:start,end:boundary(offset))
                 totals.merge(counts,uniquingKeysWith:+)
                 var item = values(counts)
-                let detail = item.keys.sorted().map { key in
+                let metrics = item.keys.sorted().map { key in
                     let value = item[key] ?? .null
                     if let n = value.intValue { return "\(key) \(n)" }
                     if case .number(let n) = value { return "\(key) \(n)" }
                     return key
-                }.joined(separator:" · ")
+                }
                 item["date"] = .string(start)
-                rows.append(row(start,detail,item))
+                rows.append(row(start, ServiceRowText.details(metrics), item))
             } catch let issue as CloudflareIssue {
                 issues.append(issue.status)
                 var gap: [String:CJ] = ["date":.string(start)]
@@ -192,7 +192,7 @@ extension CloudflareAPI {
         if let verifiedZone, ["ok", "partial", "empty"].contains(status), !issues.contains("restricted") {
             fields["zone"] = .string(verifiedZone)
         }
-        fields["source"] = .string("Cloudflare GraphQL · " + metric.rawValue)
+        fields["source"] = .string(ServiceRowText.qualified("Cloudflare GraphQL", by: metric.rawValue))
         return result(rows.reversed(), status:status, fields:fields)
     }
 }

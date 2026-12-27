@@ -201,7 +201,7 @@ private struct RSSReader: Sendable {
         var fields: [String:CJ] = [
             "id":.string(entry.id),"version":.string(entry.version),"title":.string(entry.title),
             "date":.string(entry.date),"link":.string(entry.link),
-            "detail":.string([source.endpoint.host,entry.date].filter { !$0.isEmpty }.joined(separator:" · "))
+            "detail":.string(ServiceRowText.details([source.endpoint.host, entry.date]))
         ]
         if summary { fields["summary"] = .string(RSSFeed.clip(entry.text,384)) }
         return .object(fields)
@@ -231,7 +231,8 @@ private struct RSSReader: Sendable {
             let excerpt = RSSFeed.clip(text,4096)
             return output([item],status:text == excerpt ? "ok" : "partial",extra:["text":.string(excerpt)])
         }
-        let preview = try await ContentHost.preview(session.request,source:source.endpoint.host + " · " + entry.id,
+        let preview = try await ContentHost.preview(session.request,
+            source: ServiceRowText.qualified(source.endpoint.host, by: entry.id),
             body:entry.content,mediaType:entry.mediaType,original:entry.link.isEmpty ? nil : entry.link)
         return output([item],status:"ok",extra:["contentPreview":preview])
     }

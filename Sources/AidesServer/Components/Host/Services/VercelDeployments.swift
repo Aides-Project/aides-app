@@ -88,8 +88,8 @@ extension VercelAPI {
             let (repo, commit) = revision(record)
             var fields: [String: CJ] = [
                 "id": .string(uid), "environment": .string(env), "state": .string(state), "created": .string(date(created)),
-                "repository": .string(repo), "commit": .string(commit), "title": .string(project + " · " + env),
-                "detail": .string(state + " · " + date(created) + " · " + uid)
+                "repository": .string(repo), "commit": .string(commit), "title": .string(ServiceRowText.qualified(project, by: env)),
+                "detail": .string(ServiceRowText.details([state, date(created), uid]))
             ]
             if let build = stamp(record["buildingAt"]), let ready = stamp(record["ready"] ?? record["readyAt"]),
                ["READY", "ERROR", "CANCELED"].contains(state), created <= build, build <= ready, ready <= milliseconds {
@@ -143,7 +143,7 @@ extension VercelAPI {
             let category = Self.classify(type, text: payload["text"]?.stringValue ?? "")
             rows.append(.object(["id": .string(uid), "title": .string(category), "type": .string(type),
                                  "category": .string(category), "created": .string(date(created)),
-                                 "detail": .string(type + " · " + date(created))]))
+                                 "detail": .string(ServiceRowText.details([type, date(created)]))]))
         }
         let partial = rows.count != events.count || events.count == 20
         return result(rows, project: project, status: partial ? "partial" : nil)

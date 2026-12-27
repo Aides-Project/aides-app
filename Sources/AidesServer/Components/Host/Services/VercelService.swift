@@ -140,7 +140,7 @@ struct VercelAPI: Sendable {
 
     func result(_ rows: [CJ], project: String, status: String? = nil, fields: [String: CJ] = [:]) -> CJ {
         var output = fields
-        output["source"] = .string("Vercel · " + session.route.operation)
+        output["source"] = .string(ServiceRowText.qualified("Vercel", by: session.route.operation))
         output["resource"] = .string(resource)
         output["project"] = .string(project)
         output["asOf"] = .string(now.ISO8601Format())

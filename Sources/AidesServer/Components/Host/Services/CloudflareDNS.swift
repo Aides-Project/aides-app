@@ -94,7 +94,7 @@ extension CloudflareAPI {
         if let seconds = value["ttl"]?.intValue { fields["ttl"] = .int(seconds) }
         fields["proxied"] = .bool(value["proxied"]?.boolValue ?? false)
         if disclose, let content = value["content"]?.stringValue { fields["content"] = .string(content) }
-        return row(name, type + " · " + (fields["content"]?.text ?? "—"),fields)
+        return row(name, ServiceRowText.details([type, fields["content"]?.text ?? "—"]), fields)
     }
 
     private var records: [String] { zones + ["dns_records"] }

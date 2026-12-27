@@ -47,7 +47,7 @@ extension CloudflareAPI {
             else { throw ComponentAdapterError.invalid }
             return result(try entries.map { entry in
                 let versions = entry["versions"]?.list.compactMap { $0["version_id"]?.stringValue } ?? []
-                return row(try entry.field("id"), ([entry["created_on"]?.text ?? ""] + versions).joined(separator:" · "))
+                return row(try entry.field("id"), ServiceRowText.details([entry["created_on"]?.text ?? ""] + versions))
             })
         case "pages":
             return try await page(projects) {
@@ -58,8 +58,8 @@ extension CloudflareAPI {
             let name = try selected("pages")
             return try await page(projects + [name,"deployments"]) {
                 guard $0["project_name"] == nil || $0["project_name"] == .string(name) else { throw ComponentAdapterError.denied }
-                return row(try $0.field("id"), [$0["created_on"]?.text, $0["latest_stage"]?["status"]?.text]
-                    .compactMap { $0 }.joined(separator:" · "))
+                let details = [$0["latest_stage"]?["status"]?.text, $0["created_on"]?.text]
+                return row(try $0.field("id"), ServiceRowText.details(details.compactMap { $0 }))
             }
         case "buckets":
             var query = [URLQueryItem(name:"per_page",value:"20")]

@@ -159,7 +159,7 @@ struct NotionAPI: Sendable {
     func result(_ rows: [CJ], status: String? = nil, path: String? = nil, version: String = "",
                 next: String? = nil, retry: Int? = nil) -> CJ {
         var out: [String:CJ] = [
-            "source": .string("Notion · " + operation), "asOf": .string(Date.now.ISO8601Format()),
+            "source": .string(ServiceRowText.qualified("Notion", by: operation)), "asOf": .string(Date.now.ISO8601Format()),
             "status": .string(status ?? (rows.isEmpty ? "empty" : "ok")),
             "resource": .string(resource), "path": .string(path ?? resource), "version": .string(version)
         ]
@@ -174,7 +174,7 @@ struct NotionAPI: Sendable {
              editable: Bool = false, depth: Int? = nil) -> CJ {
         var fields: [String:CJ] = [
             "id": .string(id), "title": .string(title), "type": .string(type), "version": .string(version),
-            "detail": .string([type, id, version].joined(separator: " · ")), "value": .string(value),
+            "detail": .string(ServiceRowText.details([type, version, id])), "value": .string(value),
             "editable": .bool(editable)
         ]
         if let depth { fields["depth"] = .int(depth) }

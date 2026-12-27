@@ -176,8 +176,9 @@ extension XeroReader {
                 }.prefix(3)
                 let summary = try largest.map { bill in
                     let label = bill.invoiceNumber.flatMap { $0.isEmpty ? nil : $0 } ?? bill.id
-                    return "\(label) · \(try bill.day()) · \(currency) \(bill.balance.description)"
-                }.joined(separator: " | ")
+                    let invoice = ServiceRowText.qualified(label, by: try bill.day())
+                    return ServiceRowText.details([invoice, "\(currency) \(bill.balance.description)"])
+                }.joined(separator: "\n\n")
                 return .object(["currency": .string(currency), "count": .int(bills.count),
                     "balance": .string(bills.reduce(Decimal.zero) { $0 + $1.balance }.description),
                     "largest": .string(summary), "top": .array(try largest.map { try $0.item() })])

@@ -78,7 +78,7 @@ struct CloudflareAPI {
 
     func result(_ rows: [CJ], status: String? = nil, fields: [String:CJ] = [:]) -> CJ {
         var out = fields
-        out["source"] = fields["source"] ?? .string("Cloudflare · " + operation)
+        out["source"] = fields["source"] ?? .string(ServiceRowText.qualified("Cloudflare", by: operation))
         out["resource"] = .string(resource)
         out["asOf"] = .string(now.ISO8601Format())
         out["items"] = .array(rows)
