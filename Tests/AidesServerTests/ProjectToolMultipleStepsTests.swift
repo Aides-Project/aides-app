@@ -365,9 +365,7 @@ extension ProjectToolMultipleStepsTests {
                 try await f.sendFollowUp(to:turn.claim,mode:.queue,later)
                 return "Obsolete draft"
             }
-            await #expect(throws:(any Error).self) {
-                try await f.sendFollowUp(to:turn.claim,mode:.steer,refused)
-            }
+            try await f.expectFinalSlotConflict(turn.claim,refused)
             return "Updated one digit and verified the change."
         }) { request in
             try Self.proposal(request,edits:[("one","1")])

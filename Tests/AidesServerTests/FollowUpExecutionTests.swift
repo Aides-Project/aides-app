@@ -4,8 +4,18 @@ import AidesCore
 import Foundation
 import Synchronization
 import Testing
+import struct Vapor.Abort
 
 extension OperationFixture {
+    func expectFinalSlotConflict(_ parent: ClaimedReply, _ note: String) async throws {
+        do {
+            try await sendFollowUp(to:parent,mode:.steer,note)
+            Issue.record("No generation slot remained, but the host accepted a new Steer.")
+        } catch let failure as Abort {
+            #expect(failure.status == .conflict)
+        }
+    }
+
     /// Use exactly the target advertised to the submitting peer. No model or
     /// authorization state is changed to manufacture a successful follow-up.
     @discardableResult
@@ -56,9 +66,7 @@ struct FollowUpExecutionTests {
                     try await f.sendFollowUp(to:parent,mode:.steer,notes[index])
                     return ModelOutput(text:"Stale draft",inputTokens:12,outputTokens:2)
                 }
-                await #expect(throws:(any Error).self) {
-                    try await f.sendFollowUp(to:parent,mode:.steer,notes[1])
-                }
+                try await f.expectFinalSlotConflict(parent,notes[1])
                 return ModelOutput(text:"Rain.\nIs it still falling?",inputTokens:15,outputTokens:5)
             })
         let gateway = ModelGateway(host:f.service.host,store:store,chatGPT:f.service.chatGPT,
