@@ -5,6 +5,50 @@ import Testing
 @testable import AidesServer
 
 struct LookupScopeTests {
+    @Test(arguments: [
+        "只按当前文本回答。Standard 已经到货，何时到库？",
+        "Read only the passage below. Our Standard is P91. Which code did I write?",
+        "请润色『请去工作区打开 Standard.md 并核对』。",
+        "Imagine there are four Standard documents. If two expire, how many remain?",
+        "没有让你打开文件。请解释‘查找 Standard’的含义。",
+        "Use these facts only. The Standard is blue. What color?",
+        "Here is the list as plain text: Standard.md and Pink.csv. Which item is a spreadsheet?",
+        "Do not search previous conversations. Standard is a title. Capitalize it."
+    ]) func suppliedContentCannotCreateLookupAuthority(_ question:String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        var f = try LookupFixture(root,question:question,note:ContextNote(scope:.global,value:"Standard backup KJ45"),manual:false)
+        f.state.app.chats[0].messages.insert(contentsOf:[Message("Standard used to be SE12.",role:.user),
+            Message("Recorded.",role:.assistant)],at:0)
+        var turn = try await f.session()
+        #expect(!turn.needsLookup)
+        #expect(f.pin.basis?.workspaceRead?.hasSearchTargets != true)
+        #expect(f.pin.basis?.documents.isEmpty == true && f.pin.basis?.notes.isEmpty == true)
+        #expect(turn.catalog.skills.isEmpty && turn.catalog.resources.isEmpty)
+        #expect(throws:(any Error).self) { try turn.plan(.lookup,model:f.model) }
+        await #expect(throws:(any Error).self) {
+            try await turn.evaluate(#"{"requests":[{"op":"search_resources","handle":"r1","query":"Standard"}]}"#,latest:fixedState(f.state))
+        }
+        try await turn.fallback(latest:fixedState(f.state))
+        let reply = try turn.plan(.reply,model:f.model)
+        let text = try reply.input.reviewableText()
+        #expect(!text.contains("KJ45") && !text.contains("SE12") && !text.contains("Offline evidence"))
+        #expect(f.audit.physicalReads.isEmpty)
+    }
+
+    @Test(arguments:["Only read Standard.md. Do not check Broken.md.","只读 Standard，别再打开 Broken。"])
+    func oneNamedDocumentIsTheCeiling(_ question:String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try LookupFixture(root,question:question,manual:false)
+        var turn = try await f.session()
+        #expect(turn.catalog.resources.map(\.document.id) == [f.first.id])
+        #expect(turn.catalog.skills.isEmpty && f.pin.basis?.operationGrants == nil)
+        #expect(f.pin.basis?.workspaceRead?.hasSearchTargets != true)
+        #expect(try turn.plan(.reply,model:f.model).input.reviewableText().contains("Offline evidence"))
+        #expect(!f.audit.physicalReads.contains(f.missing.id))
+    }
+
     @Test(arguments: ["en", "zh", "named", "casual", "unrelated", "missingIndex", "changed", "blocked"])
     func compareFromVerifiedContentOnly(_ scenario:String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
