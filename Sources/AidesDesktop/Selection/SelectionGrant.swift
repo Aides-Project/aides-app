@@ -44,7 +44,7 @@ extension ComponentClient {
               bindings.contains(page), !pagePresentation(page).needsReview,
               catalog?.strings("unavailablePages").contains(page.fieldID) == false,
               let package = installations.first(where: { $0.fieldID == page.text("installation") }),
-              package.canJoinArea, isMember(package),
+              package.canJoinArea, isMember(package), !isPaused(package),
               let connector = bindings.first(where: { $0.fieldID == page.text("connector") }),
               connector["version"] == page["connectorVersion"],
               [page,connector].allSatisfy({ item in
@@ -87,6 +87,16 @@ extension ComponentClient {
             }
         }
         return true
+    }
+
+    static func selectionDatasetName(_ dataset: ComponentJSON, namesakes: [ComponentJSON]) -> String {
+        let peers = namesakes.filter { $0.fieldID != dataset.fieldID }
+        guard !peers.isEmpty else { return dataset.fieldName }
+        var length = 8
+        while length < dataset.fieldID.count && peers.contains(where: {
+            $0.fieldID.prefix(length) == dataset.fieldID.prefix(length)
+        }) { length += 1 }
+        return "\(dataset.fieldName) (\(dataset.fieldID.prefix(length)))"
     }
 
     func selectionTargets(_ destination: SelectionDestination) -> [SelectionTarget] {
@@ -145,7 +155,9 @@ extension ComponentClient {
                       spec["version"]?.intValue == 2, dataset["definition"] == spec, let current = dataset["revision"]?.intValue, current >= 0
                 else { return nil }
                 revision = current
-                label = dataset.fieldName + " · " + String(dataset.fieldID.prefix(8)) + " · " + label
+                let namesakes = datasets.filter { $0.fieldName.localizedCaseInsensitiveCompare(dataset.fieldName) == .orderedSame }
+                let name = Self.selectionDatasetName(dataset, namesakes: namesakes)
+                label = label.isEmpty || label == name ? name : name + "\n" + label
             }
             return SelectionTarget(destination:destination,page:page,connector:connector,
                                    installation:installation,label:label,revision:revision)

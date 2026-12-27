@@ -110,10 +110,10 @@ struct SelectionSheet: View {
     @ViewBuilder private var definition: some View {
         excerpt
         if let match = result {
-            Text(verbatim:match.sourceLabel + (selected == nil ? " · " + L10n.text("This Mac") : ""))
-                .desktopUIFont(.headline)
+            Text(verbatim: match.sourceLabel).desktopUIFont(.headline)
+            if selected == nil { Text(L10n.text("This Mac")).desktopUIFont(.caption).foregroundStyle(.secondary) }
             Text(verbatim:match.message).desktopContentFont().fixedSize(horizontal:false,vertical:true)
-            if truncated { Text(L10n.text("Only part of this definition is shown.")).foregroundStyle(DesktopSecondary()) }
+            if truncated && !match.truncated { Text(L10n.text("Only part of this definition is shown.")).foregroundStyle(DesktopSecondary()) }
             if !request.targets(.flashcards).isEmpty {
                 Button(SelectionCommand.card.title) {
                     selected = nil
@@ -130,11 +130,15 @@ struct SelectionSheet: View {
             Divider()
             Text(kind == .dictionary ? L10n.text("Look up on a connected Mac") : L10n.text("Choose a destination"))
                 .desktopUIFont(.headline)
+            if kind == .dictionary {
+                Text(ccText("The selected text will be sent to the Mac you choose.",
+                            "所选文本将发送到你选择的 Mac。")).desktopUIFont(.callout)
+            }
             ForEach(choices) { target in
                 Button { choose(target) } label: {
                     Label(label(target),systemImage:"chevron.right")
                         .multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
-                }.buttonStyle(.desktopFlat).accessibilityIdentifier("selection-target-" + target.id)
+                }.buttonStyle(.desktopFlat).disabled(busy).accessibilityIdentifier("selection-target-" + target.id)
             }
         }
     }
@@ -142,7 +146,8 @@ struct SelectionSheet: View {
     private func label(_ target: SelectionTarget) -> String {
         guard let workspace = request.context?.workspace else { return target.label }
         let apple = AppleBindingSummary.label(target.connector,page:target.page,deviceName:{ workspace.deviceLabel($0) })
-        return [target.label,apple].compactMap { $0 }.joined(separator:" · ")
+        guard let apple, apple != target.label else { return target.label }
+        return target.label + "\n" + apple
     }
 
     private func choose(_ target: SelectionTarget) {
@@ -208,7 +213,7 @@ private struct SelectionCardEditor: View {
                 .lineLimit(2...6).desktopInput(.multiline).disabled(review.started)
             TextField(L10n.text("Answer"),text:$card.answer,axis:.vertical)
                 .lineLimit(3...10).desktopInput(.multiline).disabled(review.started)
-            Text(verbatim:card.nextDate).desktopUIFont(.callout)
+            Text(ccText("First review on \(card.nextDate)", "首次复习日期 \(card.nextDate)")).desktopUIFont(.callout)
             if let message = review.message { Text(verbatim:message) }
             if review.busy { ProgressView().controlSize(.small) }
             if !review.started {
