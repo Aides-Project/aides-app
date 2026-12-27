@@ -226,3 +226,47 @@ extension ProjectEditDirectoryTests {
         #expect(!fm.fileExists(atPath: folder.root.appending(path: names[0]).path))
     }
 }
+
+extension ProjectEditDirectoryTests {
+    enum Stop: CaseIterable, Sendable { case beforePlacement, placed, substituted }
+
+    @Test(arguments: Stop.allCases)
+    func journalRecoveryRequiresAnExactPlacedHierarchy(_ stop: Stop) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create directory reports/day")
+        let grant = tool.grant, gateway = tool.gateway, directory = gateway.registry.workspace
+        let slot = try ProjectEditTarget.directoryVacancy(grant: grant, path: "reports/day")
+        let command = ProjectToolEdit(input: .init(kind: .create, name: "reports/day"), source: slot, destination: nil)
+        await #expect(throws: ApprovalWait.self) { try await tool.execute([command]) }
+        let state = await f.service.store.snapshot()
+        let leaf = f.folder.appending(path: "reports/day")
+        try ProjectEditJournal.access(directory: directory, workspace: grant.workspace, create: false) { journal in
+            var batch = try #require(try journal.batches().first)
+            try batch.authorize(.init(id: batch.plan.id, fingerprint: batch.plan.fingerprint,
+                                      sequence: 1, selected: batch.plan.items.map(\.id)), device: f.owner)
+            try journal.saveBatch(&batch)
+            let witness = try ProjectEditWitness(batch: batch, index: 0, workspace: directory)
+            let dispatch = try witness.prepare(operation: batch.plan.id, order: journal.nextEditOrder())
+            batch.setStatus(0, .dispatched, receipt: dispatch)
+            try journal.saveBatch(&batch)
+            if stop == .beforePlacement { return }
+            try witness.commitDirectories(dispatch, until: ContinuousClock.now + .seconds(10), validate: {})
+            if stop == .substituted {
+                try fm.moveItem(at: leaf, to: f.folder.appending(path: "preserved"))
+                try fm.createDirectory(at: leaf, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            }
+        }
+        try ProjectEditJournal.access(directory: directory, workspace: grant.workspace, create: false) { journal in
+            let records = try gateway.editBatches(project: grant.project, state: state, journal: journal)
+            let expected: ProjectEditStatus = switch stop {
+            case .beforePlacement: .failed
+            case .placed: .verified
+            case .substituted: .unknown
+            }
+            #expect(records.first?.plan.items.first?.status == expected)
+            #expect(try gateway.editBatches(project: grant.project, state: state, journal: journal) == records)
+            #expect(fm.fileExists(atPath: leaf.path) == (stop != .beforePlacement))
+        }
+    }
+}
