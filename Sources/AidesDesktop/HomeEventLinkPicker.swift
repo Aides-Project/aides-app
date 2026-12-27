@@ -86,7 +86,7 @@ struct HomeEventLinkPicker: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Divider()
                             Text(verbatim: item.title).fontWeight(.medium)
-                            Text(verbatim: SidebarName.area(owner, in: workspace.state) + " › " + item.calendar)
+                            Text(verbatim: SidebarName.area(owner, in: workspace.state.areas) + " › " + item.calendar)
                                 .foregroundStyle(DesktopSecondary())
                             if item.source.localOnly {
                                 Label(L10n.text("Local only"), systemImage: "lock")
