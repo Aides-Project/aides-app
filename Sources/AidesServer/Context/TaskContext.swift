@@ -341,12 +341,12 @@ extension TaskContext {
     }
 
     /// Trim whole, answer-heavy exchanges before spending the same space on
-    /// several shorter decisions. The last pair keeps its normal position for
-    /// immediate follow-ups. Direct evidence always wins over this soft order.
-    static func longAnswers(_ recent: [Message]) -> Set<UUID> {
+    /// several shorter decisions. Keep the last pair for immediate follow-ups,
+    /// except for an explicit look back. Direct evidence outranks this order.
+    static func longAnswers(_ recent: [Message], lookingBack: Bool = false) -> Set<UUID> {
         guard recent.count > 2 else { return [] }
         var ids = Set<UUID>()
-        for i in stride(from: 0, to: recent.count - 2, by: 2) {
+        for i in stride(from: 0, to: recent.count - (lookingBack ? 1 : 2), by: 2) {
             let user = recent[i], answer = recent[i+1]
             guard user.role == .user, answer.role == .assistant else { return [] }
             if answer.text.utf8.count > max(256, 2 * user.text.utf8.count) { ids.insert(user.id) }
