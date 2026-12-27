@@ -1,0 +1,73 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct DocumentReviewTests {
+    let owner = AttemptToken(workspaceID: UUID(), taskID: UUID(), attemptID: UUID())
+    let model = UUID()
+    let first = DocumentReview.Job(id: UUID(), document: UUID(), version: 7)
+    let second = DocumentReview.Job(id: UUID(), document: UUID(), version: 3)
+
+    func receipt(_ token: AttemptToken? = nil) -> ModelCallRecord {
+        var call = ModelCallRecord(owner: token ?? owner, purpose: .lookup, modelID: model)
+        call.dispatchedAt = .now
+        call.receivedAt = .now
+        return call
+    }
+
+    func part(_ job: DocumentReview.Job, _ text: String) -> ContextItem {
+        .init(kind: .reference, source: .init(job.document, version: job.version, position: "test"),
+              scope: .chat(UUID()), label: "untrusted", text: text, required: true)
+    }
+
+    @Test func outOfOrderResultsPointAtOriginalLinesOnce() throws {
+        let passages = [part(first, "课程\n\n时间：上午\n地址：一楼"), part(second, "时间：下午\n地址：一楼")]
+        let citations = [ContextCitation(id: "R5", kind: .reference, location: passages[1].source, label: "A"),
+                         ContextCitation(id: "R9", kind: .reference, location: passages[0].source, label: "B")]
+        var review = try DocumentReview(owner: owner, model: model, jobs: [first, second])
+        let a = UUID(), b = UUID()
+        let calls = [a: receipt(), b: receipt()]
+        #expect(try review.collect(second.id, call: b, note: "时间：下午", calls: calls, items: passages))
+        #expect(throws: ObsoleteAttempt.self) { try review.summary(citations) }
+        #expect(throws: ObsoleteAttempt.self) {
+            try review.collect(second.id, call: a, note: "地址：一楼", calls: calls, items: passages)
+        }
+        #expect(throws: ObsoleteAttempt.self) {
+            try review.collect(first.id, call: b, note: "地址：一楼", calls: calls, items: passages)
+        }
+        #expect(try review.collect(first.id, call: a, note: "地址：一楼\n时间：上午", calls: calls, items: passages))
+        let text = try review.summary(citations)
+        #expect(text.contains("R9 line 3") && text.contains("R9 line 4") && text.contains("R5 line 1"))
+        #expect(text.contains("different values"))
+        #expect(!text.contains("一楼") && !text.contains("下午"))
+        #expect(try review.summary(Array(citations.reversed())) == text)
+        #expect(throws: ObsoleteAttempt.self) { try review.summary([citations[0]]) }
+    }
+
+    @Test func priorAttemptOrUnreceivedCallCannotFillASlot() throws {
+        var review = try DocumentReview(owner: owner, model: model, jobs: [first, second])
+        let other = AttemptToken(workspaceID: owner.workspaceID, taskID: owner.taskID, attemptID: UUID())
+        var missing = receipt()
+        missing.receivedAt = nil
+        for value in [receipt(other), missing] {
+            let call = UUID()
+            #expect(throws: ObsoleteAttempt.self) {
+                try review.collect(first.id, call: call, note: "real", calls: [call: value], items: [part(first, "real")])
+            }
+        }
+        #expect(throws: ObsoleteAttempt.self) {
+            try DocumentReview(owner: owner, model: model, jobs: [first, first])
+        }
+    }
+
+    @Test func rejectAmbiguousOrUnsupportedClaimAsAWhole() throws {
+        let passages = [part(first, "red\nred\ndo not proceed\nnight\nmoon\nstars"), part(second, "proceed")]
+        for note in ["red", "proceed", "night\n[done]", "night\nmoon\nstars", "night\nnight"] {
+            var review = try DocumentReview(owner: owner, model: model, jobs: [first, second])
+            let call = UUID()
+            let accepted = try review.collect(first.id, call: call, note: note, calls: [call: receipt()], items: passages)
+            #expect(!accepted)
+        }
+    }
+}
