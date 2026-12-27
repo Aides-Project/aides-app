@@ -166,6 +166,9 @@ extension ServerState {
                 rule.result = result
                 rule.workspaceResultPin = try? rule.resultPin(in: self)
             }
+            if let index = rule.events.firstIndex(where: { $0.id == event }) {
+                rule.events[index].outcome = rule.status
+            }
             if !rule.pending.isEmpty { rule.status = .queued }
         } catch {
             components.sync?[id] = nil

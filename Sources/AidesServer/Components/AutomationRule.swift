@@ -13,6 +13,10 @@ struct AutomationRule: Codable, Sendable {
         let accepted: Int
         // Absent for scheduler-generated events and pre-upgrade records.
         var requestedBy: UUID?
+        // Optional on existing rules. An accepted event can be cancelled before
+        // dispatch, so queue time must never stand in for an actual run.
+        var started: Int?
+        var outcome: Status?
     }
 
     let id: UUID
@@ -221,6 +225,9 @@ struct AutomationRule: Codable, Sendable {
         if purposeGrant == nil { purposeGrant = auth.grant }
         let event = pending.removeFirst()
         if let actor = event.requestedBy { try state.requirePairedDevice(actor) }
+        if let index = events.firstIndex(where: { $0.id == event.id }) {
+            events[index].started = now
+        }
         spent += 1
         status = .running
         current = event.id
@@ -327,7 +334,24 @@ extension ServerState {
         } else if rule.enabled {
             do {
                 try rule.validate(self)
-                if components.rules[rule.id] == raw { result["result"] = rule.visibleResult(in: self, to: device) }
+                if components.rules[rule.id] == raw, let device,
+                   (try? Policy().page(device, in: self).workspace) == rule.workspace {
+                    result["result"] = rule.visibleResult(in: self, to: device)
+                    // The record scheduler's next check isn't a reminder date.
+                    // Individual record dates, event keys and payloads stay private.
+                    if rule.trigger == .schedule, rule.spent + rule.pending.count < rule.budget,
+                       let next = rule.next {
+                        result["nextTrigger"] = .int(max(next, rule.retryAfter ?? 0, rule.syncThrottle(in: self) ?? 0))
+                    }
+                    if rule.trigger != .record {
+                        let queued = Set(rule.pending.map(\.id))
+                        result["recentRuns"] = .array(rule.events.reversed().compactMap { event -> CJ? in
+                            guard let started = event.started, !queued.contains(event.id) else { return nil }
+                            let status = event.outcome ?? (event.id == rule.current ? .running : .interrupted)
+                            return .object(["started": .int(started), "status": .string(status.rawValue)])
+                        })
+                    }
+                }
                 if rule.network == true { result["stale"] = .bool(rule.syncStale) }
                 if rule.isSync(in: self) {
                     result["issue"] = rule.syncIssue.map { .string($0.label) }
