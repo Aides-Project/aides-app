@@ -30,6 +30,7 @@ extension ProjectEditDirective {
             #"\b(no (writes?|edits?|changes?|saving|modifications?)|no files? (written|changed)|for discussion)\b"#
         ]
         guard !vetoes.contains(where: text.hasEditPattern) else { return nil }
+        if let directory = Self.requestedDirectory(text) { return directory }
 
         var scope = Self()
         scope.requiresReview = text.hasEditPattern(#"询问|先问|确认|复核|批准|审核|审批|批量|重构|全部|所有|\b(?:ask|confirm|confirmation|approval|approve|review|all|every|bulk|refactor)\b"#)
