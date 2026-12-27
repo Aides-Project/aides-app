@@ -28,7 +28,8 @@ struct EcoN11ArchiveTests {
         try registry.verifyContents(package)
         #expect(package.manifest.id == "wordpress" && package.github == nil)
         #expect(package.hostRequirements["ecosystemServices"] == .int(2))
-        let operations = try #require(package.definitions?["connector/wordpress.json"]?["operations"]?.arrayValue)
+        let definition = try package.fixtureConnector("wordpress")
+        let operations = try #require(definition["operations"]?.arrayValue)
         let routes = ServiceHost.adapters.flatMap { $0.routes }.filter { $0.profile == "wordpress" }
         #expect(operations.count == routes.count + 2)
         for op in operations where op["connection"] != nil {

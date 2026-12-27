@@ -82,6 +82,7 @@ struct ChatCodeView: View {
         let request: Request
         let value: AttributedString
     }
+    @ViewState private var owner = WorkspacePresentation()
     @ViewState private var panel: NSSavePanel?
     @ViewState private var failed = false
     @ViewState private var diagram = false
@@ -129,6 +130,7 @@ struct ChatCodeView: View {
                 .disabled(panel != nil)
                 .accessibilityLabel(saved ? ccText("Saved", "已保存") : L10n.text("Save code as…"))
                 .accessibilityIdentifier("chat-code-save")
+                .background { WorkspaceWindowAnchor(owner: owner) }
                 .help(L10n.text("Save code as…"))
             }
             .padding(.leading, metrics.codeSize * 1.1).padding(.trailing, 6).padding(.vertical, 4)
@@ -194,7 +196,7 @@ struct ChatCodeView: View {
     }
 
     private func save() {
-        guard !streaming, panel == nil, canExport(), let parent = NSApp.keyWindow,
+        guard !streaming, panel == nil, canExport(), let parent = owner.window,
               parent.isVisible, parent.attachedSheet == nil else { return }
         let choice = syntax.exportChoice
         let picker = choice.panel()
@@ -204,7 +206,7 @@ struct ChatCodeView: View {
         picker.beginSheetModal(for: parent) { response in
             guard panel === picker else { return }
             panel = nil
-            guard response == .OK, let destination = picker.url else { return }
+            guard response == .OK, owner.window === parent, let destination = picker.url else { return }
             guard parent.isVisible, canExport(), choice.accepts(destination) else { failed = true; return }
             do { try ChatCodeSnippet.save(source, to: destination); saved = true }
             catch { failed = true }

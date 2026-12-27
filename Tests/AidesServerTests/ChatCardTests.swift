@@ -279,7 +279,8 @@ struct ChatCardTests {
             let restored = await reopened.store.snapshot()
             #expect(try restored.chatCard(task: task, id: id, device: f.owner).rows == card.rows)
         }
-        for change in ["workspace", "device", "page", "connector", "epoch", "dataset", "row", "version", "package", "grant", "scope", "pause", "remove"] {
+        for change in ["workspace", "device", "page", "connector", "epoch", "memberEpoch", "dataset",
+                       "row", "version", "package", "grant", "scope", "pause", "membership", "disable", "remove"] {
             var changed = state
             switch change {
             case "workspace": changed.workspaceID = UUID()
@@ -287,6 +288,11 @@ struct ChatCardTests {
             case "page": changed.bindings?.removeAll { $0.id == page }
             case "connector": changed.bindings?.removeAll { $0.id == binding }
             case "epoch": changed.components.areaEpochs = [area:UUID()]
+            case "memberEpoch": changed.rotateComponentEpoch(card.installation.uuidString, in: area)
+            case "membership": changed.components.areaMembers = [:]
+            case "disable":
+                let i = try #require(changed.bindings?.firstIndex { $0.id == binding })
+                changed.bindings?[i].enabled = false
             case "dataset": changed.components.datasets[dataset]?.revision += 1
             case "pause": changed.components.pausedAreas = [area]
             case "remove": changed.installed?[card.installation.uuidString] = nil

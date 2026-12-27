@@ -7,13 +7,12 @@ import Testing
     @Test func repeatedVisitsKeepTheExactEditorAndDraft() throws {
         let id = UUID().uuidString
         let generation = UUID().uuidString
-        let adding = ContextPage.installation(.init(id: id, generation: generation, adding: true))
         let joined = ContextPage.installation(.init(id: id, generation: generation))
         let updated = ContextPage.installation(.init(id: id, generation: UUID().uuidString))
-        #expect(adding.displays(joined))
-        #expect(!adding.displays(updated))
-        #expect(!adding.displays(.installation(.init(id: UUID().uuidString, generation: generation))))
-        #expect(!ContextPage.projectComponents.displays(joined))
+        #expect(joined == .installation(.init(id: id, generation: generation)))
+        #expect(joined != updated)
+        #expect(joined != .installation(.init(id: UUID().uuidString, generation: generation)))
+        #expect(ContextPage.projectComponents != joined)
 
         var history = ManagementHistory(entry: ContextPage.components)
         #expect(history.leave(.page(joined), available: { _ in true }) == true)

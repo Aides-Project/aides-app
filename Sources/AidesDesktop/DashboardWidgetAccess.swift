@@ -12,7 +12,7 @@ enum DashboardWidgetAccess {
         let repairs = client.bindings.filter { row in
             row.text("kind") == "widget" && row.items("projects").isEmpty &&
             row.flag("configuredEnabled") && !known.contains(row.fieldID) &&
-            client.members.contains(where: { $0.canJoinArea && $0["id"] == row["installation"] && !client.isPaused($0) })
+            client.members.contains(where: { $0.canJoinArea && $0["id"] == row["installation"] && client.canUseComponents(for: $0) })
         }
         return (active + repairs).filter { $0["widgetLayout"]?.flag("hidden") != true }.sorted { lhs, rhs in
             let a = lhs["widgetLayout"]?["order"]?.intValue ?? lhs["order"]?.intValue ?? Int.max

@@ -245,6 +245,7 @@ struct ChatModelPicker: View {
         .managementSheetSize()
         .disabled(busy)
         .interactiveDismissDisabled(busy)
+        .modalBackdropDismiss(disabled: busy || drawer)
         .onAppear { focus = .search }
         .onChange(of: drawer) { _, shown in
             if !shown && compact && (focus == nil || focus == .series) { focus = .openSeries }

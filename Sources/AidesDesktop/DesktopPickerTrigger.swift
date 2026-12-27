@@ -106,8 +106,11 @@ final class DesktopPickerTrigger: DesktopPickerButton {
                     return event.window === window && self.handle(event) ? nil : event
                 }
                 if let popup = self.popup, event.window !== popup,
+                   ModalBackdrop.targetsTransientOwner(event, owner: window),
                    event.type != .leftMouseDown || !self.contains(event) {
+                    let covered = ModalBackdrop.consumeTransientClick(event)
                     self.dismiss()
+                    if covered { return nil }
                 }
                 return event
             }

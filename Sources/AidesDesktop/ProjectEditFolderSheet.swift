@@ -158,9 +158,8 @@ struct ProjectEditFolderSheet: View {
                 DesktopSectionHeader(ccText("Project file access", "项目文件权限"))
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
-                Button(L10n.text("Close")) {
-                    if draft.dirty { closing = true } else { dismiss() }
-                }.disabled(busy || blocked).keyboardShortcut(.cancelAction)
+                Button(L10n.text("Close"), action: close)
+                    .disabled(busy || blocked).keyboardShortcut(.cancelAction)
             }
             Divider()
             ScrollView {
@@ -191,6 +190,7 @@ struct ProjectEditFolderSheet: View {
         .background { Color.clear.preference(key: SettingsBusyKey.self, value: busy || confirming != nil) }
         .preference(key: SettingsDraftKey.self, value: draft.dirty)
         .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $closing) { _ in dismiss() }
+        .modalBackdropDismiss(disabled: busy || blocked || confirming != nil || closing != nil) { close() }
         .managementSheetSize(SourcePanel.size(width: 560, height: 650))
         .onChange(of: current, initial: true) { if !current { dismiss() } }
         .onChange(of: host) {
@@ -219,6 +219,11 @@ struct ProjectEditFolderSheet: View {
         } message: { request in
             Text(verbatim: summary(request))
         }
+    }
+
+    private func close() {
+        guard !busy, !blocked, confirming == nil, closing == nil else { return }
+        if draft.dirty { closing = true } else { dismiss() }
     }
 
     @ViewBuilder private func details(_ state: ProjectEditFolderState) -> some View {

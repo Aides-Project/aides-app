@@ -6,11 +6,14 @@ package enum HostCapability: String, CaseIterable, Sendable {
     private static let floor = [0, 8, 0]
     package static let minimum = floor.map(String.init).joined(separator: ".")
     package static let version = 1
+    private static let widgetsAndConnectorsFloor = [0, 8, 6]
+    package static let widgetsAndConnectorsMinimum = widgetsAndConnectorsFloor.map(String.init).joined(separator: ".")
     // A debug checkout can exercise the next ABI before packaging catches up.
     // A shipped client and its server must both use the actual product release.
     package static let componentVersion: String = {
         #if DEBUG
-        let preview = chatFloor.lexicographicallyPrecedes(ecosystemFloor) ? ecosystemFloor : chatFloor
+        let preview = [chatFloor, ecosystemFloor, widgetsAndConnectorsFloor]
+            .reduce(floor) { $0.lexicographicallyPrecedes($1) ? $1 : $0 }
         if !supportsHost(AidesVersion.current, minimum: preview) {
             return preview.map(String.init).joined(separator: ".")
         }
@@ -32,6 +35,7 @@ package enum HostCapability: String, CaseIterable, Sendable {
     // Presentation only. Never acceptable as execution.capability.
     package static let plotView = "plotView"
     package static let chatSummary = "chatSummary"
+    package static let widgetPresentation = "widgetPresentation"
     static let chatFloor = [0, 8, 3]
     package static let chatMinimum = chatFloor.map(String.init).joined(separator: ".")
 
@@ -83,6 +87,9 @@ package enum HostCapability: String, CaseIterable, Sendable {
             result[driveView] = .number(Double(version))
             result[plotView] = .number(Double(version))
         }
+        if supportsHost(release, minimum: widgetsAndConnectorsFloor) {
+            result[widgetPresentation] = .number(Double(version))
+        }
         if supportsHost(release, minimum: chatFloor) {
             result[chatSummary] = .number(Double(version))
         }
@@ -108,7 +115,7 @@ package enum HostCapability: String, CaseIterable, Sendable {
             if key == ecosystemServices {
                 return value.intValue == ecosystemVersion && advertised?[key] == value
             }
-            return (HostCapability(rawValue: key) != nil || [driveView, plotView, chatSummary].contains(key)) &&
+            return (HostCapability(rawValue: key) != nil || [driveView, plotView, chatSummary, widgetPresentation].contains(key)) &&
                 value.intValue == version && advertised?[key] == value
         }
     }

@@ -1,156 +1,121 @@
 import AidesCore
 import Foundation
+import AppKit
 import Testing
 @testable import AidesDesktop
 
 @MainActor
 struct WidgetLayoutEditorTests {
-    @Test func lostLayoutReplyDoesNotReplayChangesOrDiscardTheDraft() async throws {
-        let area = UUID()
+    @Test func movementUsesTheFullFootprintAndStopsAtGridEdges() {
+        var card = WidgetGridItem(id: "large", size: .large, position: .init(row: 1, column: 1))
+        #expect(WidgetStep.up.target(card, columns: 4) == .init(row: 0, column: 1))
+        #expect(WidgetStep.down.target(card, columns: 4) == .init(row: 2, column: 1))
+        #expect(WidgetStep.left.target(card, columns: 4) == .init(row: 1, column: 0))
+        #expect(WidgetStep.right.target(card, columns: 4) == .init(row: 1, column: 2))
+        #expect(WidgetStep.right.target(card, columns: 3) == nil)
+        card.position = .init(row: 0, column: 0)
+        #expect(WidgetStep.up.target(card, columns: 2) == nil)
+        #expect(WidgetStep.left.target(card, columns: 2) == nil)
+        card.position = .init(row: WidgetGrid.maxRows - 2, column: 0)
+        #expect(WidgetStep.down.target(card, columns: 2) == nil)
+        card.position = .init(row: .max, column: .max)
+        #expect(WidgetStep.down.target(card, columns: 2) == nil)
+        card.position = .init(row: 1, column: 0)
+        card.hidden = true
+        #expect(WidgetStep.up.target(card, columns: 2) == nil)
+    }
+
+    @Test func movementRequiresTheExistingCommandOptionChord() {
+        let chord: NSEvent.ModifierFlags = [.command, .option]
+        #expect(WidgetStep.shortcut(126, modifiers: chord) == .up)
+        #expect(WidgetStep.shortcut(125, modifiers: chord) == .down)
+        #expect(WidgetStep.shortcut(123, modifiers: chord) == .left)
+        #expect(WidgetStep.shortcut(124, modifiers: chord) == .right)
+        #expect(WidgetStep.shortcut(126, modifiers: []) == nil)
+        #expect(WidgetStep.shortcut(125, modifiers: [.option]) == nil)
+        #expect(WidgetStep.shortcut(126, modifiers: chord.union(.shift)) == nil)
+        #expect(WidgetStep.shortcut(123, modifiers: chord.union(.control)) == nil)
+        #expect(WidgetStep.shortcut(6, modifiers: chord) == nil)
+    }
+
+    @Test func menuEditsRequireTheOriginalVisibleCardAndRevision() async throws {
+        let workspace = UUID(), id = UUID().uuidString, inactive = UUID().uuidString
+        let card = ComponentJSON.object([
+            "id": .string(id), "generation": .string(UUID().uuidString), "version": .number(1),
+            "size": .string("small"), "name": .string("Agenda"), "placeholder": .bool(false), "hidden": .bool(false),
+            "row": .number(0), "column": .number(0)
+        ])
+        let other = card.updating("id", .string(inactive)).updating("column", .number(1)).updating("placeholder", .bool(true))
+        var replacement = card
         var writes = 0
-        let client = ComponentClient(area: area) { payload in
-            if payload["action"] == .string("widgetLayout") {
-                writes += 1
-                throw URLError(.networkConnectionLost)
-            }
-            let layout = ComponentJSON.object(["name": .string(writes == 0 ? "" : "Saved"),
-                                               "hidden": .bool(false), "size": .string("large")])
-            let item = ComponentJSON.object([
-                "kind": .string("widget"), "id": .string("card"), "version": .number(1),
-                "area": .string(area.uuidString), "enabled": .bool(true), "widgetLayout": layout
+        let client = ComponentClient(area: UUID()) { payload in
+            if payload["action"] != .string("catalog") { writes += 1 }
+            return .object([
+                "revision": .number(1), "workspaceID": .string(workspace.uuidString), "installations": .array([]),
+                "widgetRevision": .number(3), "widgetGrid": .object([
+                    "version": .number(2), "areaRevision": .number(1), "columns": .number(2),
+                    "items": .array([replacement, other])
+                ])
             ])
-            return .object(["revision": .number(7), "widgetRevision": .number(Double(writes)),
-                            "bindings": .array([item]), "installations": .array([])])
         }
         await client.refresh()
-        var draft = try #require(WidgetLayoutDraft(client))
-        draft.rows[0].name = "Saved"
-        await #expect(throws: URLError.self) { try await draft.save(to: client) }
-        #expect(draft.changed && !draft.current(in: client))
-        let recovered = try #require(draft.reviewingChanges(in: client))
-        #expect(!recovered.changed && recovered.rows.first?.name == "Saved")
-        await #expect(throws: ServerError.self) { try await draft.save(to: client) }
-        #expect(writes == 1)
+        let layout = client.widgetLayout
+        let item = try #require(layout.grid?[id])
+        let placeholder = try #require(layout.grid?[inactive])
+        let frozen = WidgetLayoutCommands(layout: layout, item: item)
+        let draft = WidgetNameDraft(commands: frozen, title: "Agenda")
+        #expect(frozen.editable && frozen.target(.right) == .init(row: 0, column: 1))
+        #expect(!frozen.move(.left) && !frozen.resize(.small))
+        #expect(WidgetLayoutCommands(layout: layout, item: placeholder).editable)
+        #expect(draft.canSave("  我的日历  ") && draft.canSave(""))
+        #expect(!draft.canSave("  Agenda ") && !draft.canSave("会\n议"))
+        #expect(!draft.canSave(String(repeating: "名", count: 81)))
+        #expect(!draft.canSave(String(repeating: "👇🏽", count: 70)))
+        replacement = card.updating("generation", .string(UUID().uuidString))
+        await client.refresh(force: true)
+        #expect(!draft.canSave("New") && !frozen.current)
+        #expect(!frozen.hide() && !frozen.rename("New") && !frozen.move(.down) && !frozen.resize(.large))
+        let current = WidgetLayoutCommands(layout: layout, item: item)
+        #expect(current.move(.right))
+        #expect(layout.grid?[id]?.position == .init(row: 0, column: 1))
+        #expect(!current.hide() && !current.move(.down))
+        client.invalidate()
+        #expect(!current.editable && layout.grid == nil)
+        await Task.yield()
+        #expect(writes == 0)
     }
 
-    @Test func placementIsExplicitAndLayoutConflictsCanBeReviewedBeforeSaving() async throws {
-        let area = UUID(), workspace = UUID()
-        var generation = UUID()
-        var revision = 1
-        var requests = [String]()
-        func item(_ id: String, _ order: Int, hidden: Bool) -> ComponentJSON {
-            .object(["id": .string(id), "name": .string("日历"), "installation": .string("source"),
-                     "area": .string(area.uuidString), "kind": .string("widget"), "order": .number(Double(order)),
-                     "size": .string("large"), "enabled": .bool(true), "version": .number(1),
-                     "widgetLayout": hidden ? .object(["hidden": .bool(true)]) : .null])
-        }
-        let first = item("first", 0, hidden: false)
-        let next = item("next", 1, hidden: true)
-        let other = item("other", 2, hidden: false)
-        var items = [other, first, next, item("last", 3, hidden: true)]
-        func catalog() -> ComponentJSON {
-            .object(["revision": .number(1), "workspaceID": .string(workspace.uuidString),
-                     "widgetRevision": .number(Double(revision)), "bindings": .array(items),
-                     "installations": .array([.object(["id": .string("source"), "generation": .string(generation.uuidString)])])])
-        }
-        let client = ComponentClient(area: area) { payload in
-            requests.append(payload["action"]?.stringValue ?? "")
-            if payload["action"] == .string("widgetLayout") {
-                let rows = try #require(payload["items"]?.arrayValue)
-                let added = try #require(rows.first { $0.fieldID == "next" })
-                #expect(added["hidden"] == .bool(false))
-                #expect(added["name"] == .string("我的日历"))
-                #expect(added["size"] == .string("small"))
-                #expect(rows.first { $0.fieldID == "last" }?["hidden"] == .bool(true))
-                revision += 1
-                return .object([:])
-            }
-            return catalog()
-        }
-        await client.refresh()
-        var draft = try #require(WidgetLayoutDraft(client))
-        #expect(draft.placed.map(\.id) == ["first", "other"])
-        #expect(draft.available.map(\.id) == ["next", "last"])
-        #expect(draft.placed.first?.size == "large")
-        await #expect(throws: CancellationError.self) { try await client.pageRequest("page", binding: next) }
-        #expect(requests == ["catalog"])
-        draft.movePlaced("other", by: -1)
-        draft.place("next")
-        draft.place("next")
-        #expect(draft.placed.map(\.id) == ["other", "first", "next"])
-        #expect(draft.available.map(\.id) == ["last"])
-        draft.rows[draft.rows.count - 1].name = "我的日历"
-        let otherSession = ComponentClient(area: area) { _ in catalog() }
-        await otherSession.refresh()
-        #expect(draft.reviewingChanges(in: otherSession) == nil)
-        await #expect(throws: ServerError.self) { try await draft.save(to: otherSession) }
-
-        items[2] = next.updating("widgetLayout", .object(["size": .string("small"), "hidden": .bool(true)]))
-        revision += 1
-        await client.refresh(force: true)
-        await #expect(throws: ServerError.self) { try await draft.save(to: client) }
-        let reviewed = try #require(draft.reviewingChanges(in: client))
-        #expect(reviewed.placed.map(\.id) == ["other", "first", "next"])
-        #expect(reviewed.placed.last?.size == "small")
-        #expect(requests == ["catalog", "catalog"])
-        try await reviewed.save(to: client)
-        #expect(requests.filter { $0 == "widgetLayout" }.count == 1)
-        generation = UUID()
-        await client.refresh(force: true)
-        #expect(draft.reviewingChanges(in: client) == nil)
-        items.removeAll { $0.fieldID == "next" }
-        await client.refresh(force: true)
-        #expect(draft.reviewingChanges(in: client) == nil)
-    }
-
-    @Test func editScopeIsPresentationOnlyAndDiscardedOnConflict() async throws {
+    @Test func legacyReadOnlyProjectionRespectsHiddenAndRestrictedPages() async throws {
         let area = UUID()
         func item(_ id: String) -> ComponentJSON {
             .object(["id": .string(id), "name": .string("Spending"), "installation": .string("local"),
                      "area": .string(area.uuidString), "kind": .string("widget"),
                      "enabled": .bool(true), "version": .number(6), "projects": .array([])])
         }
-        let allowed = [item("desk"), item("travel")]
+        let hidden = item("next").updating("widgetLayout", .object(["hidden": .bool(true)]))
+        let allowed = [item("desk"), item("travel"), hidden]
         let unavailable = [item("project").updating("projects", .array([.string("scoped")])),
                            item("disabled").updating("enabled", .bool(false)),
                            item("stale").updating("connector", .string("not-authorized")),
                            item("other").updating("area", .string(UUID().uuidString))]
-        var requests = [ComponentClient.Payload]()
-        var widgetRevision: Double = 2
+        var requests = [String]()
         let client = ComponentClient(area: area) { payload in
-            if payload["action"] == .string("widgetLayout") {
-                requests.append(payload)
-                widgetRevision += 1
-                return .object([:])
-            }
-            return .object(["revision": .number(1), "widgetRevision": .number(widgetRevision),
+            requests.append(payload["action"]?.stringValue ?? "")
+            return .object(["revision": .number(1), "widgetRevision": .number(2),
                             "installations": .array([]), "bindings": .array(allowed + unavailable)])
         }
         await client.refresh()
-        #expect(Set(client.destinations("widget").map(\.name)).count == 2)
-        var draft = try #require(WidgetLayoutDraft(client))
-        #expect(draft.rows.map(\.id) == ["desk", "travel"])
-        draft.move("travel", to: 0)
-        draft.rows[0].name = "Corporate"
-        draft.rows[1].hidden = true
-        draft.rows[0].size = "large"
-        try await draft.save(to: client)
-        let sent = try #require(requests.first)
-        #expect(sent["area"] == .string(area.uuidString))
-        #expect(sent["widgetRevision"] == .number(2) && sent["revision"] == .number(1))
-        let items = try #require(sent["items"]?.arrayValue)
-        #expect(items.map(\.fieldID) == ["travel", "desk"])
-        #expect(items[0]["name"] == .string("Corporate") && items[0]["size"] == .string("large"))
-        #expect(items[1]["hidden"] == .bool(true))
-        for item in items {
-            let fields = try #require(item.objectValue)
-            #expect(Set(fields.keys) == ["id", "size", "name", "hidden", "version"])
-        }
-        await #expect(throws: (any Error).self) { try await draft.save(to: client) }
-        #expect(requests.count == 1)
+        let layout = client.widgetLayout
+        let grid = try #require(layout.grid)
+        #expect(grid.visible.map(\.id) == ["desk", "travel"])
+        #expect(grid["next"]?.hidden == true && grid.items.count == 3)
+        let card = try #require(grid["travel"])
+        let actions = WidgetLayoutCommands(layout: layout, item: card)
+        #expect(!actions.editable && !actions.hide() && !actions.resize(.large) && !actions.move(.down))
+        await #expect(throws: CancellationError.self) { try await client.pageRequest("page", binding: hidden) }
+        #expect(requests == ["catalog"])
         client.invalidate()
-        #expect(client.destinations("widget").isEmpty)
-        #expect(WidgetLayoutDraft(client) == nil)
+        #expect(client.destinations("widget").isEmpty && layout.grid == nil)
     }
 
     @Test func layoutRevisionAloneRefreshesTheCatalogWithoutRotatingAnActivePageLease() async {

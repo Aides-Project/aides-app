@@ -105,6 +105,7 @@ private struct ChatProjectEditSheet: View {
     @ViewState private var chains: [ProjectEditChain] = []
     @ViewState private var selected: UUID?
     @ViewState private var busy = false
+    @ViewState private var committing = false
     @ViewState private var warning: String?
     @ViewState private var loaded = false
     @ViewState private var active = true
@@ -119,7 +120,7 @@ private struct ChatProjectEditSheet: View {
     }
 
     private func leave(_ destination: Departure, discarding: Bool = false) {
-        guard current, !busy, !blocked else { return }
+        guard current, !committing, !blocked else { return }
         if dirty && !discarding { pending = destination; return }
         pending = nil
         switch destination {
@@ -158,7 +159,7 @@ private struct ChatProjectEditSheet: View {
                 .disabled(busy).keyboardShortcut("r", modifiers: .command)
                 .help(L10n.text("Refresh")).accessibilityIdentifier("project-edits-reload")
                 Button(L10n.text("Close")) { leave(.close) }.keyboardShortcut(.cancelAction)
-                    .disabled(busy || blocked)
+                    .disabled(committing || blocked)
             }
             Divider()
             if current && loaded {
@@ -195,8 +196,9 @@ private struct ChatProjectEditSheet: View {
             }
         }
         .privacySensitive().desktopUIFont(.body).buttonStyle(.desktopFlat).padding(16)
-        .preference(key: SettingsBusyKey.self, value: busy)
+        .background { Color.clear.preference(key: SettingsBusyKey.self, value: committing) }
         .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $pending) { leave($0, discarding: true) }
+        .modalBackdropDismiss(disabled: committing || blocked || pending != nil) { leave(.close) }
         .onAppear { submit(.refresh) }
         .onChange(of: current, initial: true) { _, live in
             if !live { clear(); dismiss() }
@@ -271,12 +273,13 @@ private struct ChatProjectEditSheet: View {
     private func submit(_ action: Action) {
         guard current, !busy else { return }
         busy = true
+        if case .refresh = action { committing = false } else { committing = true }
         warning = nil
         Task { await request(action) }
     }
 
     private func request(_ action: Action) async {
-        defer { busy = false }
+        defer { busy = false; committing = false }
         guard current else { clear(); return }
         guard let client = try? workspace.authenticated() else { invalidateReceipts(); return }
         var target = selected

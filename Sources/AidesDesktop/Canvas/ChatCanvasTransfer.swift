@@ -29,9 +29,10 @@ struct ChatCanvasTransfer: View {
     let imageReady: Bool
     @Binding var savedFile: String?
     let png: () async throws -> Data
+    @ViewState private var owner = WorkspacePresentation()
     @ViewState private var pending: Task<Void, Never>?
     @ViewState private var panel: NSSavePanel?
-    @ViewState private var failure: String?
+    @ViewState private var failure: WorkspaceNotice?
 
     var body: some View {
         let forecast = WeeklyCanvasPlan(document: document) != nil
@@ -48,19 +49,21 @@ struct ChatCanvasTransfer: View {
             }
             if !forecast {
                 Divider()
-                ChatCanvasImportButton(workspace: context.workspace, chat: context.chat)
+                ChatCanvasImportButton(workspace: context.workspace, chat: context.chat, owner: owner)
             }
         } label: {
             if pending != nil { ProgressView().controlSize(.small) }
             else { Text(forecast ? title : canvasLabel("Export / Import", "导出与导入")) }
         }
+        .background { WorkspaceWindowAnchor(owner: owner) }
         .accessibilityIdentifier("canvas-transfer")
         .accessibilityLabel(title)
         .help(title)
         .disabled(pending != nil || !context.isCurrent)
-        .alert(L10n.text("Could not export canvas"), isPresented: Binding(
-            get: { failure != nil }, set: { if !$0 { failure = nil } }
-        )) { Button(L10n.text("OK")) { failure = nil } } message: { Text(verbatim: failure ?? "") }
+        .managementFocusRestore(coveredBy: failure != nil)
+        .sheet(item: $failure) { notice in
+            WorkspaceInformationSheet(message: L10n.text("Could not export canvas") + "\n" + notice.message)
+        }
         .onDisappear {
             pending?.cancel()
             pending = nil
@@ -71,18 +74,18 @@ struct ChatCanvasTransfer: View {
     }
 
     private func save(_ format: CanvasTransferFile.Format) {
-        guard pending == nil, context.isCurrent, (format != .png || imageReady), let parent = NSApp.keyWindow,
+        guard pending == nil, context.isCurrent, (format != .png || imageReady), let parent = owner.window,
               parent.isVisible, parent.attachedSheet == nil else { return }
         savedFile = nil
         pending = Task {
             defer { if !Task.isCancelled { pending = nil; panel = nil } }
             do {
-                guard parent.isVisible, parent.attachedSheet == nil, context.isCurrent else { return }
+                guard owner.window === parent, parent.isVisible, parent.attachedSheet == nil, context.isCurrent else { return }
                 let choice = format.choice
                 let picker = choice.panel()
                 panel = picker
                 guard await picker.beginSheetModal(for: parent) == .OK, let url = picker.url,
-                      parent.isVisible, context.isCurrent else { return }
+                      owner.window === parent, parent.isVisible, context.isCurrent else { return }
                 guard choice.accepts(url) else { throw ArtifactFileDestination.Failure.destination }
                 try Task.checkCancellation()
                 let scoped = url.startAccessingSecurityScopedResource()
@@ -97,9 +100,10 @@ struct ChatCanvasTransfer: View {
             } catch {
                 guard !Task.isCancelled, context.isCurrent else { return }
                 if case ArtifactFileDestination.Failure.destination = error {
-                    failure = L10n.text("Check the folder and choose a new filename.")
+                    failure = WorkspaceNotice(message: L10n.text("Check the folder and choose a new filename."))
                 } else {
-                    failure = L10n.text("Check export access and the current data. For a 3D picture, start the scene first.")
+                    failure = WorkspaceNotice(message:
+                        L10n.text("Check export access and the current data. For a 3D picture, start the scene first."))
                 }
             }
         }
@@ -111,11 +115,13 @@ struct ChatCanvasTransfer: View {
 struct ChatCanvasImportButton: View {
     let workspace: Workspace
     let chat: Chat
+    private let owner: WorkspacePresentation
     private let close: (() -> Void)?
 
-    init(workspace: Workspace, chat: Chat, close: (() -> Void)? = nil) {
+    init(workspace: Workspace, chat: Chat, owner: WorkspacePresentation, close: (() -> Void)? = nil) {
         self.workspace = workspace
         self.chat = chat
+        self.owner = owner
         self.close = close
     }
 
@@ -129,8 +135,9 @@ struct ChatCanvasImportButton: View {
 
     private var command: some View {
         Button {
+            guard let parent = owner.window else { return }
             close?()
-            Task { await choose() }
+            Task { await choose(in: parent) }
         } label: {
             Label(L10n.text("Import canvas…"), systemImage: "square.and.arrow.down")
         }
@@ -138,13 +145,13 @@ struct ChatCanvasImportButton: View {
         .accessibilityIdentifier("canvas-import")
     }
 
-    private func choose() async {
+    private func choose(in parent: NSWindow) async {
         guard let session = ChatSession(workspace), let id = workspace.currentWorkspaceID,
-              let parent = NSApp.keyWindow, parent.isVisible, parent.attachedSheet == nil else { return }
+              owner.window === parent, parent.isVisible, parent.attachedSheet == nil else { return }
         let host = workspace.files.board.host
         let revision = workspace.state.revision
         func current() -> Bool {
-            parent.isVisible && host == workspace.files.board.host &&
+            owner.window === parent && parent.isVisible && host == workspace.files.board.host &&
             session == ChatSession(workspace) && id == workspace.currentWorkspaceID &&
             workspace.state.revision == revision && workspace.state.chats.contains {
                 $0.id == chat.id && $0.areaID == chat.areaID && $0.projectID == chat.projectID && $0.archivedAt == nil
@@ -185,19 +192,20 @@ struct ChatCanvasImportButton: View {
                 throw CancellationError()
             }
         } catch {
-            guard parent.isVisible, parent.attachedSheet == nil,
+            guard owner.window === parent, parent.isVisible, parent.attachedSheet == nil,
                   session == ChatSession(workspace), id == workspace.currentWorkspaceID else { return }
-            let notice = NSAlert()
+            let title: String
+            let detail: String
             if submitted {
-                notice.messageText = L10n.text("Could not confirm canvas import")
-                notice.informativeText = L10n.text("Check this chat before retrying. Only compatible canvases without linked data can be imported.")
+                title = L10n.text("Could not confirm canvas import")
+                detail = L10n.text("Check this chat before retrying. Only compatible canvases without linked data can be imported.")
             } else {
-                notice.messageText = L10n.text("Could not read this canvas")
-                notice.informativeText = current()
+                title = L10n.text("Could not read this canvas")
+                detail = current()
                     ? L10n.text("Choose a compatible .aidescanvas file without linked data. Nothing was imported.")
                     : L10n.text("The target changed. Open the chat and try again.")
             }
-            await notice.beginSheetModal(for: parent)
+            await SourcePanel.showInformation(title, detail: detail, in: parent)
         }
     }
 

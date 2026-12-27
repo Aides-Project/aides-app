@@ -149,14 +149,16 @@ final class WeatherOpenMeteoAttributionTests: XCTestCase {
         func file(_ path: String) throws -> JSON {
             try JSONDecoder().decode(JSON.self, from: Data(contentsOf: URL(filePath: root).appending(path: path)))
         }
-        let item = try package.updating("manifest", file("component/component.json"))
-            .updating("connectors", .object(["forecast": file("component/connector/forecast.json")]))
+        let unpacked = try UnpackedComponentFixture(at: URL(filePath: root).appending(path: "component"))
+        let item = try package.updating("manifest", unpacked.manifest)
+            .updating("connectors", .object(["forecast": unpacked.connector("forecast")]))
         let client = await client(item: item)
         let sample = try XCTUnwrap(file("test/fixtures/preview.json").objectValue)
         let tables = try ["en": file("component/locales/en.json"), "zh-Hans": file("component/locales/zh-Hans.json")]
         for kind in ["view", "widget"] {
             let selected = binding(kind)
-            let layout = try file("component/\(kind)s/\(selected.text("entry")).json")
+            let entry = selected.text("entry")
+            let layout = try kind == "widget" ? unpacked.liveWidget(entry) : file("component/views/\(entry).json")
             for language in ["en", "zh-Hans", "fr"] {
                 let page = try ComponentPage(layout, tables: tables, preferences: [language])
                 let credit = try XCTUnwrap(Credit(client: client, binding: selected, page: page, data: sample))

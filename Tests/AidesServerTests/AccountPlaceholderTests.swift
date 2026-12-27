@@ -62,7 +62,39 @@ struct AccountPlaceholderTests {
         #expect(throws:(any Error).self) { try state.activeBinding(card.id) }
         let catalog = try state.componentCatalog(.object(["area":.id(f.area.id)]))
         #expect(catalog["unavailablePages"]?.list == [.id(card.id)])
+        let grid = try #require(catalog["widgetGrid"])
+        let projection = try #require(grid["items"]?.list.first)
+        #expect(projection["id"] == .id(current.id) && projection["placeholder"] == .bool(true))
+        #expect(projection["connection"] == nil && projection["connector"] == nil)
+        #expect(grid["areaRevision"] == .int(1))
+        let workspace = try #require(state.workspaceID)
+        let generation = try #require(package.generation)
+        func placement(_ revision: Int, hidden: Bool) -> CJ {
+            .object(["action": .string("widgetLayout"), "area": .id(f.area.id), "workspaceID": .id(workspace),
+                     "revision": .int(5), "widgetRevision": .int(revision), "areaRevision": .int(revision),
+                     "requestID": .id(UUID()), "layoutVersion": .int(2), "columns": .int(4),
+                     "items": .array([.object(["id": .id(current.id), "version": .int(current.version),
+                                               "generation": .id(generation), "size": .string("medium"),
+                                               "name": .string("Course alerts"), "hidden": .bool(hidden),
+                                               "row": .int(2), "column": .int(1)])])])
+        }
+        try state.saveWidgetLayout(placement(1, hidden: false), device: f.remote.id)
+        #expect(state.components.widgetLayout?[card.id]?["row"] == .int(2))
+        #expect(throws: (any Error).self) { try state.activeBinding(card.id) }
+        try state.saveWidgetLayout(placement(2, hidden: true), device: f.owner.id)
+        #expect(throws: (any Error).self) {
+            try state.saveWidgetLayout(placement(3, hidden: false), device: f.remote.id)
+        }
+        #expect(state.components.widgetLayout?[card.id]?["hidden"] == .bool(true))
+        #expect(state.components.widgetRevision == 3 && state.contextRevision == 5)
+        #expect(state.components.settings == fields && state.accounts.links[account]?.paused == true)
+        #expect(throws: (any Error).self) { try state.activeBinding(card.id) }
         state.components.pausedAreas = [f.area.id]
+        #expect(try state.componentCatalog(.object(["area":.id(f.area.id)]))["unavailablePages"]?.list.isEmpty == true)
+        _ = try state.migratePausedComponents(registry:registry)
+        #expect(state.components.pausedAreas == nil && state.accounts.links[account]?.paused == true)
+        #expect(state.bindings?.first { $0.id == card.id }?.enabled == false)
+        #expect(state.components.widgetLayout?[card.id]?["name"] == .string("Course alerts"))
         #expect(try state.componentCatalog(.object(["area":.id(f.area.id)]))["unavailablePages"]?.list.isEmpty == true)
     }
 

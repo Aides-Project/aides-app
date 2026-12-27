@@ -4,11 +4,12 @@ import SwiftUI
 import Testing
 @testable import AidesDesktop
 
-@MainActor private final class ManagementHost {
+@MainActor final class ManagementHost {
     let workspace = UUID(), device = UUID()
     let area = Area(name: "Field notes", icon: .book, sortOrder: 0)
     var revision = 10
-    var enabled = true
+    var legacyRestriction = false
+    var activation = false
     var outdated = false
     var lostWrite = false
     var cached = false
@@ -49,7 +50,13 @@ import Testing
             if action == "catalog" {
                 if !outdated {
                     result["memberships"] = .bool(true)
-                    result["areaEnabled"] = .bool(enabled)
+                    result["areaEnabled"] = .bool(!legacyRestriction)
+                    if !legacyRestriction { result["componentsAlwaysOn"] = .number(1) }
+                    if activation {
+                        result["activationVersion"] = .number(1)
+                        result["featureSwitchVersion"] = .number(1)
+                        result["bindings"] = .array([])
+                    }
                 }
                 result["installations"] = .array(packages.map { item in
                     item.updating("memberAreas", .array(joined.contains(item.fieldID) ? [.string(area.id.uuidString)] : []))
@@ -76,15 +83,30 @@ import Testing
             }
             guard payload["workspaceID"] == result["workspaceID"], payload["area"] == .string(area.id.uuidString),
                   payload["revision"] == result["revision"] else { throw ServerError.invalidResponse }
+            guard let package = packages.first(where: { $0["id"] == payload["installation"] }),
+                  payload["generation"] == package["generation"] else { throw ServerError.invalidResponse }
+            if activation && (action == "activationPreview" || action == "activate") {
+                // Only the two grant-free fixtures below may complete without a review.
+                guard ComponentSettingsEntry.list(in: package).isEmpty, !joined.contains(package.fieldID),
+                      payload["version"] == package["manifest"]?["version"] else { throw ServerError.invalidResponse }
+                let common = ComponentJSON.object(payload.filter {
+                    ["workspaceID", "area", "generation", "installation", "activationVersion", "revision", "requestID"].contains($0.key)
+                })
+                if action == "activationPreview" {
+                    return common.updating("entries", .array([])).updating("featureSwitchVersion", .number(1))
+                        .updating("digest", package["digest"])
+                }
+                guard payload["digest"] == package["digest"], payload["requestID"] != nil else { throw ServerError.invalidResponse }
+                writes.append(payload)
+                revision += 1
+                joined.insert(package.fieldID)
+                return common.updating("revision", .number(Double(revision))).updating("bindings", .array([]))
+                    .updating("datasets", .array([])).updating("pending", .array([]))
+            }
+            if action == "join" && !activation { joined.insert(package.fieldID) }
+            else if action == "leave" { joined.remove(package.fieldID) }
+            else { throw ServerError.invalidResponse }
             writes.append(payload)
-            if action == "areaEnabled", let value = payload["enabled"]?.boolValue {
-                enabled = value
-            } else if let package = packages.first(where: { $0["id"] == payload["installation"] }),
-                      payload["generation"] == package["generation"] {
-                if action == "join" { joined.insert(package.fieldID) }
-                else if action == "leave" { joined.remove(package.fieldID) }
-                else { throw ServerError.invalidResponse }
-            } else { throw ServerError.invalidResponse }
             revision += 1
             if lostWrite { throw ServerError.invalidResponse }
             return .object([:])
@@ -92,7 +114,7 @@ import Testing
     }
 }
 
-@MainActor struct ComponentManagementTests {
+@MainActor @Suite(.serialized) struct ComponentManagementTests {
     @Test func membershipDoesNotGrantAccessOrFollowDatasetUsage() async throws {
         let host = ManagementHost()
         let client = host.makeClient()
@@ -103,16 +125,39 @@ import Testing
         #expect(client.members.count == 1 && client.bindings.isEmpty)
         try await client.setMembership(client.members[0], joined:true, at:11)
         #expect(host.writes.count == 1 && host.writes[0]["enabled"] == nil)
-        try await client.setAreaEnabled(false, at:11)
-        #expect(!client.areaEnabled && client.members.count == 1)
-        #expect(host.writes[1]["installation"] == nil)
-        await #expect(throws:(any Error).self) { try await client.setAreaEnabled(true, at:11) }
-        #expect(!client.areaEnabled && host.writes.count == 2)
-        try await client.setMembership(client.members[0], joined:false, at:12)
+        #expect(client.componentsAlwaysOn && client.areaEnabled)
+        await #expect(throws: (any Error).self) {
+            try await client.setMembership(client.members[0], joined: false, at: 10)
+        }
+        #expect(client.members.count == 1 && host.writes.count == 1)
+        try await client.setMembership(client.members[0], joined: false, at: 11)
         #expect(client.members.isEmpty && client.installations.count == 6)
         host.lostWrite = true
-        await #expect(throws:(any Error).self) { try await client.setAreaEnabled(true, at:13) }
-        #expect(client.areaEnabled && host.writes.count == 4)
+        await #expect(throws: (any Error).self) {
+            try await client.setMembership(client.installations[0], joined: true, at: 12)
+        }
+        #expect(client.members.map(\.fieldID) == [item.fieldID])
+        #expect(client.bindings.isEmpty)
+        #expect(host.writes.compactMap { $0["action"]?.stringValue } == ["join", "leave", "join"])
+    }
+
+    @Test func memberChangesOnAnotherClientNeedAReadbackAndDoNotGrantAccess() async throws {
+        let host = ManagementHost()
+        let first = host.makeClient(), second = host.makeClient()
+        await first.refresh()
+        await second.refresh()
+        let item = try #require(first.installations.first)
+        try await first.setMembership(item, joined: true, at: 10)
+        #expect(second.members.isEmpty)
+        await second.refresh(force: true)
+        let member = try #require(second.members.first)
+        #expect(member.fieldID == item.fieldID && member["generation"] == item["generation"])
+        try await second.setMembership(member, joined: false, at: 11)
+        await first.refresh(force: true)
+        #expect(first.members.isEmpty && second.members.isEmpty)
+        #expect(first.bindings.isEmpty && second.bindings.isEmpty)
+        #expect(first.installations == second.installations)
+        #expect(host.writes.count == 2)
     }
 
     @Test func oldHostAndChangedGenerationCannotEnroll() async throws {
@@ -161,20 +206,30 @@ import Testing
         #expect(NSImage(systemSymbolName: ComponentSymbol.fallback, accessibilityDescription:nil) != nil)
     }
 
-    @Test func editingDuringPauseKeepsConfiguredStateAndCardLayoutAdapts() {
+    @Test func editingLegacyBindingKeepsConfiguredState() {
         let raw: ComponentJSON = .object(["enabled":.bool(false),"configuredEnabled":.bool(true)])
         let draft = BindingDraft(existing:raw)
         #expect(draft.value.flag("enabled") && draft.value["configuredEnabled"] == nil)
         #expect(!BindingDraft(existing:raw.updating("configuredEnabled",.bool(false))).value.flag("enabled"))
-        #expect(AreaComponentLayout(width:920,font:13).columns == 2)
-        #expect(AreaComponentLayout(width:780,font:13).columns == 1)
-        #expect(AreaComponentLayout(width:920,font:20).columns == 1)
-        #expect(AreaComponentLayout(width:430,font:13).stacked)
+    }
+
+    @Test func componentCenterNavigationSymbolIsAvailable() {
         #expect(NSImage(systemSymbolName:"square.stack.3d.up", accessibilityDescription:nil) != nil)
     }
 }
 #if DEBUG
 extension ComponentManagementTests {
+    // Sheet updates may run outside the test's TaskLocal. Keep their fallback
+    // language scoped to this process and restore it after each window.
+    func useWindowLanguage(_ language: AppLanguage) -> () -> Void {
+        let defaults = UserDefaults.standard, key = UserDefaults.argumentDomain
+        let original = defaults.volatileDomain(forName: key)
+        var arguments = original
+        arguments["aides.language"] = language.rawValue
+        defaults.setVolatileDomain(arguments, forName: key)
+        return { defaults.setVolatileDomain(original, forName: key) }
+    }
+
     @Test(.enabled(if:ProcessInfo.processInfo.environment["AIDES_COMPONENT_EVIDENCE"] != nil))
     func nativeManagementWindows() async throws {
         let folder = URL(fileURLWithPath:try #require(ProcessInfo.processInfo.environment["AIDES_COMPONENT_EVIDENCE"]))
@@ -194,6 +249,8 @@ extension ComponentManagementTests {
         await client.refresh()
         try await DesktopLocalization.$shared.withValue(local) {
             for language in [AppLanguage.english, .simplifiedChinese] {
+                let restore = useWindowLanguage(language)
+                defer { restore() }
                 local.language = language
                 let dark = language == .simplifiedChinese
                 let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -223,38 +280,25 @@ extension ComponentManagementTests {
                     let file = name + "-" + language.rawValue + (dark ? "-dark" : "-light") + ".png"
                     try data.write(to:folder.appending(path:file))
                 }
-                host.enabled = true
-                await client.refresh(force:true)
-                let manager = AreaComponentsManager(client:client, area:area, browse:{})
-                try await shot("members", manager, 920, 600)
-                try await shot("narrow", manager, 710, 560, font:15)
-                try await shot("stacked", manager, 446, 620, font:18)
-                host.enabled = false
-                await client.refresh(force:true)
-                try await shot("paused", manager, 920, 600)
-                let blocked = ManagementHost()
-                blocked.packages[0] = blocked.packages[0].updating("invalid",.bool(true))
-                blocked.packages[1] = blocked.packages[1].updating("incompatible",.bool(true))
-                blocked.packages[2] = blocked.packages[2].updating("manifest",
-                    blocked.packages[2]["manifest"]?.updating("icon",.string("questionmark.invalid.symbol")))
-                let blockedClient = blocked.makeClient()
-                await blockedClient.refresh()
-                try await shot("blocked", AreaComponentsManager(client:blockedClient,area:blocked.area,browse:{}), 920, 600)
+                host.legacyRestriction = false
+                await client.refresh(force: true)
+                let members = AreaComponentsSection(workspace: workspace, area: area, client: client, manage: { _ in })
+                try await shot("narrow", members, 420, 560, font: 15)
+                try await shot("large-font", members, 710, 620, font: 20)
+                host.legacyRestriction = true
+                await client.refresh(force: true)
+                try await shot("legacy-restriction", members, 710, 600)
                 let empty = ManagementHost()
+                workspace.state.areas = [area, empty.area]
                 let none = empty.makeClient()
                 await none.refresh()
-                try await shot("no-members", AreaComponentsManager(client:none,area:empty.area,browse:{}), 910, 550)
+                try await shot("no-members", AreaComponentsSection(workspace: workspace, area: empty.area,
+                    client: none, manage: { _ in }), 710, 550)
+                empty.activation = true
                 empty.packages = []
-                await none.refresh(force:true)
-                try await shot("no-packages", AreaComponentsManager(client:none,area:empty.area,browse:{}), 710, 520)
-                let switches = VStack {
-                    AreaComponentSwitch(enabled:.constant(true), failure:nil, reload:{})
-                    Divider()
-                    AreaComponentSwitch(enabled:.constant(false), failure:nil, reload:{})
-                }.padding(18)
-                try await shot("switches", switches, 490, 232, font:15)
-                let section = AreaComponentsSection(workspace:workspace,area:area,client:client,browse:{})
-                try await shot("group", Form { section }.formStyle(.grouped), 540, 266, font:15)
+                await none.refresh(force: true)
+                try await shot("no-packages", AreaAddSheet(workspace: workspace, area: empty.area, client: none), 710, 520)
+                host.legacyRestriction = false
                 let rails = HStack(spacing:30) {
                     ForEach([11,13,20], id:\.self) { font in
                         VStack(spacing:6) {
@@ -265,28 +309,20 @@ extension ComponentManagementTests {
                     }
                 }
                 try await shot("rails", rails, 270, 160)
-                let package = host.packages.last!
-                let resting = AreaComponentCard(name:package.componentName, detail:package.componentSummary,
-                                                icon:package.componentSymbol,kind:.add,invalid:false,action:{})
-                var hovered = resting
-                hovered.previewInteraction = .hover
-                var focused = resting
-                focused.previewInteraction = .focus
-                try await shot("card-states", VStack(spacing:10) { resting; hovered; focused }.padding(), 354, 340)
-                var stages = [AreaComponentCard]()
-                for step in 0...4 {
-                    var frame = hovered
-                    frame.previewProgress = Double(step) / 4
-                    stages.append(frame)
-                }
-                try await shot("frames", VStack(spacing:10) {
-                    ForEach(stages.indices, id: \.self) { i in stages[i] }
-                }.padding(), 354, 540)
-                hovered.previewReduced = true
-                focused.previewReduced = true
-                try await shot("reduced", VStack(spacing:10) {
-                    resting; hovered; focused
-                }.padding(), 354, 340)
+                let blocked = ManagementHost()
+                blocked.packages[0] = blocked.packages[0].updating("invalid", .bool(true))
+                blocked.packages[1] = blocked.packages[1].updating("incompatible", .bool(true))
+                let copy = blocked.packages[4].updating("id", .string(UUID().uuidString))
+                    .updating("generation", .string(UUID().uuidString)).updating("source", .string("local"))
+                    .updating("official", .bool(false))
+                blocked.packages.append(copy)
+                blocked.joined = Set(blocked.packages.map(\.fieldID))
+                workspace.state.areas = [area, blocked.area]
+                let blockedClient = blocked.makeClient()
+                await blockedClient.refresh()
+                try await shot("blocked-and-same-name", AreaComponentsSection(workspace: workspace, area: blocked.area,
+                    client: blockedClient, manage: { _ in }), 820, 720)
+                workspace.state.areas = [area]
                 let installation = host.makeClient(scoped:false)
                 host.cached = false
                 try await shot("catalog", WorkspaceComponents(workspace:workspace, review:.constant(nil),client:installation), 730, 580)

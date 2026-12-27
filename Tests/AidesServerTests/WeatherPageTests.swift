@@ -13,7 +13,9 @@ struct WeatherPageTests {
         let package = URL(fileURLWithPath: folder)
         let archive = try LocalImport(at: package.appending(path: "component"))
         // Weather 1.1 requested automatic time zones but did not expose the response field.
-        let connector = try JSONDecoder().decode(CJ.self, from: #require(archive.files["connector/forecast.json"]))
+        let (manifest, definitions) = try PackageContract(files: archive.files).validate()
+        let path = try manifest.fixtureConnectorPath("forecast")
+        let connector = try #require(definitions[path])
         let forecast = try #require(connector["operations"]?.list.first { $0["id"] == .string("forecast") })
         let requiresZone = forecast["output"]?["required"]?.strings.contains("timeZone") == true
         let sample = try Data(contentsOf: package.appending(path: "test/fixtures/apple.json"))

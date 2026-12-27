@@ -397,6 +397,24 @@ struct ComponentApprovalSheet: View {
         .reviewSheetSize(presenter: presenter)
         .privacySensitive()
         .environment(\.openURL, OpenURLAction { _ in .discarded })
+        .background {
+            // At other call sites nil *denies* the request. Those reviews
+            // must never intercept the backdrop, including embedded reviews.
+            if cancelEffect == .leavePending {
+                PendingReviewExit(submitted: submission.submitted) { submit(nil) }
+            }
+        }
+    }
+
+    private struct PendingReviewExit: View {
+        @Environment(\.isEnabled) private var enabled
+        let submitted: Bool
+        let close: @MainActor () -> Void
+
+        var body: some View {
+            Color.clear.allowsHitTesting(false)
+                .modalBackdropDismiss(disabled: !enabled || submitted, perform: close)
+        }
     }
 
     private var cancel: some View {

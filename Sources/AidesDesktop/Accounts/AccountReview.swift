@@ -221,6 +221,9 @@ struct AccountReviewSheet: View {
         .accountPanel(width: 540, height: 580)
         .buttonStyle(.desktopFlat)
         .interactiveDismissDisabled(working)
+        // A loaded impact is the final disconnect/remove decision. An
+        // in-progress preview with no explicit selection is read-only.
+        .modalBackdropDismiss(disabled: review != nil || (!selection.isEmpty && failure == nil))
         .task {
             if case .installation = request.target { return }
             await preview()

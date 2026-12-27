@@ -156,7 +156,7 @@ extension ComponentMailWidgetTests {
         #expect(client.pages("widget") == [unread])
         let hidden = page.updating("widgetLayout",.object(["hidden":.bool(true)]))
         await load(hidden,binding,account,rule)
-        #expect(WidgetLayoutDraft(client)?.rows.first { $0.id == page.fieldID }?.hidden == true)
+        #expect(client.widgetLayout.grid?[page.fieldID]?.hidden == true)
         await #expect(throws:CancellationError.self) { try await client.pageRequest("invoke",binding:page,fields:fields) }
         await load(page,binding,account,rule)
         #expect(client.pages("widget").count == 2)

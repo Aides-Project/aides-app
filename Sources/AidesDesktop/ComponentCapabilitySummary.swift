@@ -28,8 +28,7 @@ struct ComponentCapabilityGroup: Identifiable {
         case "dependency": ccText("Paused until the required feature is enabled", "所需功能未启用，已暂停")
         case "partial": ccText("Some actions are unavailable", "部分操作暂不可用")
         case "unknown": ccText("Could not verify this feature. Reload to check again.", "无法核实功能状态，请重新载入。")
-        case "componentPaused": ccText("Paused in this Area", "已在此领域暂停")
-        case "areaPaused": ccText("Components are paused in this Area.", "此领域已暂停使用组件。")
+        case "legacyRestriction": ComponentClient.hostUpdateHint
         default: ComponentActivationCopy.reason(id)
         }
     }
@@ -75,8 +74,7 @@ struct ComponentCapabilitySummary {
             let reason = row.text("reason")
             let entry = row.text("entry")
             guard current else { causes[key] = "unknown"; continue }
-            guard client.areaEnabled else { causes[key] = "areaPaused"; continue }
-            guard !client.isPaused(item) else { causes[key] = "componentPaused"; continue }
+            guard client.canUseComponents(for: item) else { causes[key] = "legacyRestriction"; continue }
             let binding = bindings.first { $0["id"] == row["binding"] && $0["version"] == row["version"] &&
                 $0.activationKey == key }
             if row["binding"] != nil && binding == nil { causes[key] = "unknown"; continue }

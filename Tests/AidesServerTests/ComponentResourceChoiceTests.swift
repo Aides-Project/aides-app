@@ -68,6 +68,39 @@ private struct ResourceFixture {
 }
 
 struct ComponentResourceChoiceTests {
+    @Test(arguments: [true, false])
+    func unboundPickerCannotSurviveMigrationOrLeaveAndRejoin(directory: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let fixture = try await ResourceFixture(f, directory:directory)
+        let id = try await f.chooseResource(fixture.start).identifier("id")
+        let url = directory ? f.folder : f.folder.appending(path:"check.sh")
+        _ = try await f.selectResource(id, url)
+        var state = await f.service.store.snapshot()
+        let choice = try #require(state.context.resourceChoices[id])
+        let installation = try #require(fixture.start["installation"]?.uuid)
+        let package = try #require(state.installed?[installation.uuidString])
+        try choice.check(state)
+        #expect(state.bindings?.isEmpty != false)
+        state.components.pausedAreas = [choice.area]
+        try state.migratePausedComponents(registry:fixture.registry)
+        #expect(state.context.resourceChoices[id] == nil)
+        #expect(throws:(any Error).self) { try choice.check(state) }
+        let next = try ResourceChoice(.object(fixture.start), device:f.peer, state:state)
+        try next.check(state)
+        for action in ["leave","join"] {
+            let request = CJ.object(["action":.string(action), "workspaceID":.id(choice.workspace),
+                "area":.id(choice.area), "installation":.id(installation),
+                "generation":.id(try #require(package.generation))])
+            try state.editAreaComponents(request, registry:fixture.registry)
+            #expect(throws:(any Error).self) { try next.check(state) }
+            #expect(throws:(any Error).self) { try choice.check(state) }
+        }
+        let fresh = try ResourceChoice(.object(fixture.start), device:f.peer, state:state)
+        #expect(fresh.stamp != next.stamp && fresh.stamp != choice.stamp)
+        try fresh.check(state)
+    }
+
     @Test func connectionPauseStopsNewAndPendingChoicesAcrossResume() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

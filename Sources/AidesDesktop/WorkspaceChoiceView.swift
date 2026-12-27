@@ -49,6 +49,7 @@ struct WorkspaceChoiceView: View {
             }
         }
         .padding(18)
+        .modalBackdropDismiss(disabled: confirming) { decide(nil) }
         // Confirm in the active sheet. Dismissing it and opening an alert
         // on its parent in the same turn can lose the second decision.
         .alert(L10n.text("Permanently delete the local workspace?"), isPresented: $confirming) {

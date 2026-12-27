@@ -82,8 +82,8 @@ struct GitHubServiceIntegrationTests {
     private func exercise(_ f:AccountFixture,page:ComponentBinding,peer:GitHubAppAPITests.Peer) async throws {
         let package = try #require(await f.service.store.snapshot().installed?[page.component])
         let version = try #require(package.definition(page)?["presentationVersion"])
-        let definition = package.definitions?["connector/repository.json"]
-        let operations = try #require(definition?["operations"]?.list)
+        let definition = try package.fixtureConnector("repository")
+        let operations = try #require(definition["operations"]?.list)
         let post = try #require(operations.first { $0["id"] == .string("post") })
         let isLegacy = try PackageContract.precedes(package.manifest.minAidesVersion ?? "0.5.0","0.8.0")
         var descriptor = try #require(post.objectValue)

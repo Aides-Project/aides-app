@@ -31,7 +31,8 @@ struct EcoN10ArchiveTests {
         #expect(package.manifest.id == "canva")
         #expect(package.hostRequirements["ecosystemServices"] == .int(2))
         #expect(EcoN10.reviewedMCP.isEmpty)
-        let operations = try #require(package.definitions?["connector/canva.json"]?["operations"]?.arrayValue)
+        let definition = try package.fixtureConnector("canva")
+        let operations = try #require(definition["operations"]?.arrayValue)
         let routes = ServiceHost.adapters.flatMap { $0.routes }.filter { $0.profile == "canva" }
         #expect(routes.count == 12 && operations.count == 13)
         for op in operations {

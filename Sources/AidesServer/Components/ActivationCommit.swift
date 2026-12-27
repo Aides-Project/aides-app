@@ -9,10 +9,11 @@ extension ServerState {
                                    proof: GitHubSelection?, revoke: (Set<UUID>) -> Void = { _ in }) throws -> CJ {
         let key = tx.installation.uuidString
         try beginContextEdit(tx.revision, device: tx.device)
-        try editAreaComponents(.object([
+        let revoked = try editAreaComponents(.object([
             "action":.string("join"), "workspaceID":.id(tx.workspace), "area":.id(tx.area),
             "installation":.id(tx.installation), "generation":.id(tx.generation)
         ]), registry: registry)
+        if !revoked.isEmpty { revoke(revoked) }
         try requireMember(key, in: tx.area)
         try ActivationTransaction.checkpoint("membership")
 

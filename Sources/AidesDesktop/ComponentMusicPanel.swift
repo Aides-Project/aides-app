@@ -137,6 +137,8 @@ struct ComponentMusicForm: View {
         .environment(\.openURL, OpenURLAction { _ in .discarded })
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("component-music")
+        .preference(key: SettingsDraftKey.self, value: !session.name.isEmpty)
+        .preference(key: SettingsBusyKey.self, value: session.waiting != nil || session.busy)
         .sheet(isPresented: Binding(get: { session.waiting != nil }, set: { shown in
             if !shown, let pending = session.waiting { session.decide(pending, allow: false) }
         })) {

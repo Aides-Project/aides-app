@@ -213,7 +213,7 @@ struct AccountMetadataEditor: View {
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             }
             SettingsActions(alignment: .trailing) {
-                Button(L10n.text("Cancel")) { if dirty { discard = true } else { close() } }
+                Button(L10n.text("Cancel"), action: requestClose)
                     .keyboardShortcut(.cancelAction).disabled(saving)
                     .accessibilityIdentifier("account-metadata-cancel")
                 Button(L10n.text("Save")) { save() }
@@ -234,11 +234,16 @@ struct AccountMetadataEditor: View {
                 if current { failed = false }
             }
         }
-        .interactiveDismissDisabled(dirty || saving)
+        .accountEditorExit(blocked: saving || discard, dirty: dirty, requestClose: requestClose)
         .alert(L10n.text("Discard unsaved changes?"), isPresented: $discard) {
             Button(L10n.text("Keep editing"), role: .cancel) {}
             Button(L10n.text("Discard changes"), role: .destructive) { close() }
         }
+    }
+
+    private func requestClose() {
+        guard !saving, !discard else { return }
+        if dirty { discard = true } else { close() }
     }
 
     private func close() {

@@ -20,11 +20,17 @@ struct MemorySettingsView: View {
                     .id(message?.id)
                     .id(reveal?.location)
             } else {
-                ContentUnavailableView(L10n.text("Not connected"), systemImage: "wifi.slash")
+                let unavailable = ContentUnavailableView(L10n.text("Not connected"), systemImage: "wifi.slash")
                 if message != nil || reveal != nil {
-                    Button(L10n.text("Cancel")) { dismiss() }
-                        .buttonStyle(.desktopFlat)
-                        .keyboardShortcut(.cancelAction)
+                    VStack {
+                        unavailable
+                        Button(L10n.text("Cancel")) { dismiss() }
+                            .buttonStyle(.desktopFlat)
+                            .keyboardShortcut(.cancelAction)
+                    }
+                    .modalBackdropDismiss()
+                } else {
+                    unavailable
                 }
             }
         }
@@ -130,6 +136,10 @@ private struct MemorySettingsPage: View {
                         navigate(destination, discarding: true)
                     }
                     .managementSheetSize(messageSize)
+                    .modalBackdropDismiss(lease: WorkspaceRouteLease(workspace),
+                                          disabled: saving || deletion != nil || blocked || editor.pending != nil) {
+                        navigate(.cancel)
+                    }
             }
         }
         .task(id: ReadKey(session: session, revision: workspace.state.revision, refresh: refresh, saving: saving)) {

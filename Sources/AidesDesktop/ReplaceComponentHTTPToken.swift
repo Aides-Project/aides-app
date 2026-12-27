@@ -32,6 +32,11 @@ struct ReplaceComponentHTTPToken: View {
         current && !client.busy && !failed && ComponentAccountReview.validHTTPToken(token)
     }
 
+    private func requestClose() {
+        guard !submitting, !discard else { return }
+        if token.isEmpty { dismiss() } else { discard = true }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Form {
@@ -66,9 +71,8 @@ struct ReplaceComponentHTTPToken: View {
                 }
             }.formStyle(.desktopSettings).disabled(submitting)
             SettingsActions(alignment: .trailing) {
-                Button(failed ? L10n.text("Done") : L10n.text("Cancel")) {
-                    if token.isEmpty { dismiss() } else { discard = true }
-                }.keyboardShortcut(.cancelAction)
+                Button(failed ? L10n.text("Done") : L10n.text("Cancel"), action: requestClose)
+                    .keyboardShortcut(.cancelAction)
                 if submitting {
                     ProgressView(ccText("Replacing credential…", "正在更换凭据…")).controlSize(.small)
                 } else if !failed && current {
@@ -86,7 +90,7 @@ struct ReplaceComponentHTTPToken: View {
         .onChange(of: client.revision) {
             if !submitting, client.revision != review.revision { token = ""; dismiss() }
         }
-        .interactiveDismissDisabled(!token.isEmpty || submitting)
+        .accountEditorExit(blocked: submitting || discard, dirty: !token.isEmpty, requestClose: requestClose)
         .alert(L10n.text("Discard unsaved changes?"), isPresented: $discard) {
             Button(L10n.text("Keep editing"), role: .cancel) {}.keyboardShortcut(.defaultAction)
             Button(L10n.text("Discard changes"), role: .destructive) { token = ""; dismiss() }

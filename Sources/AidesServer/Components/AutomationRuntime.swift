@@ -17,8 +17,8 @@ extension ServerState {
         case "runRule":
             let request = try payload.identifier("requestID")
             key = "manual-" + request.uuidString
-            // Area or component pause can leave an idle rule's version and
-            // budget untouched. Fence new requests against the reviewed catalog
+            // A changed catalog can leave the rule and its budget untouched.
+            // Fence new requests against the reviewed catalog
             // inside this transaction, after checking grants and known replays.
             if rule.events.contains(where: { $0.key == key }) {
                 return .object(["status": .string("duplicate")])
@@ -37,6 +37,12 @@ extension ServerState {
             let external = try AidesService.required(payload.field("eventID"), max: 256)
             key = "external-" + LocalImport.digest(Data(external.utf8))
         default: throw Abort(.badRequest)
+        }
+        if rule.requiresEventVersion == true && payload["ruleVersion"] == nil {
+            guard rule.events.contains(where: { $0.key == key }) else {
+                throw Abort(.conflict, reason: "Reload the rule before sending an event.")
+            }
+            return .object(["status": .string("duplicate")])
         }
         if rule.isSync(in: self), rule.current != nil || !rule.pending.isEmpty {
             return .object(["status": .string("duplicate")])

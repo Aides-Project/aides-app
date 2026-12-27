@@ -43,8 +43,8 @@ struct ComponentNotesPanel: View {
                     Text(verbatim: label).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 ComponentNoteForm(workspace: workspace, session: session)
-                    .preference(key: SettingsDraftKey.self, value: copy != nil && session.dirty && !session.verified)
-                    .preference(key: SettingsBusyKey.self, value: copy != nil && session.locked)
+                    .preference(key: SettingsDraftKey.self, value: (session.dirty || session.comparison != nil) && !session.verified)
+                    .preference(key: SettingsBusyKey.self, value: session.waiting != nil || (session.editing != nil && session.busy))
             } else if failed || session != nil {
                 Text(ccText("Couldn’t verify Notes access. Check the device and Notes permissions, then reload.",
                             "无法核实备忘录访问权限。请检查目标设备和备忘录权限，再重新载入。"))

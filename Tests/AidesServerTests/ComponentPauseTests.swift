@@ -4,7 +4,7 @@ import Testing
 @testable import AidesServer
 
 struct ComponentPauseTests {
-    @Test func scopedPauseRetiresOnlySelectedAuthorityAndDoesNotRestoreOldChoices() throws {
+    @Test func memberMigrationRetiresOnlySelectedAuthorityAndDoesNotRestoreOldChoices() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var f = try LookupFixture(root)
@@ -29,10 +29,9 @@ struct ComponentPauseTests {
             "installation": .string(key), "generation": .id(try #require(primary.generation))]
         let registry = f.registry
         let gateway = OperationGateway(registry: registry)
-        func change(_ action: String, _ enabled: Bool? = nil) throws {
+        func change(_ action: String) throws {
             var fields = base
             fields["action"] = .string(action)
-            fields["enabled"] = enabled.map(CJ.bool)
             try f.state.editAreaComponents(.object(fields), registry: registry)
         }
         let pending = UUID(), sent = UUID(), other = UUID()
@@ -41,11 +40,15 @@ struct ComponentPauseTests {
             f.state.components.receipts[id] = .object(["status": .string(status), "binding": .id(grant),
                                                        "payload": .string("synthetic")])
         }
+        let legacyEpoch = UUID()
+        f.state.components.memberPauses = [area:[key:.init(paused:true, epoch:legacyEpoch)]]
+        try f.state.migratePausedComponents(registry: registry)
         #expect(f.state.components.memberPauses == nil)
-        try change("componentEnabled", false)
-        #expect(f.state.componentsEnabled(area))
+        #expect(f.state.componentEpoch(connector) != legacyEpoch)
         #expect(throws: (any Error).self) { try f.state.activeBinding(connector.id) }
-        #expect(throws: (any Error).self) { try f.state.requireMember(key, in: area) }
+        try f.state.requireMember(key, in: area)
+        #expect(try gateway.inventory(f.state, device:f.pin.deviceID).documents.isEmpty)
+        #expect(f.state.documentReader(f.first, requested:nil, permission:"search") == nil)
         #expect(try f.state.activeBinding(elsewhere.id).component == key)
         #expect(try f.state.activeBinding(peer.id).component == duplicate)
         #expect(f.state.componentEpoch(peer) == nil && f.state.componentEpoch(elsewhere) == nil)
@@ -55,18 +58,24 @@ struct ComponentPauseTests {
         #expect(f.state.components.receipts[other]?["status"] == .string("waiting"))
         let areaCatalog = try f.state.componentCatalog(.object(["area": .id(area)]))
         let selected = try #require(areaCatalog["installations"]?.list.first { $0["id"] == .string(key) })
-        #expect(areaCatalog["areaEnabled"] == .bool(true) && areaCatalog["componentPause"] == .int(1))
-        #expect(selected["pausedComponentAreas"]?.strings == [area.uuidString])
+        #expect(areaCatalog["areaEnabled"] == .bool(true) && areaCatalog["componentPause"] == nil)
+        #expect(selected["pausedComponentAreas"]?.strings == [])
         let row = try #require(areaCatalog["bindings"]?.list.first { $0["id"] == .id(connector.id) })
-        #expect(row["enabled"] == .bool(false) && row["configuredEnabled"] == .bool(true))
+        #expect(row["enabled"] == .bool(false) && row["configuredEnabled"] == .bool(false))
         let global = try f.state.componentCatalog(.object([:]))
-        #expect(global["installations"]?.list.first { $0["id"] == .string(key) }?["pausedMemberAreas"]?.strings == [area.uuidString])
+        #expect(global["installations"]?.list.first { $0["id"] == .string(key) }?["pausedMemberAreas"]?.strings == [])
         let epoch = try #require(f.state.componentEpoch(connector))
         try change("join")
-        #expect(f.state.componentPaused(key, in: area))
-        try change("componentEnabled", true)
         #expect(f.state.componentEpoch(connector) == epoch)
-        #expect(try f.state.activeBinding(connector.id).generation == connector.generation)
+        #expect(throws: (any Error).self) { try f.state.activeBinding(connector.id) }
+        var reopened = try #require(f.state.bindings?.first { $0.id == connector.id })
+        reopened.enabled = true
+        try f.state.bind(reopened)
+        #expect(try f.state.activeBinding(connector.id).version > connector.version)
+        #expect(try gateway.inventory(f.state, device:f.pin.deviceID).documents.count == 2)
+        var expired = f.state
+        expired.components.settings[connector.id] = .object(["expires":.int(1)])
+        #expect(try gateway.inventory(expired, device:f.pin.deviceID).documents.isEmpty)
         #expect(f.state.bindings?.first { $0.id == disabled.id }?.enabled == false)
         #expect(throws: (any Error).self) { try f.state.activeBinding(disabled.id) }
         let original = try gateway.runCatalog(for: f.pin, in: f.state, local: true, checking: nil).1
@@ -79,26 +88,20 @@ struct ComponentPauseTests {
         #expect(fresh.basis?.epoch(for: peer) == nil)
         f.state.context.requests[f.work.id] = fresh
         #expect(try !gateway.runCatalog(for: fresh, in: f.state, local: true, checking: nil).1.resources.isEmpty)
-        try change("componentEnabled", false)
-        #expect(f.state.componentEpoch(connector) != epoch)
-        for enabled in [false, true] {
-            try f.state.editAreaComponents(.object(["action": .string("areaEnabled"), "workspaceID": .id(workspace),
-                "area": .id(area), "enabled": .bool(enabled)]), registry: registry)
-            if !enabled { #expect(throws: (any Error).self) { try change("componentEnabled", true) } }
-        }
-        #expect(f.state.componentPaused(key, in: area))
-        #expect(try f.state.activeBinding(peer.id).component == duplicate)
+        // Simulate restoring identical metadata. The epoch alone must keep
+        // this already frozen request from using a later grant.
+        var stale = f.state
+        stale.rotateComponentEpoch(key, in: area)
+        #expect(try gateway.runCatalog(for: fresh, in: stale, local: true, checking: nil).1.resources.isEmpty)
         let previous = f.state.componentEpoch(connector)
         try change("leave")
         try change("join")
         let rejoined = try #require(f.state.componentEpoch(connector))
         #expect(previous != rejoined && rejoined != f.state.components.areaEpochs?[area])
-        #expect(!f.state.componentPaused(key, in: area))
         #expect(throws: (any Error).self) { try f.state.activeBinding(connector.id) }
         #expect(f.state.documents?.contains { $0.id == f.first.id } == true)
-        try change("componentEnabled", false)
         f.state.uninstallComponent(key)
-        #expect(f.state.components.memberPauses?[area]?[key] == nil)
+        #expect(f.state.components.memberEpochs?[area]?[key] == nil)
         #expect(try f.state.activeBinding(peer.id).component == duplicate)
     }
 
@@ -133,16 +136,24 @@ struct ComponentPauseTests {
         async let first = try? gateway.manage(.object(request), device: f.creator.id, service: f.service)
         async let second = try? gateway.manage(.object(request), device: f.host.id, service: f.service)
         let responses = await [first, second]
-        #expect(responses.compactMap { $0 }.count == 1)
+        #expect(responses.compactMap { $0 }.isEmpty)
+        let unchanged = await f.service.store.snapshot()
+        #expect(unchanged.contextRevision == before.contextRevision && unchanged.app.revision == before.app.revision)
+        try await f.service.store.update { state in
+            state.components.pausedAreas = [f.binding.area]
+            try state.migratePausedComponents(registry: gateway.registry)
+            try state.editContext(try #require(before.contextRevision), device: f.host.id)
+        }
         let restored = try await AidesService(host: f.service.host)
         let paused = await restored.store.snapshot()
-        #expect(paused.componentPaused(f.binding.component, in: f.binding.area))
+        #expect(throws: (any Error).self) { try paused.activeBinding(f.binding.id) }
+        #expect(paused.components.rules.count == 2)
         let catalog = try await gateway.manage(.object(["action":.string("catalog"), "area":.id(f.binding.area)]),
                                                device:f.manager.id, service:restored)
-        #expect(catalog["rules"]?.list.count == 2)
+        #expect(catalog["areaEnabled"] == .bool(true))
         for raw in paused.components.rules.values {
             let rule = try paused.automation(raw)
-            #expect(rule.enabled && rule.pending.isEmpty && rule.current == nil && rule.spent == 0)
+            #expect(!rule.enabled && rule.pending.isEmpty && rule.current == nil && rule.spent == 0)
             #expect(!rule.due(in: paused, now: Int.max))
             #expect(!paused.noticeDue(rule, now: Int.max))
             #expect(paused.automationProjection(raw)?["status"] == .string("paused"))
@@ -155,17 +166,18 @@ struct ComponentPauseTests {
             try await gateway.manage(.object(resume), device:f.manager.id, service:restored)
         }
         resume["revision"] = catalog["revision"]
-        _ = try await gateway.manage(.object(resume), device:f.manager.id, service:restored)
+        await #expect(throws: (any Error).self) {
+            try await gateway.manage(.object(resume), device:f.manager.id, service:restored)
+        }
         let after = await restored.store.snapshot()
-        #expect(!after.componentPaused(f.binding.component, in: f.binding.area))
-        #expect(try TaskBasis.fingerprint(after.bindings) == TaskBasis.fingerprint(before.bindings))
-        #expect(after.components.settings == before.components.settings)
-        #expect(try await restored.triggerAutomation(run, device:f.host.id)["status"] == .string("duplicate"))
+        #expect(try TaskBasis.fingerprint(after.bindings) == TaskBasis.fingerprint(paused.bindings))
+        #expect(after.components.settings == paused.components.settings)
+        #expect(after.components.rules == paused.components.rules)
         let next = CJ.object(["action":.string("runRule"), "rule":.id(id), "requestID":.id(UUID())])
-        #expect(try await restored.triggerAutomation(next, device:f.host.id)["status"] == .string("queued"))
+        await #expect(throws: (any Error).self) { try await restored.triggerAutomation(next, device:f.host.id) }
     }
 
-    @Test func automaticUpdatePreservesPauseAndRejectsOldGeneration() async throws {
+    @Test func automaticUpdatePreservesDisabledFeatureAndRejectsOldGeneration() async throws {
         let f = try await ComponentUpdateTests.Fixture()
         defer { f.dispose() }
         let package = try await f.install("Aides-Project/comp-writing")
@@ -176,23 +188,31 @@ struct ComponentPauseTests {
         var fields: [String:CJ] = ["workspaceID": .id(try #require(before.workspaceID)), "area": .id(f.area.id),
             "installation": .string(package.storageKey), "generation": .id(try #require(package.generation)),
             "enabled": .bool(false)]
-        try await f.perform("componentEnabled", fields)
+        try await f.service.store.update { state in
+            state.components.memberPauses = [f.area.id:[package.storageKey:.init(paused: true, epoch: UUID())]]
+            try state.migratePausedComponents(registry: f.gateway.registry)
+            try state.editContext(try #require(before.contextRevision), device: f.device.id)
+        }
+        let migrated = await f.service.store.snapshot()
+        let closed = try #require(migrated.bindings?.first)
+        #expect(!closed.enabled)
         try await f.remote.publish("1.0.1")
         #expect(try await f.check().first?["status"] == .string("installed"))
         let updated = await f.service.store.snapshot()
-        #expect(updated.componentPaused(package.storageKey, in: f.area.id))
+        #expect(updated.installed?[package.storageKey]?.generation != package.generation)
+        #expect(updated.componentEpoch(closed) == migrated.componentEpoch(closed))
         fields["enabled"] = .bool(true)
         await #expect(throws: (any Error).self) { try await f.perform("componentEnabled", fields) }
         fields["generation"] = .id(try #require(updated.installed?[package.storageKey]?.generation))
-        try await f.perform("componentEnabled", fields)
+        await #expect(throws: (any Error).self) { try await f.perform("componentEnabled", fields) }
         let after = await f.service.store.snapshot()
-        #expect(!after.componentPaused(package.storageKey, in: f.area.id))
-        #expect(try TaskBasis.fingerprint(after.bindings) == TaskBasis.fingerprint(before.bindings))
+        #expect(after.bindings?.first { $0.id == closed.id }?.enabled == false)
+        #expect(throws: (any Error).self) { try after.activeBinding(closed.id) }
     }
 }
 
 extension ComponentPauseTests {
-    @Test func pairedViewAndWidgetRejectStaleReadsAfterResume() async throws {
+    @Test func pairedViewAndWidgetRejectStaleReadsAfterMigrationAndRebinding() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let area = try #require(f.chat.areaID)
@@ -235,14 +255,6 @@ extension ComponentPauseTests {
         let package = try #require(before.installed?.values.first)
         let pages = try #require(before.bindings?.filter { $0.kind != .connector })
         #expect(pages.count == 2)
-        func toggle(_ enabled: Bool) async throws {
-            let latest = await f.service.store.snapshot()
-            let request = CJ.object(["action":.string("componentEnabled"), "enabled":.bool(enabled),
-                "workspaceID":.id(try #require(latest.workspaceID)), "area":.id(area),
-                "installation":.string(package.storageKey), "generation":.id(try #require(package.generation)),
-                "revision":.int(try #require(latest.contextRevision))])
-            _ = try await gateway.manage(request, device:f.owner, service:f.service)
-        }
         func read(_ page: ComponentBinding) async throws -> CJ {
             try await f.service.invokePage(.object(["action":.string("invoke"), "binding":.id(page.id),
                 "version":.int(page.version), "area":.id(area), "operation":.string("recent"),
@@ -252,6 +264,15 @@ extension ComponentPauseTests {
         let uncertain = UUID()
         let view = try #require(pages.first { $0.kind == .view })
         let connector = try before.pageConnector(view)
+        let widget = try #require(pages.first { $0.kind == .widget })
+        let readOperation = try #require(package.definition(connector)?["operations"]?.list.first)
+        let initialRead = try WidgetReads.key(page:widget, connector:connector,
+            operation:readOperation, input:.object([:]), state:before)
+        var newEpochOnly = before
+        newEpochOnly.rotateComponentEpoch(package.storageKey, in:area)
+        let separateRead = try WidgetReads.key(page:widget, connector:connector,
+            operation:readOperation, input:.object([:]), state:newEpochOnly)
+        #expect(initialRead != separateRead)
         try await f.service.store.update { state in
             state.components.receipts[uncertain] = .object([
                 "source": .string("view"), "device": .id(f.peer), "status": .string("dispatching"),
@@ -261,28 +282,60 @@ extension ComponentPauseTests {
                 "operation": .string("recent"), "timestamp": .int(123), "payload": .string("private")
             ])
         }
-        try await toggle(false)
-        for page in pages { await #expect(throws: (any Error).self) { try await read(page) } }
-        try await toggle(true)
-        let current = await f.service.store.snapshot()
-        for page in pages {
-            await #expect(throws: (any Error).self) { try await read(page) }
-            let reopened = try current.activeBinding(page.id)
-            #expect(reopened.version == page.version + 1)
-            #expect(try await read(reopened)["status"] == .string("ok"))
+        try await f.service.store.update { state in
+            state.components.memberPauses = [area:[package.storageKey:.init(paused:true,epoch:UUID())]]
+            try state.migratePausedComponents(registry: registry)
+            try state.editContext(try #require(state.contextRevision), device:f.owner)
         }
+        for page in pages { await #expect(throws: (any Error).self) { try await read(page) } }
+        let current = await f.service.store.snapshot()
         let inbox = try current.projectedReceipts(area:area, device:f.owner)
         let row = try #require(inbox["items"]?.list.first { $0["id"] == .id(uncertain) })
         #expect(row["status"] == .string("unknown") && row["payload"] == nil && row["review"] == .null)
         #expect(row["version"] == .int(view.version + 1))
         #expect(current.components.receipts[uncertain]?["pageVersion"] == .int(view.version))
+        for id in [view.id, connector.id] {
+            var changed = current
+            let index = try #require(changed.bindings?.firstIndex { $0.id == id })
+            changed.bindings?[index].generation = UUID()
+            #expect(try changed.projectedReceipts(area:area, device:f.owner)["items"]?.list.isEmpty == true)
+            changed = current
+            changed.components.settings[id] = .object(["expires":.int(1)])
+            #expect(try changed.projectedReceipts(area:area, device:f.owner)["items"]?.list.isEmpty == true)
+        }
         #expect(throws: (any Error).self) {
             try current.pageReceipt(uncertain, payload:.object(["binding":.id(view.id), "area":.id(area),
                 "version":.int(view.version + 1)]), device:f.peer)
         }
-        var rebound = current
-        try rebound.bind(current.activeBinding(view.id))
+        // Enabling just the source grants neither page. Reopen each
+        // independently with its own new version against the current source.
+        func enable(_ binding: ComponentBinding) async throws {
+            let latest = await f.service.store.snapshot()
+            let closed = try #require(latest.bindings?.first { $0.id == binding.id })
+            var fields: [String:CJ] = ["id": .id(binding.id), "area": .id(area),
+                "installation": .string(package.storageKey), "kind": .string(binding.kind.rawValue),
+                "entry": .string(binding.entry), "version": .int(closed.version), "enabled": .bool(true)]
+            if binding.kind == .connector {
+                fields["dataset"] = before.components.settings[connector.id]?["dataset"]
+                fields["operations"] = .array([.string("recent")])
+            } else { fields["connector"] = .id(connector.id) }
+            let request = CJ.object(["action": .string("bind"), "binding": .object(fields),
+                "revision": .int(try #require(latest.contextRevision)), "hostCapabilities": HostCapability.advertisement])
+            _ = try await gateway.manage(request, device:f.owner, service:f.service)
+        }
+        try await enable(connector)
+        let sourceOnly = await f.service.store.snapshot()
+        for page in pages {
+            #expect(throws: (any Error).self) { try sourceOnly.activeBinding(page.id) }
+            try await enable(page)
+            await #expect(throws: (any Error).self) { try await read(page) }
+            let reopened = try await f.service.store.snapshot().activeBinding(page.id)
+            #expect(reopened.version > page.version + 1)
+            #expect(try await read(reopened)["status"] == .string("ok"))
+        }
+        let rebound = await f.service.store.snapshot()
         #expect(try rebound.projectedReceipts(area:area, device:f.owner)["items"]?.list.isEmpty == true)
-        #expect(before.components.settings == current.components.settings)
+        #expect(rebound.components.receipts[uncertain]?["status"] == .string("unknown"))
+        #expect(rebound.components.receipts[uncertain]?["payload"] == nil)
     }
 }

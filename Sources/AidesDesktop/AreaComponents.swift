@@ -1,249 +1,167 @@
 import AidesCore
 import SwiftUI
 
+extension ComponentClient {
+    /// The member grid and the add session must agree on one unambiguous
+    /// directory before deriving the complement of the member list.
+    var membershipProjectionComplete: Bool {
+        guard supportsMembership, let revision, revision >= 0 else { return false }
+        var ids = Set<String>()
+        return installations.allSatisfy { item in
+            !item.fieldID.isEmpty && ids.insert(item.fieldID).inserted && AreaComponentActivation.validMembers(item)
+        }
+    }
+}
+
+/// A missing projection is never a verified empty Area. Keep actual members
+/// reachable for inspection or removal even on a restricted legacy host.
+@MainActor
+struct AreaMemberDirectory {
+    let members: [ComponentJSON]
+    let issue: String?
+    let loading: Bool
+    let canAdd: Bool
+
+    init(client: ComponentClient, area: UUID, workspaceID: UUID?) {
+        let catalogID = UUID(uuidString: client.catalog?.text("workspaceID") ?? "")
+        let matches = client.area == area && client.project == nil &&
+            (workspaceID == nil || client.revision == nil || catalogID == workspaceID)
+        let ready = matches && client.revision != nil
+        let complete = ready && client.membershipProjectionComplete
+        let visible = ready && (complete || !client.supportsMembership) ? client.members : []
+        members = visible
+        loading = matches && client.revision == nil && client.message == nil
+        canAdd = complete && client.areaEnabled && !client.busy
+        if !matches {
+            issue = L10n.text("Reload before saving.")
+        } else if let error = client.message {
+            issue = error
+        } else if ready && (!complete || !client.areaEnabled || visible.contains(where: { client.isPaused($0) })) {
+            issue = ComponentClient.hostUpdateHint
+        } else {
+            issue = nil
+        }
+    }
+}
+
 struct AreaComponentsSection: View {
     let workspace: Workspace
     let area: Area
-    let manage: () -> Void
     let client: ComponentClient
-    @ViewState private var changing = false
-    @ViewState private var failure: String?
+    var position: Binding<ScrollPosition> = .constant(ScrollPosition(edge: .top))
+    let manage: (ComponentJSON) -> Void
 
-    init(workspace: Workspace, area: Area, client: ComponentClient? = nil, browse: @escaping () -> Void) {
-        self.workspace = workspace
-        self.area = area
-        self.manage = browse
-        let management = client ?? ComponentClient(workspace: workspace, area: area.id)
-        self.client = management
+    @ViewState private var presentingAdd = false
+    @ViewState private var addOwner: ComponentUpdateHost?
+    @ViewState private var listHeight: CGFloat = 0
+    @FocusState private var addFocused: Bool
+    @AccessibilityFocusState private var addAccessibilityFocused: Bool
+
+    private var directory: AreaMemberDirectory {
+        AreaMemberDirectory(client: client, area: area.id, workspaceID: workspace.currentWorkspaceID)
     }
 
     var body: some View {
-        Section {
-            Button(action: manage) {
-                HStack {
-                    Text(L10n.text("Manage components"))
-                    Spacer()
-                    Text(verbatim: client.revision == nil ? "—" : String(client.members.count))
-                        .foregroundStyle(DesktopSecondary()).monospacedDigit()
-                    Image(systemName: "chevron.right").desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                }.frame(minHeight: 30).contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .disabled(!client.supportsMembership || client.busy)
-            .accessibilityIdentifier("area-component-management")
-            AreaComponentSwitch(enabled: Binding(get: { client.areaEnabled }, set: { enabled in
-                guard !client.busy, !changing, let revision = client.revision, let session = ChatSession(workspace) else { return }
-                failure = nil
-                changing = true
-                Task {
-                    defer { changing = false }
-                    guard session == ChatSession(workspace), client.area == area.id else { return }
-                    do { try await client.setAreaEnabled(enabled, at: revision) }
-                    catch { failure = L10n.error(error.localizedDescription) }
-                }
-            }), available: client.supportsMembership, failure: failure ?? client.message ?? (client.revision != nil && !client.supportsMembership ?
-                L10n.text("Update the App Server to manage Area components.") : nil)) {
-                failure = nil
-                Task { await client.refresh(force: true) }
-            }
-            .disabled(client.busy)
-        }
-        .disabled(changing)
-        .preference(key: SettingsBusyKey.self, value: changing || client.busy)
-        .onChange(of: ChatSession(workspace)) { failure = nil }
-    }
-}
-
-struct AreaComponentSwitch: View {
-    @Binding var enabled: Bool
-    var available = true
-    let failure: String?
-    let reload: () -> Void
-
-    var body: some View {
-        HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(L10n.text("Enable components in this Area"))
-                Text(L10n.text("Turning this off pauses components and related automations in this Area. Settings and data are kept."))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+        let current = directory
+        let host = ComponentUpdateHost.current(workspace)
+        VStack(alignment: .leading, spacing: 16) {
+            Button {
+                guard !presentingAdd, host != nil, host == ComponentUpdateHost.current(workspace),
+                      directory.canAdd else { return }
+                addOwner = host
+                presentingAdd = true
+            } label: {
+                Text(ccText("Add installed components to this Area", "添加已安装组件到此区域"))
+                    .desktopUIFont(.body)
+                    .lineLimit(nil)
+                    .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
-                if let failure {
-                    Text(failure).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-                    Button(L10n.text("Reload"), action: reload)
-                }
+                    .padding(.vertical, 4)
             }
-            Spacer(minLength: 0)
-            Toggle(L10n.text("Enable components in this Area"), isOn: $enabled)
-                .labelsHidden().toggleStyle(.switch).fixedSize().disabled(!available)
-                .accessibilityIdentifier("area-components-enabled")
-        }.padding(.vertical, 3)
-    }
-}
+            .buttonStyle(.desktopFlatProminent)
+            .disabled(!current.canAdd || host == nil)
+            .focusable(true, interactions: .activate)
+            .focused($addFocused)
+            .accessibilityFocused($addAccessibilityFocused)
+            .accessibilityIdentifier("area-add-components")
 
-struct AreaComponentLayout {
-    let stacked: Bool
-    let sidebar: CGFloat
-    let columns: Int
-
-    init(width: CGFloat, font: CGFloat) {
-        sidebar = min(224, 204 + max(0, font - 13) * 4)
-        stacked = width < sidebar + 370 + max(0, font - 13) * 10
-        let available = width - (stacked ? 40 : sidebar + 41)
-        columns = available >= 572 + max(0, font - 13) * 28 ? 2 : 1
-    }
-}
-
-struct AreaComponentsManager: View {
-    let client: ComponentClient
-    let area: Area
-    let browse: (() -> Void)?
-    var workspace: Workspace? = nil
-    var joinedPosition: Binding<ScrollPosition> = .constant(ScrollPosition(edge: .top))
-    var availablePosition: Binding<ScrollPosition> = .constant(ScrollPosition(edge: .top))
-    var manage: ((ComponentJSON) -> Void)? = nil
-    var activate: ((ComponentJSON) -> Void)? = nil
-    @Environment(\.desktopTypography) private var typography
-    @Environment(\.desktopPalette) private var palette
-    @FocusState private var focused: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let error = client.message {
-                HStack {
-                    Text(error).foregroundStyle(DesktopWarning())
-                    Spacer()
-                    Button(L10n.text("Reload")) {
-                        Task { await client.refresh(force: true) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let issue = current.issue {
+                        Text(verbatim: issue).foregroundStyle(DesktopWarning())
+                            .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+                        Button(L10n.text("Reload")) {
+                            guard host != nil, host == ComponentUpdateHost.current(workspace), !client.busy else { return }
+                            Task { await client.refresh(force: true) }
+                        }
+                        .buttonStyle(.desktopFlat)
+                        .disabled(host == nil || client.busy)
+                    } else if current.loading {
+                        ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+                    } else if current.members.isEmpty {
+                        Text(ccText("No components in this Area yet.", "此领域还没有组件。"))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("area-components-empty")
                     }
-                }.padding(14)
-            }
-            if client.revision == nil {
-                if client.message == nil { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
-                else { Spacer() }
-            } else {
-                GeometryReader { box in
-                    let layout = AreaComponentLayout(width: box.size.width, font: typography.uiSize)
-                    if layout.stacked {
-                        ScrollView {
-                            VStack(spacing: 0) {
-                                joinedContent.padding(14)
-                                Divider()
-                                availableContent(layout).padding(14)
+                    if !current.members.isEmpty {
+                        AreaCardGrid(installations: client.installations) {
+                            ForEach(current.members, id: \.fieldID) { item in
+                                let key = ContextInstallation(item)
+                                AreaComponentCard(item: item, mode: .member(
+                                    workspace: workspace, area: area, client: client,
+                                    settings: {
+                                        guard !presentingAdd, host != nil, host == ComponentUpdateHost.current(workspace),
+                                              !client.busy, key.resolve(in: client) == item else { return }
+                                        manage(item)
+                                    },
+                                    removed: {
+                                        guard host == ComponentUpdateHost.current(workspace) else { return }
+                                        focusAdd()
+                                    }
+                                ))
+                                .id(key)
                             }
-                        }.scrollPosition(availablePosition)
-                    } else {
-                        HStack(spacing: 0) {
-                            ScrollView { joinedContent.padding(14) }.scrollPosition(joinedPosition)
-                                .frame(width: layout.sidebar)
-                            Divider()
-                            ScrollView { availableContent(layout).padding(17) }.scrollPosition(availablePosition)
                         }
                     }
                 }
+                // The client drops old data before reading a newer revision.
+                // Retain only the scroll extent while it verifies the new grid.
+                .frame(maxWidth: .infinity, minHeight: current.loading ? listHeight : nil, alignment: .topLeading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    if !current.loading { listHeight = height }
+                }
+                .padding(.vertical, 3)
             }
-            if !client.areaEnabled {
-                Text(L10n.text("Components are paused in this Area."))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).padding(10)
-            }
+            .scrollPosition(position)
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("context-area-members")
-        .buttonStyle(.desktopFlat)
         .background { Color.clear.preference(key: SettingsBusyKey.self, value: client.busy) }
-    }
-
-    private var joinedContent: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(L10n.text("Added to this Area")).desktopUIFont(.headline)
-            LazyVStack(alignment: .leading, spacing: 8) {
-                if client.members.isEmpty {
-                    Text(L10n.text("Choose from Workspace components.")).foregroundStyle(DesktopSecondary())
-                }
-                ForEach(client.members, id: \.fieldID) { item in
-                    if item.fieldID != client.members.first?.fieldID { Divider() }
-                    joinedRow(item)
-                }
-            }.padding(3)
-        }.frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func availableContent(_ layout: AreaComponentLayout) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(L10n.text("Workspace components")).desktopUIFont(.headline)
-            if client.installations.isEmpty {
-                ContentUnavailableView {
-                    Label(L10n.text("No components added"), systemImage: "square.stack.3d.up")
-                } actions: {
-                    if let browse {
-                        Button(L10n.text("Browse official catalog"), action: browse).buttonStyle(.desktopFlatProminent)
-                    } else {
-                        Text(L10n.text("Install components in Component Center, then return here."))
-                    }
-                }
-            } else {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 12),
-                                         count: layout.columns), spacing: 12) {
-                    ForEach(client.installations, id: \.fieldID) { item in
-                        card(item, kind: client.isMember(item) ? .added : .add)
-                    }
-                }.padding(3)
-            }
-        }.frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func card(_ item: ComponentJSON, kind: AreaComponentCard.Kind) -> some View {
-        let duplicate = client.installations.contains { $0.fieldID != item.fieldID && $0.componentName == item.componentName }
-        let detail = duplicate && item.canJoinArea ? item.sourceLabel : item.componentSummary
-        return AreaComponentCard(name: item.componentName, detail: detail, icon: item.componentSymbol, kind: kind,
-                                 invalid: !item.canJoinArea, package: item,
-                                 focusID: "add-" + item.fieldID, selection: $focused) {
-            guard kind == .add, item.canJoinArea, client.areaEnabled, !client.busy, client.revision != nil,
-                  client.project == nil, client.area == area.id, client.installations.contains(item),
-                  !client.isMember(item) else { return }
-            activate?(item)
+        .onChange(of: host) { invalidatePresentation() }
+        .onChange(of: area.id) { invalidatePresentation() }
+        .sheet(isPresented: $presentingAdd, onDismiss: {
+            guard !presentingAdd, let owner = addOwner else { return }
+            addOwner = nil
+            if owner == ComponentUpdateHost.current(workspace) { focusAdd() }
+        }) {
+            AreaAddSheet(workspace: workspace, area: area, client: client)
         }
-        .disabled(client.busy || !client.supportsMembership || (kind == .add && (!client.areaEnabled || activate == nil)))
     }
 
-    private func joinedRow(_ item: ComponentJSON) -> some View {
-        let previous = client.members.firstIndex(of: item) ?? 0
-        let open = {
-            guard !client.busy, client.project == nil, client.area == area.id,
-                  ContextInstallation(item).resolve(in: client) == item else { return }
-            manage?(item)
-        }
-        return VStack(alignment: .leading, spacing: 10) {
-            Button(action: open) {
-                HStack(alignment: .top, spacing: 8) {
-                    InstalledComponentIcon(item: item, size: 20, kind: "mono")
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: item.componentName).desktopUIFont(.body, weight: .medium)
-                        if client.members.contains(where: { $0.fieldID != item.fieldID && $0.componentName == item.componentName }) {
-                            Text(verbatim: item.sourceLabel).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                        }
-                        Text(AreaFeatureShortcut.title).desktopUIFont(.callout).foregroundStyle(palette.link)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .focusable(true, interactions: .activate)
-            .focused($focused, equals: "manage-" + item.fieldID)
-            .onKeyPress(.return) { open(); return .handled }
-            .modifier(AreaFeatureShortcut(open: open))
-            .disabled(manage == nil || client.busy)
-            .accessibilityIdentifier("area-manage-" + item.fieldID)
-            AreaComponentRemovalButton(client: client, area: area, item: item, workspace: workspace) {
-                let remaining = client.members
-                if remaining.isEmpty { focused = "add-" + item.fieldID }
-                else { focused = "manage-" + remaining[min(previous, remaining.count - 1)].fieldID }
-            }
-            .controlSize(.small)
-        }
-        .padding(.vertical, 5)
+    private func invalidatePresentation() {
+        listHeight = 0
+        addOwner = nil
+        presentingAdd = false
+    }
+
+    private func focusAdd() {
+        guard !presentingAdd, directory.canAdd, ComponentUpdateHost.current(workspace) != nil else { return }
+        addFocused = true
+        addAccessibilityFocused = true
     }
 }
 

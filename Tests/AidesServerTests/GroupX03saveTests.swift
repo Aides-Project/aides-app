@@ -55,7 +55,9 @@ struct GroupX03saveTests {
         // Replay the same calls against the packaged connector when available.
         let external = try ProcessInfo.processInfo.environment["AIDES_TEST_NEXTCLOUD_ARCHIVE"].map {
             let archive = try ComponentArchive.unpack(Data(contentsOf: URL(filePath: $0)))
-            return try #require(archive.files["connector/nextcloud.json"])
+            let (manifest, _) = try PackageContract(files: archive.files).validate()
+            let path = try manifest.fixtureConnectorPath("nextcloud")
+            return try #require(archive.files[path])
         }
         let archive = LocalImport(source: "test", files: ["component.json": Data(manifest.utf8),
             "connector/nextcloud.json": external ?? Data(connector.utf8), "views/files.json": Data(view.utf8)])

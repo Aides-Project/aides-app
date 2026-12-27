@@ -19,6 +19,9 @@ struct NextcloudAccountEditor: View {
     @ViewState private var name = ""
     @ViewState private var selected = Set<String>()
     @ViewState private var confirmed = false
+    @ViewState private var discard = false
+    @ViewState private var initialName = ""
+    @ViewState private var initialTarget = NextcloudSignIn.Target.new
     @ViewState private var attempt: Task<Void, Never>?
     @ViewState private var opened = false
     @ViewState private var closed = false
@@ -26,6 +29,10 @@ struct NextcloudAccountEditor: View {
     @ViewState private var reload = UUID()
 
     private var busy: Bool { attempt != nil || client.busy }
+    private var dirty: Bool {
+        target != initialTarget || name != initialName ||
+            !address.isEmpty || privateNetwork || !selected.isEmpty || confirmed
+    }
     private var fields: ComponentClient.Payload? {
         guard client.revision == revision, client.installations.contains(item),
               recovery.map({ target == .reconnect($0) }) ?? true else { return nil }
@@ -68,7 +75,12 @@ struct NextcloudAccountEditor: View {
             }
             .formStyle(.desktopSettings).disabled(busy || client.revision != revision)
             SettingsActions(alignment: .trailing) {
-                Button(L10n.text("Cancel")) { close() }.keyboardShortcut(.cancelAction)
+                Button(L10n.text("Cancel")) {
+                    if let attempt {
+                        attempt.cancel()
+                        confirmed = false
+                    } else { requestClose() }
+                }.keyboardShortcut(.cancelAction).disabled(busy && attempt == nil)
                     .accessibilityIdentifier("nextcloud-cancel")
                 if options == nil, error != nil, client.revision == revision {
                     Button(L10n.text("Reload")) { reload = UUID() }
@@ -82,9 +94,17 @@ struct NextcloudAccountEditor: View {
         }
         .padding(12)
         .accountPanel(inline: finish != nil)
-        .preference(key: SettingsBusyKey.self, value: busy)
-        .preference(key: SettingsDraftKey.self, value: !address.isEmpty || !name.isEmpty || !selected.isEmpty)
-        .interactiveDismissDisabled(busy)
+        .preference(key: SettingsBusyKey.self, value: busy || discard)
+        .preference(key: SettingsDraftKey.self, value: dirty)
+        .managementFocusRestore(coveredBy: discard)
+        .accountEditorExit(inline: finish != nil, blocked: busy || discard, dirty: dirty, requestClose: requestClose)
+        .alert(L10n.text("Discard unsaved changes?"), isPresented: $discard) {
+            Button(L10n.text("Keep editing"), role: .cancel) {}.keyboardShortcut(.defaultAction)
+            Button(L10n.text("Discard changes"), role: .destructive) { close() }
+        } message: {
+            Text(ccText("Your unsaved account details and permissions will be discarded.",
+                        "将放弃尚未保存的账户资料和权限选择。"))
+        }
         .task(id: reload) { await discover() }
         .onChange(of: ChatSession(workspace)) { close() }
         .onChange(of: workspace.componentAccountChannel) { close() }
@@ -221,8 +241,10 @@ struct NextcloudAccountEditor: View {
             guard client.revision == revision, let options = NextcloudSignIn(entry: entry, item: item, access: access,
                 directory: snapshot.directory, connections: client.connections),
                 options.scopes(initial).contains(options.required) else { throw NextcloudSignIn.Failure.invalid }
+            initialTarget = initial
             target = initial
             configure(options)
+            initialName = name
             self.options = options
         } catch {
             if !Task.isCancelled {
@@ -261,6 +283,11 @@ struct NextcloudAccountEditor: View {
                 }
             }
         }
+    }
+
+    private func requestClose() {
+        guard !busy, !closed, !discard else { return }
+        if dirty { discard = true } else { close() }
     }
 
     private func close() {

@@ -51,8 +51,10 @@ struct CalendarReminderDeliveryTests {
                         let url = URL(fileURLWithPath: root).appending(path: "comp-" + name + "/component/" + path + ".json")
                         return try JSONDecoder().decode(J.self, from: Data(contentsOf: url))
                     }
-                    manifest = try load("component")
-                    definition = try load("connector/" + connector)
+                    let folder = URL(filePath: root).appending(path: "comp-" + name + "/component")
+                    let unpacked = try UnpackedComponentFixture(at: folder)
+                    manifest = unpacked.manifest
+                    definition = try unpacked.connector(connector)
                     let page = try load("views/" + entry)
                     if read {
                         let get = try #require(page.items("actions").first { $0.fieldID == "details" })

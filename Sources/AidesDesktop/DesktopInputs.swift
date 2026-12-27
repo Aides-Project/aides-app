@@ -78,6 +78,15 @@ private struct InputClickBoundary: NSViewRepresentable {
                   // reaches the entire form row or window, well beyond this input.
                   !view.bounds.intersection(view.visibleRect).contains(view.convert(event.locationInWindow, from: nil))
             else { return event }
+            if ModalBackdrop.covers(event) {
+                // The field still owns an unfinished composition. Do not let
+                // a click on the dimmed area commit it or move the caret.
+                if editor.hasMarkedText(), window.attachedSheet == nil {
+                    ModalBackdrop.consume(event)
+                    return nil
+                }
+                return event
+            }
             window.makeFirstResponder(nil)
             return event
         }

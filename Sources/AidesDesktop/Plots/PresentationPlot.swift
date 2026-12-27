@@ -131,6 +131,7 @@ struct PresentationPlot: View {
     @Environment(\.plotExportLease) private var lease
     @ViewState private var custom: PlotViewport?
     @ViewState private var selected: Int?
+    @ViewState private var owner = WorkspacePresentation()
     @ViewState private var savePanel: NSSavePanel?
     @ViewState private var failed = false
     @ViewState private var savedFile: String?
@@ -165,6 +166,7 @@ struct PresentationPlot: View {
                     } label: { Label(L10n.text("Export"), systemImage: "square.and.arrow.up") }
                     .disabled(savePanel != nil)
                     .accessibilityIdentifier("component-plot-export")
+                    .background { WorkspaceWindowAnchor(owner: owner) }
                 }
             }
             if let savedFile {
@@ -212,7 +214,7 @@ struct PresentationPlot: View {
     }
 
     private func export(png: Bool) {
-        guard !preview, savePanel == nil, let lease, lease.current, let parent = NSApp.keyWindow,
+        guard !preview, savePanel == nil, let lease, lease.current, let parent = owner.window,
               parent.isVisible, parent.attachedSheet == nil else { return }
         failed = false
         savedFile = nil
@@ -223,7 +225,7 @@ struct PresentationPlot: View {
         panel.beginSheetModal(for:parent) { response in
             guard savePanel === panel else { return }
             savePanel = nil
-            guard response == .OK, let url = panel.url else { return }
+            guard response == .OK, owner.window === parent, let url = panel.url else { return }
             guard parent.isVisible, choice.accepts(url), lease.current else { failed = true; return }
             let graphic = PlotGraphic(data:data,viewport:range,palette:palette,typography:typography,
                                       markerLabel:markers,height:460)

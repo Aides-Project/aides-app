@@ -9,10 +9,22 @@ struct PendingChatAttachments: Codable, Sendable {
 }
 
 struct ServerState: Codable, Sendable {
-    // Keep the baseline schema writable by pre-edit hosts until an owner
-    // explicitly configures access. Even a later unbind requires tombstones.
+    // The row upgrader stops at the legacy baseline. Component restrictions
+    // need the complete restored catalog and rule ledger before conversion.
     static let currentSchema = 6
     static let editSchema = 7
+    static let componentSchema = 8
+    static let componentEditSchema = 9
+
+    static func newWorkspace(id: UUID = UUID()) -> Self {
+        var state = Self()
+        state.schemaVersion = componentSchema
+        state.components.pauseMigrationVersion = 1
+        state.workspaceID = id
+        state.contextRevision = 0
+        return state
+    }
+
     var schemaVersion = Self.currentSchema
     var accounts = WorkspaceAccounts()
     var accountRetirements: [UUID:CJ]?

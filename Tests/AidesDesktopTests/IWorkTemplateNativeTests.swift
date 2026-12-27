@@ -18,7 +18,7 @@ extension IWorkTemplateTests {
                 try JSONDecoder().decode(JSON.self, from: Data(contentsOf: root.appending(path: path)))
             }
             let json = try read("views/\(view).json")
-            let services = try read("connector/\(connector).json")
+            let services = try UnpackedComponentFixture(at: root).connector(connector)
             let tables = try ["en": read("locales/en.json"), "zh-Hans": read("locales/zh-Hans.json"),
                               "fr": JSON.object(["ui.template_clear": .string("Effacer")])]
             for language in ["en", "zh-Hans", "fr"] {

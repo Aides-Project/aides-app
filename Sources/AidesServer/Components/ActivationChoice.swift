@@ -29,18 +29,32 @@ struct ActivationChoice: Codable, Sendable {
             self.kind == kind && self.entry == entry
     }
 
+    /// Preserve the exact identity used before the connector directory rename.
+    /// Only for fingerprints of validated operations, never for file lookup.
+    static func reviewedOperation(_ operation: CJ) -> CJ {
+        let current = ComponentConnectorPaths.Root.current.scripts
+        guard var fields = operation.objectValue, var execution = fields["execution"]?.objectValue,
+              execution["adapter"] == .string("javascript"), let path = execution["script"]?.stringValue,
+              path.hasPrefix(current), path.hasSuffix(".js"), ComponentPackagePath.valid(path)
+        else { return operation }
+        execution["script"] = .string(ComponentConnectorPaths.Root.legacy.scripts + path.dropFirst(current.count))
+        fields["execution"] = .object(execution)
+        return .object(fields)
+    }
+
     static func signatures(_ definition: CJ?, package: InstalledComponent) throws -> [String:String] {
         var result = [String:String]()
         for op in definition?["operations"]?.list ?? [] {
             let id = try op.field("id")
             var scope = [String:CJ]()
-            scope["operation"] = op
+            scope["operation"] = reviewedOperation(op)
             scope["connections"] = definition?["connections"]
             scope["resources"] = definition?["resources"]
             scope["configuration"] = definition?["configuration"]
             scope["datasets"] = definition?["datasets"]
             if let path = op["execution"]?["script"]?.stringValue {
-                scope["program"] = package.hashes[path].map(CJ.string)
+                guard let digest = package.hashes[path] else { throw ComponentAdapterError.denied }
+                scope["program"] = .string(digest)
             }
             result[id] = try TaskBasis.fingerprint(scope)
         }

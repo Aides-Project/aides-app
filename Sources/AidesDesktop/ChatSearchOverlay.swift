@@ -40,8 +40,6 @@ struct ChatSearchOverlay: View {
             let compact = geometry.size.width < 420 + max(0, type.uiSize - 13) * 12
             ZStack {
                 DesktopSurface.modalBackdrop(in: colorScheme)
-                    .contentShape(.rect)
-                    .onTapGesture(perform: close)
                     .accessibilityHidden(true)
 
                 VStack(spacing: 0) {
@@ -80,6 +78,7 @@ struct ChatSearchOverlay: View {
                 .frame(width: min(680, max(0, geometry.size.width - 24)),
                        height: min(540, max(0, geometry.size.height - 46)))
                 .desktopModalCard(in: colorScheme, material: .regular)
+                .workspaceBackdrop(lease: WorkspaceRouteLease(workspace)) { close() }
                 .offset(y: -min(16, geometry.size.height * 0.025))
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("chat-search-overlay")

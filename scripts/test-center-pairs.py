@@ -2,6 +2,7 @@
 """Exercise persistent paired desktop windows against an isolated debug server.
 
 AIDES_PILOT_PACKS=/path/to/repositories /usr/bin/python3 -I scripts/test-center-pairs.py DEBUG_PRODUCTS
+Only for mixed-version tests with a pre-retirement desktop, set AIDES_TEST_LEGACY_DESKTOP=1.
 """
 import base64
 from concurrent.futures import ThreadPoolExecutor
@@ -64,6 +65,11 @@ class Link(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             return
         op = json.loads(body) if self.path == "/api/v1/components/manage" else {}
+        grid_probe = getattr(self.server, "grid_probe", None)
+        if grid_probe and op.get("action") in ("widgetLayout", "widgetLayoutReceipt"):
+            grid_probe.sending(op)
+        if op.get("action") in ("areaEnabled", "componentEnabled"):
+            self.server.retired_writes.append((op["action"], op.get("enabled")))
         if op.get("action") == "updates" and op.get("fresh"):
             self.server.checking.set()
             self.server.release.wait(timeout=15)
@@ -80,6 +86,10 @@ class Link(http.server.BaseHTTPRequestHandler):
             conn.request(self.command, self.path, body, headers)
             response = conn.getresponse()
             data = response.read()
+            if grid_probe and op.get("action") in ("widgetLayout", "widgetLayoutReceipt"):
+                if grid_probe.drop_reply(op, response.status):
+                    self.close_connection = True
+                    return
             if self.server.offline:
                 self.send_error(503)
                 return
@@ -112,6 +122,7 @@ def desktop(root, server, name, presentation=True):
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Link) as link:
         link.upstream, link.offline, link.changes, link.page_revision = server.port, False, 0, None
         link.presentation = presentation
+        link.retired_writes = []
         link.checking, link.release = threading.Event(), threading.Event()
         link.release.set()
         link.socket = fixture["make_tls"](folder).wrap_socket(link.socket, server_side=True)
@@ -271,6 +282,43 @@ def permissions(peers, review, before):
     return view
 
 
+def reject_retired(peers, member):
+    area = member["area"]
+    before = call(peers[0], "catalog", area=area)
+    scope = dict(workspaceID=member["workspaceID"], area=area)
+    assert before["areaEnabled"] and before["componentsAlwaysOn"] == 1 and "componentPause" not in before
+    assert all(item["pausedComponentAreas"] == [] for item in before["installations"])
+    assert all(item["pausedMemberAreas"] == [] for item in call(peers[-1], "catalog")["installations"])
+    # A current desktop must stop a stale command before transport. A
+    # legacy desktop sends the same four commands to the updated server.
+    legacy = os.environ.get("AIDES_TEST_LEGACY_DESKTOP") == "1"
+    expected = []
+    assert all(legacy or not peer.link.retired_writes for peer in peers)
+    offsets = [len(peer.link.retired_writes) for peer in peers]
+    for action, fields in (("areaEnabled", scope), ("componentEnabled", member)):
+        for enabled in (False, True):
+            request = dict(fields, revision=before["revision"], enabled=enabled)
+            with ThreadPoolExecutor(len(peers)) as pool:
+                results = list(pool.map(lambda p: p.send("manage", operation=action, body=request), peers))
+            assert all(result == {"http": 409} for result in results), action
+            if legacy:
+                expected.append((action, enabled))
+            for peer, offset in zip(peers, offsets):
+                assert peer.link.retired_writes[offset:] == expected
+                after = call(peer, "catalog", area=area)
+                for key in ("revision", "widgetRevision", "areaEnabled", "bindings", "datasets", "rules"):
+                    assert before[key] == after[key], (peer.name, key)
+    print("retired toggle conflicts", len(peers) * 4, "HTTP writes", len(peers) * len(expected),
+          "revision unchanged", before["revision"], flush=True)
+
+
+def change_view(actor, member, enabled):
+    review = dict(member, version="1.3.0", activationVersion=1, revision=actor.revision(),
+                  intent=dict(repair=True, enabled={"view:calendar": enabled}))
+    plan = call(actor, "activationPreview", **review)
+    call(actor, "activate", **review, digest=plan["digest"], requestID=uid())
+
+
 def round_trip(peers, archive, area, other, legacy):
     writer, editor, observer = peers
     print("legacy" if legacy else "fresh", "installer", writer.name, "editor", editor.name, flush=True)
@@ -333,26 +381,42 @@ def round_trip(peers, archive, area, other, legacy):
     view = binding(catalog, "view")
     calendar(peers, view)
     view = permissions(peers, review, catalog)
-    toggle = dict(workspaceID=writer.workspace, area=area)
-    previous = writer.revision()
+    reject_retired(peers, member)
+    previous = call(writer, "catalog", area=area)
     start = time.monotonic()
     observer.link.offline = True
-    call(editor, "areaEnabled", **toggle, enabled=False, revision=previous)
-    assert denied(writer, "areaEnabled", **toggle, enabled=True, revision=previous) == 409
-    observe([editor, writer], start, "pause", area, widgets=0, pages=0, pageOpen=False)
-    wait_windows([observer], start, "C offline", interrupted=True)
+    change_view(editor, member, False)
+    assert denied(writer, "leave", **member, revision=previous["revision"]) == 409
+    disabled = observe([editor, writer], start, "view off", area, widgets=int(legacy), pages=0, pageOpen=False)
+    assert disabled["revision"] == previous["revision"] + 1
+    assert not binding(disabled, "view")["configuredEnabled"]
     for peer in (writer, editor):
         assert denied(peer, "page", **page(view)) == 403
+    wait_windows([observer], start, "C offline", interrupted=True)
     start = time.monotonic()
-    edit(writer, "areaEnabled", **toggle, enabled=True)
-    observe([writer, editor], start, "resume", area, pages=1, widgets=int(legacy))
+    change_view(writer, member, True)
+    observe([writer, editor], start, "view on", area, pages=1, widgets=int(legacy))
     observer.link.offline = False
     catalog = observe(peers, start, "C recovered", area, pages=1, widgets=int(legacy))
+    for snapshot in (disabled, catalog):
+        for kind in ("widget", "connector", "skill"):
+            assert binding(snapshot, kind) == binding(previous, kind)
+        assert snapshot["widgetRevision"] == previous["widgetRevision"]
     assert events(observer, binding(catalog, "view"))["total"] == 1
     assert denied(writer, "page", **page(view)) == 403
     start = time.monotonic()
-    edit(editor, "leave", **member)
-    observe([editor, writer, observer], start, "leave", area, pages=0, widgets=0, members=0, joined=0)
+    # Each sender has a valid request. Exactly one membership edit can win.
+    request = dict(member, revision=catalog["revision"])
+    with ThreadPoolExecutor(len(peers)) as pool:
+        results = list(pool.map(lambda p: p.send("manage", operation="leave", body=request), peers))
+    assert sum("ok" in r for r in results) == 1 and results.count({"http": 409}) == 2
+    left = observe(peers, start, "leave race", area, pages=0, widgets=0, members=0, joined=0)
+    assert left["revision"] == request["revision"] + 1
+    start = time.monotonic()
+    edit(editor, "join", **member)
+    again = observe([editor, writer, observer], start, "rejoin", area, pages=0, widgets=0, members=1, joined=1)
+    assert not again["bindings"] and again["datasets"][0]["id"] == dataset
+    assert denied(observer, "page", **page(binding(catalog, "view"))) == 403
     start = time.monotonic()
     edit(writer, "uninstall", installation=receipt["installation"])
     catalog = observe(peers, start, "uninstall", area, pages=0, widgets=0, members=0)
@@ -403,34 +467,30 @@ def run(products, root):
                     assert all(board(peer).get("host") == (a.id if host else None) for peer in peers)
                     print("resource host", "verified A" if host else "absent", flush=True)
                     round_trip([first, second, c], archive, area, other, legacy)
-            revision = a.revision()
-            before = time.monotonic()
-            request = dict(area=area, workspaceID=a.workspace, revision=revision, enabled=False)
-            with ThreadPoolExecutor(3) as pool:
-                results = list(pool.map(lambda p: p.send("manage", operation="areaEnabled", body=request), peers))
-            assert sum("ok" in r for r in results) == 1 and results.count({"http": 409}) == 2
-            raced = observe(peers, before, "same revision race", area, pages=0)
-            assert raced["revision"] == revision + 1 and not raced["areaEnabled"]
-            edit(c, "areaEnabled", area=area, workspaceID=c.workspace, enabled=True)
+            receipt = edit(b, "install", zip=base64.b64encode(archive).decode())
+            member = dict(area=area, workspaceID=b.workspace, installation=receipt["installation"],
+                          generation=receipt["generation"])
             print("restart with open windows", flush=True)
             server.stop()
             server.start()
             start = time.monotonic()
-            edit(b, "areaEnabled", area=area, workspaceID=b.workspace, enabled=False)
-            observe(peers, start, "restart+pause", area, pages=0)
-            edit(a, "areaEnabled", area=area, workspaceID=a.workspace, enabled=True)
+            edit(b, "join", **member)
+            observe([b, a, c], start, "restart+join", area, pages=0, members=1)
+            edit(a, "leave", **member)
+            if not host:
+                edit(a, "uninstall", installation=member["installation"])
         assert all(p.link.changes > 0 for p in peers)
         print("successful sync pages", *(p.link.changes for p in peers), flush=True)
         local.close()
         start = time.monotonic()
-        edit(b, "areaEnabled", area=area, workspaceID=b.workspace, enabled=False)
-        observe([b, c], start, "A closed; B wrote", area, pages=0)
+        edit(b, "join", **member)
+        observe([b, c], start, "A closed; B joined", area, pages=0, members=1)
         start = time.monotonic()
         b.ask("revoke", id=c.id)
         wait_windows([c], start, "C revoked", connected=False, installed=0)
         assert c.send("sync") == c.send("manage", operation="catalog", body={}) == {"http": 401}
-        edit(b, "areaEnabled", area=area, workspaceID=b.workspace, enabled=True)
-        assert call(b, "catalog", area=area)["areaEnabled"]
+        edit(b, "leave", **member)
+        assert not call(b, "catalog", area=area)["installations"][0]["memberAreas"]
         print("PASS A exited, S live, B still writes; revoked C fails bootstrap and catalog", flush=True)
 
 
@@ -438,5 +498,5 @@ if __name__ == "__main__":
     if not __debug__ or len(sys.argv) != 2:
         raise SystemExit("usage: /usr/bin/python3 -I scripts/test-center-pairs.py DEBUG_PRODUCTS")
     os.umask(0o077)
-    with tempfile.TemporaryDirectory(prefix="aides-paired-center-", dir="/private/tmp") as folder:
+    with tempfile.TemporaryDirectory(prefix="aides-paired-center-", dir=os.environ.get("TMPDIR", "/private/tmp")) as folder:
         run(Path(sys.argv[1]).resolve(), Path(folder))

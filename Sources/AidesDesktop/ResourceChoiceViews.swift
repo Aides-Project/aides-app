@@ -214,13 +214,13 @@ struct ResourceChoiceButton: View {
         defer {
             if !consumed { workspace.cancelResource(id: id, target: target, session: session) }
         }
-        guard current(), NSApp.keyWindow === parent, let prompt = ResourcePrompt(reply, host: target)
+        guard current(), owner.window === parent, NSApp.keyWindow === parent, let prompt = ResourcePrompt(reply, host: target)
         else { throw ServerError.invalidResponse }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.message = try ProjectEditAccess.selection(reply["access"]).selectionSummary
-        guard await SourcePanel.choose(panel), let url = panel.url else { return }
+        guard await SourcePanel.choose(panel, in: parent), let url = panel.url else { return }
         guard current(), owner.window === parent else { throw CancellationError() }
         var staged: URL?
         defer { if let staged { try? FileManager.default.removeItem(at: staged) } }
@@ -253,7 +253,8 @@ private struct ResourceChoiceSheet: View {
     @ViewState private var available = [ResourceOption]()
     @ViewState private var failure: String?
     @ViewState private var pending: UUID?
-    @ViewState private var busy = true
+    @ViewState private var listing = true
+    @ViewState private var starting = false
     @ViewState private var retry = UUID()
     @ViewState private var closed = false
 
@@ -270,7 +271,7 @@ private struct ResourceChoiceSheet: View {
                     } else if pending != nil {
                         ProgressView(ccText("Waiting for the resource Mac…", "正在等待资源所在的 Mac 选择…")).controlSize(.small)
                         Text(L10n.text("On the resource Mac, open Aides → Settings → Devices. Select the item in the system dialog and allow access if macOS asks. Return here to review and save."))
-                    } else if busy {
+                    } else if listing || starting {
                         ProgressView().controlSize(.small)
                     } else {
                         if !available.isEmpty {
@@ -288,23 +289,31 @@ private struct ResourceChoiceSheet: View {
                 }.frame(maxWidth:.infinity,alignment:.leading).fixedSize(horizontal:false,vertical:true)
             }
             Divider()
-            Button(L10n.text("Cancel"),role:.cancel) { closed = true; dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
+            Button(L10n.text("Cancel"), role: .cancel, action: close)
+                .keyboardShortcut(.cancelAction).disabled(starting)
         }
         .desktopUIFont(.body).privacySensitive().padding(18)
         .managementSheetSize(SourcePanel.size(height: 460))
         .onChange(of: current, initial: true) {
-            if !current { closed = true; dismiss() }
+            if !current { close() }
         }
-        .interactiveDismissDisabled(busy)
+        // Leaving while a ticket is live would ask the host to cancel it.
+        // Allow browsing (including discovery) to close, require explicit
+        // Cancel once an actual selection has been requested.
+        .interactiveDismissDisabled(starting || pending != nil)
+        .modalBackdropDismiss(disabled: starting || pending != nil || closed) {
+            guard !starting, pending == nil else { return }
+            close()
+        }
         .task(id: retry) {
-            guard current else { return }
+            guard current, !closed else { return }
             failure = nil
             if pending == nil {
-                busy = true
-                defer { busy = false }
+                listing = true
+                defer { listing = false }
                 do {
                     let reply = try await send(scope.request("available"))
-                    guard current, !Task.isCancelled else { return }
+                    guard current, !closed, !Task.isCancelled else { return }
                     available = try ResourceNotice.options(reply, scope: scope)
                 } catch ServerError.response(400, _) where scope.purpose == "projectEdit" {
                     failure = L10n.text("Update Aides on the workspace host to choose resources from this device.")
@@ -347,11 +356,17 @@ private struct ResourceChoiceSheet: View {
         try await workspace.resourceChoice(body,session:session,target:scope.target)
     }
 
+    private func close() {
+        guard !closed else { return }
+        closed = true
+        dismiss()
+    }
+
     private func begin(reuse: UUID?) {
-        guard current, !closed, !busy, pending == nil else { return }
-        busy = true
+        guard current, !closed, !listing, !starting, pending == nil else { return }
+        starting = true
         Task {
-            defer { busy = false }
+            defer { starting = false }
             do {
                 if let reuse, scope.purpose == "projectEdit" {
                     let resume = ComponentJSON.object(["op": .string("status"), "id": .string(reuse.uuidString)])
@@ -407,6 +422,7 @@ struct HostResourceRequests: View {
     @ViewState private var prompts = [ResourcePrompt]()
     @ViewState private var checked = false
     @ViewState private var operation: Task<Void, Never>?
+    @ViewState private var panelOwner = WorkspacePresentation()
     @ViewState private var busy: UUID?
     @ViewState private var failure: String?
     @ViewState private var refresh = UUID()
@@ -446,6 +462,7 @@ struct HostResourceRequests: View {
             } header: {
                 DesktopSectionHeader(L10n.text("Resource requests"))
             }
+            .background { WorkspaceWindowAnchor(owner: panelOwner).allowsHitTesting(false) }
             .preference(key: SettingsBusyKey.self, value: busy != nil)
             .onDisappear { invalidate() }
             .onChange(of: session) { invalidate() }
@@ -492,7 +509,7 @@ struct HostResourceRequests: View {
 
     private func handle(_ prompt: ResourcePrompt, session: ChatSession, select: Bool) {
         guard busy == nil, self.session == session, session.device == prompt.target else { return }
-        let parent = NSApp.keyWindow
+        let parent = panelOwner.window
         busy = prompt.id
         failure = nil
         operation = Task {
@@ -525,10 +542,10 @@ struct HostResourceRequests: View {
                     panel.canChooseDirectories = prompt.folder
                     if prompt.metric, let type = UTType(filenameExtension:"xlsx") { panel.allowedContentTypes = [type] }
                     let root = workspace.isLocalMode ? try await workspace.componentHandoff().appending(path:"Context") : nil
-                    guard self.session == session, busy == prompt.id, NSApp.keyWindow === parent else { throw CancellationError() }
-                    guard await SourcePanel.choose(panel), let url = panel.url else { return }
+                    guard self.session == session, busy == prompt.id, panelOwner.window === parent, NSApp.keyWindow === parent else { throw CancellationError() }
+                    guard await SourcePanel.choose(panel, in: parent), let url = panel.url else { return }
                     try Task.checkCancellation()
-                    guard self.session == session, busy == prompt.id else { throw CancellationError() }
+                    guard self.session == session, busy == prompt.id, panelOwner.window === parent else { throw CancellationError() }
                     if let root {
                         let token = UUID()
                         staged = try prompt.stage(url,ticket:token,root:root)

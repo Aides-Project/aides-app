@@ -197,6 +197,7 @@ struct AnalyticsTileFocusTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_ANALYTICS_WIDGET"] != nil))
     func packageContract() async throws {
         let root = try #require(ProcessInfo.processInfo.environment["AIDES_TEST_ANALYTICS_WIDGET"])
+        let unpacked = try UnpackedComponentFixture(at: URL(filePath: root))
         func json(_ path: String) throws -> J {
             try JSONDecoder().decode(J.self, from: Data(contentsOf: URL(filePath: root).appending(path: path + ".json")))
         }
@@ -204,9 +205,9 @@ struct AnalyticsTileFocusTests {
         for language in ["en", "zh-Hans"] {
             for source in ["ga4", "searchconsole"] {
                 let host = Host(source)
-                host.package = try json("component")
-                host.definition = try json("connector/" + source)
-                host.card = try json("widgets/" + source)
+                host.package = unpacked.manifest
+                host.definition = try unpacked.connector(source)
+                host.card = try unpacked.liveWidget(source)
                 host.locales = .object(locales)
                 host.client.componentPreferences = [language]
                 await host.read()

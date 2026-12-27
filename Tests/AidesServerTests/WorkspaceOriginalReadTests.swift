@@ -49,7 +49,7 @@ struct WorkspaceOriginalReadTests {
         let replacement = try await gateway.searchWorkspace(query, caller: caller, in: state,
                                                             host: service.host, store: service.store)
         #expect(replacement.hits.first?.source.fingerprint != hit.source.fingerprint)
-        try await service.store.update { $0.components.pausedAreas = [fixture.page.area] }
+        try await fixture.disableFileSource()
         let latest = try #require(replacement.hits.first?.source)
         await #expect(throws: (any Error).self) {
             try await gateway.readWorkspace(latest, caller: caller, in: state,

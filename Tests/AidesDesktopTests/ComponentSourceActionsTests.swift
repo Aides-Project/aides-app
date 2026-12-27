@@ -110,6 +110,7 @@ struct ComponentSourceActionsTests {
     @Test func anotherDevicePausingKeepsTheOriginalDraftButBlocksNewEditors() async throws {
         let area = UUID()
         let original = item(UUID().uuidString).updating("memberAreas", .array([.string(area.uuidString)]))
+            .updating("pausedComponentAreas", .array([]))
         let entry = try #require(original["manifest"]?.items("connectors").first)
         let paused = original.updating("pausedComponentAreas", .array([.string(area.uuidString)]))
         final class Snapshot { var value: ComponentJSON = .null }

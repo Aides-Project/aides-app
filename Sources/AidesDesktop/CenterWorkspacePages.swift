@@ -392,9 +392,9 @@ private struct CenterInstalledRow: View {
         } else if package.items("memberAreas").isEmpty {
             labels.append(ccText("Not in an Area", "尚未加入领域"))
         } else {
-            let paused = Set(package.strings("pausedMemberAreas"))
-            var names = areas.map { area in
-                area.name + (paused.contains(area.id.uuidString) ? ccText(" (paused)", "（已暂停）") : "")
+            var names = areas.map(\.name)
+            if !expanded, !model.client.componentsAlwaysOn, !package.items("pausedMemberAreas").isEmpty {
+                labels.append(ComponentClient.hostUpdateHint)
             }
             if names.count < package.items("memberAreas").count { names.append(ccText("Unknown Area", "未知领域")) }
             if !expanded || areas.isEmpty {

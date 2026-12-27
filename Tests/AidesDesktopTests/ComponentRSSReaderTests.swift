@@ -41,11 +41,13 @@ struct ComponentRSSReaderTests {
             func read(_ path:String) throws -> JSON {
                 try JSONDecoder().decode(JSON.self,from:Data(contentsOf:URL(fileURLWithPath:actual).appending(path:path)))
             }
-            let manifest = try read("component.json")
-            let json = try read(try #require(manifest.items(widget ? "widgets" : "views").first?.text("entry")))
+            let unpacked = try UnpackedComponentFixture(at: URL(filePath: actual))
+            let manifest = unpacked.manifest
+            let entry = try #require(manifest.items(widget ? "widgets" : "views").first)
+            let json = try widget ? unpacked.liveWidget(entry.fieldID) : read(entry.text("entry"))
             let tables = try ["en":read("locales/en.json"),"zh-Hans":read("locales/zh-Hans.json")]
             page = try ComponentPage(json,tables:tables,preferences:[language])
-            definition = try read(try #require(manifest.items("connectors").first?.text("entry")))
+            definition = try unpacked.connector(#require(manifest.items("connectors").first?.fieldID))
             #expect(page.copy.message("ui.action.article") == (language == "en" ? "Read article" : "阅读文章"))
         } else {
             let reads = widget ? ["cached","marks"] : ["cached","marks","feeds"]

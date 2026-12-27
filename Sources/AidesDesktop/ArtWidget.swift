@@ -73,29 +73,40 @@ struct ArtWidgetContent: View {
     let page: ComponentPage
     let rows: [ComponentJSON]
     @ViewState private var rotation = ArtRotation()
-    @Environment(\.desktopTypography) private var typography
+    @ViewState private var expanded = false
+    @Environment(\.dashboardWidgetSize) private var size
+    @Environment(\.dashboardWidgetPresentation) private var presentation
+    @Environment(\.dashboardWidgetTitle) private var widgetTitle
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let count = rows.count
-        let running = rotation.advances(count: count, active: phase == .active,
-                                        voiceOver: voiceOver, reduceMotion: reduceMotion)
-        VStack(alignment: .leading, spacing: 8) {
-            if let notice = page.controls.first, let node = page.controls.last {
-                Text(verbatim: page.localize(notice.text("text"))).desktopUIFont(.callout)
-                    .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
-                if count > 1 { toolbar(count) }
-                PresentationRows(table: false, title: "",
-                    columns: node.strings("fields").map { PageColumn($0, in: node, page: page) },
-                    rows: rotation.visible(rows), action: nil, perform: { _ in }, reference: nil,
-                    reset: { if $0 != nil { rotation.paused = true } }, editor: { _ in AnyView(EmptyView()) })
-                    .desktopUIFont(.body)
-                    // Reserve space for two title and three metadata lines. A short
-                    // title on the next tick must not move a neighbouring card.
-                    .frame(minHeight: 20 + 6.25 * typography.uiSize, alignment: .topLeading)
-                    .id(rotation.list ? -1 : rotation.index)
+        let running = !expanded && rotation.advances(count: count, active: phase == .active,
+                                                     voiceOver: voiceOver, reduceMotion: reduceMotion)
+        let notice = page.localize(page.controls.first?.text("text") ?? "")
+        let current = rotation.visible(rows)
+        let title = widgetTitle ?? page.title
+        VStack(alignment: .leading, spacing: 4) {
+            if let node = page.controls.last, let work = current.first {
+                toolbar(count, notice: notice)
+                if rotation.list || expanded {
+                    records(node, current, notice: notice)
+                } else {
+                    let model = Self.face(page: page, title: title, size: size, presentation: presentation, work: work)
+                    Button(action: showDetails) {
+                        WidgetFaceContent(model: model).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(verbatim: model.accessibilityLabel))
+                    .accessibilityHint(Text(verbatim: notice))
+                    .accessibilityIdentifier("component-record")
+                    .help(notice)
+                    if size == .large { warning(notice) }
+                }
+            } else {
+                WidgetFaceContent(model: .init(title: title, size: size, state: .empty, message: page.emptyMessage))
             }
         }
         .environment(\.componentMessages, page.localized ? page.copy : nil)
@@ -114,38 +125,108 @@ struct ArtWidgetContent: View {
         }
     }
 
-    private func toolbar(_ count: Int) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 4) {
-                if !rotation.list { steps(count) }
-                Spacer(minLength: 0)
-                modes
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                if !rotation.list { HStack { steps(count) } }
-                HStack { modes }
-            }
+    /// The active work comes only from the current authorized snapshot. Keep
+    /// revision, permalink and citation in the expanded record, never the face.
+    static func face(page: ComponentPage, title: String, size: WidgetGridSize,
+                     presentation: WidgetPresentation?, work: ComponentJSON) -> WidgetFaceModel {
+        guard let node = page.controls.last, !work.text("objectID").isEmpty, work.text("source") == "met" else {
+            return .init(title: title, size: size, state: .error, message: page.errorMessage)
         }
-        .buttonStyle(.desktopFlat)
-        .labelStyle(.iconOnly)
+        let id = PageColumn("objectID", in: node, page: page)
+        let identifier = id.label + " " + work.text("objectID")
+        let fetched = work.text("fetched")
+        let parser = ISO8601DateFormatter()
+        if fetched.contains(".") { parser.formatOptions.insert(.withFractionalSeconds) }
+        let date = parser.date(from: fetched).map { date in
+            let recent = Calendar.current.isDate(date, equalTo: Date(), toGranularity: .year)
+            let format = Date.FormatStyle.dateTime.month(.abbreviated).day().locale(L10n.locale)
+            return date.formatted(recent && size != .large ? format : format.year())
+        }
+        let name = work.text("title").trimmingCharacters(in: .whitespacesAndNewlines)
+        let row = WidgetFaceRow(title: name.isEmpty ? page.title : name, value: date ?? identifier,
+                                detail: date == nil ? nil : identifier)
+        return .init(title: title, size: size, rows: [row], presentation: presentation)
     }
 
-    @ViewBuilder private func steps(_ count: Int) -> some View {
-        control(L10n.text("Previous saved work"), "chevron.left", "previous") {
-            rotation.paused = true
-            rotation.advance(count: count, backward: true)
+    private func showDetails() {
+        rotation.paused = true
+        expanded = true
+    }
+
+    private func warning(_ text: String) -> some View {
+        Text(verbatim: text).desktopUIFont(.callout)
+            .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Keep the full list and its filter in the card. Neither a popover nor
+    /// a separate copy of the work may outlive the parent's display lease.
+    private func records(_ node: ComponentJSON, _ works: [ComponentJSON], notice: String) -> some View {
+        let columns = node.strings("fields").map { PageColumn($0, in: node, page: page) }
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                warning(notice)
+                if rotation.list {
+                    PresentationRows(table: false, title: "", columns: columns, rows: works,
+                                     action: nil, perform: { _ in }, reference: nil,
+                                     reset: { if $0 != nil { rotation.paused = true } },
+                                     editor: { _ in AnyView(EmptyView()) })
+                } else if let work = works.first {
+                    ForEach(columns, id: \.key) { column in
+                        if let value = work[column.key], value.objectValue == nil, value.arrayValue == nil {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: column.label).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                                SelectionText(column.display(value)).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .desktopUIFont(.body)
         }
+    }
+
+    private func toolbar(_ count: Int, notice: String) -> some View {
+        HStack(spacing: 2) {
+            if expanded {
+                control(L10n.text("Show one saved work"), "chevron.left", "back") { expanded = false }
+            } else {
+                if count > 1 && !rotation.list {
+                    step(count, backward: true)
+                    if size != .small { position(count) }
+                    step(count, backward: false)
+                }
+                Spacer(minLength: 0)
+                if !rotation.list {
+                    control(ccText("Work details and usage rights", "作品详情与使用权"), "info.circle", "details",
+                            action: showDetails)
+                        .accessibilityHint(Text(verbatim: notice))
+                }
+                if count > 1 { modes }
+            }
+        }
+        .buttonStyle(.plain)
+        .labelStyle(.iconOnly)
+        .desktopUIFont(.body)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func step(_ count: Int, backward: Bool) -> some View {
+        control(backward ? L10n.text("Previous saved work") : L10n.text("Next saved work"),
+                backward ? "chevron.left" : "chevron.right", backward ? "previous" : "next") {
+            rotation.paused = true
+            rotation.advance(count: count, backward: backward)
+        }
+        .accessibilityValue(L10n.text("Saved work \(min(rotation.index + 1, count)) of \(count)"))
+    }
+
+    private func position(_ count: Int) -> some View {
         let position = min(rotation.index + 1, count)
-        // Keep the layout stable when the position crosses a digit boundary.
-        ZStack {
+        return ZStack {
             Text(verbatim: "\(count) / \(count)").hidden().accessibilityHidden(true)
             Text(verbatim: "\(position) / \(count)")
                 .accessibilityLabel(L10n.text("Saved work \(position) of \(count)"))
         }.monospacedDigit().desktopUIFont(.callout).fixedSize()
-        control(L10n.text("Next saved work"), "chevron.right", "next") {
-            rotation.paused = true
-            rotation.advance(count: count)
-        }
     }
 
     @ViewBuilder private var modes: some View {
@@ -158,7 +239,9 @@ struct ArtWidgetContent: View {
     }
 
     private func control(_ title: String, _ symbol: String, _ id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Label(title, systemImage: symbol) }
-            .accessibilityLabel(title).help(title).accessibilityIdentifier("art-" + id)
+        Button(action: action) {
+            Label(title, systemImage: symbol).frame(width: 28, height: 28).contentShape(.rect)
+        }
+        .accessibilityLabel(title).help(title).accessibilityIdentifier("art-" + id)
     }
 }

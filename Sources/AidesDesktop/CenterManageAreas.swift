@@ -178,16 +178,13 @@ struct CenterAreas: View {
                 }
             }
             if joined, let current, let status {
-                if status == .paused {
-                    Text(ccText("To resume all components, use the switch in Area Settings. Membership and configuration are kept.",
-                                "如需恢复此领域的全部组件，请使用领域设置中的总开关。暂停期间保留成员与配置。"))
-                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                }
-                if !manage {
+                if status == .legacyRestriction {
+                    Button(L10n.text("Reload")) { reload() }
+                } else if !manage {
                     ForEach(current.bindings.filter { $0.text("installation") == package.fieldID }, id: \.fieldID) { grant in
                         CenterGrant(client: current, package: package, grant: grant, pending: pending)
                     }
-                } else if current.areaEnabled && package.canJoinArea && status != .unknown && status != .componentPaused {
+                } else if package.canJoinArea && status != .unknown && status != .notAdded {
                     destinations(current, area: area, status: status)
                 }
             }
@@ -224,7 +221,7 @@ struct CenterAreas: View {
     @ViewBuilder private func actions(_ area: Area, joined: Bool, status: CenterAreaStatus?) -> some View {
         if manage {
             if joined {
-                if target != nil, status != nil, status != .notAdded {
+                if target != nil, status != nil, status != .notAdded, status != .legacyRestriction {
                     let label = status == .unconfigured ? ccText("Continue setup", "继续设置") :
                         status == .resource || status == .missingStorage
                             ? ccText("Repair setup…", "修复设置…") : ccText("Manage features", "管理功能")
@@ -290,7 +287,7 @@ struct CenterAreas: View {
     private func canOpen(_ client: ComponentClient) -> Bool {
         guard scope.matches(host: host, client: client), scope.matches(host: host, client: model.client),
               let current = CenterAreaStatus.current(package, in: client), current.canJoinArea,
-              client.isMember(current), client.areaEnabled, !client.isPaused(current) else { return false }
+              client.isMember(current), client.canUseComponents(for: current) else { return false }
         return true
     }
 

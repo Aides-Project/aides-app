@@ -129,12 +129,16 @@ def exercise(products, root, output):
         for peer in peers:
             assert denied(peer, "page", **page(binding(disabled, "view"))) == 403
         check_design()
-        for enabled in (False, True):
-            start = time.monotonic()
-            edit(b, "componentEnabled", **scope, enabled=enabled)
-            current = observe(peers, start, "Coding enabled=" + str(enabled), coding, members=1, joined=2, pages=0)
-            assert not binding(current, "view")["enabled"]
-            check_design()
+        pairs["reject_retired"](peers, scope)
+        start = time.monotonic()
+        restored = activate(b, a, scope, repair=True, enabled={"view:calendar": True})
+        observe(peers, start, "Coding page on", coding, members=1, joined=2, pages=1)
+        assert events(a, binding(restored, "view")) == coding_rows
+        assert denied(b, "page", **page(old_page)) == 403
+        for kind in ("widget", "skill", "connector"):
+            assert binding(restored, kind) == binding(first, kind)
+        check_design()
+        check_data()
         start = time.monotonic()
         if output:
             confirm(root, server, b, coding, output, "leave")
@@ -169,5 +173,5 @@ if __name__ == "__main__":
     if not __debug__ or len(sys.argv) not in (2, 3):
         raise SystemExit("usage: /usr/bin/python3 -I scripts/test-component-lifecycle.py DEBUG_PRODUCTS [PNG_DIR]")
     os.umask(0o077)
-    with tempfile.TemporaryDirectory(prefix="aides-lifecycle-", dir="/private/tmp") as temp:
+    with tempfile.TemporaryDirectory(prefix="aides-lifecycle-", dir=os.environ.get("TMPDIR", "/private/tmp")) as temp:
         exercise(Path(sys.argv[1]).resolve(), Path(temp), Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else None)

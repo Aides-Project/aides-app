@@ -96,7 +96,11 @@ struct OfficialInstallSheet: View {
                     else { openArea(area) }
                 }
             } else {
+                // Setup replaces this content in the same sheet and owns its
+                // own draft guard. Never leave a second dismiss handler behind.
                 summary
+                    .modalBackdropDismiss(lease: WorkspaceRouteLease(workspace),
+                                          disabled: writing || client.busy)
                     .defaultFocus($cancelFocused, true)
                     .task(id: reload) { await load() }
                     .task(id: writing) { if writing, let ticket { await confirm(ticket) } }
@@ -230,6 +234,7 @@ struct OfficialInstallSheet: View {
                 }
             }.padding(.horizontal, 22).padding(.vertical, 15)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("official-review")
     }
 

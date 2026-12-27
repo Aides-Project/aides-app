@@ -76,6 +76,10 @@ private struct MessageIndex {
 
 extension ServerState: WorkspaceMigration {
     private struct Header: Decodable {
+        struct Components: Decodable {
+            let pauseMigrationVersion: Int?
+        }
+        let components: Components?
         let schemaVersion: Int?
         let editRevisions: [UUID: UUID]?
         let editFolders: [UUID: ProjectEditGrant]?
@@ -85,7 +89,11 @@ extension ServerState: WorkspaceMigration {
         let old: Data
         let header = try AppJSON.decoder().decode(Header.self, from: payload)
         let version = header.schemaVersion
-        if version == Self.editSchema {
+        let migrated = version == Self.componentSchema || version == Self.componentEditSchema
+        guard header.components?.pauseMigrationVersion == (migrated ? 1 : nil) else {
+            throw StorageError("Unsupported component permissions. Update Aides before reopening this workspace.")
+        }
+        if version == Self.editSchema || version == Self.componentEditSchema {
             guard let revisions = header.editRevisions, !revisions.isEmpty else {
                 throw StorageError("Missing project access revisions.")
             }
@@ -102,7 +110,7 @@ extension ServerState: WorkspaceMigration {
             throw StorageError("Unexpected project edit authority in a legacy workspace.")
         }
         if let version {
-            if version == Self.currentSchema { return nil }
+            if version == Self.currentSchema || version == Self.componentSchema { return nil }
             guard (2...5).contains(version) else {
                 throw StorageError("Unsupported Aides workspace version. Update Aides before opening this workspace.")
             }

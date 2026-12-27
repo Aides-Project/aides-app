@@ -37,7 +37,7 @@ extension ComponentClient {
     // review. Its repair planner may silently change unrelated grants. Never
     // send a scoped edit to it, even for an installation without bindings.
     func permitsActivation(_ item: ComponentJSON, intent: ComponentJSON, preview: ComponentJSON? = nil) -> Bool {
-        guard supportsActivation, areaEnabled, !isPaused(item), let keys = intent.objectValue?.keys else { return false }
+        guard supportsActivation, canUseComponents(for: item), let keys = intent.objectValue?.keys else { return false }
         if supportsFeatureSwitches {
             return preview == nil || preview?["featureSwitchVersion"] == .number(1)
         }
@@ -259,10 +259,10 @@ final class ComponentActivationReview {
         guard keys.allSatisfy({ receipt[$0] != nil && receipt[$0] == request[$0] }),
               let original = request["revision"]?.intValue, original < Int.max,
               let revision = receipt["revision"]?.intValue, revision == original + 1,
-              let latest = client.revision, latest >= revision, client.areaEnabled,
+              let latest = client.revision, latest >= revision,
               client.catalog?["workspaceID"] == receipt["workspaceID"], client.area?.uuidString == receipt.text("area"),
               client.installations.filter(target.matches).count == 1,
-              let item = client.installations.first(where: target.matches), client.isMember(item),
+              let item = client.installations.first(where: target.matches), client.isMember(item), client.canUseComponents(for: item),
               let rows = receipt["bindings"]?.arrayValue, Set(rows.map(\.fieldID)).count == rows.count,
               let datasets = receipt["datasets"]?.arrayValue, receipt["pending"]?.arrayValue != nil,
               datasets.allSatisfy({ id in client.datasets.contains { $0["id"] == id && !$0.flag("quarantined") } })

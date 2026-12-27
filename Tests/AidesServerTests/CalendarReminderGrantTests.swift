@@ -26,9 +26,9 @@ struct CalendarReminderGrantTests {
         let registry = ComponentRegistry(workspace: service.host.directory, testImports: true)
         let area = try #require(fixture.chat.areaID)
         let calendar = try package("calendar"), reminders = try package("reminders")
+        try await service.installFixtureArchive(calendar, as: fixture.owner)
+        try await service.installFixtureArchive(reminders, as: fixture.owner)
         let (workspace, generation, source, target) = try await service.store.update { state in
-            try registry.install(calendar, state: &state)
-            try registry.install(reminders, state: &state)
             let events = try #require(state.installed?.values.first(where: { $0.manifest.id == "calendar" }))
             let tasks = try #require(state.installed?.values.first(where: { $0.manifest.id == "reminders" }))
             try registry.verifyContents(events)

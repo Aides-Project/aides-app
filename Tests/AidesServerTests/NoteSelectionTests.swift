@@ -53,7 +53,7 @@ struct NoteSelectionTests {
             await #expect(throws: StorageError.self) { try await install(legacy) }
             #expect(await service.store.snapshot().installed?.isEmpty != false)
         }
-        try await install(HostCapability.advertisement)
+        try await service.installFixtureArchive(archive, as: fixture.owner)
         let (workspace, generation, source, target) = try await service.store.update { state in
             let package = try #require(state.installed?.values.first(where: { $0.manifest.id == "notes" }))
             try registry.verifyContents(package)

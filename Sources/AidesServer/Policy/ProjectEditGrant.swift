@@ -107,7 +107,7 @@ extension ServerState {
         }
         // The first grant and its minimum reader version land in one commit.
         // An old server would otherwise silently drop restrictions on save.
-        schemaVersion = Self.editSchema
+        schemaVersion = schemaVersion >= Self.componentSchema ? Self.componentEditSchema : Self.editSchema
         if editFolders == nil { editFolders = [:] }
         if editRevisions == nil { editRevisions = [:] }
         editFolders?[project] = replacement

@@ -76,6 +76,8 @@ struct ChatProjectEditReview: View {
             }
         }
         .buttonStyle(.desktopFlat)
+        .preference(key: SettingsDraftKey.self, value: reviewing && !selection.ids.isEmpty)
+        .preference(key: SettingsBusyKey.self, value: confirming != nil)
         .task(id: plan.id) {
             let items = plan.items
             let computed = await Task.detached(priority: .userInitiated) {
@@ -93,6 +95,7 @@ struct ChatProjectEditReview: View {
                 ProjectEditDifference(item: item, diff: diff, device: device)
                     .background(palette.surface.color)
                     .managementSheetSize(ManagementLayout.preferred(presenter.window))
+                    .modalBackdropDismiss()
             }
         }
         .sheet(isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })) {
@@ -100,6 +103,7 @@ struct ChatProjectEditReview: View {
                 confirmation(confirming)
                     .background(palette.surface.color)
                     .reviewSheetSize(width: 600, height: 500, presenter: presenter)
+                    .interactiveDismissDisabled()
             }
         }
     }

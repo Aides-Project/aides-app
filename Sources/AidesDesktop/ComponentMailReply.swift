@@ -32,6 +32,19 @@ struct MailReplyDraft: Identifiable {
         client.epoch == epoch && client.mailSenders(for:source).contains(sender)
     }
 
+    /// Continuing a reply copies the original text but creates a new
+    /// identity token. Only user-facing edits or new attachments can be lost.
+    func hasEdits(_ form: ComponentActionForm, page: ComponentPage) -> Bool {
+        let fields = form.fields
+        if form.stagedMailRow(page) != nil { return false }
+        if form.submittedFields == fields, form.submittedRow == .null,
+           let action = form.actionID, ["send", "localdraft"].contains(action),
+           form.result?.text("status") == "verified" { return false }
+        guard let editor = page.editor, fields.flag(editor.show) || editor.nonempty(fields) else { return false }
+        return !fields.text("attachments").isEmpty ||
+            Self.fields.contains { $0 != "source" && fields[$0] != letter[$0] }
+    }
+
     func opening(_ page:ComponentPage,state:ComponentJSON,data:[String:ComponentJSON]) -> ComponentJSON? {
         guard let editor = page.editor, let selection = editor.selection,
               selection.id == "identity", selection.source == "identities", selection.key == "identity",
@@ -187,6 +200,13 @@ private struct MailReplySheet: View {
     let draft: MailReplyDraft
     @Environment(\.dismiss) private var dismiss
     @ViewState private var confirming = false
+    @ViewState private var hasEdits = false
+    @ViewState private var blocked = false
+
+    private func close() {
+        guard !blocked, !confirming else { return }
+        if hasEdits { confirming = true } else { dismiss() }
+    }
 
     var body: some View {
         VStack(spacing:12) {
@@ -195,12 +215,11 @@ private struct MailReplySheet: View {
             HStack {
                 DesktopSectionHeader(L10n.text("Email draft"))
                 Spacer()
-                Button(L10n.text("Close")) {
-                    confirming = true
-                }
-                .keyboardShortcut(.cancelAction)
-                .buttonStyle(.desktopFlat)
-                .accessibilityIdentifier("mail-draft-close")
+                Button(L10n.text("Close"), action: close)
+                    .disabled(blocked)
+                    .keyboardShortcut(.cancelAction)
+                    .buttonStyle(.desktopFlat)
+                    .accessibilityIdentifier("mail-draft-close")
             }
             Divider()
             if current {
@@ -223,10 +242,14 @@ private struct MailReplySheet: View {
                     .foregroundStyle(ReviewSecondary())
             }
         }.desktopUIFont(.body).privacySensitive().padding(16).reviewSheetSize(width: 760, height: 680)
+            .onPreferenceChange(SettingsDraftKey.self) { hasEdits = $0 }
+            .onPreferenceChange(SettingsBusyKey.self) { blocked = $0 }
             .interactiveDismissDisabled()
+            .modalBackdropDismiss(lease: WorkspaceRouteLease(workspace),
+                                  disabled: confirming || blocked) { close() }
             .confirmationDialog(L10n.text("Close this sending draft? Unsaved edits will be lost."),isPresented:$confirming,
                                 titleVisibility:.visible) {
-                Button(ccText("Discard unsaved edits", "丢弃未保存的编辑"),role:.destructive) { dismiss() }
+                Button(ccText("Discard unsaved edits", "丢弃未保存的编辑"),role:.destructive) { if !blocked { dismiss() } }
                 Button(L10n.text("Keep editing"),role:.cancel) {}
             }
     }

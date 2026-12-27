@@ -10,6 +10,10 @@ struct HubSpotTile: View {
     @Environment(\.hubSpotTileFocus) private var focus
     @Environment(\.scenePhase) private var phase
     @Environment(\.appearsActive) private var active
+    @Environment(\.dashboardWidgetSize) private var size
+    @Environment(\.dashboardWidgetPresentation) private var presentation
+    @Environment(\.dashboardWidgetTitle) private var widgetTitle
+    @ViewState private var expired = false
     @ViewState private var visible = false
     @ViewState private var unavailable = false
     @ViewState private var session = HubSpotTileSession()
@@ -31,10 +35,6 @@ struct HubSpotTile: View {
         return ComponentCopy(tables:item?["locales"]?.objectValue ?? [:],preferences:client.componentPreferences)
     }
 
-    private func label(_ english: String, _ chinese: String) -> String {
-        copy.controlLanguage == .simplifiedChinese ? chinese : english
-    }
-
     private func open(_ grant: HubSpotTileAccess) {
         guard grant == access, let focus, focus.stage(grant,client:client,widget:binding), navigate("hubspot") else {
             focus?.keepOnly(nil)
@@ -47,44 +47,13 @@ struct HubSpotTile: View {
     var body: some View {
         let grant = access
         let deadline = session.deadline
-        VStack(alignment:.leading,spacing:10) {
-            HStack(alignment:.firstTextBaseline) {
-                Text(verbatim:title).desktopUIFont(.title3,weight:.semibold)
-                    .frame(maxWidth:.infinity,alignment:.leading)
-                ComponentSourceButton(workspace:workspace,client:client,binding:binding)
-            }
-            if !online {
-                Text(ExternalServiceState.offline.message).foregroundStyle(DesktopSecondary())
-            } else if let grant {
-                Text(verbatim:label("Portal #","门户 #") + grant.portal)
-                    .monospacedDigit().desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                if let receipt = session.current(grant) {
-                    projection(receipt)
-                } else if session.busy {
-                    ProgressView().controlSize(.small)
-                } else if let failure = session.failure {
-                    Text(verbatim:failure).foregroundStyle(DesktopWarning())
-                    Text(label("Open the portal to check due tasks.", "请打开此门户核对到期任务。"))
-                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                } else {
-                    Text(label("Refresh the due count in the HubSpot view.", "请在 HubSpot 页面刷新到期任务数。"))
-                        .foregroundStyle(DesktopSecondary())
-                }
-                Button(label("Open HubSpot view", "打开 HubSpot 页面")) { open(grant) }
-                    .buttonStyle(.desktopFlat)
-                    .accessibilityIdentifier("hubspot-tile-open")
-                    .accessibilityHint(label("Review tasks in this portal.", "在此门户中核对任务。"))
-                if unavailable {
-                    Text(L10n.text("Choose a compatible view in Area Settings.")).foregroundStyle(DesktopSecondary())
-                }
-            } else if visible && active && phase == .active {
-                Text(label("Sign in and check task access, the portal and its view in Area Settings.",
-                           "请登录并在领域设置中检查任务权限、门户及对应视图。")).foregroundStyle(DesktopSecondary())
-            }
+        let model = Self.widgetFace(title: widgetTitle ?? title, size: size, presentation: presentation,
+                                    copy: copy, online: online, active: visible && active && phase == .active,
+                                    grant: grant, session: session, expired: expired, unavailable: unavailable)
+        WidgetFace(model: model, open: grant.map { current in { open(current) } }) {
+            ComponentSourceButton(workspace: workspace, client: client, binding: binding)
         }
         .privacySensitive()
-        .fixedSize(horizontal:false,vertical:true)
-        .frame(maxWidth:.infinity,alignment:.leading)
         .onScrollVisibilityChange(threshold:0.01) { shown in
             visible = shown
             if !shown { session.clear() }
@@ -92,6 +61,7 @@ struct HubSpotTile: View {
         .onDisappear { visible = false; session.clear() }
         .task(id:grant) {
             guard !Task.isCancelled, grant == access else { return }
+            expired = false
             unavailable = false
             guard grant != nil else { session.clear(); return }
             await session.load(client,widget:binding,access:{ access })
@@ -99,38 +69,64 @@ struct HubSpotTile: View {
         .task(id:deadline) {
             guard let deadline else { return }
             do { try await Task.sleep(for:.seconds(max(0,deadline.timeIntervalSinceNow))) } catch { return }
-            if !Task.isCancelled { session.expire(at:deadline) }
+            if !Task.isCancelled, deadline == session.deadline {
+                session.expire(at: deadline)
+                expired = true
+            }
         }
     }
 
-    private var login: String {
-        copy.message("tile.empty") ?? label("Sign in if needed and refresh tasks due in HubSpot.",
-                                           "请按需登录并在 HubSpot 刷新到期任务数。")
-    }
-
-    @ViewBuilder private func projection(_ receipt: HubSpotTileReceipt) -> some View {
-        switch receipt.value {
-        case let .count(count,partial):
-            let time = receipt.asOf.formatted(.dateTime.locale(L10n.locale).month().day().hour().minute().second())
-            VStack(alignment:.leading,spacing:4) {
-                Text(verbatim:partial ? label("At least \(count) due","至少 \(count) 项到期") :
-                                        label("\(count) due","\(count) 项到期"))
-                    .desktopUIFont(.title2,weight:.semibold).monospacedDigit()
-                if partial {
-                    Text(ExternalServiceState.partial.message).foregroundStyle(DesktopWarning())
-                }
-                let until = receipt.deadline.formatted(.dateTime.locale(L10n.locale).hour().minute().second())
-                NativeReportLine {
-                    Text(label("Updated \(time)", "更新于 \(time)"))
-                    Text(label("Hidden at \(until)", "将于 \(until) 隐藏"))
-                }.desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+    /// Re-evaluate the grant before projecting anything. Size changes and
+    /// display preferences must never start another read or prolong a receipt.
+    static func widgetFace(title: String, size: WidgetGridSize, presentation: WidgetPresentation?,
+                           copy: ComponentCopy, online: Bool, active: Bool, grant: HubSpotTileAccess?,
+                           session: HubSpotTileSession, expired: Bool, unavailable: Bool,
+                           now: Date = .now) -> WidgetFaceModel {
+        let chinese = copy.controlLanguage == .simplifiedChinese
+        func label(_ english: String, _ chineseText: String) -> String { chinese ? chineseText : english }
+        func status(_ state: WidgetFaceState, _ message: String? = nil) -> WidgetFaceModel {
+            WidgetFaceModel(title: title, size: size, state: state,
+                            message: message ?? state.caption(chinese: chinese), presentation: presentation)
+        }
+        guard online else { return status(.offline, ExternalServiceState.offline.message) }
+        guard active else { return status(.loading) }
+        guard let grant else {
+            return status(.denied, label("Check sign-in, portal and task access in Area Settings.",
+                                         "请登录并在领域设置中检查门户、视图及任务权限。"))
+        }
+        if unavailable { return status(.setup, L10n.text("Choose a compatible view in Area Settings.")) }
+        guard let receipt = session.current(grant, now: now) else {
+            if session.busy { return status(.loading) }
+            if let failure = session.failure { return status(.error, failure) }
+            if expired || session.deadline.map({ now >= $0 }) == true {
+                return status(.expired, label("Count expired. Refresh in HubSpot.", "数量已过期，请在 HubSpot 刷新。"))
             }
-            .accessibilityElement(children:.combine)
+            return status(.empty, label("Refresh tasks due in HubSpot.", "请在 HubSpot 刷新到期任务数。"))
+        }
+        switch receipt.value {
+        case let .count(count, partial):
+            let value = partial ? label("At least \(count) due", "至少 \(count) 项到期") :
+                                  label("\(count) due", "\(count) 项到期")
+            let portal = label("Portal #", "门户 #") + grant.portal
+            let clock = Date.FormatStyle.dateTime.locale(L10n.locale).hour().minute().second()
+            let until = receipt.deadline.formatted(clock)
+            let updated = receipt.asOf.formatted(size == .large ? clock.month().day() : clock)
+            let limit = presentation?.maxRows(for: size) ?? WidgetPresentation.rowLimit(for: size)
+            let detail = limit < 3 ? label("Hides at \(until)", "\(until) 隐藏") : nil
+            let rows = [
+                WidgetFaceRow(title: portal, value: value, detail: detail),
+                WidgetFaceRow(title: label("Updated", "更新于"), value: updated),
+                WidgetFaceRow(title: label("Hidden at", "隐藏于"), value: until)
+            ]
+            return WidgetFaceModel(title: title, size: size, rows: rows,
+                                   message: partial && size != .small ? ExternalServiceState.partial.message : nil,
+                                   presentation: presentation)
         case .unknown:
-            Text(label("Count unknown. Check task access and refresh in HubSpot.",
-                       "数量未知。请检查任务读取权限并在 HubSpot 刷新。")).foregroundStyle(DesktopWarning())
+            return status(.error, label("Count unknown. Check task access and refresh in HubSpot.",
+                                        "数量未知。请检查任务读取权限并在 HubSpot 刷新。"))
         case .login:
-            Text(verbatim:login).foregroundStyle(DesktopSecondary())
+            return status(.setup, copy.message("tile.empty") ?? label("Sign in and refresh tasks due in HubSpot.",
+                                                                      "请登录并在 HubSpot 刷新到期任务数。"))
         }
     }
 }

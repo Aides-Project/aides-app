@@ -51,7 +51,7 @@ struct TaskBasis: Codable, Sendable {
     var selectedConnectors: [UUID]?
     var deviceDigest: String?
     var componentEpoch: UUID?
-    // Sparse overrides for installations resumed independently. A legacy
+    // Sparse overrides for independently revoked memberships. A legacy
     // request is still bound to its original Area epoch, never today's.
     var memberEpochs: [String:UUID]?
 
@@ -233,8 +233,8 @@ extension ContextRequest {
             operationGrants: grants.isEmpty ? nil : grants, agentVersion: 1,
             selectedConnectors: selected.isEmpty ? nil : selected, deviceDigest: try deviceTurn.map(TaskBasis.fingerprint),
             componentEpoch: scope.areaID.flatMap { state.components.areaEpochs?[$0] })
-        if let area = scope.areaID, let pauses = state.components.memberPauses?[area] {
-            let epochs = pauses.filter { packages[$0.key] != nil }.mapValues(\.epoch)
+        if let area = scope.areaID, let members = state.componentMemberEpochs(in: area) {
+            let epochs = members.filter { packages[$0.key] != nil }
             if !epochs.isEmpty { basis?.memberEpochs = epochs }
         }
         if let id = selection?.analysisConnector {

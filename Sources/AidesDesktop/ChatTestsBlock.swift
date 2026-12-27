@@ -230,6 +230,7 @@ struct ChatJUnitImportButton: View {
 
 struct ChatJUnitImportSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @ViewState private var panelOwner = WorkspacePresentation()
     @ViewState private var panel: NSOpenPanel?
     @ViewState private var selection: URL?
     @ViewState private var imported: LocalJUnitImport?
@@ -266,6 +267,8 @@ struct ChatJUnitImportSheet: View {
         .privacySensitive()
         .padding(20)
         .managementSheetSize(SourcePanel.size(width: 460, height: 375))
+        .background { WorkspaceWindowAnchor(owner: panelOwner).allowsHitTesting(false).accessibilityHidden(true) }
+        .modalBackdropDismiss(disabled: panel != nil)
         .task(id: selection) {
             guard let selection else { return }
             let value = try? await Self.load(selection)
@@ -290,7 +293,8 @@ struct ChatJUnitImportSheet: View {
     }
 
     private func choose() {
-        guard let window = NSApp.keyWindow, panel == nil, selection == nil else { return }
+        guard let window = panelOwner.window, window.isVisible, window.attachedSheet == nil,
+              panel == nil, selection == nil else { return }
         let picker = NSOpenPanel()
         picker.canChooseFiles = true
         picker.canChooseDirectories = false
@@ -304,7 +308,8 @@ struct ChatJUnitImportSheet: View {
         picker.beginSheetModal(for: window) { result in
             guard panel === picker else { return }
             panel = nil
-            guard result == .OK, picker.urls.count == 1, let url = picker.url else { return }
+            guard result == .OK, panelOwner.window === window, window.isVisible,
+                  picker.urls.count == 1, let url = picker.url else { return }
             failed = false
             imported = nil
             selection = url

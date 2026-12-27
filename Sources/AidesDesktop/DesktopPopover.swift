@@ -52,11 +52,66 @@ private struct DesktopPopover<Panel: View>: ViewModifier {
             .popover(isPresented: $presented, attachmentAnchor: .rect(.bounds)) {
                 let screen = (origin.window?.screen ?? NSScreen.main)?.visibleFrame.size ?? CGSize(width: 820, height: 522)
                 DesktopPopoverScroll(size: .init(screen: screen, preferred: width, font: type.uiSize), panel: panel)
+                    .background {
+                        PopoverBackdrop(origin: origin, presented: $presented)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
                     .onExitCommand { presented = false }
                     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
                         presented = false
                     }
             }
+    }
+}
+
+extension ModalBackdrop {
+    /// A click in an ancestor window may belong to the sheet hosting the
+    /// transient. Leave unrelated windows and normal control transfers alone.
+    static func targetsTransientOwner(_ event: NSEvent, owner: NSWindow) -> Bool {
+        guard owner.attachedSheet == nil, let source = event.window else { return false }
+        var window: NSWindow? = owner
+        while let candidate = window, candidate !== source {
+            window = candidate.sheetParent ?? candidate.parent
+        }
+        return window === source
+    }
+
+    static func consumeTransientClick(_ event: NSEvent) -> Bool {
+        guard event.type == .leftMouseDown, covers(event) else { return false }
+        consume(event)
+        return true
+    }
+}
+
+/// AppKit may not dispatch an outside click to the popover when it lands
+/// on an inactive sheet parent. Only monitor while this popover is mounted.
+private struct PopoverBackdrop: NSViewRepresentable {
+    let origin: WorkspacePresentation
+    @Binding var presented: Bool
+
+    final class Coordinator { var monitor: Any? }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak view] event in
+            guard presented, let window = view?.window, window.isVisible, let owner = origin.window,
+                  window.attachedSheet == nil,
+                  !(window.childWindows ?? []).contains(where: { $0.isVisible && !$0.ignoresMouseEvents }),
+                  ModalBackdrop.targetsTransientOwner(event, owner: owner),
+                  ModalBackdrop.consumeTransientClick(event) else { return event }
+            if (window.firstResponder as? NSTextView)?.hasMarkedText() != true { presented = false }
+            return nil
+        }
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
+        coordinator.monitor = nil
     }
 }
 

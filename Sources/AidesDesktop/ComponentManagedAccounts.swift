@@ -135,7 +135,13 @@ struct ManagedAccountRow: View {
     @ViewState private var failed = false
     @ViewState private var testing = false
     @ViewState private var testResult: ComponentAccountReview.Result?
-    @ViewState private var editing = false
+    // Keep the reviewed account fixed while the row reloads. A transient nil
+    // review must not unmount a draft or leave an empty sheet behind.
+    private struct TokenEdit: Identifiable {
+        let id = UUID()
+        let review: ComponentAccountReview
+    }
+    @ViewState private var editing: TokenEdit?
 
     private var installation: ComponentJSON? {
         client.installations.first { $0["id"] == account["installation"] }
@@ -231,10 +237,10 @@ struct ManagedAccountRow: View {
             catch { if !Task.isCancelled { testResult = .failed } }
         }
         .onChange(of: expanded) { if !expanded { testing = false } }
-        .managementFocusRestore(coveredBy: editing)
-        .preference(key: SettingsBusyKey.self, value: editing || testing)
-        .sheet(isPresented: $editing) {
-            if let review { ReplaceComponentHTTPToken(workspace: workspace, client: client, review: review) }
+        .managementFocusRestore(coveredBy: editing != nil)
+        .preference(key: SettingsBusyKey.self, value: editing != nil || testing)
+        .sheet(item: $editing) { edit in
+            ReplaceComponentHTTPToken(workspace: workspace, client: client, review: edit.review)
         }
     }
 
@@ -248,7 +254,7 @@ struct ManagedAccountRow: View {
         }
         if let installation, !installation.flag("invalid"), !installation.flag("incompatible") {
             if let review, review.legacyHTTP, review.allowsReplacement {
-                Button(L10n.text("Replace credential…")) { editing = true }
+                Button(L10n.text("Replace credential…")) { editing = TokenEdit(review: review) }
                     .disabled(testing || client.busy || client.revision != review.revision)
                     .accessibilityIdentifier("account-replace-token-" + account.fieldID)
             } else if directoryVersion == nil, account.allowsCredentialReplacement,

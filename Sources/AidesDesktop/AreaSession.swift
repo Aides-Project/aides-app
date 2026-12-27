@@ -19,6 +19,18 @@ final class AreaSession {
         client = ComponentClient(workspace: workspace, area: scope.id)
     }
 
+    #if DEBUG
+    /// Exercise the full dashboard and its sheets against an isolated transport.
+    /// Preview sessions never replace a connected workspace's client.
+    init?(preview workspace: Workspace, client: ComponentClient) {
+        guard workspace.isPreview, let session = ChatSession(workspace),
+              let area = client.area, client.project == nil, client.chatProject == nil,
+              workspace.state.areas.contains(where: { $0.id == area }) else { return nil }
+        scope = AreaScope(id: area, session: session)
+        self.client = client
+    }
+    #endif
+
     func invalidate() {
         client.invalidate()
         inbox = nil

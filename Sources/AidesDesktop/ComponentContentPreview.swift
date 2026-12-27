@@ -104,6 +104,7 @@ struct ComponentContentSheet: View {
         .desktopUIFont(.body)
         .environment(\.openURL, OpenURLAction { _ in .discarded })
         .accessibilityIdentifier("component-content-preview")
+        .modalBackdropDismiss(disabled: review.pending != nil)
         .onChange(of:isActive(),initial:true) { if !isActive() { review.cancel(); dismiss() } }
         .onDisappear { review.cancel() }
     }

@@ -1,422 +1,294 @@
 import AidesCore
+import AppKit
 import SwiftUI
 
-/// A restricted DTO avoids sending a binding's grant fields back to the server.
-struct WidgetLayoutDraft: Identifiable {
-    struct Row: Identifiable, Equatable {
-        let id: String
-        let version: Int
-        let installation: String
-        let generation: String?
-        let title: String
-        let source: String
-        var size: String
-        var name: String
-        var hidden: Bool
+/// Menu, keyboard and accessibility actions use the same one-cell movement.
+enum WidgetStep: String, CaseIterable {
+    case up, down, left, right
 
-        var payload: ComponentJSON {
-            .object(["id": .string(id), "version": .number(Double(version)), "size": .string(size),
-                     "name": .string(name.trimmed), "hidden": .bool(hidden)])
+    var title: String {
+        switch self {
+        case .up: ccText("Move up", "向上移动")
+        case .down: ccText("Move down", "向下移动")
+        case .left: ccText("Move left", "向左移动")
+        case .right: ccText("Move right", "向右移动")
         }
     }
 
+    static func shortcut(_ key: UInt16, modifiers: NSEvent.ModifierFlags) -> Self? {
+        // Function and numeric-pad bits can accompany hardware arrow events.
+        guard modifiers.intersection([.command, .option, .shift, .control]) == [.command, .option] else { return nil }
+        switch key {
+        case 126: return .up
+        case 125: return .down
+        case 123: return .left
+        case 124: return .right
+        default: return nil
+        }
+    }
+
+    func target(_ item: WidgetGridItem, columns: Int) -> WidgetGridPosition? {
+        guard !item.hidden, var point = item.position, WidgetGrid.columnRange.contains(columns),
+              (0...(columns - item.size.columns)).contains(point.column),
+              (0...(WidgetGrid.maxRows - item.size.rows)).contains(point.row) else { return nil }
+        switch self {
+        case .up: point.row -= 1
+        case .down: point.row += 1
+        case .left: point.column -= 1
+        case .right: point.column += 1
+        }
+        guard point.column >= 0, point.column + item.size.columns <= columns,
+              point.row >= 0, point.row + item.size.rows <= WidgetGrid.maxRows else { return nil }
+        return point
+    }
+}
+
+/// Capture the revision when the controls are built. A menu may stay open
+/// across a remote change; never retarget its command to the newer layout.
+@MainActor
+struct WidgetLayoutCommands {
+    let layout: WidgetLayoutQueue
+    let item: WidgetGridItem
+    let token: UUID
+
+    init(layout: WidgetLayoutQueue, item: WidgetGridItem) {
+        self.layout = layout
+        self.item = item
+        token = layout.token
+    }
+
+    var current: Bool {
+        !item.hidden && item.position != nil && layout.token == token && layout.grid?[item.id] == item
+    }
+
+    var editable: Bool {
+        current && layout.canEdit && !layout.busy && !layout.isPlacing(item.id)
+    }
+
+    func target(_ direction: WidgetStep) -> WidgetGridPosition? {
+        guard editable, let grid = layout.grid else { return nil }
+        return direction.target(item, columns: grid.columns)
+    }
+
+    func move(_ direction: WidgetStep) -> Bool {
+        guard let target = target(direction) else { return false }
+        return layout.move(item.id, to: target, token: token)
+    }
+
+    func resize(_ size: WidgetGridSize) -> Bool {
+        editable && item.size != size && layout.resize(item.id, to: size)
+    }
+
+    func hide() -> Bool {
+        editable && layout.hide(item.id)
+    }
+
+    func rename(_ name: String) -> Bool {
+        editable && WidgetLayoutSnapshot.validName(name) && layout.rename(item.id, to: name)
+    }
+}
+
+extension View {
+    func widgetLayoutActions(layout: WidgetLayoutQueue, item: WidgetGridItem, title: String,
+                             configure: @escaping () -> Void) -> some View {
+        modifier(WidgetLayoutActions(commands: WidgetLayoutCommands(layout: layout, item: item),
+                                     title: title, configure: configure))
+    }
+}
+
+private struct WidgetLayoutActions: ViewModifier {
+    let commands: WidgetLayoutCommands
+    let title: String
+    let configure: () -> Void
+    @Environment(\.widgetReveal) private var reveal
+    @Environment(\.appearsActive) private var active
+    @Environment(\.isEnabled) private var enabled
+    @ViewState private var hovered = false
+    @ViewState private var draft: WidgetNameDraft?
+    @AccessibilityFocusState private var reading: Bool
+
+    private var item: WidgetGridItem { commands.item }
+    private var shown: Bool { active && enabled && (hovered || reading) }
+    private var description: String {
+        let size = WidgetGalleryCard.specification(item.size)
+        guard let p = item.position else { return size }
+        return ccText("\(size), row \(p.row + 1), column \(p.column + 1)",
+                      "\(size)，第 \(p.row + 1) 行，第 \(p.column + 1) 列")
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu { actions }
+            .overlay(alignment: .topTrailing) { menu.padding(8) }
+            .onHover { hovered = $0 }
+            .onChange(of: active) { if !active { hovered = false } }
+            .managementFocusRestore(coveredBy: draft != nil)
+            .sheet(item: $draft) { draft in
+                WidgetNameEditor(draft: draft)
+            }
+    }
+
+    private var menu: some View {
+        let label = ccText("Widget actions for \(title)", "「\(title)」的小组件操作")
+        return DesktopActionMenu(iconOnly: true, showTrigger: shown, focusedKey: { event in
+            guard draft == nil, let step = WidgetStep.shortcut(event.keyCode, modifiers: event.modifierFlags)
+            else { return false }
+            if !event.isARepeat { move(step) }
+            return true
+        }) {
+            actions
+        } label: {
+            Label(label, systemImage: "ellipsis.circle")
+        }
+        .controlSize(.small)
+        .accessibilityFocused($reading)
+        .accessibilityIdentifier("widget-actions-" + item.id)
+        .accessibilityLabel(Text(verbatim: label))
+        .accessibilityValue(Text(verbatim: description))
+        .accessibilityActions { actions }
+        .help(label + "\n" + ccText("Move one cell with ⌘⌥ and an arrow key.", "按 ⌘⌥ 和方向键移动一格。"))
+    }
+
+    @ViewBuilder private var actions: some View {
+        Button(ccText("Manage features…", "管理功能…")) {
+            if commands.current { configure() }
+        }
+        if commands.layout.editable {
+            Button(ccText("Rename widget…", "重命名小组件…")) {
+                if commands.editable { draft = WidgetNameDraft(commands: commands, title: title) }
+            }
+            .disabled(!commands.editable)
+            Divider()
+            ForEach(WidgetGridSize.allCases, id: \.self) { size in
+                Button {
+                    if commands.resize(size) { revealCurrentPosition() }
+                } label: {
+                    let name = WidgetGalleryCard.specification(size)
+                    if size == item.size {
+                        Label(name, systemImage: "checkmark")
+                    } else {
+                        Text(verbatim: name)
+                    }
+                }
+                .disabled(size == item.size || !commands.editable)
+                .accessibilityIdentifier("widget-size-" + size.rawValue + "-" + item.id)
+            }
+            Divider()
+            ForEach(WidgetStep.allCases, id: \.self) { step in
+                Button(step.title) { move(step) }
+                    .disabled(commands.target(step) == nil)
+                    .accessibilityIdentifier("move-widget-" + step.rawValue + "-" + item.id)
+            }
+            Divider()
+            Button(ccText("Remove from Dashboard", "从仪表板移除")) { _ = commands.hide() }
+                .disabled(!commands.editable)
+                .accessibilityHint(ccText("Keeps your data, access and component.", "保留组件、授权和数据。"))
+                .accessibilityIdentifier("hide-widget-" + item.id)
+        }
+    }
+
+    private func move(_ step: WidgetStep) {
+        if commands.move(step) { revealCurrentPosition() }
+    }
+
+    private func revealCurrentPosition() {
+        guard let moved = commands.layout.grid?[item.id], let position = moved.position else { return }
+        reveal(position, moved.size)
+    }
+}
+
+@MainActor
+struct WidgetNameDraft: Identifiable {
     let id = UUID()
-    let area: UUID
-    let revision: Int
-    let widgetRevision: Int
-    var rows: [Row]
-    private let original: [Row]
-    private weak var session: ComponentClient?
-    private let workspace: ComponentJSON?
+    let commands: WidgetLayoutCommands
+    let title: String
+    let original: String
 
-    @MainActor init?(_ client: ComponentClient) {
-        guard let area = client.area, client.project == nil,
-              let revision = client.revision, let layout = client.widgetRevision else { return nil }
-        self.area = area
-        self.revision = revision
-        self.widgetRevision = layout
-        self.session = client
-        self.workspace = client.catalog?["workspaceID"]
-        rows = client.displayPages("widget").compactMap { widget in
-            guard let version = widget["version"]?.intValue else { return nil }
-            let settings = widget["widgetLayout"]
-            let installation = widget.text("installation")
-            let package = client.installations.first { $0.fieldID == installation }
-            let summary = client.pagePresentation(widget).sourceSummary
-            return Row(id: widget.fieldID, version: version, installation: installation,
-                       generation: package?["generation"]?.stringValue,
-                       title: client.entryTitle(widget),
-                       source: summary.isEmpty ? (package?.componentName ?? "") : summary,
-                       size: widget.widgetSize, name: settings?.text("name") ?? "",
-                       hidden: settings?.flag("hidden") == true)
-        }
-        original = rows
+    init(commands: WidgetLayoutCommands, title: String) {
+        self.commands = commands
+        self.title = title
+        original = commands.layout.name(commands.item.id)
     }
 
-    var changed: Bool { rows != original }
-    var valid: Bool {
-        !rows.contains { $0.name.count > 80 || $0.name.utf8.count > 512 ||
-            $0.name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) }
-    }
-
-    @MainActor func belongs(to client: ComponentClient) -> Bool {
-        session === client && area == client.area && client.project == nil &&
-            workspace == client.catalog?["workspaceID"]
-    }
-
-    @MainActor func current(in client: ComponentClient) -> Bool {
-        guard belongs(to: client), revision == client.revision, widgetRevision == client.widgetRevision else {
-            return false
-        }
-        return original.allSatisfy { row in
-            client.installations.first { $0.fieldID == row.installation }?["generation"]?.stringValue == row.generation
-        }
-    }
-
-    /// A conflict never replays a save. Overlay only local edits onto the
-    /// latest rows for explicit review, without restoring revoked grants.
-    @MainActor func reviewingChanges(in client: ComponentClient) -> Self? {
-        guard belongs(to: client), var latest = Self(client) else { return nil }
-        var order = [Row]()
-        var indices = [Int]()
-        let reordered = rows.map(\.id) != original.map(\.id)
-        for row in rows {
-            guard let before = original.first(where: { $0.id == row.id }) else { return nil }
-            if row == before && !reordered { continue }
-            guard let index = latest.rows.firstIndex(where: { $0.id == row.id }) else { return nil }
-            var next = latest.rows[index]
-            guard row.installation == next.installation, row.generation == next.generation,
-                  row.version == next.version else { return nil }
-            if row.name != before.name { next.name = row.name }
-            if row.hidden != before.hidden { next.hidden = row.hidden }
-            if row.size != before.size { next.size = row.size }
-            indices.append(index)
-            order.append(next)
-        }
-        for (index, row) in zip(reordered ? indices.sorted() : indices, order) {
-            latest.rows[index] = row
-        }
-        return latest
-    }
-
-    var placed: [Row] { rows.filter { !$0.hidden } }
-    var available: [Row] { rows.filter(\.hidden) }
-
-    mutating func place(_ id: String) {
-        guard let index = rows.firstIndex(where: { $0.id == id && $0.hidden }) else { return }
-        var row = rows.remove(at: index)
-        row.hidden = false
-        rows.append(row)
-    }
-
-    mutating func movePlaced(_ id: String, by step: Int) {
-        let visible = rows.indices.filter { !rows[$0].hidden }
-        guard let index = visible.firstIndex(where: { rows[$0].id == id }),
-              visible.indices.contains(index + step) else { return }
-        move(id, to: visible[index + step])
-    }
-
-    mutating func move(_ id: String, to destination: Int) {
-        guard let index = rows.firstIndex(where: { $0.id == id }), rows.indices.contains(destination) else { return }
-        rows.insert(rows.remove(at: index), at: destination)
-    }
-
-    @MainActor func save(to client: ComponentClient) async throws {
-        guard valid, changed, current(in: client)
-        else { throw ServerError.response(status: 409, message: "Reload before saving.") }
-        try await client.change("widgetLayout", [
-            "area": .string(area.uuidString), "widgetRevision": .number(Double(widgetRevision)),
-            "items": .array(rows.map(\.payload))], at: revision)
-        // A successful POST does not mean that its readback survived an
-        // interruption or another editor's subsequent save.
-        guard belongs(to: client), let saved = client.widgetRevision,
-              saved > widgetRevision, saved - 1 == widgetRevision
-        else { throw ServerError.response(status: 409, message: "Reload before saving.") }
+    func canSave(_ name: String) -> Bool {
+        commands.editable && name.trimmed != original && WidgetLayoutSnapshot.validName(name)
     }
 }
 
-extension ComponentJSON {
-    var widgetSize: String {
-        let size = self["widgetLayout"]?["size"]?.stringValue ?? text("size")
-        return ["small", "medium", "large"].contains(size) ? size : "medium"
-    }
-}
-
-struct WidgetLayoutEditor: View {
-    @Environment(\.desktopPalette) private var palette
-    let client: ComponentClient
-    @ViewState var draft: WidgetLayoutDraft
-    let configure: ((ContextInstallation?) -> Void)?
+private struct WidgetNameEditor: View {
+    let draft: WidgetNameDraft
     @Environment(\.dismiss) private var dismiss
-    @ViewState private var failure: String?
-    @ViewState private var submitting = false
-    @FocusState private var selectedRow: String?
-    @ViewState private var frames: [String: CGRect] = [:]
-    @GestureState private var dropTarget: String?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var focused: Bool
+    @ViewState private var text: String
+    @ViewState private var saving = false
+    @ViewState private var discard = false
 
-    private enum Departure: Equatable {
-        case close, reload, configure(String?)
+    init(draft: WidgetNameDraft) {
+        self.draft = draft
+        _text = ViewState(initialValue: draft.original)
     }
 
-    @ViewState private var pending: Departure?
-    @ViewState private var dirty = false
-    @ViewState private var blocked = false
-    private var outdated: Bool { !draft.current(in: client) }
+    private var layout: WidgetLayoutQueue { draft.commands.layout }
+    private var binding: String { draft.commands.item.id }
+    private var dirty: Bool { text != draft.original }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            PageHeading(L10n.text("Edit Dashboard"))
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if outdated {
-                        conflict
-                    } else {
-                        if let failure {
-                            Label(failure, systemImage: "exclamationmark.triangle")
-                                .foregroundStyle(DesktopWarning())
-                        }
-                        editor
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(4)
-                .coordinateSpace(name: draft.id)
+            Text(ccText("Rename widget", "重命名小组件")).desktopUIFont(.title3, weight: .semibold)
+            Text(verbatim: draft.title).lineLimit(2)
+            TextField(L10n.text("Display name"), text: $text)
+                .desktopInput().focused($focused).disabled(saving)
+                .accessibilityIdentifier("widget-name")
+            if saving {
+                ProgressView().controlSize(.small)
+            } else if !draft.commands.current {
+                Text(layout.message ?? ccText("The dashboard changed. Reopen this widget to rename it.",
+                                              "仪表板已变化，请重新打开此小组件再改名。"))
+                    .foregroundStyle(DesktopWarning())
+            } else if !WidgetLayoutSnapshot.validName(text) {
+                Text(ccText("Use a single line of up to 80 characters.", "请使用不超过 80 个字符的单行名称。"))
+                    .foregroundStyle(DesktopWarning())
+            } else {
+                Text(ccText("Leave blank to use the default name on all devices in this Area.",
+                            "留空后，此领域在所有设备上都会使用默认名称。"))
+                    .foregroundStyle(DesktopSecondary())
             }
-            if !outdated && !draft.valid {
-                Text(L10n.text("Use up to 80 characters.")).foregroundStyle(DesktopWarning())
-            }
-            Divider()
             HStack {
                 Spacer()
-                Button(L10n.text("Cancel")) { leave(.close) }.keyboardShortcut(.cancelAction)
-                Button(L10n.text("Save")) { save() }.keyboardShortcut(.defaultAction)
-                    .buttonStyle(.desktopFlatProminent)
-                    .disabled(!draft.changed || outdated || !draft.valid)
+                Button(L10n.text("Cancel"), action: leave)
+                    .buttonStyle(.desktopFlat).keyboardShortcut(.cancelAction).disabled(saving)
+                Button(L10n.text("Save"), action: save)
+                    .buttonStyle(.desktopFlatProminent).keyboardShortcut(.defaultAction)
+                    .disabled(saving || !draft.canSave(text))
             }
         }
         .desktopUIFont(.body)
-        .padding(16)
-        .disabled(submitting)
-        .background {
-            if !outdated, !submitting {
-                Button(L10n.text("Move up")) { moveSelected(by: -1) }
-                    .keyboardShortcut(.upArrow, modifiers: [.command, .option])
-                    .frame(width: 0,height: 0).clipped().accessibilityHidden(true)
-                Button(L10n.text("Move down")) { moveSelected(by: 1) }
-                    .keyboardShortcut(.downArrow, modifiers: [.command, .option])
-                    .frame(width: 0,height: 0).clipped().accessibilityHidden(true)
-            }
-        }
-        .preference(key: SettingsDraftKey.self, value: draft.changed)
-        .preference(key: SettingsBusyKey.self, value: submitting)
-        .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $pending) { leave($0, discarding: true) }
-        .managementSheetSize(preferredSize)
-    }
-
-    private var preferredSize: CGSize {
-        let size = ManagementLayout.preferred(NSApp?.keyWindow?.sheetParent ?? NSApp?.keyWindow)
-        return CGSize(width: min(680, size.width), height: min(620, size.height))
-    }
-
-    private var conflict: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label(client.message ?? L10n.text("Dashboard changed. Reload to continue."),
-                  systemImage: "exclamationmark.triangle").foregroundStyle(DesktopWarning())
-            if draft.changed, draft.reviewingChanges(in: client) != nil {
-                Text(L10n.text("Review your edits on the latest layout. Your edits take priority where both layouts changed."))
-                    .fixedSize(horizontal: false, vertical: true)
-                Button(L10n.text("Review my edits")) {
-                    if let latest = draft.reviewingChanges(in: client) {
-                        draft = latest
-                        failure = nil
-                    }
-                }
-            }
-            Button(L10n.text("Reload")) {
-                if client.catalog == nil {
-                    // Reconnect before asking whether to discard any local edits.
-                    submitting = true
-                    Task {
-                        defer { submitting = false }
-                        await client.refresh(force: true)
-                    }
-                } else {
-                    leave(.reload)
-                }
-            }
-        }
-    }
-
-    private var editor: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(ccText("Saving changes the dashboard for this Area on all devices. Hiding a widget keeps access and data.",
-                        "保存后，所有设备上的此领域仪表板都会更新。隐藏小组件会保留授权和数据。"))
-                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
-            DesktopSettingsGroups {
-                if !draft.placed.isEmpty {
-                    DesktopSettingsGroup(L10n.text("On the dashboard")) {
-                        ForEach($draft.rows) { $row in
-                            if !row.hidden { controls($row) }
-                        }
-                    }
-                }
-                if !draft.available.isEmpty {
-                    DesktopSettingsGroup(L10n.text("Available widgets")) {
-                        ForEach(draft.available) { item in
-                            SettingsActions {
-                                widgetLabel(item)
-                                Button(L10n.text("Add to Dashboard")) { draft.place(item.id) }
-                                    .accessibilityIdentifier("add-widget-" + item.id)
-                                    .accessibilityHint(item.title)
-                            }
-                        }
-                    }
-                }
-            }
-            if configure != nil {
-                Button(L10n.text("Configure widgets…")) { leave(.configure(nil)) }
-            }
-        }
-    }
-
-    private func leave(_ target: Departure, discarding: Bool = false) {
-        guard !submitting else { return }
-        if draft.changed && !discarding { pending = target; return }
-        pending = nil
-        switch target {
-        case .close: dismiss()
-        case .configure(let installation):
-            guard !outdated, let configure else { return }
-            var target: ContextInstallation?
-            if let installation {
-                guard let row = draft.rows.first(where: { $0.installation == installation }) else { return }
-                target = .init(id: installation, generation: row.generation ?? "")
-            }
-            dismiss()
-            configure(target)
-        case .reload:
-            submitting = true
-            Task {
-                defer { submitting = false }
-                await client.refresh(force: true)
-                guard draft.belongs(to: client), let latest = WidgetLayoutDraft(client) else { return }
-                draft = latest
-                failure = nil
-            }
-        }
-    }
-
-    private func moveSelected(by step: Int) {
-        guard let selectedRow else { return }
-        draft.movePlaced(selectedRow, by: step)
-        self.selectedRow = selectedRow
-    }
-
-    private func widgetLabel(_ item: WidgetLayoutDraft.Row) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: item.title).desktopUIFont(.body, weight: .semibold)
-            if !item.source.isEmpty, item.source != item.title {
-                Text(verbatim: item.source).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-            }
-        }
         .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func controls(_ row: Binding<WidgetLayoutDraft.Row>) -> some View {
-        let item = row.wrappedValue
-        let coordinateSpace = draft.id
-        return VStack(alignment: .leading, spacing: 10) {
-            widgetLabel(item)
-            HStack {
-                Image(systemName: "line.3.horizontal")
-                    .foregroundStyle(DesktopSecondary())
-                    .frame(width: 26, height: 26)
-                    .contentShape(.rect)
-                    .gesture(reorder(item.id))
-                    .accessibilityLabel(L10n.text("Drag to reorder"))
-                Button { draft.movePlaced(item.id, by: -1) } label: {
-                    Label(L10n.text("Move up"), systemImage: "arrow.up")
-                }.labelStyle(.iconOnly).disabled(draft.placed.first?.id == item.id)
-                    .accessibilityIdentifier("move-widget-up-" + item.id)
-                Button { draft.movePlaced(item.id, by: 1) } label: {
-                    Label(L10n.text("Move down"), systemImage: "arrow.down")
-                }.labelStyle(.iconOnly).disabled(draft.placed.last?.id == item.id)
-                    .accessibilityIdentifier("move-widget-down-" + item.id)
-                Spacer()
-                Button(ccText("Hide", "隐藏")) { row.hidden.wrappedValue = true }
-                    .accessibilityHint(item.title)
-                    .accessibilityIdentifier("hide-widget-" + item.id)
-            }
-            DesktopEditableValue(L10n.text("Display name"), value: item.name, onRevert: {
-                // The widget may have moved while its name was being edited.
-                if let index = draft.rows.firstIndex(where: { $0.id == item.id }) {
-                    draft.rows[index].name = item.name
-                }
-            }) {
-                TextField(L10n.text("Display name"), text: row.name, prompt: Text(item.title))
-                    .desktopInput()
-                    .focused($selectedRow, equals: item.id)
-                    .onKeyPress(keys: [.upArrow, .downArrow]) { key in
-                        guard key.modifiers.isSuperset(of: [.command, .option]),
-                              (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
-                        else { return .ignored }
-                        moveSelected(by: key.key == .upArrow ? -1 : 1)
-                        return .handled
-                    }
-            }
-            SettingsActions {
-                DesktopPicker(L10n.text("Size"), selection: row.size,
-                              options: ["small", "medium", "large"].map { DesktopOption($0, L10n.lookup($0.capitalized)) })
-                if configure != nil {
-                    Button(ccText("Manage features…", "管理功能…")) { leave(.configure(item.installation)) }
-                        .help(L10n.text("Review the binding and permissions in Area Settings."))
-                }
-            }
+        .frame(width: 340)
+        .padding(20)
+        .onAppear { focused = true }
+        .onChange(of: saving && !layout.pending.contains(binding)) { _, complete in
+            guard complete else { return }
+            saving = false
+            if layout.message == nil && layout.name(binding) == text.trimmed { dismiss() }
         }
-        .padding(.vertical, 4)
-        .overlay {
-            if dropTarget == item.id {
-                RoundedRectangle(cornerRadius: 12).strokeBorder(palette.focus, lineWidth: 2).allowsHitTesting(false)
-            }
-        }
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(coordinateSpace)) } action: {
-            frames[item.id] = $0
+        .interactiveDismissDisabled(dirty || saving || discard)
+        .windowDismissBehavior(dirty || saving || discard ? .disabled : .automatic)
+        .modalBackdropDismiss(disabled: saving || discard) { leave() }
+        .alert(L10n.text("Discard unsaved changes?"), isPresented: $discard) {
+            Button(L10n.text("Keep editing"), role: .cancel) { focused = true }
+            Button(L10n.text("Discard changes"), role: .destructive) { dismiss() }
         }
     }
 
-    // Local drags never publish a binding identifier to a system pasteboard.
-    private func reorder(_ id: String) -> some Gesture {
-        DragGesture(minimumDistance: 5, coordinateSpace: .named(draft.id))
-            .updating($dropTarget) { event, target, _ in
-                target = self.target(at: event.location)
-            }
-            .onEnded { event in
-                guard let destination = target(at: event.location),
-                      let index = draft.rows.firstIndex(where: { $0.id == destination }) else { return }
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { draft.move(id, to: index) }
-            }
-    }
-
-    private func target(at point: CGPoint) -> String? {
-        draft.placed.first { row in frames[row.id]?.insetBy(dx: 0, dy: -6).contains(point) == true }?.id
+    private func leave() {
+        guard !saving, !discard else { return }
+        if dirty { discard = true } else { dismiss() }
     }
 
     private func save() {
-        guard !submitting else { return }
-        submitting = true
-        Task {
-            defer { submitting = false }
-            do {
-                try await draft.save(to: client)
-                dismiss()
-            } catch {
-                // ComponentClient.change already reconciles a lost reply on
-                // the original lease. Never refresh a replacement session.
-                failure = L10n.error(error.localizedDescription)
-            }
-        }
+        guard !saving, !discard, draft.canSave(text),
+              (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
+        saving = draft.commands.rename(text)
     }
 }

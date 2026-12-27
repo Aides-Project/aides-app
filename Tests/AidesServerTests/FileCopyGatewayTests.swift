@@ -85,11 +85,20 @@ struct FileCopyGatewayTests {
             if transfer {
                 let first = try await f.service.fileCopy(.prepare(plan),device:f.second)
                 let id = try #require(first.id), proof = try #require(first.review?.approval)
-                try await f.service.store.update { state in state.components.pausedAreas = [f.page.area] }
+                try await f.service.store.update { state in
+                    let grant = try #require(state.lookupCopy(id))
+                    state.components.pausedAreas = [f.page.area]
+                    #expect(throws:(any Error).self) { try grant.check(state,status:.waiting,approver:nil) }
+                    _ = try state.migratePausedComponents(registry:ComponentRegistry(workspace:f.service.host.directory))
+                    #expect(state.lookupCopy(id) == nil && state.components.pausedAreas == nil)
+                    #expect(state.components.fileCopies?[id]?.status == .expired)
+                }
                 await #expect(throws:(any Error).self) {
                     try await f.service.fileCopy(.approve(workspace:plan.source.workspace,id:id,approval:proof),device:f.second)
                 }
-                await #expect(throws:(any Error).self) { try await f.copyStatus(id) }
+                let status = try await f.copyStatus(id)
+                #expect(status.status == .expired && status.review == nil)
+                await #expect(throws:ComponentAdapterError.denied) { try await f.copyStatus(id,device:f.first) }
             } else {
                 await #expect(throws:(any Error).self) { try await f.service.fileCopy(.prepare(plan),device:f.second) }
             }

@@ -116,6 +116,7 @@ struct ChatSourceButton<Label: View>: View {
             if let opened {
                 ChatSourcePanel(workspace: workspace, scope: opened, entry: entry, sources: sources)
                 .managementSheetSize()
+                .modalBackdropDismiss()
                 .environment(\.chatCitationMarker, nil)
                 .environment(\.chatMemoryEntry, nil)
             }

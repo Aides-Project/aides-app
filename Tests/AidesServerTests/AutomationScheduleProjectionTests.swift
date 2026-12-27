@@ -46,7 +46,7 @@ struct AutomationScheduleProjectionTests {
         #expect(result["events"] == nil && result["pending"] == nil)
         #expect(state.automationProjection(raw, device: UUID())?["recentRuns"] == nil)
         #expect(state.automationProjection(failed, device: f.host.id)?["recentRuns"] == nil)
-        state.components.pausedAreas = [f.binding.area]
+        try state.disablePausedRules(in: f.binding.area, installations: nil, now: .now)
         #expect(state.automationProjection(raw, device: f.manager.id)?["recentRuns"] == nil)
     }
 
@@ -88,7 +88,7 @@ extension AutomationScheduleProjectionTests {
 
 extension AutomationScheduleProjectionTests {
     @Test(arguments: [false, true])
-    func delayedRunCannotCrossPauseAndResume(componentOnly: Bool) async throws {
+    func delayedRunCannotCrossCatalogEdit(completedRun: Bool) async throws {
         let f = try await AutomationAuthorizationTests.Fixture()
         defer { f.dispose() }
         let gateway = OperationGateway(registry: ComponentRegistry(workspace: f.service.host.directory))
@@ -100,37 +100,44 @@ extension AutomationScheduleProjectionTests {
         let before = await f.service.store.snapshot()
         let initial = try #require(before.contextRevision)
         let original = try before.automation(#require(before.components.rules[id]))
-        func run(_ revision: CJ) -> CJ {
+        func run(_ revision: CJ, spent: Int = 0) -> CJ {
             .object(["action": .string("runRule"), "rule": .id(id), "requestID": .id(UUID()),
                      "workspaceID": .id(f.workspace), "ruleVersion": .int(original.version),
-                     "reviewedSpent": .int(original.spent), "revision": revision])
+                     "reviewedSpent": .int(spent), "revision": revision])
         }
         let delayed = run(.int(initial))
         let accepted = run(.int(initial))
-        // Exercise both a completely idle rule and one with a known request
-        // whose pending work will be cleared by the Area pause.
-        if !componentOnly {
+        if completedRun {
             #expect(try await gateway.manage(accepted, device: f.creator.id, service: f.service)["status"] == .string("queued"))
+            try await f.service.store.update { state in
+                let event = try #require(try state.claimAutomation(id, now: .now)?.current)
+                try state.finishAutomation(id, event: event, result: nil)
+            }
         }
+        // Change the reviewed catalog through a second rule. Its switch
+        // cannot itself invalidate the first rule's version.
+        var second = f.request
+        second["revision"] = .int(await f.service.store.snapshot().contextRevision ?? 0)
+        second["hostCapabilities"] = HostCapability.advertisement
+        _ = try await gateway.manage(.object(second), device: f.manager.id, service: f.service)
+        let created = await f.service.store.snapshot()
+        let other = try #require(created.components.rules.keys.first { $0 != id })
         var change: [String: CJ] = [
-            "action": .string(componentOnly ? "componentEnabled" : "areaEnabled"),
-            "workspaceID": .id(f.workspace), "area": .id(f.binding.area),
-            "enabled": .bool(false), "revision": .int(initial)
+            "action": .string("pauseRule"), "rule": .id(other),
+            "workspaceID": .id(f.workspace), "ruleVersion": .int(1),
+            "enabled": .bool(false), "revision": .int(try #require(created.contextRevision))
         ]
-        if componentOnly {
-            change["installation"] = .string(f.binding.component)
-            change["generation"] = .id(try #require(before.installed?[f.binding.component]?.generation))
-        }
         _ = try await gateway.manage(.object(change), device: f.manager.id, service: f.service)
         let paused = await f.service.store.snapshot()
         change["revision"] = .int(try #require(paused.contextRevision))
+        change["ruleVersion"] = .int(2)
         change["enabled"] = .bool(true)
         _ = try await gateway.manage(.object(change), device: f.host.id, service: f.service)
         let resumed = await f.service.store.snapshot()
         let current = try resumed.automation(#require(resumed.components.rules[id]))
-        #expect(current.version == original.version && current.spent == 0 && current.pending.isEmpty)
+        #expect(current.version == original.version && current.spent == (completedRun ? 1 : 0) && current.pending.isEmpty)
         #expect(resumed.contextRevision != initial)
-        if !componentOnly {
+        if completedRun {
             #expect(try await gateway.manage(accepted, device: f.manager.id, service: f.service)["status"] == .string("duplicate"))
         }
         for stale in [delayed, run(.null), run(.string(String(initial)))] {
@@ -141,13 +148,13 @@ extension AutomationScheduleProjectionTests {
         let checked = await f.service.store.snapshot()
         #expect(checked.components.rules[id] == resumed.components.rules[id])
         let revision = CJ.int(try #require(resumed.contextRevision))
-        let fresh = run(revision), competing = run(revision)
+        let fresh = run(revision, spent: current.spent), competing = run(revision, spent: current.spent)
         async let left = try? gateway.manage(fresh, device: f.creator.id, service: f.service)
         async let right = try? gateway.manage(competing, device: f.manager.id, service: f.service)
         let replies = await [left, right]
         #expect(replies.compactMap { $0?["status"] } == [.string("queued")])
         let final = await f.service.store.snapshot()
         let rule = try final.automation(#require(final.components.rules[id]))
-        #expect(rule.pending.count == 1 && rule.events.count == current.events.count + 1 && rule.spent == 0)
+        #expect(rule.pending.count == 1 && rule.events.count == current.events.count + 1 && rule.spent == current.spent)
     }
 }

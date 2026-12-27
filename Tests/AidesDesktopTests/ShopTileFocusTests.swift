@@ -222,18 +222,19 @@ struct ShopTileFocusTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_SHOPIFY_WIDGET"] != nil))
     func packageContract() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_TEST_SHOPIFY_WIDGET"])
+        let unpacked = try UnpackedComponentFixture(at: URL(filePath: path))
         func json(_ name: String) throws -> J {
             try JSONDecoder().decode(J.self,from:Data(contentsOf:URL(filePath:path).appending(path:name + ".json")))
         }
         let tables = try ["en":json("locales/en"),"zh-Hans":json("locales/zh-Hans")]
-        let tile = try json("widgets/shopify")
+        let tile = try unpacked.liveWidget("shopify")
         let schema = try #require(tile["configuration"])
         #expect(Set(schema.strings("required")) == ["resource","location","threshold"])
         #expect(schema["properties"]?["threshold"]?["default"] == .number(5))
         for code in ["en","zh-Hans"] {
             let host = Host()
-            host.connector = try json("connector/shopify")
-            host.component = try json("component")
+            host.connector = try unpacked.connector("shopify")
+            host.component = unpacked.manifest
             host.cardLayout = tile
             host.tables = .object(tables)
             host.client.componentPreferences = [code]

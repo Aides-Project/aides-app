@@ -64,8 +64,9 @@ struct AccountEntryTests {
         #expect(client.pages("widget").map(\.fieldID) == [otherWidget.uuidString])
         #expect(client.pages("view").isEmpty)
         #expect(client.destinations().map(\.id) == [view.uuidString])
-        let layout = try #require(WidgetLayoutDraft(client))
-        #expect(layout.rows.first?.id == widget.uuidString && layout.rows.first?.name == "Study")
+        let layout = client.widgetLayout
+        #expect(layout.grid?.visible.first?.id == widget.uuidString && layout.name(widget.uuidString) == "Study")
+        #expect(!layout.canEdit)
         let issue = try #require(client.accountIssue(for:frozen))
         #expect(issue.status == status && issue.connection == account && issue.workspace == workspace)
         #expect(issue.label == "School · Same")

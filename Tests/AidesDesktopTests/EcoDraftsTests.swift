@@ -158,7 +158,7 @@ extension EcoDraftsTests {
             func json(_ path: String) throws -> ComponentJSON {
                 try JSONDecoder().decode(ComponentJSON.self, from:#require(files[path+".json"]))
             }
-            let host = try Host(name:name,definition:json("connector/"+name))
+            let host = try Host(name:name,definition:UnpackedComponentFixture(files: files).connector(name))
             await host.client.refresh(force:true)
             let page = try ComponentPage(json("views/"+view),tables:["en":json("locales/en"),"zh-Hans":json("locales/zh-Hans")])
             #expect(page.editor == nil)

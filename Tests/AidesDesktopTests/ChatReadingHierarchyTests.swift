@@ -17,18 +17,29 @@ struct ChatReadingHierarchyTests {
         #expect(ComponentClient.selectionDatasetName(a, namesakes: [a, b, c]) == "A · B (00000001-1)")
     }
 
-    @Test func pausedSelectionAndChatPagesCannotBeOfferedEvenWithAStaleEnabledFlag() async throws {
+    @Test func hostRestrictionsOverrideStaleEnabledFlagsForSelectionAndChatPages() async throws {
         let fixture = SelectionGrantTests.Fixture()
         let catalog = try fixture.catalog()
         let item = try #require(catalog.items("installations").first)
+        let member = item.updating("pausedComponentAreas", .array([]))
         let paused = item.updating("pausedComponentAreas", .array([.string(fixture.area.uuidString)]))
-        for isPaused in [false, true] {
-            let current = catalog.updating("componentPause", .number(1))
-                .updating("installations", .array([isPaused ? paused : item]))
-            let client = ComponentClient(area: fixture.area) { _ in current }
+        let legacy = catalog.updating("componentPause", .number(1))
+        let allowed = legacy.updating("installations", .array([member]))
+        let cases = [
+            (allowed, true),
+            (legacy, false), // Old host claims a projection but omits this member’s status.
+            (allowed.updating("areaEnabled", .bool(false)), false),
+            (legacy.updating("installations", .array([paused])), false),
+            (catalog.updating("componentsAlwaysOn", .number(1)), true)
+        ]
+        for (current, accessible) in cases {
+            let client = ComponentClient(area: fixture.area) { request in
+                #expect(request["action"] == .string("catalog"))
+                return current
+            }
             await client.refresh()
-            #expect(client.selectionTargets(.flashcards).isEmpty == isPaused)
-            #expect(client.chatViews().isEmpty == isPaused)
+            #expect(!client.selectionTargets(.flashcards).isEmpty == accessible)
+            #expect(!client.chatViews().isEmpty == accessible)
         }
     }
 }

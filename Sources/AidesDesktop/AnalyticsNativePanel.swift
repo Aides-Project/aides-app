@@ -39,7 +39,9 @@ struct AnalyticsNativePanel: View {
                         ComponentBindingEditor(workspace:workspace,client:client,revision:editor.revision,
                                                item:editor.item,entry:editor.entry,draft:review.draft)
                             .managementSheetSize()
-                    } else { Text(L10n.text("Permission denied.")) }
+                    } else {
+                        Text(L10n.text("Permission denied.")).modalBackdropDismiss()
+                    }
                 }
                 .sheet(isPresented:Binding(get:{ session.pending != nil },set:{ open in
                     if !open, let review = session.pending { session.decide(review,allow:false) }

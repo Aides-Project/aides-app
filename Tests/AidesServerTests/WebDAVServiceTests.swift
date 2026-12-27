@@ -7,20 +7,6 @@ import struct Vapor.Abort
 @testable import AidesServer
 
 struct WebDAVTests {
-    /// Upgraded archives negotiate every declared host capability at install,
-    /// even though this regression only exercises the original manual account.
-    static func install(_ archive: LocalImport, service: AidesService, device: UUID) async throws -> UUID {
-        let token = UUID()
-        try archive.stage(in: service.host.directory, id: token)
-        let registry = ComponentRegistry(workspace: service.host.directory, testImports: true)
-        let before = await service.store.snapshot()
-        let result = try await OperationGateway(registry: registry).manage(.object([
-            "action": .string("install"), "token": .id(token), "revision": .int(before.contextRevision ?? 0),
-            "hostCapabilities": HostCapability.advertisement
-        ]), device: device, service: service)
-        return try result.identifier("installation")
-    }
-
     /// Exercise every manual surface in the supplied package. Also try its
     /// independent Nextcloud entries against the same manual binding.
     static func manualPages(_ entries: [ComponentEntry], source: ComponentBinding, kind: String,
@@ -82,7 +68,11 @@ struct WebDAVTests {
         """#
         let path = ProcessInfo.processInfo.environment["AIDES_TEST_WEBDAV_ARCHIVE"]
         let supplied = try path.map { try ComponentArchive.unpack(Data(contentsOf:URL(filePath:$0))) }
-        let connector = try supplied.map { try JSONDecoder().decode(CJ.self,from:#require($0.files["connector/webdav.json"])) }
+        let connector = try supplied.map { archive in
+            let (metadata, definitions) = try PackageContract(files: archive.files).validate()
+            let path = try metadata.fixtureConnectorPath("webdav")
+            return try #require(definitions[path])
+        }
         let remotePreview = connector?["operations"]?.list.contains { $0["id"] == .string("previewfile") } ?? true
         let routes = WebDAVService.routes.filter { remotePreview || $0.operation != "previewfile" }
         let fileActions = ["filelist":"list","digest":"read","preview":"preview","save":"create"]
@@ -150,7 +140,7 @@ struct WebDAVTests {
             if state.workspaceID == nil { state.workspaceID = UUID() }
             state.contextRevision = state.contextRevision ?? 0
         }
-        let installation = try await Self.install(archive, service: service, device: owner.id)
+        let installation = try await service.installFixtureArchive(archive, as: owner.id)
         try await service.store.update { state in
             state.components.areaMembers = [area.id:[installation.uuidString],second.id:[installation.uuidString]]
         }

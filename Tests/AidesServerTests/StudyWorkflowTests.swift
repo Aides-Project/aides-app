@@ -43,6 +43,7 @@ struct StudyWorkflowTests {
         let service = f.service, store = service.store
         let registry = ComponentRegistry(workspace:service.host.directory)
         let gateway = OperationGateway(registry:registry)
+        for archive in archives { try await service.installFixtureArchive(archive, as: f.owner) }
         let token = UUID()
         try LocalImport(source:"study",files:["Course.pdf":try course()]).stage(in:service.host.directory,id:token)
         let (connectors,pages) = try await store.update { state -> ([String:ComponentBinding],[String:ComponentBinding]) in
@@ -52,11 +53,11 @@ struct StudyWorkflowTests {
                 "name":.string("Course")]),in:registry).identifier("dataset")
             _ = try gateway.apply(.init(state.contextRevision ?? 0,.importCopies(docs,token)),device:f.owner,state:&state)
             var bindings = [String:ComponentBinding](), views = [String:ComponentBinding]()
-            for (name,archive) in zip(names,archives) {
-                try registry.install(archive,state:&state)
+            for name in names {
                 let package = try #require(state.installed?.values.first(where:{ $0.manifest.id == name }))
                 let key = package.storageKey
-                let entry = try #require(package.manifest.connectors?.first)
+                let local = name == "library" ? "documents" : name
+                let entry = try #require(package.manifest.connectors?.first { $0.id == local })
                 let body = try #require(package.definitions?[entry.entry])
                 var slots = [String:CJ]()
                 for shape in body["datasets"]?.list ?? [] {
@@ -91,6 +92,7 @@ struct StudyWorkflowTests {
             let page = try #require(pages[name])
             return try await service.invokePage(.object(["action":.string("invoke"),"area":.id(area),"binding":.id(page.id),
                 "version":.int(page.version),"requestID":.id(UUID()),"operation":.string(op),
+                "hostCapabilities": HostCapability.advertisement,
                 "source":.string(op == "list" ? "rows":op),"presentationVersion":.int(4),
                 "readOnly":.bool(read),"input":input]),device:f.owner,delivery:io)
         }
@@ -109,6 +111,7 @@ struct StudyWorkflowTests {
         let review = try await page("flashcards","save",try #require(draft["data"]),read:false)
         let cards = try #require(pages["flashcards"])
         let accepted = try await service.invokePage(.object(["action":.string("approve"),"area":.id(area),"binding":.id(cards.id),
+            "hostCapabilities": HostCapability.advertisement,
             "version":.int(cards.version),"approval":try #require(review["approval"]),"allow":.bool(true),"presentationVersion":.int(4)]),
             device:f.owner,delivery:io)
         #expect(accepted["data"]?["changed"] == .int(1))

@@ -61,10 +61,14 @@ struct OrdinaryRecordLookupTests {
         let adapter = RecordWorkspaceAdapter()
         let snapshot = try adapter.freeze(in: state)
         #expect(adapter.allows(ref, frozen: snapshot, in: state))
-        for change in ["pause", "scope", "owner", "connection", "source", "oldStore", "rebind"] {
+        for change in ["pause", "disable", "membership", "scope", "owner", "connection", "source", "oldStore", "rebind"] {
             var other = state
             switch change {
             case "pause": other.components.pausedAreas = [fixture.area]
+            case "membership": other.components.areaMembers = [:]
+            case "disable":
+                let i = try #require(other.bindings?.firstIndex { $0.id == binding.id })
+                other.bindings?[i].enabled = false
             case "scope": other.workspaceID = UUID()
             case "owner": other.components.datasets[data.id]?.manager = UUID()
             case "connection":

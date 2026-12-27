@@ -28,7 +28,7 @@ final class ReadAudit: Sendable {
 }
 
 struct LookupFixture {
-    var state = ServerState()
+    var state: ServerState
     let audit: ReadAudit
     let pin: ContextRequest
     let work: Run
@@ -40,13 +40,17 @@ struct LookupFixture {
     init(_ root: URL, question: String = "Review the fixture", required: Bool = false,
          note: ContextNote? = nil, selected: Message? = nil,
          file: String = "Standard.md", contents: String = "Offline evidence",
-         library: URL = ComponentTests.library, manual: Bool = true, chooseBoth: Bool = false) throws {
+         library: URL = ComponentTests.library, manual: Bool = true, chooseBoth: Bool = false,
+         initialState: ServerState = ServerState()) throws {
+        // Live-store tests seed the fixture from their host before freezing
+        // grants. Standalone fixtures also exercise historical snapshots.
+        state = initialState
         let registry = ComponentRegistry(workspace: root)
         audit = ReadAudit(registry)
         let owner = PairedDevice(name: "Fixture")
         let area = Area(name: "Coding", icon: .book, sortOrder: 0)
-        state.workspaceID = UUID()
-        state.contextRevision = 0
+        if state.workspaceID == nil { state.workspaceID = UUID() }
+        if state.contextRevision == nil { state.contextRevision = 0 }
         state.app.devices = [owner]
         state.app.areas = [area]
         state.app.models = [model]

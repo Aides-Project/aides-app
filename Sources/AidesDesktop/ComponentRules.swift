@@ -59,7 +59,7 @@ enum AreaRulePolicy {
             guard binding.text("kind") == "connector", binding.flag("enabled"), binding.items("projects").isEmpty,
                   client.accountIssue(for: binding) == nil,
                   let package = client.installations.first(where: { $0.fieldID == binding.text("installation") }),
-                  package.canJoinArea, client.isMember(package), !client.isPaused(package),
+                  package.canJoinArea, client.isMember(package), client.canUseComponents(for: package),
                   binding["connection"]?.stringValue == nil || client.accountStatus(binding.text("connection")) == .active
             else { return false }
             return !operations(binding, connector: package["connectors"]?[binding.text("entry")]).isEmpty
@@ -138,8 +138,8 @@ struct ComponentRules: View {
         return SettingsPairLayout {
             VStack(alignment: .leading, spacing: 4) {
                 DesktopSectionHeader(ccText("Rules", "规则"))
-                if !client.areaEnabled {
-                    Text(L10n.text("Components are paused in this Area.")).foregroundStyle(DesktopSecondary())
+                if !client.areaEnabled || (!canCreate && client.members.contains(where: { client.isPaused($0) })) {
+                    Text(verbatim: ComponentClient.hostUpdateHint).foregroundStyle(DesktopSecondary())
                 } else if !canCreate {
                     Text(ccText("In Components, enable a source that supports automation.",
                                 "请在“组件”中启用支持自动化的来源。")).foregroundStyle(DesktopSecondary())

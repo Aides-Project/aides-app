@@ -44,9 +44,10 @@ struct ComponentBindingSession: Identifiable {
 
     init?(client: ComponentClient, revision: Int, item: ComponentJSON, entry: ComponentJSON,
           kind: String, existing: ComponentJSON?) {
-        guard let area = client.area, client.project == nil, client.areaEnabled, client.isMember(item),
+        guard let area = client.area, client.project == nil,
               client.revision == revision, let current = CenterAreaStatus.current(item, in: client),
-              current.canJoinArea, !client.isPaused(current), current["manifest"]?.items(kind + "s").contains(entry) == true else { return nil }
+              current.canJoinArea, client.isMember(current), client.canUseComponents(for: current),
+              current["manifest"]?.items(kind + "s").contains(entry) == true else { return nil }
         if let existing {
             guard existing.text("installation") == item.fieldID, existing.text("entry") == entry.fieldID,
                   existing.text("kind") == kind, !existing.fieldID.isEmpty,

@@ -33,6 +33,7 @@ final class ActivationWindowTests: XCTestCase {
             let workspace = Workspace()
             workspace.testingAppleRegistry = { AppleServiceRegistry([], session: { .interactive }, permits: { _, _ in false }) }
             try workspace.activateLoopbackPeer(initial, using: server, local: env["AIDES_LOCAL"] == "1")
+            defer { workspace.stopTestPeer() }
             let client = ComponentClient(workspace: workspace, area: area)
             await client.refresh()
             let item = try XCTUnwrap(client.installations.first)
@@ -41,14 +42,14 @@ final class ActivationWindowTests: XCTestCase {
             let dark = env["AIDES_DARK"] == "1"
             language.language = dark ? .simplifiedChinese : .english
             try await DesktopLocalization.$shared.withValue(language) {
-                try await self.exercise(workspace, target, area, dark: dark, folder: URL(fileURLWithPath: path))
+                try await self.exercise(workspace, target, area, client: client, dark: dark, folder: URL(fileURLWithPath: path))
             }
             try pipe.write(contentsOf: Data("opened\n".utf8))
         }
     }
 
     @MainActor private func exercise(_ workspace: Workspace, _ target: ComponentSetupTarget, _ area: UUID,
-                                     dark: Bool, folder: URL) async throws {
+                                     client: ComponentClient, dark: Bool, folder: URL) async throws {
         let app = AXUIElementCreateApplication(getpid())
         var windows: CFTypeRef?
         if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
@@ -56,12 +57,35 @@ final class ActivationWindowTests: XCTestCase {
         }
         let typography = DesktopTypography(ui: dark ? 18 : 14)
         var destination: WorkspacePage?
-        let root = ComponentSetupFlow(workspace: workspace, target: target, close: {
-            XCTFail("Setup closed unexpectedly")
-        }, open: { id, page in
-            XCTAssertEqual(id, area)
-            destination = page
-        })
+        let initialRevision = try XCTUnwrap(client.revision)
+        let limited = ProcessInfo.processInfo.environment["AIDES_LIMIT"] == "1"
+        let selected = try XCTUnwrap(workspace.state.areas.first { $0.id == area })
+        let session = AreaAddSession(workspace: workspace, area: selected, client: client)
+        if limited {
+            session.reconcile()
+            let candidate = try XCTUnwrap(session.candidates.first(where: target.matches))
+            session.enqueue(candidate)
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while session.review == nil && session.isProcessing && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(35))
+            }
+            let review = try XCTUnwrap(session.review)
+            XCTAssertEqual(review.item, candidate)
+            XCTAssertEqual(client.revision, initialRevision)
+            XCTAssertTrue(session.added.isEmpty)
+        }
+        let root = Group {
+            if limited {
+                JoinReviewWindow(workspace: workspace, area: selected, session: session)
+            } else {
+                ComponentSetupFlow(workspace: workspace, target: target, close: {
+                    XCTFail("Setup closed unexpectedly")
+                }, open: { id, page in
+                    XCTAssertEqual(id, area)
+                    destination = page
+                })
+            }
+        }
         .frame(width: dark ? 530 : 800, height: 780)
         .background(Color(nsColor: .windowBackgroundColor))
         .desktopColors()
@@ -135,9 +159,9 @@ final class ActivationWindowTests: XCTestCase {
             throw ServerError.invalidResponse
         }
 
-        try await press("setup-area-" + area.uuidString, stage: "area")
+        if !limited { try await press("setup-area-" + area.uuidString, stage: "area") }
         try await Task.sleep(for: .milliseconds(500))
-        if ProcessInfo.processInfo.environment["AIDES_LIMIT"] == "1" {
+        if limited {
             // A feature must be accessible immediately without opening
             // advanced permissions or the source editor first.
             try await press("activation-connector:calendar-schedule", stage: "visible-features")
@@ -145,11 +169,30 @@ final class ActivationWindowTests: XCTestCase {
         }
         try await press("activation-confirm", stage: "preview")
         try await Task.sleep(for: .milliseconds(550))
-        try await press("activation-open-", stage: "saved")
+        if limited {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while session.review != nil && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertNil(session.review)
+            XCTAssertFalse(session.isProcessing)
+            XCTAssertEqual(client.revision, initialRevision + 1)
+            let member = try XCTUnwrap(client.members.first(where: target.matches))
+            XCTAssertEqual(session.added, [AreaAddSession.Key(member)])
+            XCTAssertEqual(session.candidates, [member])
+            XCTAssertFalse(AreaComponentActivation.hasPending(workspace: workspace, client: client, item: member))
+            session.enqueue(member)
+            XCTAssertFalse(session.isProcessing)
+            try capture("added")
+        } else {
+            try await press("activation-open-", stage: "saved")
+        }
         let check = ComponentClient(workspace: workspace, area: area)
         await check.refresh()
         let view = try XCTUnwrap(check.pages("view").first)
-        XCTAssertEqual(destination, .component(view.fieldID))
+        if limited { XCTAssertNil(destination) }
+        else { XCTAssertEqual(destination, .component(view.fieldID)) }
+        XCTAssertEqual(check.revision, initialRevision + 1)
         XCTAssertEqual(check.bindings.count, 4)
         XCTAssertEqual(check.datasets.count, 1)
         let package = try XCTUnwrap(check.installations.first)
@@ -163,6 +206,27 @@ final class ActivationWindowTests: XCTestCase {
         let saved = try XCTUnwrap(ComponentBindingSession(client: check, revision: revision, item: package,
                                                          entry: entry, kind: "connector", existing: connector))
         XCTAssertEqual(saved.draft.value["operations"], connector["operations"])
+    }
+}
+
+/// The test window hosts just the top layer to exercise its real native
+/// confirmation control. Returning to the selector keeps the same session.
+private struct JoinReviewWindow: View {
+    let workspace: Workspace
+    let area: Area
+    let session: AreaAddSession
+
+    var body: some View {
+        if let request = session.review {
+            AreaJoinReview(workspace: workspace, area: area, client: session.client, item: request.item) {
+                session.endReview(request, confirmed: true)
+                session.reviewDismissed()
+            } close: {
+                XCTFail("Join review closed without confirmation")
+            }
+        } else {
+            AreaAddSheet(workspace: workspace, area: area, session: session)
+        }
     }
 }
 #endif

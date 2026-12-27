@@ -29,7 +29,7 @@ struct EcoN12ArchiveTests {
         #expect(package.github == nil && package.manifest.id == "youtube")
         #expect(package.hostRequirements["ecosystemServices"] == .int(2))
         for entry in ["youtubepublic","youtube"] {
-            let definition = try #require(package.definitions?["connector/" + entry + ".json"])
+            let definition = try package.fixtureConnector(entry)
             let operations = try #require(definition["operations"]?.arrayValue)
             let routes = ServiceHost.adapters.flatMap { $0.routes }.filter { $0.profile == entry }
             #expect(routes.count == operations.count && !operations.isEmpty)

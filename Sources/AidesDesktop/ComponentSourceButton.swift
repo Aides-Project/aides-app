@@ -15,10 +15,10 @@ struct ComponentSourceDetails: Equatable {
 
     init?(client: ComponentClient, page: ComponentJSON, epoch: UUID,
           device: @escaping @MainActor (UUID) -> String?) {
-        guard epoch == client.epoch, client.areaEnabled, page.flag("enabled"),
+        guard epoch == client.epoch, page.flag("enabled"),
               client.bindings.contains(page), !page.fieldID.isEmpty,
               let package = client.installations.first(where: { $0.fieldID == page.text("installation") }),
-              !client.isPaused(package) else { return nil }
+              client.canUseComponents(for: package) else { return nil }
         let presentation = client.pagePresentation(page)
         guard !presentation.needsReview else { return nil }
         label = client.entryTitle(page)

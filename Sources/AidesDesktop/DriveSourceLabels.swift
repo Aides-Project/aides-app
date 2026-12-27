@@ -20,8 +20,9 @@ struct StoragePreviewConnector {
         guard dependencies.count == 1 else { return nil }
         let connectors = manifest.items("connectors").filter { "connector:" + $0.fieldID == dependencies[0] }
         guard connectors.count == 1, let connector = connectors.first,
-              let path = connector["entry"]?.stringValue, path.hasPrefix("connector/"), let data = files[path],
-              let body = try? ComponentJSONDocument.decode(data,path:path) else { return nil }
+              let path = connector["entry"]?.stringValue,
+              let package = try? ComponentConnectorPaths(manifest: manifest, files: files),
+              let body = package.definitions[path] else { return nil }
         id = connector.fieldID
         definition = body
     }

@@ -1091,6 +1091,31 @@ extension ServerState {
         components.receipts[id] = .object(fields)
     }
 
+    /// Migration closes both grants. A previously dispatched operation still needs a
+    /// status in Activity, but only on its original, unchanged pair of disabled rows.
+    /// Never use this path to read a result, approve, retry or open a page.
+    private func retiredDispatchPage(_ row: CJ, area: UUID, project: UUID?) -> ComponentBinding? {
+        guard row["status"] == .string("unknown"), row["payload"] == nil,
+              let pageID = row["page"]?.uuid, let sourceID = row["binding"]?.uuid,
+              let page = bindings?.first(where: { $0.id == pageID }), !page.enabled,
+              page.kind == .view || page.kind == .widget, page.area == area,
+              row["source"] == .string(page.kind.rawValue),
+              page.generation != nil, page.generation == row["pageGeneration"]?.uuid,
+              page.version == row["statusPageVersion"]?.intValue,
+              page.projects.isEmpty || project.map(page.projects.contains) == true,
+              componentsAllowed(page), bindingInTime(pageID),
+              let settings = components.settings[pageID], settings["connector"]?.uuid == sourceID,
+              let prior = row["version"]?.intValue, prior > 0, prior < Int.max,
+              settings["connectorVersion"]?.intValue == prior,
+              let source = bindings?.first(where: { $0.id == sourceID }), !source.enabled,
+              source.kind == .connector, source.area == area, source.component == page.component,
+              source.projects.isEmpty || project.map(source.projects.contains) == true,
+              source.generation != nil, source.generation == row["generation"]?.uuid,
+              source.version == prior + 1, componentsAllowed(source), bindingInTime(sourceID)
+        else { return nil }
+        return page
+    }
+
     func projectedReceipts(area:UUID, device:UUID, project:UUID? = nil, now:Date = .now) throws -> CJ {
         try requirePairedDevice(device)
         try requireArea(area)
@@ -1100,16 +1125,22 @@ extension ServerState {
             guard raw["project"] == scope else { return nil }
             let row = appleReview(raw,id:id)
             guard let origin = row["device"]?.uuid, row["area"]?.uuid == area,
-                  let pageID = row["page"]?.uuid, let page = try? activeBinding(pageID),
-                  page.projects.isEmpty || project.map(page.projects.contains) == true,
-                  page.area == area, page.generation == row["pageGeneration"]?.uuid,
-                  page.version == row["pageVersion"]?.intValue ||
-                    (row["status"] == .string("unknown") && page.generation != nil &&
-                     page.version == row["statusPageVersion"]?.intValue),
-                  let binding = try? pageConnector(page), binding.id == row["binding"]?.uuid,
-                  binding.generation == row["generation"]?.uuid, binding.version == row["version"]?.intValue,
-                  let name = row["operation"],
+                  let pageID = row["page"]?.uuid, let name = row["operation"],
                   let time = row["timestamp"]?.intValue, let status = row["status"]?.text else { return nil }
+            let page: ComponentBinding
+            if let active = try? activeBinding(pageID) {
+                guard active.projects.isEmpty || project.map(active.projects.contains) == true,
+                      active.area == area, active.generation == row["pageGeneration"]?.uuid,
+                      active.version == row["pageVersion"]?.intValue ||
+                        (status == "unknown" && active.generation != nil &&
+                         active.version == row["statusPageVersion"]?.intValue),
+                      let binding = try? pageConnector(active), binding.id == row["binding"]?.uuid,
+                      binding.generation == row["generation"]?.uuid, binding.version == row["version"]?.intValue
+                else { return nil }
+                page = active
+            } else if let retired = retiredDispatchPage(row, area: area, project: project) {
+                page = retired
+            } else { return nil }
             let summary: CJ
             let explicit = project != nil || origin != device || row["modelTask"] != nil || row["chatGesture"] != nil
             switch status {

@@ -15,7 +15,7 @@ package enum NativePresentation {
         (page["presentationVersion"]?.intValue ?? 1) >= localizedVersion
     }
     package static let minimumHost = "0.6.0"
-    package static let pageFields = "title layout dataSources state actions navigation configuration emptyState errorState accessibility size refresh target presentationVersion translations chat"
+    package static let pageFields = "title layout dataSources state actions navigation configuration emptyState errorState accessibility size refresh target presentationVersion translations chat widgetPresentation"
     package static let nodeFields = "type id title text source fields children action options asset target visibleWhen accessibility"
     package static let extraFields = " columns createAction itemsKey documents highlight"
     private static let controls: Set<String> = ["stack","row","group","text","icon","image","markdown","list","table","stat","form","input","toggle","picker","chart","calendar","code","diff","button","navigation"]
@@ -26,12 +26,27 @@ package enum NativePresentation {
         return capability?.intValue == required
     }
 
+    /// Samples are catalog metadata only. Do not expose them to the live
+    /// renderer or send unknown fields to a pre-gallery client.
+    package static func livePage(_ page: ComponentJSON) -> ComponentJSON {
+        guard var fields = page.objectValue else { return page }
+        // Older hosts accepted any size in a stored page. Repair the read-only
+        // projection without changing the signed bytes or the user's layout.
+        if fields["widgetPresentation"] == nil, let size = fields["size"],
+           size.stringValue.flatMap(WidgetGridSize.init(rawValue:)) == nil {
+            fields["size"] = nil
+        }
+        fields["widgetPresentation"] = nil
+        return .object(fields)
+    }
+
     package static func validate(_ page: ComponentJSON) throws {
         let invalid = StorageError("layout: unsupported presentation")
         let modern = page["presentationVersion"] != nil
         let interactive = page["presentationVersion"]?.intValue == interactiveVersion
         let localized = interactive || page["presentationVersion"]?.intValue == localizedVersion
         guard !modern || localized || page["presentationVersion"]?.intValue == version else { throw invalid }
+        if try WidgetPresentation.parse(page) != nil, !localized { throw invalid }
         func text(_ string: String?) -> Bool {
             string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         }

@@ -121,8 +121,8 @@ struct MailWorkflowTests {
         let registry = ComponentRegistry(workspace:inbox.service.host.directory)
         let gateway = OperationGateway(registry:registry)
         let area = inbox.page.area
+        try await inbox.service.installFixtureArchive(archive("library"), as: inbox.device)
         let (collection,view) = try await store.update { state in
-            try registry.install(archive("library"),state:&state)
             let package = try #require(state.installed?.values.first { $0.manifest.id == "library" })
             try registry.verifyContents(package)
             let key = package.storageKey
@@ -160,6 +160,7 @@ struct MailWorkflowTests {
         try FileManager.default.moveItem(at:file,to:file.deletingLastPathComponent().appending(path:"moved.pdf"))
         let result = try await inbox.service.invokePage(.object(["action":.string("invoke"),"area":.id(area),
             "binding":.id(view.id),"version":.int(view.version),"requestID":.id(UUID()),"operation":.string("search"),
+            "hostCapabilities": HostCapability.advertisement,
             "source":.string("search"),"presentationVersion":.int(4),"readOnly":.bool(false),
             "input":.object(["query":.string("Cobalt")])]),device:inbox.device,delivery:inbox.delivery)
         let passage = try #require(result["data"]?["items"]?.list.first)

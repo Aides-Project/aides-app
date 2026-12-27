@@ -5,7 +5,7 @@ import SwiftUI
 /// widget, a disabled feature and a grant awaiting repair are distinct.
 @MainActor
 enum DashboardEmptyState: Equatable {
-    case install, join, paused, hidden, layoutUnavailable, setup, unavailable, unverified
+    case install, join, legacyRestriction, hidden, layoutUnavailable, setup, unavailable, unverified, noWidgets
     case disabled(String?), review(String?), open(String, String)
 
     static func resolve(_ client: ComponentClient) -> Self {
@@ -14,20 +14,22 @@ enum DashboardEmptyState: Equatable {
                   client.catalog?["bindings"]?.arrayValue != nil,
                   client.installations.allSatisfy({ package in
                       guard package.canJoinArea else { return true }
-                      let keys = client.supportsComponentPause ? ["memberAreas", "pausedComponentAreas"] : ["memberAreas"]
+                      let keys = client.hasLegacyPauseProjection ? ["memberAreas", "pausedComponentAreas"] : ["memberAreas"]
                       return keys.allSatisfy { key in
                           package[key]?.arrayValue?.allSatisfy { UUID(uuidString: $0.stringValue ?? "") != nil } == true
                       }
                   }) else { return .unverified }
         }
-        guard client.areaEnabled else { return .paused }
+        guard client.areaEnabled else { return .legacyRestriction }
         guard !client.installations.isEmpty else { return .install }
         let members = client.members
         guard !members.isEmpty else {
             return client.installations.contains(where: { $0.canJoinArea }) ? .join : .unavailable
         }
-        let active = members.filter { !client.isPaused($0) && $0.canJoinArea }
-        guard !active.isEmpty else { return members.contains(where: { client.isPaused($0) }) ? .paused : .unavailable }
+        let active = members.filter { $0.canJoinArea && client.canUseComponents(for: $0) }
+        guard !active.isEmpty else {
+            return members.contains(where: { client.isPaused($0) }) ? .legacyRestriction : .unavailable
+        }
         if !client.displayPages("widget").isEmpty {
             return client.widgetRevision == nil ? .layoutUnavailable : .hidden
         }
@@ -39,6 +41,8 @@ enum DashboardEmptyState: Equatable {
         if !broken.isEmpty { return .review(broken.count == 1 ? broken.first : nil) }
         let disabled = Set(widgets.filter { $0["configuredEnabled"] == .bool(false) }.map { $0.text("installation") })
         if !disabled.isEmpty { return .disabled(disabled.count == 1 ? disabled.first : nil) }
+        if active.allSatisfy({ $0["manifest"]?.objectValue != nil }),
+           active.allSatisfy({ $0["manifest"]?.items("widgets").isEmpty == true }) { return .noWidgets }
         let pages = Set(client.pages("view").map(\.fieldID))
         if let page = client.destinations().first(where: { pages.contains($0.id) }) {
             return .open(page.id, page.name)
@@ -47,8 +51,39 @@ enum DashboardEmptyState: Equatable {
     }
 }
 
+/// Unlike the previous layout draft, browsing does not require an instance,
+/// a layout revision, or write access. An ordinary catalog refresh can leave
+/// the current snapshot temporarily nil while keeping the same client.
+@MainActor
+struct DashboardGalleryTarget: Identifiable {
+    let id = UUID()
+    private let areaID: UUID
+    private let workspaceID: UUID?
+    private weak var owner: ComponentClient?
+
+    init?(client: ComponentClient, area: UUID, workspace: UUID?) {
+        guard client.area == area, client.project == nil else { return nil }
+        areaID = area
+        workspaceID = workspace ?? client.catalog?["workspaceID"]?.stringValue.flatMap(UUID.init(uuidString:))
+        owner = client
+        guard matches(client: client, area: area, workspace: workspace) else { return nil }
+    }
+
+    func matches(client: ComponentClient, area: UUID, workspace: UUID?) -> Bool {
+        guard owner === client, areaID == area, client.area == area, client.project == nil else { return false }
+        if let workspaceID, let workspace, workspaceID != workspace { return false }
+        if let value = client.catalog?["workspaceID"] {
+            guard let id = value.stringValue.flatMap(UUID.init(uuidString:)) else { return false }
+            return workspaceID == id
+        }
+        return true
+    }
+}
+
 struct AreaDashboard: View {
-    @Environment(\.desktopPalette) private var palette
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.accountNavigation) private var accountNavigation
+    @ViewState private var viewport: WidgetGridGeometry?
     let workspace: Workspace
     let area: Area
     let session: AreaSession
@@ -64,9 +99,8 @@ struct AreaDashboard: View {
     @ViewState private var shopFocus = ShopTileFocus()
     @ViewState private var hubSpotFocus = HubSpotTileFocus()
     @ViewState private var daySelection: WidgetDaySelection?
-    @ViewState private var editor: WidgetLayoutDraft?
+    @ViewState private var editor: DashboardGalleryTarget?
     @ViewState private var setup: Setup?
-    @ViewState private var nextSetup: Setup?
     private struct Setup: Identifiable {
         let id = UUID()
         let installation: String?
@@ -175,157 +209,183 @@ struct AreaDashboard: View {
             shopFocus.keepOnly(nil)
             hubSpotFocus.keepOnly(nil)
         }
-        .managementFocusRestore(coveredBy: editor != nil || nextSetup != nil || setup != nil)
+        .managementFocusRestore(coveredBy: editor != nil || setup != nil)
         .onChange(of:client.epoch) { xeroFocus.keepOnly(nil) }
-        .onChange(of: workspace.workspaceResetRevision) { editor = nil; setup = nil; nextSetup = nil }
-        .sheet(item: $editor, onDismiss: {
-            if let nextSetup { setup = nextSetup; self.nextSetup = nil }
-        }) { draft in
-            WidgetLayoutEditor(client: client, draft: draft) { target in
-                nextSetup = Setup(installation: target?.id, generation: target?.generation)
+        .onChange(of: workspace.workspaceResetRevision) { editor = nil; setup = nil }
+        .onChange(of: editor.map(galleryIsCurrent)) { _, valid in
+            if valid == false { editor = nil }
+        }
+        .sheet(item: $editor) { target in
+            if galleryIsCurrent(target) {
+                WidgetGallery(workspace: workspace, area: area, client: client, initialInstallationID: nil)
             }
         }
         .sheet(item: $setup, onDismiss: {
             Task { await client.refresh() }
         }) { target in
             ContextSettingsSheet(workspace: workspace, area: area.id, installationID: target.installation,
-                                 generation: target.generation, initialComponents: true, browse: openSettings)
+                                 generation: target.generation, initialComponents: true)
         }
+    }
+
+    private func galleryIsCurrent(_ target: DashboardGalleryTarget) -> Bool {
+        target.matches(client: client, area: area.id, workspace: workspace.currentWorkspaceID)
+            && workspace.state.areas.contains { $0.id == area.id }
+    }
+
+    private var editWidgets: some View {
+        Button {
+            guard let target = DashboardGalleryTarget(client: client, area: area.id, workspace: workspace.currentWorkspaceID),
+                  galleryIsCurrent(target) else { return }
+            editor = target
+        } label: {
+            Label(ccText("Edit widgets", "编辑小组件"), systemImage: "slider.horizontal.3")
+        }
+        .accessibilityIdentifier("edit-dashboard")
     }
 
     private var dashboard: some View {
-        let visible = DashboardWidgetAccess.visible(client)
-        let paused = client.members.filter { client.isPaused($0) }
+        let layout = client.widgetLayout
+        let grid = layout.grid
+        let hasWidgets = (grid?.rows ?? 0) > 0
+        let restricted = client.members.contains { client.isPaused($0) }
         return VStack(alignment: .leading, spacing: 20) {
             SettingsActions {
                 PageHeading(L10n.text("Dashboard"))
-                if !visible.isEmpty && !client.displayPages("widget").isEmpty && client.widgetRevision != nil {
-                    Button { editor = WidgetLayoutDraft(client) } label: {
-                        Label(L10n.text("Edit Dashboard"), systemImage: "slider.horizontal.3")
-                    }.accessibilityIdentifier("edit-dashboard")
+                if hasWidgets { editWidgets }
+                if layout.canUndo {
+                    Button { layout.undo() } label: {
+                        Label(ccText("Undo move", "撤销移动"), systemImage: "arrow.uturn.backward")
+                    }
+                    .accessibilityIdentifier("undo-widget-move")
                 }
             }
-            if visible.isEmpty {
-                let state = DashboardEmptyState.resolve(client)
-                emptyState(state, paused: state == .unverified ? [] : paused)
+            if let message = layout.message {
+                Text(verbatim: message).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let grid, hasWidgets {
+                if restricted { hostNotice }
+                if let viewport, viewport.columns == grid.columns {
+                    let cards = DashboardGridCards(client)
+                    WidgetGridViewport(layout: layout, grid: grid, geometry: viewport,
+                                       title: { cards.title($0) }, canMove: { cards.canMove($0) }) { item in
+                        widget(item, cards: cards)
+                    }
+                }
             } else {
-                if !paused.isEmpty {
-                    SettingsActions {
-                        pausedStatus(paused)
-                        Button(ccText("Review paused components", "查看已暂停的组件")) { reviewPaused(paused) }
-                    }
-                }
-                GeometryReader { geometry in
-                    let width: CGFloat = visible.contains { $0.widgetSize == "large" } ? 430 : 288
-                    let count = min(visible.count, max(1, Int((geometry.size.width + 16) / (width + 16))))
-                    let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 16, alignment: .top),
-                                        count: count)
-                    ScrollView {
-                        LazyVGrid(columns: columns, spacing: 16) {
-                            ForEach(visible, id: \.fieldID) { item in
-                                widget(item)
-                                    .frame(minHeight: item.widgetSize == "large" ? 285 :
-                                        item.widgetSize == "small" ? 105 : 175, alignment: .topLeading)
-                                    .padding(16)
-                                    .background(palette.shade.color, in: .rect(cornerRadius: 14))
-                                    .clipShape(.rect(cornerRadius: 14))
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: 14)
-                                            .strokeBorder(palette.edge.color).allowsHitTesting(false)
-                                    }
-                            }
-                        }.padding(.bottom, 16)
-                    }
-                }
+                let state = DashboardEmptyState.resolve(client)
+                if restricted && state != .legacyRestriction && state != .unverified { hostNotice }
+                emptyState(state)
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // Measure even an empty dashboard, so the first placement uses the
+        // actual column count. Resizing never enqueues a layout transaction.
+        .onGeometryChange(for: WidgetGridGeometry.self) { [displayScale] proxy in
+            WidgetGridGeometry(width: proxy.size.width, scale: displayScale)
+        } action: { geometry in
+            viewport = geometry
+            layout.setColumns(geometry.columns)
+        }
+        // A different Area can occupy the very same frame. Give each lease
+        // its own initial measurement and discard the previous drag state.
+        .id(ObjectIdentifier(layout))
+    }
+
+    @ViewBuilder private func widget(_ item: WidgetGridItem, cards: DashboardGridCards) -> some View {
+        let title = cards.title(item.id)
+        switch cards.content(item.id) {
+        case .placing:
+            WidgetFace(model: .init(title: title, size: item.size, state: .loading,
+                                    message: ccText("Adding widget…", "正在添加小组件…")))
+        case .unavailable:
+            WidgetFace(model: .init(title: title, size: item.size, state: .denied))
+        case .repair(let binding):
+            repair(binding, title: title, size: item.size)
+                .widgetLayoutActions(layout: client.widgetLayout, item: item, title: title) {
+                    configure(binding.text("installation"))
+                }
+        case .live(let binding):
+            BoundComponentPanel(workspace: workspace, client: client, item: binding, inbox: nil,
+                                scroll: nil, daySelection: $daySelection, show: show, widgetTitle: title)
+                .environment(\.dashboardWidgetSize, item.size)
+                .environment(\.dashboardWidgetTitle, title)
+                .environment(\.dashboardWidgetPresentation, cards.presentation(binding))
+                .widgetLayoutActions(layout: client.widgetLayout, item: item, title: title) {
+                    configure(binding.text("installation"))
+                }
         }
     }
 
-    @ViewBuilder private func widget(_ item: ComponentJSON) -> some View {
-        let installation = item.text("installation")
-        if DashboardWidgetAccess.needsRepair(item, in: client) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(verbatim: client.entryTitle(item)).desktopUIFont(.headline)
-                Text(client.mailWidget(item) == nil ? L10n.text("Check the source and page for this widget.") : MailWidget.setupHint)
-                    .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
-                Button(L10n.text("Repair")) { configure(installation) }
-                    .buttonStyle(.desktopFlat)
-                    .accessibilityIdentifier("repair-widget-" + item.fieldID)
+    @ViewBuilder private func repair(_ binding: ComponentJSON, title: String, size: WidgetGridSize) -> some View {
+        if let issue = client.accountIssue(for: binding), let accountNavigation,
+           workspace.currentWorkspaceID == issue.workspace {
+            Button {
+                guard client.accountIssue(for: binding) == issue, workspace.currentWorkspaceID == issue.workspace,
+                      workspace.isConnected, !workspace.hasPendingTransition else { return }
+                accountNavigation.open(issue.workspace, issue.connection)
+            } label: {
+                WidgetFace(model: .init(title: title, size: size, state: .setup,
+                                        message: issue.reason + "\n" + issue.displayLabel))
             }
+            .buttonStyle(.plain)
+            .help(L10n.text("Manage connection…"))
+            .accessibilityHint(L10n.text("Manage connection…"))
+            .accessibilityIdentifier("manage-unavailable-connection")
         } else {
-            panel(item)
-                .contextMenu {
-                    Button(L10n.text("Configure components")) { configure(installation) }
-                }
+            let hint = client.mailWidget(binding) == nil
+                ? L10n.text("Check the source and page for this widget.") : MailWidget.setupHint
+            Button {
+                configure(binding.text("installation"))
+            } label: {
+                WidgetFace(model: .init(title: title, size: size, state: .setup, message: L10n.text("Repair")))
+            }
+            .buttonStyle(.plain)
+            .help(hint)
+            .accessibilityHint(hint)
+            .accessibilityIdentifier("repair-widget-" + binding.fieldID)
         }
     }
 
-    private func pausedStatus(_ paused: [ComponentJSON]) -> some View {
-        let count = paused.count
-        let copy = count == 1
-            ? ccText("\(paused[0].componentName) is paused in this Area.", "\(paused[0].componentName) 已在此领域暂停。")
-            : ccText("\(count) components are paused in this Area.", "此领域中有 \(count) 个组件已暂停。")
-        return Label(copy, systemImage: "pause.circle").foregroundStyle(DesktopSecondary())
-            .fixedSize(horizontal: false, vertical: true)
+    private var hostNotice: some View {
+        SettingsActions {
+            Text(verbatim: ComponentClient.hostUpdateHint)
+                .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
+            Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }
+                .buttonStyle(.desktopFlat)
+        }
     }
 
-    private func reviewPaused(_ paused: [ComponentJSON]) {
-        if paused.count == 1 { configure(paused[0].fieldID) }
-        else { setup = Setup(installation: nil) }
-    }
-
-    private func emptyState(_ state: DashboardEmptyState, paused: [ComponentJSON]) -> some View {
+    private func emptyState(_ state: DashboardEmptyState) -> some View {
         VStack(spacing: 12) {
-            if state != .paused, !paused.isEmpty {
-                pausedStatus(paused)
-                Button(ccText("Review paused components", "查看已暂停的组件")) { reviewPaused(paused) }
-                    .desktopLink()
-            }
             switch state {
-            case .paused where !client.areaEnabled:
-                Text(L10n.text("Components are paused in this Area."))
-                Button(L10n.text("Configure components")) { setup = Setup(installation: nil) }
-            case .paused:
-                pausedStatus(paused)
-                Button(ccText("Review paused components", "查看已暂停的组件")) { reviewPaused(paused) }
+            case .legacyRestriction:
+                hostNotice
             case .install:
                 Text(L10n.text("Install components to add widgets."))
-                Button(L10n.text("Browse components"), action: openSettings)
             case .join:
                 Text(ccText("No components have been added to this Area.", "此领域还没有加入组件。"))
-                Button(ccText("Open Area components", "打开领域组件设置")) { configure(nil) }
             case .hidden:
                 Text(L10n.text("All widgets are hidden."))
-                Button(L10n.text("Add widgets")) { editor = WidgetLayoutDraft(client) }
             case .layoutUnavailable:
                 Text(ccText("The workspace host did not provide an editable dashboard layout.",
                             "工作区主机未提供可编辑的仪表板布局。"))
-                Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }
             case .unverified:
                 Text(ccText("Could not verify widget settings for this Area.", "暂时无法核实此领域的小组件设置。"))
                 Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }
-            case .review(let id):
-                if let package = client.members.first(where: { $0.fieldID == id }) {
-                    Text(verbatim: package.componentName).desktopUIFont(.headline)
-                }
+            case .review:
                 Text(ccText("Check widget sources and access in this Area.", "请检查此领域的小组件来源和访问权限。"))
-                Button(L10n.text("Review access")) { configure(id) }
-            case .disabled(let id):
-                if let package = client.members.first(where: { $0.fieldID == id }) {
-                    Text(verbatim: package.componentName).desktopUIFont(.headline)
-                }
+            case .disabled:
                 Text(ccText("Widgets are turned off in this Area.", "此领域的小组件已关闭。"))
-                Button(ccText("Manage features", "管理功能")) { configure(id) }
-            case .open(let id, let name):
-                Text(ccText("No widgets yet.", "尚无小组件。"))
-                Button(L10n.text("Open \(name)")) { show(.component(id)) }
+            case .noWidgets:
+                Text(ccText("The components in this Area have no widgets.", "此领域的组件没有提供小组件。"))
             case .unavailable:
                 Text(L10n.text("Check this package in Components → Installed."))
-                Button(L10n.text("Browse components"), action: openSettings)
-            case .setup:
+            case .setup, .open:
                 Text(ccText("No widgets have been set up in this Area.", "此领域尚未设置小组件。"))
-                Button(L10n.text("Manage components")) { setup = Setup(installation: nil) }
             }
+            if state != .unverified { editWidgets }
         }
         .desktopUIFont(.body)
         .buttonStyle(.desktopFlatProminent)
@@ -357,6 +417,7 @@ struct BoundComponentPanel: View {
     let scroll: ScrollViewProxy?
     @Binding var daySelection: WidgetDaySelection?
     let show: (WorkspacePage) -> Void
+    var widgetTitle: String? = nil
 
     private func route(_ target: String) -> ComponentNavigationRoute {
         .resolve(target, from: item, client: client, online: workspace.isConnected &&
@@ -364,7 +425,7 @@ struct BoundComponentPanel: View {
     }
 
     var body: some View {
-        let title = client.destinations(item.text("kind")).first { $0.id == item.fieldID }?.name ?? item.fieldName
+        let title = widgetTitle ?? client.destinations(item.text("kind")).first { $0.id == item.fieldID }?.name ?? item.fieldName
         let navigate: (String) -> Bool = { target in
             guard let id = client.pageDestination(target, from:item) else { return false }
             miroFocus?.stage(item,target:id,client:client,device:workspace.deviceID)
@@ -372,7 +433,7 @@ struct BoundComponentPanel: View {
             return true
         }
         if AnalyticsTileFocus.applies(item,client:client) {
-            AnalyticsTile(workspace:workspace,client:client,binding:item,title:client.entryTitle(item),navigate:navigate)
+            AnalyticsTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
                 .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
         } else if let issue = client.accountIssue(for:item) {
             VStack(alignment:.leading,spacing:10) {
@@ -604,6 +665,8 @@ struct PageReadBatch {
 
 struct ComponentPanel: View {
     let workspace: Workspace
+    @Environment(\.dashboardWidgetSize) private var widgetSize
+    @Environment(\.desktopPalette) private var palette
     @Environment(\.stripeTileFocus) private var stripeFocus
     @Environment(\.xeroTileFocus) private var xeroFocus
     @Environment(\.projectWidgetFocus) private var projectFocus
@@ -681,6 +744,7 @@ struct ComponentPanel: View {
     @ViewState private var message: String?
     @ViewState private var waiting: ComponentJSON?
     @ViewState private var busy = false
+    @ViewState private var applying = false
     @ViewState private var uncertain = false
     @ViewState private var appleWrite: AppleWriteReceipt?
     @ViewState private var templateChoice = IWorkTemplateChoice()
@@ -852,7 +916,119 @@ struct ComponentPanel: View {
         return currentSources
     }
 
-    private var panelContent: some View {
+    @ViewBuilder private var panelContent: some View {
+        if isWidget { widgetPanel }
+        else { pagePanel }
+    }
+
+    /// Only a live dashboard card owns these controls and read lifecycle.
+    /// The gallery renders the same face from an inert sample, without a panel.
+    private var widgetPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 0) {
+                let name = Text(verbatim: title).desktopUIFont(.headline)
+                    .lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let destination {
+                    Button { open(destination) } label: { name }
+                        .buttonStyle(.plain)
+                        .help(L10n.text("Open view"))
+                } else {
+                    name.help(title)
+                }
+                ComponentSourceButton(workspace: workspace, client: client, binding: binding)
+                Button { launch { form.result = nil; await refresh() } } label: {
+                    Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(DesktopIconButtonStyle())
+                .disabled(!canRead || !online || busy || waiting != nil || work != nil)
+                .help(L10n.text("Reload"))
+            }
+            .padding(.trailing, 28) // Leave the upper-right corner for layout actions.
+            .frame(height: 24)
+            widgetContents
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .disabled(busy || waiting != nil || uncertain)
+        }
+        .padding(14)
+        .foregroundStyle(palette.text.color)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background {
+            if let destination, !ProjectWidgetFocus.applies(binding, client: client) {
+                Button { open(destination) } label: {
+                    Color.clear.contentShape(.rect)
+                }.buttonStyle(.plain).accessibilityHidden(true)
+            }
+        }
+        .background(palette.shade.color)
+        .clipShape(.rect(cornerRadius: 14))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14).strokeBorder(palette.edge.color).allowsHitTesting(false)
+        }
+        .privacySensitive()
+    }
+
+    private func widgetStatus(_ state: WidgetFaceState, _ text: String? = nil) -> some View {
+        WidgetFaceContent(model: .init(title: title, size: widgetSize, state: state, message: text))
+            .help(text ?? title)
+    }
+
+    @ViewBuilder private var widgetContents: some View {
+        if !online {
+            widgetStatus(.offline)
+        } else if !inViewport || busy {
+            widgetStatus(.loading)
+        } else if let message {
+            widgetStatus(.error, message)
+        } else if !canRead {
+            if isMetric && workspace.files.board.host == nil {
+                widgetStatus(.loading, ccText("Waiting for the workspace host.", "正在等待工作区主机就绪。"))
+            } else {
+                widgetStatus(.denied, L10n.text("Check the source and page for this widget."))
+            }
+        } else if let page {
+            if isRSS {
+                if let rss {
+                    RSSContent(page: page, snapshot: rss, result: form.result, perform: perform)
+                } else { widgetStatus(.loading) }
+            } else if let mail = client.mailWidget(binding) {
+                if let connector = client.bindings.first(where: { $0["id"] == binding["connector"] }),
+                   let account = mail.account(for: connector, client: client) {
+                    MailWidgetContent(counter: mail.counter, account: account, page: page,
+                                      response: data[mail.counter.rawValue], accountLabel: client.accountLabel(account))
+                } else { widgetStatus(.setup, MailWidget.setupHint) }
+            } else if isArtWidget {
+                if let saved = data["saved"], !saved.items("items").isEmpty {
+                    ArtWidgetContent(page: page, rows: saved.items("items")).id(saved["revision"]?.intValue)
+                } else { widgetStatus(.empty, page.emptyMessage) }
+            } else if let notice = client.serviceDocuments(binding)?.notice(on: binding) {
+                widgetStatus(.denied, notice)
+            } else {
+                widgetReading(page)
+            }
+        } else { widgetStatus(.loading) }
+    }
+
+    @ViewBuilder private func widgetReading(_ page: ComponentPage) -> some View {
+        let shown = displayData
+        let issues = Set(shown.values.compactMap(ExternalServiceState.notice).filter { accountBound || $0 == .timedOut })
+        if let issue = ExternalServiceState.allCases.first(where: issues.contains) {
+            widgetStatus(.error, issue.message)
+        } else {
+            let credit = OpenMeteoAttribution(client: client, binding: binding, page: page, data: shown)
+            VStack(alignment: .leading, spacing: 4) {
+                WidgetLive(title: title, page: page, data: shown, fields: form.fields,
+                           openDay: dayAction, navigate: open, result: displayedResult(page),
+                           resultAction: form.actionID, perform: perform,
+                           driveLabels: client.driveWidgetLabels(binding), webDAVOperations: client.webDAVOperations(binding),
+                           cloudflareOperations: client.cloudflareOperations(binding), showsAttribution: credit != nil)
+                if let credit { credit }
+            }
+        }
+    }
+
+    private var pagePanel: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 8) {
                 if let destination {
@@ -908,36 +1084,7 @@ struct ComponentPanel: View {
                 stripePanel(page)
             } else if let page, isXeroView {
                 xeroPanel(page)
-            } else if let page, let mail = client.mailWidget(binding) {
-                if let connector = client.bindings.first(where:{ $0["id"] == binding["connector"] }),
-                   let account = mail.account(for:connector,client:client) {
-                    MailWidgetContent(counter:mail.counter,account:account,page:page,response:data[mail.counter.rawValue],
-                                      accountLabel:client.accountLabel(account))
-                } else if !busy && message == nil {
-                    Text(MailWidget.setupHint).foregroundStyle(DesktopSecondary())
-                }
-            } else if isMetric && inViewport && !canRead {
-                if message == nil && (!online || workspace.files.board.host == nil) {
-                    Text(online ? ccText("Waiting for the workspace host.", "正在等待工作区主机就绪。") : L10n.text("Offline"))
-                        .foregroundStyle(DesktopSecondary())
-                }
-            } else if isArtWidget {
-                if !online {
-                    Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
-                } else if inViewport && !canRead && message == nil {
-                    Label(L10n.text("Check the source and page for this widget."), systemImage: "lock")
-                        .foregroundStyle(DesktopSecondary())
-                } else if canRead, let page, let saved = data["saved"] {
-                    let rows = saved.items("items")
-                    if rows.isEmpty {
-                        if !busy, message == nil, waiting == nil, !uncertain {
-                            Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(DesktopSecondary())
-                        }
-                    } else {
-                        ArtWidgetContent(page: page, rows: rows).id(saved["revision"]?.intValue)
-                    }
-                }
-            } else if let page, !isMetric || canRead {
+            } else if let page {
                 let driveActions = client.driveActions(binding)
                 let documents = client.serviceDocuments(binding)
                 if let notice = documents?.notice(on:binding), !busy {
@@ -1063,13 +1210,6 @@ struct ComponentPanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .buttonStyle(.desktopFlat)
-        .background {
-            if let destination, !ProjectWidgetFocus.applies(binding,client:client) {
-                Button { open(destination) } label: {
-                    Color.clear.contentShape(.rect)
-                }.buttonStyle(.plain).accessibilityHidden(true)
-            }
-        }
     }
 
     private var presentedPanel: some View {
@@ -1104,6 +1244,7 @@ struct ComponentPanel: View {
                             launch { await apply(approval: approval["approval"]) { result } }
                         }
                     }
+                    .id(approval.text("approval"))
             }
         }
         .sheet(item:$filePreview) { item in
@@ -1138,8 +1279,23 @@ struct ComponentPanel: View {
         .environment(\.plotExportLease, PlotExportLease(workspace:workspace,client:client,binding:binding))
     }
 
+    private var editorHasChanges: Bool {
+        guard let page, let editor = page.editor else { return false }
+        if let continuedMail { return continuedMail.hasEdits(form, page: page) }
+        if form.submittedFields == form.fields, form.submittedRow == .null,
+           let name = form.actionID, editor.saved(page.action(name), result: form.result) { return false }
+        return !form.edited.isDisjoint(with: editor.fields)
+    }
+
     private var monitoredPanel: some View {
         presentedPanel
+        .background {
+            // Only an enclosing editor consumes these flags. Do not install
+            // another sheet dismissal handler on an embedded component.
+            Color.clear
+                .preference(key: SettingsDraftKey.self, value: editorHasChanges)
+                .preference(key: SettingsBusyKey.self, value: applying || waiting != nil)
+        }
         .onChange(of:visibleMailSources) { updateMailReads() }
         .onChange(of: form.fields) { previous, current in
             // Native editors can also update form.fields outside updateFields.
@@ -2585,6 +2741,8 @@ struct ComponentPanel: View {
     }
 
     private func apply(approval: ComponentJSON? = nil, rejected: Bool = false, _ operation: () async throws -> ComponentJSON) async {
+        applying = true
+        defer { applying = false }
         busy = true
         let submitted = form.fields
         let epoch = client.epoch
@@ -2769,7 +2927,9 @@ struct ComponentPanel: View {
                               let access = ConfluenceAccess(client,binding:binding,page:page,fields:form.fields),
                               let response = ConfluenceSelection(form), access.allowed.contains(response.operation)
                         else { discardPage(); return }
-                        if ConfluenceAccess.writes.contains(response.operation), !response.verified {
+                        if response.verified {
+                            confluenceBook.markSaved(response)
+                        } else if ConfluenceAccess.writes.contains(response.operation) {
                             form.clearSubmission()
                             message = unconfirmedMessage
                             uncertain = true

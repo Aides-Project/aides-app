@@ -65,6 +65,7 @@ struct ChatView: View {
 
     @ViewState private var textRequest: SelectionRequest?
     @ViewState private var remember: ChatMemoryReview?
+    @ViewState private var attachmentOwner = WorkspacePresentation()
     @ViewState private var showsFilesMenu = false
     @ViewState private var devicePanel = false
     @ViewState private var projectAccess: ProjectEditFolderContext?
@@ -167,7 +168,7 @@ struct ChatView: View {
                 VStack(spacing: 12) {
                     Text(L10n.text("Review sources after a model or permission change."))
                     Button(L10n.text("Cancel")) { contextRequest = nil }.buttonStyle(.desktopFlat).keyboardShortcut(.cancelAction)
-                }.padding(20)
+                }.padding(20).modalBackdropDismiss()
             }
         }
         .sheet(item: $settingRequest, onDismiss: editor.restore) { request in
@@ -640,6 +641,7 @@ struct ChatView: View {
         .help(ccText("Attachments and devices", "附件与设备"))
         .accessibilityLabel(ccText("Attachments and devices", "附件与设备"))
         .disabled(workspace.isWorking || isPickingFiles)
+        .background { WorkspaceWindowAnchor(owner: attachmentOwner).allowsHitTesting(false).accessibilityHidden(true) }
         .accessibilityIdentifier("chat-attachments")
         .onChange(of: workspace.connectionRevision) { showsFilesMenu = false }
         .onChange(of: chat.archivedAt) { showsFilesMenu = false }
@@ -670,10 +672,10 @@ struct ChatView: View {
                 }
                 if ChatPresentationMode.enabled {
                     if composition == nil {
-                        ChatCanvasImportButton(workspace: workspace, chat: chat) { showsFilesMenu = false }
+                        ChatCanvasImportButton(workspace: workspace, chat: chat, owner: attachmentOwner) { showsFilesMenu = false }
                     }
                     Divider()
-                    ChatLocalDocumentButton(close: { showsFilesMenu = false })
+                    ChatLocalDocumentButton(owner: attachmentOwner, close: { showsFilesMenu = false })
                     ChatJUnitImportButton { editor.save(); showsFilesMenu = false; importingJUnit = true }
                 }
                 Divider()
@@ -748,6 +750,7 @@ struct ChatView: View {
             if var selected = try await ChatFilePicker.select(
                 keeping: draftAttachments, supportsImages: model.acceptsLocalImages,
                 contentSize: typography.contentSize, query: draft, contextLength: model.contextLength,
+                in: attachmentOwner.window,
                 current: { captured == turnTarget && canPickFiles }
             ), captured == turnTarget, canPickFiles {
                 for index in selected.indices.dropFirst(draftAttachments.count) {

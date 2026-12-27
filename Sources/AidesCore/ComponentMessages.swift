@@ -29,7 +29,7 @@ package struct ComponentMessages: Sendable {
 
     private typealias Value = ComponentJSON
     private static func invalid(_ field: String) -> StorageError { StorageError("localization: " + field) }
-    private static func validKey(_ key: String) -> Bool {
+    static func validKey(_ key: String) -> Bool {
         key.utf8.count <= 128 && key.wholeMatch(of: /[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*/) != nil
     }
     private static func nonempty(_ value: Value) -> Bool {
@@ -70,14 +70,17 @@ package struct ComponentMessages: Sendable {
         guard manifest["defaultLocale"] == nil else { throw invalid("defaultLocale") }
         var pages = [Value]()
         var definitions = [String:Value]()
-        for item in (manifest["views"]?.arrayValue ?? []) + (manifest["widgets"]?.arrayValue ?? []) {
-            guard let path = item["entry"]?.stringValue, let bytes = files[path] else { throw invalid("entry") }
-            let page = try ComponentJSONDocument.decode(bytes,path:path)
-            if NativePresentation.localized(page) || page["chat"] != nil {
-                guard page["defaultLocale"] == nil else { throw invalid(path) }
-                try NativePresentation.validate(page)
-                pages.append(page)
-                definitions[path] = page
+        for caller in ["view","widget"] {
+            for item in manifest[caller + "s"]?.arrayValue ?? [] {
+                guard let path = item["entry"]?.stringValue, let bytes = files[path] else { throw invalid("entry") }
+                let page = try ComponentJSONDocument.decode(bytes,path:path)
+                try WidgetPresentation.validatePage(page, caller: caller, minimum: manifest["minAidesVersion"]?.stringValue)
+                if NativePresentation.localized(page) || page["chat"] != nil || page["widgetPresentation"] != nil {
+                    guard page["defaultLocale"] == nil else { throw invalid(path) }
+                    try NativePresentation.validate(page)
+                    pages.append(page)
+                    definitions[path] = page
+                }
             }
         }
         if !pages.isEmpty {
@@ -93,11 +96,13 @@ package struct ComponentMessages: Sendable {
             guard parts.count >= 3, let major = Int(parts[0]), let minor = Int(parts[1]),
                   major > 0 || (interactive ? (minor >= 8 && !version.hasPrefix("0.8.0-")) : (minor >= 7 && !version.hasPrefix("0.7.0-"))) else { throw invalid("minAidesVersion") }
         }
+        let connectors = try ComponentConnectorPaths(manifest: manifest, files: files)
+        if connectors.root == .current {
+            guard let minimum = manifest["minAidesVersion"]?.stringValue,
+                  try ComponentVersion.supports(minimum) else { throw invalid("minAidesVersion") }
+        }
         if !pages.isEmpty {
-            for item in manifest["connectors"]?.arrayValue ?? [] {
-                guard let path = item["entry"]?.stringValue, let bytes = files[path] else { continue }
-                definitions[path] = try ComponentJSONDocument.decode(bytes,path:path)
-            }
+            for (path, body) in connectors.definitions { definitions[path] = body }
         }
         for caller in ["view","widget"] {
             for item in manifest[caller + "s"]?.arrayValue ?? [] {
@@ -255,7 +260,12 @@ package struct ComponentMessages: Sendable {
                 guard try Self.parameters(value, key: key) == signatures[key] else { throw Self.invalid(tag + "/" + key) }
             }
         }
-        for page in modern { try Self.walk(page, .page, signatures) }
+        for page in modern {
+            if let sample = try WidgetPresentation.parse(page) {
+                try sample.validate(locales: tables)
+            }
+            try Self.walk(NativePresentation.livePage(page), .page, signatures)
+        }
     }
 
     private enum Role { case page, control, column, columns, schema, properties, operation, message, data }

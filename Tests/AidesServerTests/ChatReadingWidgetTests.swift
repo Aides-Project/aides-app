@@ -84,12 +84,16 @@ struct ChatReadingWidgetTests {
         #expect(selected.title.contains("Reading shelf"))
         let descriptor = try ChatReadingWidget(selected.page, binding: binding, in: state)
         #expect(descriptor.display.grant.allowed == [.display])
-        for reason in ["hide", "pause", "project", "dependency", "account", "display"] {
+        for reason in ["hide", "pause", "disable", "membership", "project", "dependency", "account", "display"] {
             var copy = state
             var settings = try #require(copy.components.settings[binding.id]?.objectValue)
             switch reason {
             case "hide": copy.components.widgetLayout = [setup.widget: .object(["hidden": .bool(true)])]
             case "pause": copy.components.pausedAreas = [binding.area]
+            case "membership": copy.components.areaMembers = [:]
+            case "disable":
+                let index = try #require(copy.bindings?.firstIndex { $0.id == setup.widget })
+                copy.bindings?[index].enabled = false
             case "project":
                 let index = try #require(copy.bindings?.firstIndex { $0.id == setup.widget })
                 copy.bindings?[index].projects = [UUID()]
@@ -200,7 +204,7 @@ extension ChatReadingWidgetTests {
             #expect(unchanged.components.receipts == state.components.receipts)
             #expect(throws: (any Error).self) { try state.readingAuthority(task: task, id: id, device: UUID()) }
             #expect(throws: (any Error).self) { try state.readingAuthority(task: task, id: UUID(), device: f.owner) }
-            for reason in ["scope", "dataset", "disabled", "connector", "epoch", "viewer", "account"] {
+            for reason in ["scope", "dataset", "disabled", "connector", "epoch", "memberEpoch", "viewer", "account"] {
                 var copy = state
                 switch reason {
                 case "scope": copy.app.projects[0].areaID = UUID()
@@ -208,6 +212,9 @@ extension ChatReadingWidgetTests {
                 case "disabled": copy.components.widgetLayout = [setup.widget: .object(["hidden": .bool(true)])]
                 case "connector": copy.bindings?.removeAll { $0.id == setup.connector }
                 case "epoch": copy.components.areaEpochs = [try #require(f.chat.areaID): UUID()]
+                case "memberEpoch":
+                    let source = try state.activeBinding(setup.connector)
+                    copy.rotateComponentEpoch(source.component, in: source.area)
                 case "viewer": copy.app.devices.removeAll { $0.id == f.owner }
                 default: copy.components.settings[setup.connector] = .object(["connection": .id(UUID())])
                 }

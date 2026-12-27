@@ -145,6 +145,8 @@ struct ComponentPhotosForm: View {
         .onGeometryChange(for: Bool.self) { $0.size.width < breakpoint } action: { narrow = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("component-photos")
+        .preference(key: SettingsDraftKey.self, value: !session.albumName.isEmpty || !session.filename.isEmpty)
+        .preference(key: SettingsBusyKey.self, value: session.waiting != nil || session.busy)
         .sheet(isPresented: Binding(get: { session.waiting != nil }, set: { shown in
             if !shown, let pending = session.waiting { session.decide(pending, allow: false) }
         })) {

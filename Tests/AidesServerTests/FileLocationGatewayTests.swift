@@ -56,11 +56,14 @@ struct FileLocationGatewayTests {
             try await f.service.fileLocation(request(.browse),device:f.second)
         }
         let newList = try await f.service.fileLocation(context,device:f.second)
-        #expect(newList.locations.first?.reference != location.reference)
-        try await f.service.store.update { state in
-            state.components.pausedAreas = [f.page.area]
-        }
+        let refreshed = try #require(newList.locations.first?.reference)
+        #expect(refreshed != location.reference)
+        try await f.disableFileSource()
         #expect(try await f.service.fileLocation(context,device:f.second).locations.isEmpty)
+        await #expect(throws:ComponentAdapterError.denied) {
+            try await f.service.fileLocation(.init(workspace:workspace,area:f.page.area,
+                reference:refreshed,action:.browse),device:f.second)
+        }
     }
 
     @Test func metadataOnlyDoesNotImplyContentOrTransfer() async throws {

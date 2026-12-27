@@ -38,6 +38,8 @@ struct ChatContextPicker: View {
     @ViewState private var previews = [UUID: String]()
     @ViewState private var opened: ChatTurnTarget?
     @ViewState private var baseline: ChatReviewBaseline?
+    @ViewState private var initial: ChatReviewBaseline?
+    @ViewState private var exit = ChatSheetExit()
     @ViewState private var previewErrors = [UUID: String]()
     @ViewState private var previewTasks = [UUID: Task<Void, Never>]()
     @ViewState private var search = ""
@@ -264,7 +266,7 @@ struct ChatContextPicker: View {
             SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Clear")) { commit(nil) }
                     .disabled(!live || workspace.isWorking || baseline == nil || workspace.turnSelections[chat.id] == nil)
-                Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n.text("Cancel")) { exit.request(dismiss) }.keyboardShortcut(.cancelAction)
                 Button(L10n.text("Use once")) {
                     if canUse { commit(selection.hasChoices ? selection : nil) }
                 }
@@ -277,6 +279,7 @@ struct ChatContextPicker: View {
         .desktopUIFont(.body)
         .padding(16).managementSheetSize()
         .privacySensitive()
+        .chatSheetExit($exit, dirty: live && options != nil && initial?.matches(selection) == false)
         .onDisappear {
             opened = nil
             for task in previewTasks.values { task.cancel() }
@@ -325,6 +328,7 @@ struct ChatContextPicker: View {
                     selection.reference = reference.id
                 }
                 fromChat = workspace.state.chats.first { source in source.messages.contains { $0.id == selection.reference } }?.id
+                initial = ChatReviewBaseline(selection)
                 options = payload
                 if let requested, let item = payload.items.first(where: { $0.id == requested.id }) {
                     togglePreview(item)

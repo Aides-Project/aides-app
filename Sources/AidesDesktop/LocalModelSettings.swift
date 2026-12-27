@@ -62,9 +62,9 @@ struct LocalModelsSettings: View {
             }
         }
         .onChange(of: ModelHost(workspace)) { removal = nil; removalChanged = false }
-        .alert(ccText("Model status changed. Check the model before deleting.", "模型状态已变化，请核对后再删除。"),
-               isPresented: $removalChanged) {
-            Button(L10n.text("OK")) {}
+        .sheet(isPresented: $removalChanged) {
+            WorkspaceInformationSheet(message: ccText(
+                "Model status changed. Check the model before deleting.", "模型状态已变化，请核对后再删除。"))
         }
         .task(id: ModelHost(workspace)) {
             await library.watch(workspace)

@@ -13,6 +13,7 @@ struct WorkspaceComponents: View {
     @Environment(\.componentSetupNavigation) private var navigation
     @ViewState private var model: CenterModel
     @ViewState private var overlay = false
+    @ViewState private var managing = false
     @ViewState private var focusToken = 0
     @ViewState private var installedID: String?
     @ViewState private var refresh = 0
@@ -68,6 +69,20 @@ struct WorkspaceComponents: View {
                 information: model.page == .sources ? nil :
                     (ccText("Workspace and Sources", "工作区与数据来源"), { model.navigate(.sources) })
             )
+            if let issue = model.uninstallIssue {
+                SettingsActions {
+                    Text(verbatim: issue)
+                        .desktopUIFont(.callout)
+                        .foregroundStyle(DesktopWarning())
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                    Button(L10n.text("OK")) { model.uninstallIssue = nil }
+                        .buttonStyle(.desktopFlat)
+                }
+                .padding(.horizontal, layout.inset)
+                .padding(.vertical, 8)
+                .accessibilityIdentifier("component-center-uninstall-issue")
+            }
         } content: { layout in
             if !model.connected && model.page != .sources {
                 ScrollView {
@@ -123,13 +138,9 @@ struct WorkspaceComponents: View {
                 navigation?.open(area, .dashboard)
             }.environment(model.media)
         }
-        .alert("Aides", isPresented: Binding(get: { model.uninstallIssue != nil },
-                                              set: { if !$0 { model.uninstallIssue = nil } }),
-               presenting: model.uninstallIssue) { _ in
-            Button(L10n.text("OK")) {}
-        } message: { issue in
-            Text(verbatim: issue)
-        }
+        .onPreferenceChange(SettingsBusyKey.self) { managing = $0 }
+        .modalBackdropDismiss(lease: WorkspaceRouteLease(workspace),
+                              disabled: review != nil || managing || model.client.busy)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("workspace-component-manager")
     }

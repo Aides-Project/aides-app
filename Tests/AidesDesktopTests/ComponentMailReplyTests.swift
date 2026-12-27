@@ -28,10 +28,11 @@ struct ComponentMailReplyTests {
         }
         let outgoing = profile == "imap" ? "smtp" : "icloudsmtp"
         let address = profile == "imap" ? "me@example.test" : "sender@icloud.com"
-        let source = try read("connector/" + profile + ".json")
-        let destination = try read("connector/" + outgoing + ".json")
+        let unpacked = try UnpackedComponentFixture(at: URL(filePath: packagePath))
+        let source = try unpacked.connector(profile)
+        let destination = try unpacked.connector(outgoing)
         let tables = try ["en":read("locales/en.json"),"zh-Hans":read("locales/zh-Hans.json")]
-        let manifest = try read("component.json")
+        let manifest = unpacked.manifest
         let area = UUID(), install = UUID().uuidString
         let item = JSON.object(["id":.string(install),"manifest":manifest,
             "connectors":.object([profile:source,outgoing:destination]),"locales":.object(tables),

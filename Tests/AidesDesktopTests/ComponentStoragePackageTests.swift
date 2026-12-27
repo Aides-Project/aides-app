@@ -18,8 +18,9 @@ import Testing
                 let url = directory.appending(path:relative)
                 return try JSONDecoder().decode(ComponentJSON.self,from:Data(contentsOf:url))
             }
-            let manifest = try read("component.json")
-            let connector = try read("connector/" + name + ".json")
+            let unpacked = try UnpackedComponentFixture(at: directory)
+            let manifest = unpacked.manifest
+            let connector = try unpacked.connector(name)
             let choices = ComponentAccountDraft.declarations(connector)
             #expect(ComponentStorageProfile.binding(entry:name,choices:choices) == profile)
             var account = ComponentJSON.object(["entry":.string(name),"declaration":.string(name),"method":.string(profile.method),
@@ -34,7 +35,7 @@ import Testing
             for entry in manifest.items("views") + manifest.items("widgets") {
                 let path = entry.text("entry")
                 try #require(path.wholeMatch(of: /(views|widgets)\/[a-z0-9_-]+\.json/) != nil)
-                let page = try read(path)
+                let page = try path.hasPrefix("widgets/") ? unpacked.liveWidget(entry.fieldID) : read(path)
                 let en = try ComponentPage(page,tables:tables,preferences:["en"])
                 let zh = try ComponentPage(page,tables:tables,preferences:["zh-Hans"])
                 #expect(en.title != zh.title && !en.title.contains("@l10n:") && !zh.title.contains("@l10n:"))

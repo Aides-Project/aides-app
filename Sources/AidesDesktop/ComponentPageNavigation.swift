@@ -12,10 +12,10 @@ enum ComponentNavigationRoute: Equatable {
     static func resolve(_ target: String, from source: ComponentJSON, client: ComponentClient,
                         online: Bool, allowsDirect: Bool = true) -> Self {
         guard online else { return .offline }
-        guard client.areaEnabled, client.revision != nil, let area = client.area,
+        guard client.revision != nil, let area = client.area,
               source.text("area") == area.uuidString, !source.fieldID.isEmpty, !target.isEmpty,
               let package = client.installations.first(where: { $0["id"] == source["installation"] }),
-              package.canJoinArea, !client.isPaused(package), client.isMember(package)
+              package.canJoinArea, client.canUseComponents(for: package), client.isMember(package)
         else { return .unverified }
         let excluded = Set(client.catalog?.strings("unavailablePages") ?? [])
         guard !excluded.contains(source.fieldID) else { return .unverified }

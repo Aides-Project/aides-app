@@ -2,6 +2,17 @@ import AidesCore
 import AppKit
 import SwiftUI
 
+/// A feature filter may temporarily remove a source from the SwiftUI tree.
+/// The settings page retains its draft, including the in-flight create flag.
+struct ComponentEntryDraft {
+    var collection = AreaCollectionDraft()
+    var creating = false
+    var dataset: String?
+    var schemaID = ""
+    var expanded = false
+    var dirty: Bool { !collection.name.isEmpty || !schemaID.isEmpty }
+}
+
 struct ComponentEntrySettings: View {
     let workspace: Workspace
     let client: ComponentClient
@@ -14,6 +25,8 @@ struct ComponentEntrySettings: View {
     let edit: (ComponentJSON?) -> Void
     var services = ComponentCapabilityServices()
     var pending: [ComponentJSON]?
+    var storedDraft: Binding<ComponentEntryDraft>? = nil
+    var inline = false
     private struct AccountRequest: Identifiable {
         let id = UUID()
         let revision: Int
@@ -21,11 +34,13 @@ struct ComponentEntrySettings: View {
     @ViewState private var creatingAccount: AccountRequest?
     @ViewState private var connected: UUID?
     @Environment(\.accountNavigation) private var accounts
-    @ViewState private var collection = AreaCollectionDraft()
-    @ViewState private var creatingCollection = false
-    @ViewState private var newDatasetID: String?
+    @ViewState private var localDraft = ComponentEntryDraft()
     @FocusState private var editingCollection: Bool
-    @ViewState private var schemaID = ""
+    private var draftBinding: Binding<ComponentEntryDraft> { storedDraft ?? $localDraft }
+    private var draft: ComponentEntryDraft {
+        get { draftBinding.wrappedValue }
+        nonmutating set { draftBinding.wrappedValue = newValue }
+    }
 
     private var bound: [ComponentJSON] {
         client.bindings.filter { $0.text("installation") == item.fieldID &&
@@ -39,8 +54,10 @@ struct ComponentEntrySettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text(verbatim: kind == "connector" ? item.sourceTitle(entry) : item.displayName(kind, entry)).desktopUIFont(.body, weight: .semibold)
-                .fixedSize(horizontal: false, vertical: true)
+            if !inline {
+                Text(verbatim: kind == "connector" ? item.sourceTitle(entry) : item.displayName(kind, entry))
+                    .desktopUIFont(.body).fixedSize(horizontal: false, vertical: true)
+            }
             if !entry.text("description").isEmpty {
                 Text(verbatim: item.componentCopy.message(kind + "." + entry.fieldID + ".description") ?? entry.text("description"))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
@@ -51,11 +68,11 @@ struct ComponentEntrySettings: View {
             }
             ForEach(bound, id: \.fieldID) { binding in
                 bindingRow(binding)
-                if documents && !client.isPaused(item) && client.project == nil && binding["slots"] == nil {
+                if documents && client.canUseComponents(for: item) && client.project == nil && binding["slots"] == nil {
                     copies(binding)
                 }
             }
-            if client.areaEnabled && !client.isPaused(item) && client.project == nil {
+            if client.canUseComponents(for: item) && client.project == nil {
                 if kind == "connector" {
                     sourceActions
                 } else if !VercelBinding.previewOnly(item, kind: kind) && (bound.isEmpty || kind != "skill") {
@@ -70,8 +87,8 @@ struct ComponentEntrySettings: View {
         .buttonStyle(.desktopFlat)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("component-entry-" + item.fieldID + "-" + kind + "-" + entry.fieldID)
-        .preference(key: SettingsDraftKey.self, value: !collection.name.isEmpty || !schemaID.isEmpty)
-        .preference(key: SettingsBusyKey.self, value: creatingCollection)
+        .preference(key: SettingsDraftKey.self, value: draft.dirty)
+        .preference(key: SettingsBusyKey.self, value: draft.creating)
         .sheet(item: $creatingAccount) { request in
             ComponentAccountEditor(workspace: workspace, client: client, revision: request.revision, item: item, entry: entry,
                                    connected: { if creatingAccount?.id == request.id { connected = $0 } })
@@ -193,9 +210,9 @@ struct ComponentEntrySettings: View {
                     }
                 }
             }
-            if client.project == nil && !client.isPaused(item) {
+            if client.project == nil && client.canUseComponents(for: item) {
                 SettingsActions {
-                    Button(L10n.text("Edit…")) { edit(binding) }.disabled(!client.areaEnabled)
+                    Button(L10n.text("Edit…")) { edit(binding) }
                         .accessibilityIdentifier("edit-binding-" + binding.fieldID)
                     if RSSBinding.matches(connector), RSSBinding.source(binding) != nil {
                         RSSUnsubscribe(client: client, connector: binding, error: $error)
@@ -225,16 +242,17 @@ struct ComponentEntrySettings: View {
         Button(label) { edit(nil) }
             .accessibilityIdentifier("add-binding-" + item.fieldID + "-" + kind + "-" + entry.fieldID)
         if let schemas = connector?.items("datasets"), !schemas.isEmpty {
-            if collection.isEditing {
-                newCollection(schemas).disabled(creatingCollection)
+            if draft.collection.isEditing {
+                newCollection(schemas).disabled(draft.creating)
             } else {
-                if let newDatasetID, let saved = client.datasets.first(where: { $0.fieldID == newDatasetID }) {
+                if let newDatasetID = draft.dataset, let saved = client.datasets.first(where: { $0.fieldID == newDatasetID }) {
                     Text(verbatim: ccText("Created “\(saved.fieldName)” in Area data.", "已在领域数据中新建“\(saved.fieldName)”。"))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
                 }
                 Button(ccText("New collection", "新建集合")) {
-                    newDatasetID = nil
-                    collection.begin()
+                    draft.dataset = nil
+                    draft.collection.begin()
+                    editingCollection = true
                 }
             }
         }
@@ -246,25 +264,25 @@ struct ComponentEntrySettings: View {
                 SettingsDetail(L10n.text("Workspace host"), value: workspace.deviceLabel(workspace.files.board.host, includeHost: false))
             }
             if schemas.count > 1 {
-                DesktopPicker(L10n.text("Data structure"), selection: $schemaID,
+                DesktopPicker(L10n.text("Data structure"), selection: draftBinding.schemaID,
                     options: [DesktopOption("", L10n.text("None"))] + schemas.map {
                         DesktopOption($0.fieldID, ComponentConfiguration.choiceLabel($0, in: schemas))
                     }, placeholder: L10n.text("Unavailable"))
             }
-            TextField(L10n.text("Collection name"), text: $collection.name)
-                .desktopInput(.name).focused($editingCollection).onAppear { editingCollection = true }
+            TextField(L10n.text("Collection name"), text: draftBinding.collection.name)
+                .desktopInput(.name).focused($editingCollection)
                 .onSubmit(createDataset)
-            if collection.tooLong {
+            if draft.collection.tooLong {
                 Text(L10n.text("Use up to 120 characters.")).foregroundStyle(DesktopWarning())
             }
             SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Cancel")) {
-                    collection.cancel()
-                    schemaID = ""
+                    draft.collection.cancel()
+                    draft.schemaID = ""
                 }
                 Button(L10n.text("Create"), action: createDataset)
                     .buttonStyle(.desktopFlatProminent)
-                    .disabled(collection.title == nil || (schemas.count > 1 && schemaID.isEmpty))
+                    .disabled(draft.collection.title == nil || (schemas.count > 1 && draft.schemaID.isEmpty))
             }
         }
     }
@@ -286,24 +304,24 @@ struct ComponentEntrySettings: View {
     }
 
     private func createDataset() {
-        guard let area = client.area, !creatingCollection, !client.busy, client.revision == revision,
-              client.areaEnabled, !client.isPaused(item), let title = collection.title,
+        guard let area = client.area, !draft.creating, !client.busy, client.revision == revision,
+              client.canUseComponents(for: item), let title = draft.collection.title,
               let schemas = connector?.items("datasets"),
-              let schema = schemas.count == 1 ? schemas.first : schemas.first(where: { $0.fieldID == schemaID })
+              let schema = schemas.count == 1 ? schemas.first : schemas.first(where: { $0.fieldID == draft.schemaID })
         else { return }
-        creatingCollection = true
+        draft.creating = true
         let session = ChatSession(workspace)
         Task {
-            defer { creatingCollection = false }
+            defer { draft.creating = false }
             do {
                 let result = try await client.change("createDataset", [
                     "area": .string(area.uuidString), "name": .string(title), "schema": .string(schema.fieldID),
                     "installation": .string(item.fieldID), "entry": .string(entry.fieldID)
                 ], at: revision)
                 guard session == ChatSession(workspace) else { return }
-                newDatasetID = result["dataset"]?.stringValue
-                collection.created(title)
-                schemaID = ""
+                draft.dataset = result["dataset"]?.stringValue
+                draft.collection.created(title)
+                draft.schemaID = ""
             } catch {
                 if session == ChatSession(workspace) { self.error = L10n.error(error.localizedDescription) }
             }
@@ -361,6 +379,15 @@ struct BindingDraft: Identifiable {
         return true
     }
 
+    /// Some source choices are staged before a host-issued reference exists.
+    /// They must protect departure without being treated as saveable grants.
+    func hasUnsavedAccess(from initial: BindingDraft?, files: ComponentFileChoices, remote: Bool) -> Bool {
+        if vercelTarget != nil || appleTicket != nil || ecosystemFile != nil || files.changed { return true }
+        if remote && (!files.metricSheet.isEmpty || !files.metricCell.isEmpty || files.actions != ["list"]) { return true }
+        guard let initial else { return false }
+        return value != initial.value || appleTarget != initial.appleTarget
+    }
+
     func candidates(for entry: ComponentJSON, in bindings: [ComponentJSON]) -> [ComponentJSON] {
         let requirements = entry.strings("requires").filter { $0.hasPrefix("connector:") }
         let accepted = requirements.isEmpty ? entry.strings("optionalRequires") : requirements
@@ -408,15 +435,16 @@ struct ComponentBindingEditor: View {
     private var mastodonResource: String? {
         mastodonChoice?.current(client:client,selected:selectedAccount)
     }
-    @ViewState private var original: ComponentJSON?
+    @ViewState private var original: BindingDraft?
+    @ViewState private var pickingSource = false
     @ViewState private var confirmDiscard = false
 
     private var savingOrChecking: Bool { client.busy || saving || verifyingDrive || reviewingSource || choosingFolder != nil }
-    private var paused: Bool {
-        let current = client.installations.first { $0.fieldID == item.fieldID } ?? item
-        return client.isPaused(current)
+    private var hostRestricted: Bool {
+        guard let current = client.installations.first(where: { $0.fieldID == item.fieldID }) else { return false }
+        return !client.canUseComponents(for: current)
     }
-    private var scopeChanged: Bool { client.revision != revision || paused }
+    private var scopeChanged: Bool { client.revision != revision || hostRestricted }
     private var schema: ComponentJSON? {
         guard activation == nil else { return nil }
         return ComponentSettingsEntry.configuration(item, kind: kind, entry: entry.fieldID)
@@ -431,16 +459,21 @@ struct ComponentBindingEditor: View {
         if let close { close() } else { dismiss() }
     }
 
+    private var exitBlocked: Bool {
+        savingOrChecking || sourceReview != nil || impactReview != nil || choosingDrive || pickingSource || confirmDiscard
+    }
+
     private func cancel() {
-        guard !savingOrChecking, sourceReview == nil, impactReview == nil, !choosingDrive,
+        guard !exitBlocked,
               (NSApp?.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
         if hasEdits { confirmDiscard = true } else { leave() }
     }
 
     private var hasEdits: Bool {
-        draft.vercelTarget != nil || draft.appleTicket != nil || fileChoices.changed || directorySelected || (original != nil && original != draft.value)
+        directorySelected || draft.hasUnsavedAccess(from: original, files: fileChoices, remote: !workspace.isLocalMode)
     }
     @ViewState private var choosingFolder: Task<Void, Never>?
+    @ViewState private var panelOwner = WorkspacePresentation()
     @ViewState private var directory: URL?
     @ViewState private var remoteDirectory: ReadyResource?
     private var directorySelected: Bool { directory != nil || remoteDirectory != nil }
@@ -804,9 +837,8 @@ struct ComponentBindingEditor: View {
                             Text(L10n.text("The selection expired or changed. Review the resource and choose again."))
                                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                         }
-                        if paused {
-                            Text(ccText("This component is paused in this Area. Your draft has not been saved.",
-                                        "此组件已在当前领域暂停。草稿尚未保存。"))
+                        if hostRestricted {
+                            Text(verbatim: ccText("Your draft has not been saved. ", "草稿尚未保存。") + ComponentClient.hostUpdateHint)
                                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
                         } else if scopeChanged {
                             Text(L10n.text("The configuration changed on another device. Your draft is still here. Review the current settings before making a new edit."))
@@ -847,6 +879,9 @@ struct ComponentBindingEditor: View {
                     }
                 }
             }.formStyle(.desktopSettings).disabled(savingOrChecking || scopeChanged)
+            // Observe only the inner pickers, never this editor’s own busy
+            // preference. Their Cancel buttons must stay usable.
+            .onPreferenceChange(SettingsBusyKey.self) { pickingSource = $0 }
             Divider()
             SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Cancel"), action: cancel)
@@ -858,12 +893,12 @@ struct ComponentBindingEditor: View {
                               fileChoices.metric?.isValid == false || invalidSystemAccess || blockedSelection)
             }
             .padding(12)
-            .disabled(savingOrChecking)
+            .disabled(savingOrChecking || pickingSource)
         }
         .onExitCommand(perform: cancel)
         .preference(key: SettingsDraftKey.self, value: hasEdits)
-        .preference(key: SettingsBusyKey.self, value: savingOrChecking || sourceReview != nil || impactReview != nil || choosingDrive)
-        .onAppear { if original == nil { original = draft.value } }
+        .preference(key: SettingsBusyKey.self, value: exitBlocked)
+        .onAppear { if original == nil { original = draft } }
         .onChange(of: additionalScope) { _, scope in
             guard let scope, let defaults = draft.sourceDefaults else { return }
             let wanted = defaults.selection(current: Set(draft.value.strings("operations")),
@@ -951,7 +986,8 @@ struct ComponentBindingEditor: View {
             for value in scopedResources { workspace.discardResource(value) }
             if let old = draft.appleTicket { client.cancelAppleSelection(old.id, workspace: old.workspace) }
         }
-        .interactiveDismissDisabled(close == nil && (savingOrChecking || hasEdits || sourceReview != nil || impactReview != nil))
+        .accountEditorExit(inline: close != nil, lease: WorkspaceRouteLease(workspace),
+                           blocked: exitBlocked, dirty: hasEdits, requestClose: cancel)
         .alert(L10n.text("Discard unsaved changes?"), isPresented: $confirmDiscard) {
             Button(L10n.text("Keep editing"), role: .cancel) {}.keyboardShortcut(.defaultAction)
             Button(L10n.text("Discard changes"), role: .destructive) { if !savingOrChecking { leave() } }
@@ -1217,6 +1253,7 @@ struct ComponentBindingEditor: View {
             if !gitAccess && requiresDirectory {
                 if workspace.isLocalMode {
                     Button(directory?.lastPathComponent ?? L10n.text("Choose folder…")) {
+                        guard let parent = panelOwner.window else { return }
                         let panel = NSOpenPanel()
                         panel.canChooseDirectories = true
                         panel.canChooseFiles = false
@@ -1226,13 +1263,15 @@ struct ComponentBindingEditor: View {
                         let connection = workspace.connectionRevision
                         choosingFolder = Task {
                             defer { choosingFolder = nil }
-                            guard let session, await SourcePanel.choose(panel), session == ChatSession(workspace),
+                            guard let session, panelOwner.window === parent, await SourcePanel.choose(panel, in: parent),
+                                  panelOwner.window === parent, session == ChatSession(workspace),
                                   workspace.connectionRevision == connection, !scopeChanged, workspace.isLocalMode,
                                   let url = panel.url else { return }
                             directory = url
                             put("revokeDirectory", nil)
                         }
                     }
+                    .background { WorkspaceWindowAnchor(owner: panelOwner).allowsHitTesting(false) }
                     if let directory { Text(directory.path).textSelection(.enabled).desktopUIFont(.caption) }
                 } else {
                     ResourceChoiceButton(workspace:workspace,title:L10n.text("Choose folder…")) {

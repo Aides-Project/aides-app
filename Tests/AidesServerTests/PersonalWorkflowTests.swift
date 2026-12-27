@@ -93,15 +93,17 @@ private struct PersonalWorkspace: Sendable {
     func install(_ id: String) async throws {
         let folder = URL(filePath: try #require(archivePath))
         let archive = try ComponentArchive.unpack(Data(contentsOf: folder.appending(path: id + ".zip")))
-        let package = try await service.store.update { state in
-            try registry.install(archive, state: &state)
-            return try #require(state.installed?.values.first { $0.manifest.id == id })
-        }
+        let installed = try await service.installFixtureArchive(archive, as: user)
+        let package = try #require(await latest().installed?[installed.uuidString])
+        try #require(package.manifest.id == id)
         let key = CJ.string(package.storageKey)
         let workspace = try #require(await latest().workspaceID)
         try await manage("join", ["area": .id(area), "workspaceID": .id(workspace), "installation": key,
                                   "generation": .id(try #require(package.generation))])
-        let entry = try #require(package.manifest.connectors?.first)
+        // Only the local tracker belongs to this workflow. Never attach its
+        // grant to the additional Toggl skill or view shipped in newer ZIPs.
+        let local = ["time-tracker": "tracker", "translator": "translation"][id] ?? id
+        let entry = try #require(package.manifest.connectors?.first { $0.id == local })
         let definition = try #require(package.definitions?[entry.entry])
         var fields: [String: CJ] = ["installation": key, "area": .id(area), "kind": .string("connector"),
             "entry": .string(entry.id), "eligible": .bool(true), "manual": .bool(true)]
@@ -117,6 +119,7 @@ private struct PersonalWorkspace: Sendable {
         try await manage("bind", ["binding": .object(fields)])
         let connector = try await binding(.connector, entry.id)
         for (kind, child) in package.manifest.entries where kind == .skill || kind == .view {
+            guard child.requires == ["connector:" + entry.id] else { continue }
             try await manage("bind", ["binding": .object(["area": .id(area), "installation": key,
                 "kind": .string(kind.rawValue), "entry": .string(child.id), "connector": .id(connector.id)])])
         }
@@ -380,7 +383,7 @@ extension PersonalWorkflowTests {
 }
 
 extension PersonalWorkflowTests {
-    @Test func disabledAreaStopsScheduledRefreshAndDatedReminders() async throws {
+    @Test func pausedAreaMigrationStopsScheduledRefreshAndDatedReminders() async throws {
         try await PersonalWorkspace.run { f, root, _ in
             let habits = try await f.binding(.connector, "habits")
             let rss = try await f.binding(.connector, "rss")
@@ -431,7 +434,10 @@ extension PersonalWorkflowTests {
             try #require(updated.result?["items"]?.list.count == 2)
             let readings = try String(contentsOf: calls, encoding: .utf8)
             #expect(readings == "/feed \n")
-            try await f.manage("areaEnabled", ["area": .id(f.area), "workspaceID": .id(workspace), "enabled": .bool(false)])
+            try await f.service.store.update { [area = f.area] state in
+                try state.disablePausedRules(in: area, installations: nil, now: .now)
+                try state.recoverAutomations()
+            }
             let next = max(first, morning) + 86400
             try await tick(next)
             let stopped = try await poll(next)
@@ -446,7 +452,7 @@ extension PersonalWorkflowTests {
             for id in [notice.id, refresh.id] {
                 let old = try before.automation(#require(before.components.rules[id]))
                 let current = try after.automation(#require(after.components.rules[id]))
-                #expect(current.enabled && current.spent == old.spent && current.pending.isEmpty)
+                #expect(!current.enabled && current.status == .paused && current.spent == old.spent && current.pending.isEmpty)
                 #expect(current.result == nil && current.notification?.items.isEmpty != false)
             }
             #expect(before.components.datasets.mapValues(\.revision) == after.components.datasets.mapValues(\.revision))

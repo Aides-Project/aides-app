@@ -18,8 +18,8 @@ struct HealthReviewChoice: Identifiable, Equatable {
     }
 
     @MainActor static func candidates(_ client: ComponentClient, item: ComponentJSON) -> [Self] {
-        guard item["manifest"]?.fieldID == "health", item.canJoinArea, !client.isPaused(item), client.members.contains(item),
-              client.areaEnabled, client.project == nil, client.chatProject == nil else { return [] }
+        guard item["manifest"]?.fieldID == "health", item.canJoinArea, client.members.contains(item),
+              client.canUseComponents(for: item), client.project == nil, client.chatProject == nil else { return [] }
         var result = [Self]()
         for page in client.pages("view") where page["installation"] == item["id"] {
             guard let connector = client.bindings.first(where: { $0["id"] == page["connector"] }),

@@ -88,7 +88,8 @@ extension ComponentContextReadTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let host = try Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path])
         let service = try await AidesService(host: host)
-        let fixture = try LookupFixture(host.directory, question: "Check the latest counts")
+        let initial = await service.store.snapshot()
+        let fixture = try LookupFixture(host.directory, question: "Check the latest counts", initialState: initial)
         let registry = fixture.registry
         let gateway = OperationGateway(registry: registry)
         let manifest = #"""
@@ -145,6 +146,7 @@ extension ComponentContextReadTests {
         let input = try #require(query["input"])
         let snapshot = state
         let store = service.store
+        try #require(snapshot.workspaceID == initial.workspaceID && snapshot.schemaVersion == initial.schemaVersion)
         try await store.update { $0 = snapshot }
         func read(_ page: ComponentBinding) async throws -> CJ {
             let reply = try await service.invokePage(.object(["action": .string("invoke"), "area": .id(area),

@@ -334,6 +334,9 @@ struct RSSServiceTests {
                 "kind":.string("widget"),"entry":.string("card"),"connector":.id(connector.id)])])
             let state = await server.store.snapshot()
             let widget = try #require(state.bindings?.last)
+            await #expect(throws: ComponentAdapterError.denied) { try await f.call(widget,"cached") }
+            #expect(f.calls.isEmpty)
+            try await placeFirstBoundWidget(widget, on: server, as: f.owner.id)
             #expect(try await f.call(widget,"cached")["status"] == .string("unavailable"))
             #expect(f.calls.isEmpty)
             _ = try await f.call(page,"timeline")

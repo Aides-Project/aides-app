@@ -33,15 +33,14 @@ extension ServerState {
         guard workspace == workspaceID,
               project == nil || app.projects.contains(where: { $0.id == project && $0.areaID == area })
         else { throw ComponentAdapterError.denied }
-        guard componentsEnabled(area) else { return [] }
         // Discovery may include an inactive account's recovery row only.
         // Live actions below always require activeBinding/pageConnector.
         func eligible(_ binding: ComponentBinding) -> Bool {
-            guard binding.area == area, binding.enabled, !componentPaused(binding.component, in: area), binding.generation != nil,
+            guard binding.area == area, binding.enabled, binding.generation != nil,
                   binding.projects.isEmpty || project.map(binding.projects.contains) == true else { return false }
             if componentsAllowed(binding) { return true }
             let connector = components.settings[binding.id]?["connector"]?.uuid ?? binding.id
-            guard components.areaMembers == nil || components.areaMembers?[area]?.contains(binding.component) == true,
+            guard (try? requireMember(binding.component, in: area)) != nil,
                   let id = components.settings[connector]?["connection"]?.uuid else { return false }
             return [.paused,.reauthorizationRequired].contains(accountState(id))
         }

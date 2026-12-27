@@ -5,14 +5,13 @@ import Foundation
 /// an online catalog entry establishes access to an installation.
 @MainActor
 enum CenterAreaStatus: Equatable {
-    case unknown, notAdded, paused, componentPaused, unconfigured, account, resource, missingStorage, pending, review, available, partial, unavailable, disabled
+    case unknown, notAdded, legacyRestriction, unconfigured, account, resource, missingStorage, pending, review, available, partial, unavailable, disabled
 
     var label: String {
         switch self {
         case .unknown: L10n.text("Unknown")
         case .notAdded: ccText("Not added", "未加入")
-        case .paused: ccText("Area paused", "领域已暂停")
-        case .componentPaused: ccText("Paused in this Area", "已在此领域暂停")
+        case .legacyRestriction: ComponentClient.hostUpdateHint
         case .unconfigured: ccText("Added. Continue setup.", "已加入，请继续设置")
         case .account: ccText("Check account access", "需检查账户授权")
         case .resource: ccText("Check resource access", "需检查资源授权")
@@ -66,16 +65,15 @@ enum CenterAreaStatus: Equatable {
         verified(package, client: client, pending: pending)
     }
 
-    /// A missing activity read is not an empty list. A known pause or
+    /// A missing activity read is not an empty list. A host restriction or
     /// explicitly disabled choice remains visible even while approvals load.
     static func verified(_ package: ComponentJSON, client: ComponentClient,
                          pending: [ComponentJSON]?) -> Self {
         guard let row = current(package, in: client), client.area != nil, client.project == nil,
               client.supportsMembership, row["memberAreas"]?.arrayValue != nil else { return .unknown }
         guard client.isMember(row) else { return .notAdded }
-        guard let enabled = client.catalog?["areaEnabled"]?.boolValue else { return .unknown }
-        guard enabled else { return .paused }
-        if client.isPaused(row) { return .componentPaused }
+        guard client.catalog?["areaEnabled"]?.boolValue != nil else { return .unknown }
+        guard client.canUseComponents(for: row) else { return .legacyRestriction }
         guard package.canJoinArea, row.canJoinArea else { return .unavailable }
         guard client.catalog?["bindings"]?.arrayValue != nil else { return .unknown }
         let grants = client.bindings.filter { $0.text("installation") == row.fieldID }
@@ -115,8 +113,7 @@ enum CenterAreaStatus: Equatable {
     static func bindingStatus(_ row: ComponentJSON, package: ComponentJSON, client: ComponentClient,
                               pending: [ComponentJSON]?) -> Self {
         if row["configuredEnabled"] == .bool(false) { return .disabled }
-        if !client.areaEnabled { return .paused }
-        if client.isPaused(package) { return .componentPaused }
+        guard client.canUseComponents(for: package) else { return .legacyRestriction }
         guard let pending else { return .unknown }
         if client.accountIssue(for: row) != nil { return .account }
         if let id = row["connection"]?.stringValue {

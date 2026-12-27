@@ -27,7 +27,10 @@ struct FileLocationJointTests {
                     let client = try await Client(google.root,archive:archive("google-drive"))
                     let f = client.f
                     let registry = client.gateway.registry
-                    let packages = try ["files","pdf","webdav"].map(archive)
+                    // WebDAV now also declares Nextcloud. The legacy fixture
+                    // installer cannot negotiate its service-group ABI.
+                    let davID = try await f.service.installFixtureArchive(archive("webdav"), as: f.owner.id)
+                    let packages = try ["files","pdf"].map(archive)
                     let drive = try archive("onedrive")
                     let keys = try await f.service.store.update { state in
                         for item in packages { try registry.install(item,state:&state) }
@@ -35,6 +38,7 @@ struct FileLocationJointTests {
                         let ids = try Dictionary(uniqueKeysWithValues:(state.installed ?? [:]).values.map {
                             ($0.manifest.id,try #require($0.installation))
                         })
+                        try #require(ids["webdav"] == davID)
                         state.components.areaMembers = [f.area.id:ids.values.map(\.uuidString),
                             f.second.id:[try #require(ids["onedrive"]).uuidString]]
                         return ids
@@ -331,6 +335,8 @@ struct FileLocationJointTests {
                 "requestID":.id(UUID()),"presentationVersion":.int(4),"readOnly":.bool(true),
                 "hostCapabilities":HostCapability.advertisement,"input":.object([:])]),device:remote,delivery:delivery)
         }
+        await #expect(throws: ComponentAdapterError.denied) { try await recent() }
+        try await placeFirstBoundWidget(widget, on: f.service, as: remote)
         #expect(try await recent()["data"]?["items"]?.list.isEmpty == false)
         await #expect(throws:(any Error).self) { try await recent("browse") }
         for paused in [true,false] {

@@ -171,6 +171,7 @@ private struct CanvasVersionSheet: View {
             leave($0, discard: true)
         }
         .interactiveDismissDisabled(pending != nil || departure != nil)
+        .modalBackdropDismiss(disabled: pending != nil || departure != nil || sourceReview != nil) { leave(.close) }
         .task(id: LoadKey(source: source, retry: retryID)) { await load() }
         .onChange(of: context.isCurrent) {
             if !context.isCurrent { sourceReview = nil; dismiss() }

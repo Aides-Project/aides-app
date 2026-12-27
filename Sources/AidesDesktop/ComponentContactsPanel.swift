@@ -97,6 +97,17 @@ struct ComponentContactsForm: View {
                 set: { session.type(key, $0) })
     }
 
+    private var hasEdits: Bool {
+        guard !session.verified else { return false }
+        return session.draft.contains { key, value in
+            switch session.editing {
+            case .rename: return value != (session.contact?.text(key) ?? "")
+            case .replace: return value != (session.selected?.text("value") ?? "")
+            default: return !value.isEmpty
+            }
+        }
+    }
+
     private var columns: AnyLayout {
         narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) :
             AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
@@ -145,6 +156,8 @@ struct ComponentContactsForm: View {
         .environment(\.openURL, OpenURLAction { _ in .discarded })
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("component-contacts")
+        .preference(key: SettingsDraftKey.self, value: hasEdits)
+        .preference(key: SettingsBusyKey.self, value: session.waiting != nil || (hasEdits && session.busy))
         .sheet(isPresented: Binding(get: { session.waiting != nil }, set: { shown in
             if !shown, let pending = session.waiting { session.decide(pending, allow: false) }
         })) {

@@ -19,6 +19,12 @@ struct ComponentActivationClientTests {
         var history = "first"
         var calls = [String]()
         var dropped = false
+        var receiptOffline = false
+        var membershipOnly = false
+        var areaEnabled = true
+        var restrictions: JSON?
+        var receiptGeneration: UUID?
+        var duringPreview: (@MainActor () -> Void)?
         var duringWrite: (@MainActor () async throws -> Void)?
         var disconnected = false
         var mismatched = false
@@ -30,11 +36,12 @@ struct ComponentActivationClientTests {
 
         var item: JSON {
             .object([
+                "source": .string("github"), "official": .bool(true),
                 "id": .string(installation.uuidString), "generation": .string(generation.uuidString),
                 "memberAreas": .array(committed == nil ? [] : [.string(area.uuidString)]),
                 "manifest": .object(["version": .string("1.3.0"), "name": .string("Calendar"),
-                    "connectors": .array([.object(["id": .string("calendar")])])])
-            ])
+                    "connectors": .array(membershipOnly ? [] : [.object(["id": .string("calendar")])])])
+            ]).updating("pausedComponentAreas", restrictions)
         }
         var target: ComponentSetupTarget { ComponentSetupTarget(item, device: device, reset: 1)! }
         var connector: JSON {
@@ -53,10 +60,10 @@ struct ComponentActivationClientTests {
                 if disconnected { throw URLError(.notConnectedToInternet) }
                 if action == "catalog" {
                     let data: JSON = .object(["id": .string(dataset.uuidString), "area": .string(area.uuidString)])
-                    return JSON.object(["memberships": .bool(true), "areaEnabled": .bool(true),
+                    return JSON.object(["memberships": .bool(true), "areaEnabled": .bool(areaEnabled),
                         "workspaceID": .string(workspace.uuidString), "revision": .number(Double(revision)),
-                        "installations": .array([item]), "bindings": .array(committed == nil || mismatched ? [] : [connector]),
-                        "datasets": .array(committed == nil ? [] : [data])]).updating("activationVersion", version)
+                        "installations": .array([item]), "bindings": .array(committed == nil || mismatched || membershipOnly ? [] : [connector]),
+                        "datasets": .array(committed == nil || membershipOnly ? [] : [data])]).updating("activationVersion", version)
                         .updating("featureSwitchVersion", switches)
                 }
                 #expect(input["hostCapabilities"] == HostCapability.advertisement)
@@ -67,10 +74,11 @@ struct ComponentActivationClientTests {
                 switch action {
                 case "activationPreview":
                     previewFields = input
+                    duringPreview?()
                     let resource: JSON = .object(["create": .bool(true), "key": .string("calendar"),
                                                   "permissions": .array([.string("read")])])
                     let source = connector.updating("status", .string("ready")).updating("resources", .array([resource]))
-                    return JSON.object(common).updating("entries", .array([source.updating("history", .string(history))]))
+                    return JSON.object(common).updating("entries", .array(membershipOnly ? [] : [source.updating("history", .string(history))]))
                         .updating("featureSwitchVersion", previewSwitches)
                         .updating("digest", .string(String(repeating: "a", count: 64)))
                 case "activate":
@@ -80,13 +88,16 @@ struct ComponentActivationClientTests {
                     committed = input
                     revision += 1
                     let saved = connector.updating("change", .string("created"))
-                    let result = JSON.object(common).updating("bindings", .array([saved]))
-                        .updating("datasets", .array([.string(dataset.uuidString)])).updating("pending", .array([]))
+                    let result = JSON.object(common).updating("bindings", .array(membershipOnly ? [] : [saved]))
+                        .updating("datasets", .array(membershipOnly ? [] : [.string(dataset.uuidString)]))
+                        .updating("pending", .array([]))
                         .updating("revision", .number(Double(revision)))
                     receipt = result
                     if dropped { throw URLError(.timedOut) }
+                    if let receiptGeneration { return result.updating("generation", .string(receiptGeneration.uuidString)) }
                     return result
                 case "activationReceipt":
+                    if receiptOffline { throw URLError(.notConnectedToInternet) }
                     guard let receipt, input["requestID"] == receipt["requestID"] else { throw ServerError.invalidResponse }
                     return receipt
                 default: throw ServerError.invalidResponse
@@ -94,6 +105,103 @@ struct ComponentActivationClientTests {
             }
         }
     }
+
+    #if DEBUG
+    private func joining(_ host: Host) -> (Workspace, Area) {
+        let area = Area(id: host.area, name: "Work", icon: .book, sortOrder: 0)
+        let workspace = Workspace(preview: true)
+        workspace.deviceID = host.device
+        workspace.state.areas = [area]
+        return (workspace, area)
+    }
+
+    @Test func areaJoinRequiresAValidMemberProjectionAndNeverFallsBackToJoin() async throws {
+        let host = Host()
+        let client = host.makeClient()
+        let (workspace, area) = joining(host)
+        await client.refresh()
+        let review = try await AreaComponentActivation.add(workspace: workspace, area: area, client: client, item: host.item)
+        #expect(!review) // Calendar needs connector and data review.
+        #expect(host.calls == ["catalog"])
+        let id = JSON.string(host.area.uuidString)
+        for malformed: JSON? in [nil, .number(1), .array([id, id]), .array([.string("invalid")])] {
+            #expect(!AreaComponentActivation.validMembers(host.item.updating("memberAreas", malformed)))
+        }
+
+        host.membershipOnly = true
+        host.switches = nil
+        await client.refresh(force: true)
+        let legacy = try await AreaComponentActivation.add(workspace: workspace, area: area, client: client, item: host.item)
+        #expect(!legacy) // activation-v1 always needs a full first review.
+        host.switches = .number(1)
+        for state in 0...3 {
+            host.areaEnabled = state != 0
+            host.restrictions = state == 1 ? .array([id]) : nil
+            host.version = state == 2 ? nil : .number(state == 3 ? 2 : 1)
+            await client.refresh(force: true)
+            #expect(!AreaComponentActivation.canAdd(client: client, item: host.item))
+            await #expect(throws: ComponentActivationError.self) {
+                try await AreaComponentActivation.add(workspace: workspace, area: area, client: client, item: host.item)
+            }
+        }
+        #expect(host.calls.allSatisfy { $0 == "catalog" })
+    }
+
+    @Test func areaJoinCommitsOnceAndRejectsCompetingMembershipOrLeaseChanges() async throws {
+        let host = Host()
+        host.membershipOnly = true
+        let (workspace, area) = joining(host)
+        let first = host.makeClient(), second = host.makeClient()
+        await first.refresh()
+        await second.refresh()
+        let other = try #require(AreaComponentActivation(workspace: workspace, area: area, client: second, item: host.item))
+        host.duringPreview = { workspace.deviceID = UUID() }
+        await #expect(throws: ComponentActivationError.self) {
+            try await AreaComponentActivation.add(workspace: workspace, area: area, client: first, item: host.item)
+        }
+        #expect(host.committed == nil)
+        host.duringPreview = nil
+        workspace.deviceID = host.device
+        let before = host.item
+        let result = try await AreaComponentActivation.add(workspace: workspace, area: area, client: first, item: before)
+        #expect(result && first.isMember(host.item))
+        #expect(host.committed?["intent"] == .object(["timeZone": .string(TimeZone.current.identifier)]))
+        await second.refresh(force: true)
+        await #expect(throws: ComponentActivationError.self) { try await other.perform() }
+        await #expect(throws: ComponentActivationError.self) {
+            try await AreaComponentActivation.add(workspace: workspace, area: area, client: first, item: before)
+        }
+        #expect(host.calls.filter { $0 == "activate" } == ["activate"])
+        #expect(!host.calls.contains("join"))
+    }
+
+    @Test func areaJoinRecoversOnlyTheOriginalReceiptEvenAfterCatalogShowsMembership() async throws {
+        for mismatch in [true, false] {
+            let host = Host()
+            host.membershipOnly = true
+            host.receiptGeneration = mismatch ? UUID() : nil
+            host.dropped = !mismatch
+            host.receiptOffline = !mismatch
+            let (workspace, area) = joining(host)
+            let client = host.makeClient()
+            await client.refresh()
+            let suite = "AidesAreaJoin." + UUID().uuidString
+            let store = try #require(UserDefaults(suiteName: suite))
+            defer { store.removePersistentDomain(forName: suite) }
+            let action = try #require(AreaComponentActivation(workspace: workspace, area: area, client: client,
+                                                              item: host.item, store: store))
+            await #expect(throws: ComponentActivationError.self) { try await action.perform() }
+            #expect(client.isMember(host.item) && action.journal.hasPending)
+            let reopened = try #require(AreaComponentActivation(workspace: workspace, area: area, client: client,
+                                                                item: host.item, store: store))
+            host.receiptOffline = false
+            let result = try await reopened.perform()
+            #expect(result && !action.journal.hasPending)
+            #expect(host.calls.suffix(2) == ["activationReceipt", "catalog"])
+            #expect(host.calls.filter { $0 == "activate" || $0 == "join" } == ["activate"])
+        }
+    }
+    #endif
 
     @Test func activationV1AloneAllowsOnlyTheFirstFullReview() async throws {
         let host = Host()

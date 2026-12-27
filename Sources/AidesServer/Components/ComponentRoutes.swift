@@ -30,13 +30,14 @@ extension OperationGateway {
     }
 
     func bootstrap(_ store: StateStore<ServerState>) async throws {
-        let current = await store.snapshot()
-        if current.components.areaMembers != nil || current.bindings?.isEmpty == false || current.components.pausedAreas != nil || current.components.memberPauses != nil {
-            try await store.update { $0.migrateComponentMembership() }
-        }
-        if current.documents?.isEmpty == false || current.components.datasets.values.contains(where:{ !$0.documentIDs.isEmpty }) {
+        // Freeze legacy restrictions before normalizing membership. No
+        // recovery or package cleanup may use the pre-migration snapshot.
+        try await store.bootstrapComponentMembership(registry: registry)
+        let membership = await store.snapshot()
+        if membership.documents?.isEmpty == false || membership.components.datasets.values.contains(where:{ !$0.documentIDs.isEmpty }) {
             try await store.update { try $0.migrateDocumentCollections(registry:registry) }
         }
+        let current = await store.snapshot()
         let live = Set((current.installed ?? [:]).values.map(\.directoryName))
         if let files = try? ChatAttachmentFiles.list(in:registry.root) {
             for name in files where name.hasSuffix("/") {
@@ -261,6 +262,45 @@ func registerComponentRoutes(_ api: RoutesBuilder, service: AidesService) {
 
 
 extension OperationGateway {
+    private func manageWidgetLayout(_ p: CJ, device: UUID, service: AidesService,
+                                    state: ServerState, scope: OperationScope) async throws -> CJ {
+        guard registry.workspace == service.host.directory else { throw Abort(.conflict) }
+        let lookup = p["action"] == .string("widgetLayoutReceipt")
+        let tx = lookup || p["layoutVersion"] != nil
+            ? try WidgetLayoutTransaction(p, device: device, state: state) : nil
+        if let result = try tx?.receipt(in: state) { return result }
+        guard !lookup else { throw Abort(.notFound) }
+
+        let deadline = ContinuousClock.now + .seconds(30)
+        do {
+            try await service.store.checkedUpdate(check: { original, _ in
+                guard try policy.page(device, in: original) == scope, ContinuousClock.now < deadline
+                else { throw Abort(.conflict) }
+            }) { current in
+                let grant = ComponentAdministration(workspace: registry.workspace, identity: scope.workspace,
+                                                    device: device, expiry: deadline)
+                try grant.check(registry, in: current)
+                if let tx, current.components.widgetLayoutReceipts?[tx.id] != nil { throw Abort(.conflict) }
+                _ = try current.saveWidgetLayout(p, device: device)
+            }
+        } catch {
+            // A competing identical request may have succeeded. Never commit
+            // an empty update (or emit a second notification) on replay.
+            let latest = await service.store.snapshot()
+            guard try policy.page(device, in: latest) == scope else { throw Abort(.forbidden) }
+            if tx != nil, let result = try WidgetLayoutTransaction(p, device: device, state: latest).receipt(in: latest) {
+                return result
+            }
+            throw error
+        }
+        let latest = await service.store.snapshot()
+        guard try policy.page(device, in: latest) == scope else { throw Abort(.forbidden) }
+        guard tx != nil else { return .object([:]) }
+        guard let result = try WidgetLayoutTransaction(p, device: device, state: latest).receipt(in: latest)
+        else { throw Abort(.conflict) }
+        return result
+    }
+
     private func manageActivation(_ p: CJ, device: UUID, service: AidesService,
                                   state: ServerState, scope: OperationScope) async throws -> CJ {
         try ActivationTransaction.validateEnvelope(p)
@@ -337,6 +377,12 @@ extension OperationGateway {
         let state = await service.store.snapshot()
         let principal = try policy.page(device,in:state)
         switch action {
+        case "areaEnabled", "componentEnabled":
+            // Reject even stale retries after authentication, before any edit,
+            // revision check, package verification or service dispatch.
+            throw ServerState.retiredComponentSwitchError()
+        case "widgetLayout", "widgetLayoutReceipt":
+            return try await manageWidgetLayout(p, device: device, service: service, state: state, scope: principal)
         case "activationPreview", "activate", "activationReceipt":
             return try await manageActivation(p, device:device, service:service, state:state, scope:principal)
         case "githubRepositories":
@@ -425,7 +471,7 @@ extension OperationGateway {
             for path in package.hashes.keys where path.hasPrefix("assets/") {
                 assets[path] = .string(try ComponentRead.entry(package,path:path,registry:registry).base64EncodedString())
             }
-            return .object(["page":definition,"assets":.object(assets)])
+            return .object(["page":NativePresentation.livePage(definition),"assets":.object(assets)])
         case "healthReview": return try await healthReview(p,device:device,service:service)
         case "websiteComparison": return try await websiteComparison(p,device:device,service:service)
         case "invoke","approve": return try await service.invokePage(p,device:device)
@@ -504,10 +550,6 @@ extension OperationGateway {
         }) { current -> (CJ, Set<UUID>) in
             let grant = ComponentAdministration(workspace:registry.workspace,identity:principal.workspace,device:device,expiry:.now + .seconds(30))
             try grant.check(registry,in:current)
-            if action == "widgetLayout" {
-                try current.saveWidgetLayout(p, device: device)
-                return (.object([:]), [])
-            }
             if action == "pauseRule" {
                 try manage(p, device: device, state: &current)
                 return (.object([:]), [])
@@ -527,7 +569,7 @@ extension OperationGateway {
                     throw Abort(.conflict)
                 }
                 result = .object(["installation": .id(instance), "generation": .id(generation)])
-            case "join", "leave", "areaEnabled", "componentEnabled":
+            case "join", "leave":
                 revoked = try current.editAreaComponents(p, registry: registry)
             case "policy":
                 let key = try p.identifier("installation").uuidString
@@ -551,7 +593,8 @@ extension OperationGateway {
                     try registry.verifyContents(package)
                 }
                 if let id = raw["id"]?.uuid { revoked = current.suspendComponentWork([id]) }
-                try current.saveBinding(raw,registry:registry,device:device,github:github)
+                let id = try current.saveBinding(raw, registry: registry, device: device, github: github)
+                if raw["id"] == nil { try current.initializeBoundWidget(id) }
             case "removeRSS":
                 let generation = state.bindings?.first { $0.id == p["binding"]?.uuid }?.generation
                 revoked = try current.removeRSS(p, originalGeneration: generation)

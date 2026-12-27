@@ -55,6 +55,7 @@ private struct ChatChartPanel: View {
     @Environment(\.colorScheme) private var scheme
     @ViewState private var filter = ChatChartFilter()
     @ViewState private var details = false
+    @ViewState private var owner = WorkspacePresentation()
     @ViewState private var panel: NSSavePanel?
     @ViewState private var savedFile: String?
     @ViewState private var pending: Task<Void, Never>?
@@ -88,6 +89,7 @@ private struct ChatChartPanel: View {
                 .accessibilityLabel(chinese ? "导出图表或数据" : "Export chart or data")
                 .disabled(pending != nil || panel != nil)
                 .accessibilityIdentifier("chat-chart-export")
+                .background { WorkspaceWindowAnchor(owner: owner) }
             }
             if let savedFile {
                 PlotSaveNotice(filename: savedFile)
@@ -143,7 +145,7 @@ private struct ChatChartPanel: View {
     }
 
     private func export(png: Bool, hidden: Set<Int>) {
-        guard pending == nil, panel == nil, context.isCurrent, let parent = NSApp.keyWindow,
+        guard pending == nil, panel == nil, context.isCurrent, let parent = owner.window,
               parent.isVisible, parent.attachedSheet == nil else { return }
         failed = false
         savedFile = nil
@@ -154,7 +156,7 @@ private struct ChatChartPanel: View {
         picker.beginSheetModal(for: parent) { response in
             guard panel === picker else { return }
             panel = nil
-            guard response == .OK, let destination = picker.url else { return }
+            guard response == .OK, owner.window === parent, let destination = picker.url else { return }
             guard parent.isVisible, choice.accepts(destination), context.isCurrent else { failed = true; return }
             pending = Task {
                 defer { if !Task.isCancelled { pending = nil } }

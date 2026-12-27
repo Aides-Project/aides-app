@@ -101,7 +101,7 @@ struct CardDAVAccessTests {
         func load(_ name: String) throws -> J {
             try JSONDecoder().decode(J.self, from: Data(contentsOf: root.appending(path: name + ".json")))
         }
-        let definition = try load("connector/carddav")
+        let definition = try UnpackedComponentFixture(at: root).connector("carddav")
         let tables = try ["en": load("locales/en"), "zh-Hans": load("locales/zh-Hans")]
         try await replay.setup()
         let read = try await access(["search"], connector: definition)

@@ -109,7 +109,8 @@ struct ComponentCapabilitySummaryTests {
         let paused = ComponentCapabilitySummary(rows: [skill, row], item: item, client: await client(enabled: false),
             services: .init(), pending: [])
         #expect(paused.active.isEmpty)
-        #expect(paused.group(for: skill)?.id == "areaPaused")
+        #expect(paused.group(for: skill)?.id == "legacyRestriction")
+        #expect(paused.group(for: skill)?.title == ComponentClient.hostUpdateHint)
     }
 
     @Test func unreadApprovalAndChangedBindingsDoNotClaimAvailability() async {

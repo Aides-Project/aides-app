@@ -83,12 +83,12 @@ struct XeroSignIn: Sendable {
     @TaskLocal static var fixtureBrowser: (@MainActor @Sendable (URL) async throws -> URL)?
     #endif
 
-    @MainActor func receive() async throws -> String {
+    @MainActor func receive(from presentation: AppLinkBrowser.Presentation?) async throws -> String {
         try Task.checkCancellation()
         #if DEBUG
         if let fixtureBrowser = Self.fixtureBrowser { return try await verifiedTarget(fixtureBrowser(authorization)) }
         #endif
-        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { throw Failure.unavailable }
+        guard let window = presentation?.window else { throw Failure.unavailable }
         return try await verifiedTarget(AppLinkBrowser(window: window, service: .xero).run(authorization))
     }
 }

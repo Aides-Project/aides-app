@@ -22,11 +22,8 @@ struct AutomationPresentation {
         accountIssue = issue
         let package = binding.flatMap { source in client.installations.first { $0.fieldID == source.text("installation") } }
         let problem: String?
-        if !client.areaEnabled {
-            problem = L10n.text("Components are paused in this Area.")
-        } else if let package, client.isPaused(package) {
-            problem = ccText("Resume \(package.componentName) in this Area’s Components.",
-                             "请在此领域的“组件”中恢复「\(package.componentName)」。")
+        if !client.areaEnabled || package.map(client.isPaused) == true {
+            problem = ComponentClient.hostUpdateHint
         } else if let issue {
             problem = issue.reason
         } else if rule.text("status") == "revoked" {

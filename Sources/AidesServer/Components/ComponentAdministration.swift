@@ -10,15 +10,9 @@ extension ServerState {
         else { throw Abort(.badRequest) }
         if let area { _ = try chatArea(area, projectID:project) }
         let members = componentMembership
-        var memberAreas = [String:[String]](), pausedMemberAreas = [String:[String]]()
-        var pausedComponentAreas = [String:[String]]()
+        var memberAreas = [String:[String]]()
         for (id,keys) in members {
-            for key in keys {
-                memberAreas[key,default:[]].append(id.uuidString)
-                let paused = componentPaused(key, in: id)
-                if paused { pausedComponentAreas[key, default: []].append(id.uuidString) }
-                if paused || !componentsEnabled(id) { pausedMemberAreas[key,default:[]].append(id.uuidString) }
-            }
+            for key in keys { memberAreas[key,default:[]].append(id.uuidString) }
         }
         let counts = Dictionary(grouping: bindings ?? [], by: \.component).mapValues(\.count)
         var usage = [String:Set<UUID>]()
@@ -43,6 +37,8 @@ extension ServerState {
         let ids = Set(visible.filter { componentsAllowed($0) && configured.contains($0.id) }.map(\.id))
         let active = visible.filter { $0.enabled && ids.contains($0.id) }
         let localized = query["localeCapability"]?.intValue == NativePresentation.localizedVersion
+        let negotiatedTemplates = WidgetPresentation.negotiated(with: query["hostCapabilities"])
+        let gallery = localized && project == nil && query["languagesOnly"] != .bool(true) && negotiatedTemplates
         let packages = try (installed ?? [:]).values.sorted { $0.storageKey < $1.storageKey }.map { package -> CJ in
             var metadata = [String:CJ](), pages = [String:CJ]()
             // The legacy pages map has no kind discriminator. Only project
@@ -53,6 +49,7 @@ extension ServerState {
             var sourceDefaults = [String:CJ]()
             var presentation = [String:CJ]()
             var names = [String:CJ]()
+            var templates = [String:CJ]()
             // Management sees names and form labels. Limit other page copy to
             // enabled bindings in the requested Area and project.
             var keys: Set<String> = ["component.name","component.description"]
@@ -73,11 +70,18 @@ extension ServerState {
                 if localized {
                     collect(body["configuration"])
                     collect(body["title"])
+                    // Project only validated static sample keys. This is not page
+                    // access and must never rely on a visible or enabled grant.
+                    if gallery, kind == .widget, !invalid.contains(package.storageKey),
+                       let template = package.widgetTemplate(body) {
+                        templates[entry.id] = template
+                        collect(template["widgetPresentation"])
+                    }
                     if (kind == .view || kind == .widget) && active.contains(where: {
                         $0.component == package.storageKey && $0.kind == kind && $0.entry == entry.id
                     }) {
                         includeControls = true
-                        collect(body)
+                        collect(NativePresentation.livePage(body))
                     }
                 }
                 if kind == .view || kind == .widget {
@@ -136,6 +140,7 @@ extension ServerState {
             if localized, !invalid.contains(package.storageKey), let definitions = package.definitions {
                 extra["presentations"] = .object(presentation)
                 extra["pageNames"] = .object(names)
+                if !templates.isEmpty { extra["widgetTemplates"] = .object(templates) }
                 // The authorized installation catalog contains static UI data only.
                 // A generation and revision match is required before omitting known dictionaries.
                 var tables = [String:CJ]()
@@ -149,7 +154,8 @@ extension ServerState {
                     return .object(["id":.string(package.storageKey),"languages":extra["languages"] ?? .array([])])
                 }
                 if !tables.isEmpty, let generation = package.generation {
-                    let scope = ["operation-titles-v1", workspaceID?.uuidString, area?.uuidString, project?.uuidString,
+                    let projection = templates.isEmpty ? "operation-titles-v1" : "widget-templates-v1"
+                    let scope = [projection, workspaceID?.uuidString, area?.uuidString, project?.uuidString,
                                  package.storageKey, generation.uuidString, package.digest].map { $0 ?? "-" }
                     let grants = active.filter { $0.component == package.storageKey }.map { $0.id.uuidString }.sorted()
                     let stamp = LocalImport.digest(Data((scope + grants + [String(contextRevision ?? 0)]).joined(separator: ":").utf8))
@@ -162,14 +168,18 @@ extension ServerState {
                     }
                 }
             }
-            extra["pausedComponentAreas"] = .array((pausedComponentAreas[package.storageKey] ?? []).sorted().map(CJ.string))
+            // Older dashboards validate the shape of these three arrays.
+            // Disabled features remain disabled in the binding projection.
             extra["memberAreas"] = .array((memberAreas[package.storageKey] ?? []).sorted().map(CJ.string))
-            if area == nil {
-                extra["pausedMemberAreas"] = .array((pausedMemberAreas[package.storageKey] ?? []).sorted().map(CJ.string))
+            extra["pausedComponentAreas"] = .array([])
+            extra["pausedMemberAreas"] = .array([])
+            if let area, project == nil, members[area]?.contains(package.storageKey) == true,
+               let notice = components.pauseMigrationNotices?[area]?[package.storageKey] {
+                extra["pauseMigrationNotice"] = .id(notice)
             }
             extra["bindingCount"] = .int(counts[package.storageKey] ?? 0)
             let incompatible = package.manifest.minAidesVersion.map { (try? PackageContract.supports($0)) != true } ?? false
-            let requirements = package.hostRequirements
+            let requirements = package.catalogRequirements(widgetPresentation: negotiatedTemplates)
             let upgrade = !HostCapability.accepts(requirements, advertised:query["hostCapabilities"])
             if requirements.objectValue?.isEmpty == false {
                 extra["hostRequirements"] = requirements
@@ -263,7 +273,7 @@ extension ServerState {
         var catalog: [String:CJ] = ["hostCapabilities":HostCapability.advertisement, "activationVersion":.int(1),
                         "featureSwitchVersion":ActivationPlanner.featureSwitchVersion,
                         "workspaceID":workspaceID.map(CJ.id) ?? .null, "memberships":.bool(true),"backgroundUpdates":.bool(true),
-                        "areaEnabled":.bool(area.map(componentsEnabled) ?? true),"componentPause":.int(1),
+                        "areaEnabled":.bool(true),"componentsAlwaysOn":.int(1),
                         "revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),
                         "selectionHandoffs":.bool(true),"fileLocationPicker":.int(1),
                         "widgetRevision":.int(components.widgetRevision ?? 0),"activity":.bool(true),"projectActivity":.bool(true),
@@ -291,6 +301,7 @@ extension ServerState {
             }
             catalog["fileTargets"] = .object(targets)
         }
+        if let area, project == nil { catalog["widgetGrid"] = widgetGridCatalog(area: area) }
         return .object(catalog)
     }
 
@@ -408,6 +419,11 @@ extension ServerState {
         b.projects = projects.compactMap(\.uuid)
         guard b.projects.count == projects.count else { throw Abort(.badRequest) }
         var fields = (raw.objectValue ?? [:]).filter { ["name","operations","connection","resources","dataset","configuration","connector","size","order","expires"].contains($0.key) }
+        if kind == .widget, let size = fields["size"], size.stringValue.flatMap(WidgetGridSize.init(rawValue:)) == nil {
+            // A legacy invalid preference must not block disabling the entry.
+            guard raw["id"] != nil, components.settings[b.id]?["size"] == size else { throw Abort(.badRequest) }
+            fields["size"] = nil
+        }
         if let expiry = raw["expires"] {
             guard let seconds = expiry.intValue, seconds < 253_402_300_800,
                   !b.enabled || Double(seconds) > Date.now.timeIntervalSince1970 else { throw Abort(.badRequest) }

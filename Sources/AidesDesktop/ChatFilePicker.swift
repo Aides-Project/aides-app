@@ -7,11 +7,11 @@ import Vision
 @MainActor
 enum ChatFilePicker {
     static func select(keeping existing: [ChatFileAttachment], supportsImages: Bool, contentSize: CGFloat, query: String = "",
-                       contextLength: Int? = nil,
+                       contextLength: Int? = nil, in parent: NSWindow?,
                        current: @MainActor () -> Bool = { true }) async throws -> [ChatFileAttachment]? {
         guard existing.count < ChatFileAttachment.maximumCount else { throw ChatAttachmentError.count }
 
-        guard current(), let parent = NSApp.keyWindow, parent.isVisible else { return nil }
+        guard current(), let parent, parent.isVisible else { return nil }
         let panel = NSOpenPanel()
         panel.canCreateDirectories = false
         panel.title = L10n.text("Attach images or files")
@@ -30,7 +30,7 @@ enum ChatFilePicker {
             panel.isAccessoryViewDisclosed = true
         }
 
-        guard await SourcePanel.present(panel), current(), !panel.urls.isEmpty else { return nil }
+        guard await SourcePanel.present(panel, in: parent), current(), !panel.urls.isEmpty else { return nil }
         let urls = panel.urls
         guard existing.count + urls.count <= ChatFileAttachment.maximumCount else { throw ChatAttachmentError.count }
         var result = existing

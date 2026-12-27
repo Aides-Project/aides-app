@@ -6,6 +6,9 @@ struct RSSContent: View {
     let snapshot: RSSSnapshot
     let result: ComponentJSON?
     let perform: (String,ComponentJSON) -> Void
+    @Environment(\.dashboardWidgetSize) private var widgetSize
+    @Environment(\.dashboardWidgetPresentation) private var presentation
+    @Environment(\.dashboardWidgetTitle) private var widgetTitle
     @ViewState private var query = ""
     @FocusState private var searching: Bool
     @ViewState private var unreadOnly = false
@@ -25,11 +28,27 @@ struct RSSContent: View {
     }
 
     var body: some View {
+        if reader.widget {
+            let model = RSSWidgetFace.model(title: widgetTitle ?? page.title, size: widgetSize,
+                                            presentation: presentation, copy: page.copy,
+                                            snapshot: snapshot, result: result)
+            WidgetFaceContent(model: model)
+                .help([reader.source, date(snapshot.cache.text("asOf")), text("help.widget")]
+                    .filter { !$0.isEmpty }.joined(separator: "\n"))
+                .accessibilityHint(Text(verbatim: reader.source + "\n" + text("help.widget")))
+                .environment(\.layoutDirection, page.copy.direction)
+                .accessibilityIdentifier("rss-widget")
+        } else {
+            readerView
+        }
+    }
+
+    private var readerView: some View {
         VStack(alignment:.leading,spacing:12) {
             Text(verbatim:reader.source).desktopUIFont(.callout).textSelection(.enabled)
                 .foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
             summary
-            if !reader.widget { controls }
+            controls
             let rows = snapshot.filtered(query.trimmed,unread: snapshot.marks != nil && unreadOnly,
                                          favorites: snapshot.marks != nil && favoritesOnly)
             if rows.isEmpty && !snapshot.rows.isEmpty {
@@ -41,10 +60,7 @@ struct RSSContent: View {
                 }
             }
             ForEach(rows,id:\.fieldID) { row in
-                if reader.widget {
-                    Text(verbatim:row.text("title")).lineLimit(2)
-                        .desktopUIFont(.body,weight:snapshot.marks != nil && snapshot.marks?[row.fieldID]?.flag("read") != true ? .semibold : .regular)
-                } else { article(row) }
+                article(row)
             }
         }
         .desktopUIFont(.body)
@@ -56,19 +72,16 @@ struct RSSContent: View {
         .frame(maxWidth:.infinity,alignment:.leading)
         .onChange(of:snapshot.feed,initial:true) { resetGroup() }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(reader.widget ? "rss-widget" : "rss-reader")
+        .accessibilityIdentifier("rss-reader")
     }
 
     @ViewBuilder private var summary: some View {
         let status = snapshot.cache.text("status")
         if let count = snapshot.unread {
             HStack { Text(text("label.unread")); Text(verbatim: String(count)) }
-                .desktopUIFont(reader.widget ? .title2 : .headline,weight:.semibold).monospacedDigit()
+                .desktopUIFont(.headline,weight:.semibold).monospacedDigit()
         } else if !snapshot.rows.isEmpty {
             Text(text("label.unknownRead")).foregroundStyle(DesktopSecondary())
-        }
-        if reader.widget {
-            Text(text("help.widget")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         }
         if !snapshot.cache.text("asOf").isEmpty {
             ServiceFacts([text("label.asOf"), date(snapshot.cache.text("asOf"))])
@@ -199,5 +212,76 @@ struct RSSContent: View {
         }.buttonStyle(DesktopIconButtonStyle()).labelStyle(.iconOnly).help(label)
             .disabled(!reader.allowed.contains("save-mark"))
             .accessibilityIdentifier("rss-" + key + "-" + row.fieldID)
+    }
+}
+
+/// Only the five-item cache and its independently authorized marks reach the
+/// dashboard. An unread count never describes the whole feed.
+enum RSSWidgetFace {
+    static func model(title: String, size: WidgetGridSize, presentation: WidgetPresentation?,
+                      copy: ComponentCopy, snapshot: RSSSnapshot, result: ComponentJSON?) -> WidgetFaceModel {
+        let reader = snapshot.reader
+        let chinese = copy.controlLanguage == .simplifiedChinese
+        func label(_ key: String, _ fallback: String) -> String {
+            copy.message("ui." + key) ?? fallback
+        }
+        guard reader.widget, reader.allowed.contains("cached") else {
+            return .init(title: title, size: size, state: .denied, message: WidgetFaceState.denied.caption(chinese: chinese))
+        }
+
+        let cache = snapshot.cache
+        let status = cache.text("status")
+        let host = URL(string: reader.source)?.host ?? reader.source
+        // Compact UTC dates still identify the cache day. The full timestamp
+        // and exact subscription URL are available via the native help tag.
+        let small = size == .small
+        func stamp(_ raw: String, compact: Bool = false) -> String {
+            guard let date = try? Date(raw, strategy: .iso8601) else { return raw }
+            let iso = date.formatted(.iso8601)
+            let dateTime = iso.prefix(16).dropFirst(compact ? 5 : 0)
+            return dateTime.replacingOccurrences(of: "T", with: " ") + " UTC"
+        }
+        let timestamp = stamp(cache.text("asOf"), compact: small)
+        let source = [host, timestamp].filter { !$0.isEmpty }
+        if status == "empty" || snapshot.rows.isEmpty || !["ok", "partial"].contains(status) {
+            let state: WidgetFaceState = status == "empty" || status == "ok" ? .empty : .error
+            let reason: String
+            switch status {
+            case "ok", "empty": reason = chinese ? "暂无文章" : "No articles"
+            case "rateLimited": reason = chinese ? "订阅源已限流" : "Feed rate limited"
+            default: reason = chinese ? "订阅源不可用" : "Feed unavailable"
+            }
+            let caption = small || status == "ok" ? reason : label("status." + status, reason)
+            return .init(title: title, size: size, state: state, message: ([caption] + source).joined(separator: "\n"))
+        }
+
+        var notices: [String] = []
+        if cache.flag("stale") {
+            let warning = chinese ? "可能已过期" : "May be stale"
+            notices.append(small ? warning : label("status.stale", warning))
+        }
+        if status == "partial" { notices.append(label("status.partial", chinese ? "部分内容" : "Partial feed")) }
+        if let result, result.text("source") == reader.source,
+           ["rateLimited", "unavailable"].contains(result.text("status")) {
+            notices.append(label("status." + result.text("status"), chinese ? "刷新失败" : "Refresh failed"))
+        }
+
+        let marks = reader.allowed.contains("marks") ? snapshot.marks : nil
+        let unread = label("label.unread", chinese ? "未读" : "Unread")
+        let known = marks != nil ? snapshot.unread : nil
+        let heading = known != nil ? unread : label("label.unknownRead", chinese ? "暂无阅读状态" : "Reading status unavailable")
+        let value = known.map { "\($0)/\(snapshot.rows.count)" } ?? "—"
+        let summary = small ? heading + "\n" + host
+            : [heading + "  " + host, timestamp].filter { !$0.isEmpty }.joined(separator: "\n")
+        var rows = [WidgetFaceRow(title: summary, value: value, detail: small && !timestamp.isEmpty ? timestamp : nil)]
+        for article in snapshot.rows {
+            let published = article.text("date")
+            let read = marks?[article.fieldID]?.flag("read") == true
+            let status = marks == nil ? "—" : read ? (chinese ? "已读" : "Read") : unread
+            rows.append(WidgetFaceRow(title: article.text("title"), value: status,
+                                      detail: published.isEmpty ? nil : stamp(published)))
+        }
+        return .init(title: title, size: size, rows: rows, message: notices.joined(separator: " "),
+                     presentation: presentation)
     }
 }

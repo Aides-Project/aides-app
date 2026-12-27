@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep an authenticated desktop alive through a workspace upgrade to schema 6.
+"""Keep an authenticated desktop alive through a workspace upgrade to schema 8.
 
 Use PREVIOUS_PRODUCTS CURRENT_PRODUCTS SIGNED_MIRROR for a real two-build
 test. With --synthetic VERSION CURRENT_PRODUCTS SIGNED_MIRROR both clients
@@ -19,8 +19,8 @@ import tempfile
 import uuid
 
 helpers = runpy.run_path(str(Path(__file__).with_name("test-paired-oauth.py")))
-CURRENT = 6
-LEGACY = (3, 4, 5)
+CURRENT = 8
+LEGACY = (3, 4, 5, 6)
 
 
 def snapshot(workspace):
@@ -45,8 +45,12 @@ def synthetic_input(workspace, version):
     state = json.loads(before)
     assert state["schemaVersion"] == CURRENT and backup is None
     assert not state.get("handoffs") and not state["runs"] and not state["app"]["threads"]
-    state.pop("workspaceSourceKey", None)
-    state.pop("handoffs", None)
+    if version < 6:
+        state.pop("workspaceSourceKey", None)
+        state.pop("handoffs", None)
+    assert state["components"].pop("pauseMigrationVersion") == 1
+    for field in ("memberEpochs", "pauseMigrationNotices"):
+        assert not state["components"].pop(field, None)
     if version == 3:
         del state["accounts"]
         assert not state.pop("accountRetirements", None)
@@ -69,7 +73,7 @@ def reject_future_schema(products, workspace):
         source.backup(db)
         state = json.loads(db.execute("SELECT payload FROM state WHERE id=1").fetchone()[0])
         assert state["schemaVersion"] == CURRENT and inspect(products, copy) == 0
-        state["schemaVersion"] += 1
+        state["schemaVersion"] = 10  # 9 includes project edit tombstones.
         db.execute("UPDATE state SET payload=? WHERE id=1", (json.dumps(state).encode(),))
     future = snapshot(copy)
     assert inspect(products, copy) == 1 and snapshot(copy) == future
@@ -110,7 +114,11 @@ def exercise(root, old, new, mirror, synthetic=None):
         assert len({b.pid, c.pid, host["pid"]}) == 3
         helpers["converge"]([b, c], account)
         current, backup = snapshot(workspace)
-        assert json.loads(current)["schemaVersion"] == CURRENT and backup == before
+        # The pre-v6 row upgrader rotates a backup. Permission changes alone
+        # leave that backup untouched, just like project access revocation.
+        assert json.loads(current)["schemaVersion"] == CURRENT
+        assert json.loads(current)["components"]["pauseMigrationVersion"] == 1
+        assert backup == (before if version < 6 else None)
         assert envelopes == {entry.name: entry.read_bytes() for entry in vault.iterdir()}
         helpers["cross_device_review"](b, c, request)
         identity, = c.manage("accounts")["accounts"]
@@ -124,7 +132,7 @@ def exercise(root, old, new, mirror, synthetic=None):
         c.manage("pauseAccount", account=identity["id"], paused=True, revision=c.revision())
         host_stack.close()
         paused = snapshot(workspace)
-        assert paused[1] == before and inspect(new, workspace) == 0
+        assert paused[1] == backup and inspect(new, workspace) == 0
         if synthetic:
             reject_future_schema(new, workspace)
         else:

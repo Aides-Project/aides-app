@@ -91,7 +91,7 @@ struct SyncLease: Sendable {
 }
 
 extension ServerState {
-    mutating func retireSyncs(binding: UUID? = nil, device: UUID? = nil) {
+    mutating func retireSyncs(binding: UUID? = nil, device: UUID? = nil, editingBinding: Bool = false) {
         // The device revocation transaction also fences non-network rules
         // and undelivered notices before the next dispatcher tick.
         var changed = false
@@ -104,6 +104,13 @@ extension ServerState {
                     components.rules[key] = nil
                     changed = true
                 }
+                continue
+            }
+            // A post-migration feature edit must not destroy the independent
+            // disabled rule. A future explicit Resume compares the entire
+            // original source lock. Revocations and upgrades still retire it.
+            if editingBinding, affected, device == nil, !rule.enabled, rule.previousSelection != nil {
+                components.sync?[key] = nil
                 continue
             }
             if !affected, let device, rule.device != device, rule.executor != device,

@@ -68,8 +68,11 @@ extension ComponentClient {
     func pageDestination(_ target: String, from original: ComponentJSON) -> String? {
         let views = pages("view")
         guard let id = ComponentPage.destination(target,from:original,in:views) else { return nil }
-        guard let mail = mailWidget(original) else { return id }
-        guard target == mail.provider, let current = try? visibleWidget(matching:original),
+        guard original.text("kind") == "widget" else { return id }
+        guard let current = try? visibleWidget(matching: original),
+              catalog?.strings("unavailablePages").contains(current.fieldID) != true else { return nil }
+        guard let mail = mailWidget(current) else { return id }
+        guard target == mail.provider,
               let connector = bindings.first(where:{ $0["id"] == current["connector"] }),
               let account = mail.account(for:connector,client:self),
               let view = views.first(where:{ $0.fieldID == id }),
@@ -97,42 +100,66 @@ struct MailWidgetContent: View {
     let response: ComponentJSON?
     var accountLabel: String? = nil
 
+    @Environment(\.dashboardWidgetSize) private var size
+    @Environment(\.dashboardWidgetPresentation) private var presentation
+    @Environment(\.dashboardWidgetTitle) private var title
+
     var body: some View {
-        VStack(alignment:.leading,spacing:8) {
-            Label(accountLabel ?? account.fieldName,systemImage:"person.crop.circle")
-                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                .fixedSize(horizontal:false,vertical:true)
-            if let response {
-                let field = counter == .snapshot ? "unread" : "count"
-                if ["ok","partial"].contains(response.text("status")),
-                   let count = response[field]?.intValue, count >= 0,
-                   !response.text("updated").isEmpty {
-                    let title = page.controls.first { $0.text("type") == "stat" }?.text("title")
-                    Text(title.map(page.localize) ?? counter.label).desktopUIFont(.callout)
-                    Text(verbatim:String(count)).desktopUIFont(.largeTitle,weight:.semibold).monospacedDigit()
-                    let stamp = page.controls.flatMap { $0.items("children") }.first { $0.strings("fields") == ["updated"] }
-                    let column = PageColumn("updated",in:stamp ?? .null,page:page)
-                    ServiceFacts([column.label, column.display(response["updated"])])
-                    if response.flag("stale") {
-                        Label(L10n.text("Snapshot may be outdated"),systemImage:"clock.badge.exclamationmark")
-                            .foregroundStyle(DesktopWarning())
-                    }
-                    if response.text("status") == "partial" {
-                        Text(L10n.text("Some results are incomplete.")).foregroundStyle(DesktopWarning())
-                    }
-                    let hints = page.controls.filter { $0.text("type") == "text" }
-                    ForEach(hints.indices,id:\.self) { index in
-                        Text(page.localize(hints[index].text("text"))).desktopUIFont(.caption)
-                            .foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
-                    }
-                } else if response.text("status") == "empty" {
-                    Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(DesktopSecondary())
-                        .fixedSize(horizontal:false,vertical:true)
-                } else {
-                    Text(InboxAccount.notice(for:response) ?? page.errorMessage ?? L10n.text("Unavailable"))
-                        .foregroundStyle(DesktopWarning()).fixedSize(horizontal:false,vertical:true)
-                }
+        let model = face(title: title ?? page.title, size: size, presentation: presentation)
+        WidgetFaceContent(model: model)
+            .help(model.accessibilityLabel)
+    }
+
+    func face(title: String, size: WidgetGridSize, presentation: WidgetPresentation?) -> WidgetFaceModel {
+        func status(_ state: WidgetFaceState, _ message: String? = nil) -> WidgetFaceModel {
+            WidgetFaceModel(title: title, size: size, state: state, message: message)
+        }
+        guard let response else { return status(.loading) }
+        let result = response.text("status")
+        if result == "empty" { return status(.empty, page.emptyMessage) }
+        guard result == "ok" || result == "partial" else {
+            let issue = ExternalServiceState.notice(response)
+            let state: WidgetFaceState = switch issue {
+            case .insufficientPermissions: .denied
+            case .expired: .expired
+            case .offline: .offline
+            case .signInRequired, .disconnected, .paused, .credentialUnavailable, .notConfigured: .setup
+            default: .error
             }
-        }.accessibilityElement(children:.combine)
+            return status(state, issue?.message ?? page.errorMessage)
+        }
+
+        let field = counter == .snapshot ? "unread" : "count"
+        guard let count = response[field]?.intValue, count >= 0,
+              !response.text("updated").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return status(.error, page.errorMessage) }
+        let stat = page.controls.first { $0.text("type") == "stat" }
+        let binding = page.controls.first { $0.text("type") == "binding" }
+        let stamp = page.controls.flatMap { $0.items("children") }.first { $0.strings("fields") == ["updated"] }
+        let column = PageColumn("updated", in: stamp ?? .null, page: page)
+        let date = column.display(response["updated"])
+        let source = accountLabel ?? account.fieldName
+        let notes = page.controls.filter { $0.text("type") == "text" }.map { page.localize($0.text("text")) }
+        // Keep the count's scope in the accessible text and tooltip even
+        // when only a single row fits. Never project the rest of the mailbox.
+        let limit = presentation?.maxRows(for: size) ?? WidgetPresentation.rowLimit(for: size)
+        var details = [String]()
+        if limit < 3 { details.append(source) }
+        if limit < 2 { details.append(date) }
+        details += notes
+        let rows = [
+            WidgetFaceRow(title: stat?["title"]?.stringValue.map(page.localize) ?? counter.label,
+                          value: String(count), detail: details.isEmpty ? nil : details.joined(separator: "  ")),
+            WidgetFaceRow(title: column.label, value: date),
+            WidgetFaceRow(title: binding?["title"]?.stringValue.map(page.localize) ?? ccText("Account", "账户"),
+                          value: source)
+        ]
+        let warning: String? = switch (response.flag("stale"), result == "partial") {
+        case (true, true): ccText("Stale, partial", "过时且不完整")
+        case (true, false): size == .small ? ccText("May be stale", "可能已过时") : L10n.text("Snapshot may be outdated")
+        case (false, true): ccText("Partial count", "计数不完整")
+        case (false, false): nil
+        }
+        return WidgetFaceModel(title: title, size: size, rows: rows, message: warning, presentation: presentation)
     }
 }

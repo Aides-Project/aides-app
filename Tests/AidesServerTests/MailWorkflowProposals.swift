@@ -15,13 +15,14 @@ extension MailPlan {
 
     func install(_ name:String, archive:LocalImport, title:String) async throws -> Destination {
         let area = box.source.area
+        try await service.installFixtureArchive(archive, as: box.device)
         return try await store.update { state in
-            try registry.install(archive,state:&state)
             let package = try #require(state.installed?.values.first { $0.manifest.id == name })
             try registry.verifyContents(package)
             let key = package.storageKey
             state.components.areaMembers?[area]?.append(key)
-            let entry = try #require(package.manifest.connectors?.first?.id)
+            let local = name == "finance" ? "ledger" : name
+            let entry = try #require(package.manifest.connectors?.first { $0.id == local }?.id)
             let dataset = try state.editDataset(.object(["action":.string("createDataset"),"area":.id(area),
                 "name":.string(name),"installation":.string(key),"entry":.string(entry)]),in:registry).identifier("dataset")
             let access = CJ.object(["dataset":.id(dataset),"permissions":.array([.string("read"),.string("manage")])])
@@ -42,6 +43,7 @@ extension MailPlan {
         let view = target.view
         let response = try await service.invokePage(.object(["action":.string("invoke"),"area":.id(view.area),
             "binding":.id(view.id),"version":.int(view.version),"requestID":.id(UUID()),"operation":.string("list"),
+            "hostCapabilities": HostCapability.advertisement,
             "source":.string("rows"),"presentationVersion":.int(4),"readOnly":.bool(true),"input":.object([:])]),
             device:box.device,delivery:delivery)
         return try #require(response["data"])

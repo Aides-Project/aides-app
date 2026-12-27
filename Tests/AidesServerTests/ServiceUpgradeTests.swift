@@ -161,8 +161,7 @@ struct ServiceUpgradeTests {
             let item = try #require(await f.service.store.snapshot().installed?[key])
             try await f.join(item)
         }
-        let workspace = try #require(await f.service.store.snapshot().workspaceID)
-        try await f.perform("areaEnabled",["workspaceID":.id(workspace),"area":.id(f.area.id),"enabled":.bool(false)])
+        try await f.migrateLegacyPause(in: f.area.id)
         let state = await f.service.store.snapshot()
         let installed = try #require(state.installed)
         try #require(installed.count == entries.count)
@@ -210,7 +209,11 @@ struct ServiceUpgradeTests {
         let restarted = try await AidesService(host:f.service.host)
         let after = await restarted.store.snapshot()
         #expect(after.installed?.count == installed.count)
-        #expect(after.componentMembership == state.componentMembership && !after.componentsEnabled(f.area.id))
+        #expect(after.componentMembership == state.componentMembership && after.componentsEnabled(f.area.id))
+        #expect(after.components.pauseMigrationNotices == state.components.pauseMigrationNotices)
+        let retained = try #require(after.components.activationChoices)
+        #expect(retained.allSatisfy { !$0.enabled })
+        #expect(Set(retained.map { $0.installation.uuidString }) == Set(installed.keys))
         #expect(after.components.connections.isEmpty && after.bindings?.isEmpty != false)
         for (key, old) in installed where !changed.contains(old.manifest.id) {
             #expect(after.installed?[key]?.generation == old.generation)

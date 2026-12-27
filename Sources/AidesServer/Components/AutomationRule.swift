@@ -30,7 +30,7 @@ struct AutomationRule: Codable, Sendable {
     var executionDevice: UUID { executor ?? device }
     var notificationDevice: UUID { recipient ?? device }
     let binding: UUID
-    let bindingVersion: Int
+    private(set) var bindingVersion: Int
     let area: UUID
     let name: String
     let operation: String
@@ -41,7 +41,17 @@ struct AutomationRule: Codable, Sendable {
     let weekday: Int?
     let budget: Int
     let model: UUID?
-    let lock: String
+    private(set) var lock: String
+    // Private comparison inputs for one explicit reauthorization after
+    // migration. No data, resource handle, account secret or grant is copied.
+    struct PreviousSelection: Codable, Sendable {
+        let generation: UUID?
+        let operations: [String]
+    }
+    var previousSelection: PreviousSelection?
+    // Persist even after the old source comparison is consumed. Unversioned
+    // producer requests may have been deferred since before the migration.
+    var requiresEventVersion: Bool?
     let dataset: UUID?
     var network: Bool?
     var etag: String?
@@ -182,13 +192,77 @@ struct AutomationRule: Codable, Sendable {
         return true
     }
 
-    // Suspension preserves the user's chosen schedule. Revocation instead
-    // fails validate() and requires a new grant before the next execution.
+    // The remaining temporary gate belongs to the account. Migrated rules
+    // have their own persisted disabled state, even after a feature is restored.
     func suspended(in state: ServerState) -> Bool {
-        guard state.componentsEnabled(area), state.connectionEnabled(for: binding) else { return true }
-        guard state.components.memberPauses?[area] != nil,
-              let source = state.bindings?.first(where: { $0.id == binding && $0.area == area }) else { return false }
-        return state.componentPaused(source.component, in: area)
+        !state.connectionEnabled(for: binding)
+    }
+
+    /// End one authorization interval. Preserve budget, evidence of external
+    /// calls, backoff and every accepted event key, including unstarted ones.
+    mutating func stop(at now: Date) throws {
+        if enabled {
+            guard version < Int.max else { throw Abort(.conflict) }
+            version += 1
+        }
+        enabled = false
+        if status != .revoked && status != .interrupted { status = .paused }
+        current = nil
+        pending.removeAll()
+        next = nil
+        purposeGrant = nil
+        let uncertain = syncIssue == .unknown
+        clearSync()
+        if uncertain { syncIssue = .unknown }
+        // A reset must not offer a notification already claimed on a peer,
+        // even if its clock was ahead or the reset fell in the same second.
+        if let plan = notification {
+            let latest = max(plan.items.map(\.due).max() ?? 0, Int(now.timeIntervalSince1970))
+            guard latest < Int.max else { throw Abort(.conflict) }
+            notification?.reset(at: now)
+            notification?.since = max(plan.since, latest + 1)
+        }
+    }
+
+    /// Verify today's grant and, independently, compare it to the old lock.
+    /// Ignore only the rotated binding version/generation and a narrowing of
+    /// the operation list. Never transfer a schedule to another account,
+    /// dataset, execution definition, resource, host, model or recipient.
+    func restoredSource(in state: ServerState) throws -> ComponentBinding {
+        guard !enabled, status != .revoked, let previousSelection, workspace == state.workspaceID,
+              let index = state.bindings?.firstIndex(where: { $0.id == binding }),
+              var fields = state.components.settings[binding]?.objectValue,
+              let selected = fields["operations"]?.strings, selected.contains(operation),
+              Set(selected).isSubset(of: previousSelection.operations)
+        else { throw Abort(.forbidden) }
+        let active = try state.activeBinding(binding)
+        guard active.area == area, active.version > bindingVersion else { throw Abort(.forbidden) }
+        var comparison = state
+        var original = active
+        original.version = bindingVersion
+        original.generation = previousSelection.generation
+        comparison.bindings?[index] = original
+        fields["operations"] = .array(previousSelection.operations.map(CJ.string))
+        comparison.components.settings[binding] = .object(fields)
+        guard try comparison.automationLock(binding: original, operation: operation, input: input,
+            device: device, model: model, executor: executor, recipient: recipient) == lock else {
+            throw Abort(.forbidden)
+        }
+        return active
+    }
+
+    mutating func reauthorize(in state: ServerState, by actor: UUID, now: Date) throws {
+        if previousSelection != nil, try state.activeBinding(binding).version != bindingVersion {
+            let active = try restoredSource(in: state)
+            bindingVersion = active.version
+            lock = try state.automationLock(binding: active, operation: operation, input: input,
+                device: device, model: model, executor: executor, recipient: recipient)
+        }
+        previousSelection = nil
+        enabled = true
+        approvedBy = actor
+        try state.preventDuplicatePlan(self)
+        try validate(state, now: now)
     }
 
     func due(in state: ServerState, now: Int) -> Bool {
@@ -258,7 +332,8 @@ extension ServerState {
               (op["execution"]?["refresh"] != .bool(true) && !HostCapability.isSync(op["execution"])) || model == nil, let schema = op["input"] else { throw Abort(.forbidden) }
         try ComponentSchema.check(input, schema)
         var pins = [try TaskBasis.fingerprint(binding), try TaskBasis.fingerprint(settings), generation.uuidString,
-                    try TaskBasis.fingerprint(op), try TaskBasis.fingerprint(input), device.uuidString]
+                    try TaskBasis.fingerprint(ActivationChoice.reviewedOperation(op)),
+                    try TaskBasis.fingerprint(input), device.uuidString]
         // Old grants had no routing pins. Keep their original fingerprint
         // and invocation identity instead of migrating them to a new device.
         if let executor {
@@ -317,6 +392,12 @@ extension ServerState {
         var result = (raw.objectValue ?? [:]).filter { key, _ in
             ["id","name","binding","trigger","schedule","weekday","timeZone","operation","status","enabled",
              "budget","spent","bindingVersion","model","modelCalls","tokens","lastRefresh","retryAfter","network"].contains(key)
+        }
+        if !rule.enabled, rule.previousSelection != nil, components.rules[rule.id] == raw,
+           let active = try? rule.restoredSource(in: self) {
+            // Let clients offer Resume only against the verified current source.
+            // This projection changes neither the saved rule nor its authority.
+            result["bindingVersion"] = .int(active.version)
         }
         result["configuredEnabled"] = .bool(rule.enabled)
         result["version"] = .int(rule.version)
@@ -385,12 +466,43 @@ extension ServerState {
         return .object(result)
     }
 
-    mutating func editAutomation(_ payload: CJ, device: UUID) throws {
+    /// The caller owns the migration transaction and the one revision bump.
+    /// A whole-Area pause covers rules even if their source has disappeared.
+    /// A member pause excludes known siblings. Orphans in this Area have no
+    /// verifiable unaffected source and must never re-enter recovery.
+    mutating func disablePausedRules(in area: UUID, installations: Set<String>?, now: Date) throws {
+        guard installations?.isEmpty != true else { return }
+        for (id, raw) in components.rules where raw["area"]?.uuid == area {
+            let source = bindings?.first { $0.id == raw["binding"]?.uuid && $0.area == area }
+            if let installations, let source, !installations.contains(source.component) { continue }
+            var rule = try automation(raw)
+            guard rule.id == id else { throw Abort(.conflict) }
+            if let source, source.enabled, source.version == rule.bindingVersion, rule.status != .revoked,
+               let operations = components.settings[source.id]?["operations"]?.strings,
+               operations.contains(rule.operation), rule.previousSelection == nil {
+                rule.previousSelection = .init(generation: source.generation, operations: operations)
+            }
+            if let call = rule.call, var receipt = components.receipts[call]?.objectValue,
+               receipt["source"] == .string("automationSummary"), receipt["rule"] == .id(id),
+               receipt["status"] == .string("dispatching") {
+                // Summary calls have no binding on their receipt, so the
+                // normal binding retirement pass cannot identify them.
+                receipt["status"] = .string("unknown")
+                components.receipts[call] = .object(receipt)
+            }
+            try rule.stop(at: now)
+            rule.requiresEventVersion = true
+            components.sync?[id] = nil
+            components.rules[id] = try .encoding(rule)
+        }
+    }
+
+    mutating func editAutomation(_ payload: CJ, device: UUID, now: Date = .now) throws {
         try requirePairedDevice(device)
         guard payload["workspaceID"] == nil || payload["workspaceID"] == workspaceID.map(CJ.id) else { throw Abort(.conflict) }
         if payload["action"]?.text == "automate" {
             guard components.rules.count < 128 else { throw Abort(.tooManyRequests) }
-            let rule = try AutomationRule(payload, device: device, state: self, now: .now)
+            let rule = try AutomationRule(payload, device: device, state: self, now: now)
             try preventDuplicatePlan(rule)
             components.rules[rule.id] = try .encoding(rule)
             return
@@ -407,27 +519,23 @@ extension ServerState {
         guard payload["action"]?.text == "pauseRule", let enabled = payload["enabled"]?.boolValue else { throw Abort(.badRequest) }
         guard enabled != rule.enabled, rule.status != .revoked else { throw Abort(.conflict) }
         if enabled {
-            guard rule.spent < rule.budget else { throw Abort(.forbidden) }
-            rule.enabled = true
-            rule.approvedBy = device
-            try preventDuplicatePlan(rule)
-            rule.notification?.reset(at:.now)
-            try rule.validate(self)
-            if let schedule = rule.schedule {
-                rule.next = try AutomationRule.nextTime(schedule, zone: rule.timeZone, weekday: rule.weekday, after: .now)
+            guard rule.spent < rule.budget, rule.version < Int.max else { throw Abort(.forbidden) }
+            try rule.stop(at: now)
+            try rule.reauthorize(in: self, by: device, now: now)
+            if rule.trigger == .schedule, let schedule = rule.schedule {
+                rule.next = try AutomationRule.nextTime(schedule, zone: rule.timeZone, weekday: rule.weekday, after: now)
             }
-            if let dataset = rule.dataset { rule.dataRevision = components.datasets[dataset]?.revision }
+            if let dataset = rule.dataset {
+                guard let revision = components.datasets[dataset]?.revision else { throw Abort(.forbidden) }
+                rule.dataRevision = revision
+            }
+            rule.status = .ready
+            rule.version += 1
+        } else {
+            try rule.stop(at: now)
         }
         rule.editedBy = device
-        rule.version += 1
-        rule.enabled = enabled
-        rule.pending.removeAll()
-        rule.current = nil
         components.sync?[id] = nil
-        rule.clearSync()
-        rule.purposeGrant = nil
-        rule.notification?.reset(at:.now)
-        rule.status = enabled ? .ready : .paused
         components.rules[id] = try .encoding(rule)
     }
 }

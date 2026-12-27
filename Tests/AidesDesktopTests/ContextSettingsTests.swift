@@ -52,7 +52,7 @@ struct ContextSettingsTests {
         #expect(ContextPage.entry(project: nil, initialComponents: false, installation: key) == .installation(key))
         let project = ContextPage.entry(project: UUID(), initialComponents: false, installation: key)
         #expect(project.sidebar == [.projectComponents, .projectMemory, .checks])
-        #expect(ContextPage.manage.sidebar == [.general, .components, .data, .rules, .memory])
+        #expect(ContextPage.components.sidebar == [.general, .components, .data, .rules, .memory])
         var history = ManagementHistory(entry: project)
         #expect(history.leave(.page(.components), available: { _ in true }) == true)
         history.dirty = true
@@ -78,9 +78,63 @@ struct ContextSettingsTests {
             await client.refresh()
             #expect(key.resolve(in: client) == nil)
         }
-        let adding = directory([item.updating("memberAreas", .array([]))])
-        await adding.refresh()
-        #expect(ContextInstallation(item, adding: true).resolve(in: adding) != nil)
+    }
+
+    @Test func memberEditorIsBoundToOnePresentationAndConnection() async throws {
+        let workspace = Workspace(preview: true)
+        workspace.state.areas = [area]
+        workspace.deviceID = UUID()
+        let client = directory([item])
+        let project = directory([item], project: UUID())
+        let replacement = directory([item])
+        await client.refresh()
+        await project.refresh()
+        await replacement.refresh()
+        func editor(_ directory: ComponentClient, _ row: J) -> ContextMemberPresentation? {
+            ContextMemberPresentation(workspace: workspace, area: area.id, client: directory, item: row)
+        }
+        let first = try #require(editor(client, item))
+        let second = try #require(editor(client, item))
+        #expect(first.id != second.id && first.key == second.key)
+        #expect(first.isCurrent(workspace, client))
+        #expect(!first.isCurrent(workspace, replacement))
+        #expect(!first.isCurrent(workspace, project))
+        #expect(editor(project, item) == nil)
+        #expect(editor(client, item.updating("generation", .string(UUID().uuidString))) == nil)
+        #expect(editor(client, item.updating("memberAreas", .array([]))) == nil)
+        client.invalidate()
+        #expect(first.sameScope(workspace, client) && !first.isCurrent(workspace, client))
+        await client.refresh()
+        #expect(first.isCurrent(workspace, client))
+        workspace.deviceID = UUID()
+        #expect(!first.sameScope(workspace, client))
+        workspace.state.areas = []
+        #expect(editor(client, item) == nil)
+    }
+
+    @Test func memberSheetHistoryAndDraftStaySeparateFromTheGrid() throws {
+        let key = ContextInstallation(item)
+        var parent = ManagementHistory(entry: ContextPage.general)
+        #expect(parent.leave(.page(.components), available: { _ in true }) == true)
+        parent.offset = 245
+        var child = ManagementHistory(entry: ContextPage.installation(key))
+        child.dirty = true
+        #expect(child.leave(.close, available: { _ in true }) == false)
+        #expect(child.pending == .close && child.dirty)
+        child.pending = nil
+        child.blocked = true
+        #expect(child.leave(.close, available: { _ in true }) == false)
+        child.blocked = false
+        #expect(child.leave(.page(.accounts(nil)), available: { _ in true }) == false)
+        let pending = try #require(child.pending)
+        #expect(child.leave(pending, discarding: true, available: { _ in true }) == true)
+        let back = try #require(child.target(.back, available: { _ in true }))
+        #expect(child.leave(back, available: { _ in true }) == true)
+        #expect(child.page == .installation(key))
+        #expect(child.leave(.close, available: { _ in true }) == true)
+        #expect(parent.page == .components && parent.offset == 245)
+        #expect(parent.previous(ifMatching: .general) == 0)
+        #expect(parent.target(.forward, available: { _ in true }) == nil)
     }
 
     @Test func projectSummaryNarrowsOperationsToThoseAvailableOnTheConnection() {
@@ -121,7 +175,7 @@ struct ContextSettingsTests {
     }
 
     @Test func settingsPromptsAreBilingual() {
-        for key in ["Area details", "Choose Manage components to add your first component.",
+        for key in ["Area details", "No components added",
                     "Use 1 to 80 characters after trimming spaces.", "Unavailable in this project",
                     "Choose an Area for this project", "Remove folder access?", "Area data",
                     "Check the source and page for this widget."] {
@@ -160,7 +214,7 @@ extension ContextSettingsTests {
                     await client.refresh()
                     let size = NSSize(width: width, height: height)
                     let root = ContextManagement(workspace: workspace, areaID: area.id, projectID: nil, installation: nil,
-                                                 initialComponents: components, browse: nil, directory: client)
+                                                 initialComponents: components, directory: client)
                         .frame(width: size.width, height: size.height)
                         .defaultAppStorage(preferences)
                         .environment(\.desktopTypography, type)
@@ -222,7 +276,7 @@ extension ContextSettingsTests {
                 let client = directory([item], bindings: [grant()], project: projectID)
                 await client.refresh()
                 let root = ContextManagement(workspace: workspace, areaID: area.id, projectID: projectID,
-                                             installation: nil, initialComponents: false, browse: nil, directory: client)
+                                             installation: nil, initialComponents: false, directory: client)
                     .frame(width: size.width, height: size.height).defaultAppStorage(preferences)
                     .environment(\.desktopTypography, type)
                     .environment(\.colorScheme, narrow ? .dark : .light)
@@ -243,11 +297,13 @@ extension ContextSettingsTests {
                     var found = Set<String>()
                     repeat {
                         try await Task.sleep(for: .milliseconds(90))
-                        host.layoutSubtreeIfNeeded()
+                        let top = window.attachedSheet ?? window
+                        guard let surface = top.contentView else { continue }
+                        surface.layoutSubtreeIfNeeded()
                         _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
-                        _ = host.accessibilityHitTest(window.convertPoint(toScreen: .init(x: 20, y: 20)))
+                        _ = surface.accessibilityHitTest(top.convertPoint(toScreen: .init(x: 20, y: 20)))
                         var seen = Set<ObjectIdentifier>()
-                        var nodes: [AnyObject] = [host]
+                        var nodes: [AnyObject] = [surface]
                         while let node = nodes.popLast(), seen.count < 800 {
                             guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
                             if let key = node.accessibilityIdentifier?() {
@@ -296,13 +352,20 @@ extension ContextSettingsTests {
                 } else {
                     try await checkToolbar()
                     try await press("context-settings-square.stack.3d.up")
-                    try await press("area-component-management")
+                    _ = try await control("area-add-components")
                     _ = try await control("context-area-members")
-                    try capture("manage-980-en-light")
+                    try capture("members-980-en-light")
+                    for exit in ["done", "arrow.left"] {
+                        try await press("area-manage-" + installation)
+                        _ = try await control("context-member-settings-done")
+                        try await press("context-member-settings-" + exit)
+                        _ = try await control("area-add-components")
+                        #expect(client.members == [item])
+                    }
                     try await press("context-settings-arrow.left")
-                    _ = try await control("area-component-management")
+                    _ = try await control("context-settings-arrow.right")
                     try await press("context-settings-arrow.right")
-                    _ = try await control("context-area-members")
+                    _ = try await control("area-add-components")
                 }
                 #expect(window.attachedSheet == nil)
             }

@@ -33,7 +33,16 @@ final class ComponentClient {
         let projects = Set(connector.strings("projects"))
         return projects.contains(project.uuidString) && Set(page.strings("projects")).isSubset(of:projects)
     }
-    private(set) var catalog: ComponentJSON?
+    @ObservationIgnored private var layoutQueue: WidgetLayoutQueue?
+    var widgetLayout: WidgetLayoutQueue {
+        if let layoutQueue { return layoutQueue }
+        let queue = WidgetLayoutQueue(client: self)
+        layoutQueue = queue
+        return queue
+    }
+    private(set) var catalog: ComponentJSON? {
+        didSet { layoutQueue?.catalogChanged() }
+    }
     private(set) var message: String?
     private(set) var busy = false
     var mastoBookmarks = [MastoTileState.Grant:MastoTileState.Event]()
@@ -185,9 +194,14 @@ final class ComponentClient {
             guard let nextRevision = next["revision"]?.intValue, next["installations"]?.arrayValue != nil else {
                 throw ServerError.invalidResponse
             }
-            if revision != nextRevision { epoch = UUID() }
+            let sameWorkspace = catalog?["workspaceID"] == next["workspaceID"]
+            if revision != nextRevision || !sameWorkspace ||
+                catalog?["componentsAlwaysOn"] != next["componentsAlwaysOn"] ||
+                catalog?["areaEnabled"] != next["areaEnabled"] || catalog?["componentPause"] != next["componentPause"] {
+                epoch = UUID()
+            }
             let packages = next.items("installations").map { item in
-                guard !item.flag("invalid"), item["locales"] == nil, let stamp = item["localeStamp"],
+                guard sameWorkspace, !item.flag("invalid"), item["locales"] == nil, let stamp = item["localeStamp"],
                       let old = cached.first(where: { $0.fieldID == item.fieldID && $0["localeStamp"] == stamp &&
                         $0["generation"] == item["generation"] && $0["digest"] == item["digest"] }) else { return item }
                 return item.updating("locales", old["locales"])
@@ -211,6 +225,11 @@ final class ComponentClient {
     }
 
     func request(_ action: String, _ fields: Payload = [:], waitingForApple: Bool = false) async throws -> ComponentJSON {
+        // Even a stale editor or replayed command must not write either
+        // retired switch to a host which still accepts it.
+        guard action != "areaEnabled", action != "componentEnabled" else {
+            throw ServerError.response(status: 409, message: Self.hostUpdateHint)
+        }
         let start = epoch
         try Task.checkCancellation()
         var payload = fields
@@ -247,6 +266,15 @@ final class ComponentClient {
             // still busy, without retrying a mutation or following a new lease.
             if epoch == start, !Task.isCancelled, !(error is CancellationError) {
                 if action == "activate", let receipt = try? await request("activationReceipt", payload) {
+                    await refresh(force: true)
+                    return receipt
+                }
+                if action == "widgetLayout", payload["layoutVersion"] == .number(2),
+                   let requestID = payload["requestID"], let area = payload["area"],
+                   let workspace = payload["workspaceID"],
+                   let receipt = try? await request("widgetLayoutReceipt", [
+                       "requestID": requestID, "area": area, "workspaceID": workspace
+                   ]) {
                     await refresh(force: true)
                     return receipt
                 }
@@ -307,7 +335,8 @@ final class ComponentClient {
     /// The host holds the verifier and credentials. A new host sends the
     /// browser to the initiating Mac, which returns the callback exactly once.
     func signIn(_ fields: Payload, at expected: Int, profile: ComponentJSON? = nil,
-                session: ComponentOAuthSession? = nil, exchanging: () -> Void = {},
+                session: ComponentOAuthSession? = nil, presentation: AppLinkBrowser.Presentation? = nil,
+                exchanging: () -> Void = {},
                 connected: (UUID) -> Void = { _ in }, open: (URL) -> Bool) async throws -> Bool {
         guard !busy, revision == expected, let workspace = catalog?["workspaceID"],
               fields["workspaceID"] == workspace, fields["method"] == .string("oauth"),
@@ -391,10 +420,10 @@ final class ComponentClient {
             let target: String?
             if appLink, profile?.fieldID == "xero" {
                 let signIn = try XeroSignIn(url: url, selected: fields["scopes"])
-                target = try await waitForResponse(lookup:lookup,session:session) { try await signIn.receive() }
+                target = try await waitForResponse(lookup:lookup,session:session) { try await signIn.receive(from: presentation) }
             } else if appLink {
                 let signIn = try TraktSignIn(url:url)
-                target = try await waitForResponse(lookup:lookup,session:session) { try await signIn.receive() }
+                target = try await waitForResponse(lookup:lookup,session:session) { try await signIn.receive(from: presentation) }
             } else {
                 guard open(url) else { throw ComponentAccountAccess.Failure.browser }
                 if let listener {
@@ -509,6 +538,8 @@ final class ComponentClient {
         let matches = bindings.filter { $0.fieldID == original.fieldID }
         guard matches.count == 1, let current = matches.first, current.flag("enabled"),
               current.items("projects").isEmpty, current["widgetLayout"]?.flag("hidden") != true,
+              layoutQueue?.grid?[current.fieldID]?.hidden != true,
+              layoutQueue?.isPlacing(current.fieldID) != true,
               current.updating("widgetLayout", nil) == original.updating("widgetLayout", nil),
               !pagePresentation(current).needsReview else { throw CancellationError() }
         return current
@@ -593,7 +624,8 @@ struct ComponentPagePresentation {
 
     struct ReviewRequired: LocalizedError {
         var errorDescription: String? {
-            L10n.text("The connector changed. Open Configure components in Area Settings, check the connection, then edit and save this view or widget again.")
+            ccText("The connector changed. Open Area Settings → Components, check the connection, then edit and save this view or widget again.",
+                   "连接器已更改。请打开「领域设置 → 组件」核对连接，然后编辑并重新保存此页面或小组件。")
         }
     }
 }
@@ -608,7 +640,10 @@ extension ComponentClient {
             return ComponentPagePresentation(label: names.joined(separator: "\n"), needsReview: review,
                 sourceSummary: details.joined(separator: "\n"))
         }
-        if let package, isPaused(package) { return display(review: true) }
+        if !areaEnabled || package.map(isPaused) == true ||
+            (package == nil && (hasLegacyPauseProjection || componentsAlwaysOn)) {
+            return display(review: true)
+        }
         if let issue = accountIssue(for:page) { return display([issue.displayLabel, issue.reason], review:true) }
         guard let id = page["connector"]?.stringValue else {
             return display(review: entry?.strings("requires").contains { $0.hasPrefix("connector:") } == true)
@@ -696,9 +731,9 @@ extension ComponentClient {
         bindings.filter { item in
             guard item.text("kind") == kind, item.items("projects").isEmpty else { return false }
             if item.flag("enabled"), !pagePresentation(item).needsReview { return true }
-            guard includePlaceholders, areaEnabled, item.flag("configuredEnabled"),
+            guard includePlaceholders, item.flag("configuredEnabled"),
                   let package = installations.first(where: { $0["id"] == item["installation"] }),
-                  package.canJoinArea, isMember(package), !isPaused(package) else { return false }
+                  package.canJoinArea, isMember(package), canUseComponents(for: package) else { return false }
             return accountIssue(for:item) != nil
         }.sorted { a, b in
             let left = a["widgetLayout"]?["order"]?.intValue ?? a["order"]?.intValue ?? Int.max

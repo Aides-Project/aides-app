@@ -25,6 +25,59 @@ final class WorkspacePresentation {
     }
 }
 
+struct WorkspaceNotice: Identifiable {
+    let id = UUID()
+    let message: String
+}
+
+/// Pure information only. Acknowledgement and backdrop dismissal never
+/// submit an action, retry a request, or clear a later workspace error.
+struct WorkspaceInformationSheet: View {
+    let message: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        WorkspaceInformationContent(message: message) { dismiss() }
+            .presentationSizing(.fitted)
+            .modalBackdropDismiss()
+    }
+}
+
+/// The presenter owns exactly one backdrop registration. AppKit's manual
+/// sheets supply their own close action instead of SwiftUI's dismiss value.
+struct WorkspaceInformationContent: View {
+    let message: String
+    let close: @MainActor () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Aides")
+                .desktopUIFont(.title3, weight: .semibold)
+                .accessibilityAddTraits(.isHeader)
+            ViewThatFits(in: .vertical) {
+                detail.fixedSize(horizontal: false, vertical: true)
+                ScrollView { detail }.scrollBounceBehavior(.basedOnSize)
+            }
+            .frame(maxHeight: 240)
+            HStack {
+                Spacer()
+                Button(L10n.text("OK"), action: close)
+                    .buttonStyle(.desktopFlatProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 280, idealWidth: 380, maxWidth: 460)
+        .onExitCommand { close() }
+    }
+
+    private var detail: some View {
+        Text(verbatim: message).desktopUIFont(.body)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct WorkspaceWindowAnchor: NSViewRepresentable {
     let owner: WorkspacePresentation
 
@@ -125,11 +178,29 @@ private struct ManagementFocusAnchor: NSViewRepresentable {
 
 /// An asynchronous handoff must not cross either a workspace switch or a
 /// replacement connection to the same workspace.
-struct WorkspaceRouteLease: Equatable {
+struct WorkspaceRouteLease: Hashable {
     let workspace: UUID?
     let device: UUID?
     let reset: Int
     let connection: Int
+}
+
+extension WorkspaceRouteLease {
+    @MainActor init(_ source: Workspace) {
+        self.init(workspace: source.currentWorkspaceID, device: source.deviceID,
+                  reset: source.workspaceResetRevision, connection: source.connectionRevision)
+    }
+}
+
+extension View {
+    /// Retire a press from the old connection without remounting the form,
+    /// dropping an unsaved draft, or clearing the current search.
+    func workspaceBackdrop(lease: WorkspaceRouteLease, disabled: Bool = false,
+                           close: @escaping @MainActor () -> Void) -> some View {
+        background {
+            Color.clear.modalBackdropCard(level: 0, disabled: disabled, perform: close).id(lease)
+        }
+    }
 }
 
 struct WorkspaceRouteQueue {

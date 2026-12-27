@@ -25,7 +25,8 @@ struct SidebarDestinationTests {
                     "memberAreas": .array(member ? [.string(area.uuidString)] : [])])
             }
             return .object(["revision": .number(Double(revision)), "workspaceID": .string(workspace.uuidString),
-                            "memberships": .bool(true), "componentPause": .number(1), "installations": .array(packages), "bindings": .array(views)])
+                            "memberships": .bool(true), "areaEnabled": .bool(true), "componentPause": .number(1),
+                            "installations": .array(packages), "bindings": .array(views)])
         }
     }
 
@@ -63,7 +64,7 @@ struct SidebarDestinationTests {
             #expect(page.matches(client, in: host.area))
             #expect(!page.matches(client, in: UUID()))
             let target = try #require(page.installation)
-            #expect(target.id == page.id && target.generation == host.generation.uuidString && !target.adding)
+            #expect(target.id == page.id && target.generation == host.generation.uuidString)
             #expect(ContextPage.entry(project: nil, initialComponents: false, installation: target) == .installation(target))
         }
         host.generation = UUID()

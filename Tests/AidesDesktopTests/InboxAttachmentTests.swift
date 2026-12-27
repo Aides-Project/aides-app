@@ -102,12 +102,13 @@ import Testing
     @Test(.enabled(if:ProcessInfo.processInfo.environment["AIDES_INBOX_ATTACHMENT_FIXTURES"] != nil))
     func archiveAndHostOutputs() throws {
         let root = URL(fileURLWithPath:try #require(ProcessInfo.processInfo.environment["AIDES_INBOX_ATTACHMENT_FIXTURES"]))
+        let unpacked = try UnpackedComponentFixture(at: root)
         func read(_ file:String) throws -> ComponentJSON {
             try JSONDecoder().decode(ComponentJSON.self,from:Data(contentsOf:root.appending(path:file+".json")))
         }
         let locales = try ["en":read("locales/en"),"zh-Hans":read("locales/zh-Hans")]
         for profile in ["fastmail","outlook","icloud","imap","gmail"] {
-            let connector = try read("connector/" + profile)
+            let connector = try unpacked.connector(profile)
             let output = try read("mailattach-" + profile)
             let parts = try InboxAttachments(output:output["attachments"] ?? .null,row:row,binding:binding,epoch:epoch)
             let choice = try #require(parts.choices.first)

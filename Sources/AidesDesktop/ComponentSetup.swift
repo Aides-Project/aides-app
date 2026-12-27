@@ -8,6 +8,7 @@ struct ComponentSetupNavigation: Sendable {
 extension EnvironmentValues {
     @Entry var componentSetupNavigation: ComponentSetupNavigation?
     @Entry var componentSetupFooter = false
+    @Entry var insideWidgetGallery = false
 }
 
 /// Short IDs are shared by forks. Confirm both the installation and its exact
@@ -240,6 +241,8 @@ struct ComponentSetupFlow: View {
             }
         }
         .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $pending) { leave($0, discard: true) }
+        .modalBackdropDismiss(lease: WorkspaceRouteLease(workspace),
+                              disabled: blocked || pending != nil || creating) { leave(.close) }
         .onPreferenceChange(ActivationMembershipKey.self) { joined = $0 }
         .onPreferenceChange(ActivationFooterKey.self) { primary = $0 }
         .onAppear {
@@ -259,7 +262,6 @@ struct ComponentNextStep: View {
     let target: ComponentSetupTarget
     let open: (WorkspacePage) -> Void
     var ready: [ComponentJSON]? = nil
-    @ViewState private var layout: WidgetLayoutDraft?
 
     var body: some View {
         let active = client.bindings.filter { binding in
@@ -273,28 +275,20 @@ struct ComponentNextStep: View {
         }
         let pages = active.filter { $0.text("kind") == "view" && !client.pagePresentation($0).needsReview }
         let widgets = active.filter { $0.text("kind") == "widget" && !client.pagePresentation($0).needsReview }
-        if !active.isEmpty, client.areaEnabled, let package = client.installations.first(where: target.matches),
-           client.isMember(package), !client.isPaused(package) {
+        if !active.isEmpty, let package = client.installations.first(where: target.matches),
+           client.isMember(package), client.canUseComponents(for: package) {
             Section {
                 SettingsActions {
                     ForEach(pages, id: \.fieldID) { page in
                         Button(L10n.text("Open \(client.entryTitle(page))")) {
-                            guard client.isMember(package), !client.isPaused(package),
+                            guard client.installations.contains(package), client.isMember(package), client.canUseComponents(for: package),
                                   client.pages("view").contains(page) else { return }
                             open(.component(page.fieldID))
                         }.accessibilityIdentifier("activation-open-" + page.fieldID)
                     }
-                    if widgets.contains(where: { $0["widgetLayout"]?.flag("hidden") == true }) {
-                        Button(ccText("Add to Dashboard…", "添加到仪表板…")) {
-                            guard client.areaEnabled, client.isMember(package), !client.isPaused(package),
-                                  widgets.contains(where: { client.bindings.contains($0) && $0["widgetLayout"]?.flag("hidden") == true })
-                            else { return }
-                            layout = WidgetLayoutDraft(client)
-                        }
-                    }
                     if widgets.contains(where: { $0["widgetLayout"]?.flag("hidden") != true }) {
                         Button(L10n.text("Open Dashboard")) {
-                            guard client.areaEnabled, client.isMember(package), !client.isPaused(package),
+                            guard client.installations.contains(package), client.isMember(package), client.canUseComponents(for: package),
                                   widgets.contains(where: { client.bindings.contains($0) && $0["widgetLayout"]?.flag("hidden") != true })
                             else { return }
                             open(.dashboard)
@@ -307,9 +301,38 @@ struct ComponentNextStep: View {
                     }
                 }
             }
-            .sheet(item: $layout) { draft in
-                WidgetLayoutEditor(client: client, draft: draft, configure: nil)
-            }
         }
+    }
+}
+
+/// The gallery can outlive a feature refresh. Pin it to the original installation
+/// and Area, never to a short component name or the currently selected sidebar row.
+@MainActor
+struct ComponentGalleryTarget: Identifiable {
+    let session: DashboardGalleryTarget
+    let installation: ComponentSetupTarget
+    let id: UUID
+
+    static func offersWidgets(_ package: ComponentJSON) -> Bool {
+        ComponentSettingsEntry.list(in: package).contains { $0.kind == "widget" }
+    }
+
+    init?(client: ComponentClient, installation: ComponentSetupTarget, workspace: UUID?) {
+        guard let area = client.area,
+              let session = DashboardGalleryTarget(client: client, area: area, workspace: workspace),
+              client.revision != nil else { return nil }
+        self.session = session
+        self.id = session.id
+        self.installation = installation
+        guard matches(client: client, area: area, workspace: workspace) else { return nil }
+    }
+
+    func matches(client: ComponentClient, area: UUID, workspace: UUID?) -> Bool {
+        guard session.matches(client: client, area: area, workspace: workspace) else { return false }
+        // A transient reload is not a decision to close. The gallery separately
+        // gates its writes on the live catalog and the installation generation.
+        guard client.revision != nil else { return true }
+        guard let item = client.installations.first(where: installation.matches) else { return false }
+        return client.isMember(item) && client.canUseComponents(for: item) && Self.offersWidgets(item)
     }
 }

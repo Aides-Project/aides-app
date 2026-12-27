@@ -19,7 +19,9 @@ import Testing
                         "operations":.array([service,list])])
     }
 
-    @Test func offlineFixturePreservesDataAndTranslatesOnlyDeclaredEnums() throws {
+    @Test(arguments: ["connector", "connectors"])
+    func offlineFixturePreservesDataAndTranslatesOnlyDeclaredEnums(root: String) throws {
+        let minimum = root == "connector" ? "0.8.1" : HostCapability.widgetsAndConnectorsMinimum
         for profile in [ComponentStorageProfile.googledrive,.onedrive] {
             let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
             defer { try? FileManager.default.removeItem(at:folder) }
@@ -34,11 +36,11 @@ import Testing
                 "source":.string("browse"),"fields":.array(["status","type","title"].map(J.string))])])])
             let page = J.object(["entry":.string("views/check.json"),
                                  "requires":.array([.string("connector:" + profile.rawValue)])])
-            let connector = J.object(["id":.string(profile.rawValue),"entry":.string("connector/check.json")])
-            try write("component.json",.object(["minAidesVersion":.string("0.8.1"),"views":.array([page]),
+            let connector = J.object(["id":.string(profile.rawValue),"entry":.string(root + "/check.json")])
+            try write("component.json",.object(["minAidesVersion":.string(minimum),"views":.array([page]),
                                                 "connectors":.array([connector])]))
             try write("views/check.json",view)
-            try write("connector/check.json",definition(profile))
+            try write(root + "/check.json",definition(profile))
             try write("locales/en.json",.object(["ui.status.ok":.string("OK"),"ui.status.partial":.string("Partial"),
                 "ui.type.file":.string("File"),"ui.type.folder":.string("Folder"),"ui.type.custom":.string("Other"),
                 "ui.kind.external":.string("Selected file")]))
@@ -48,6 +50,10 @@ import Testing
             try write("sample.json",.object(["browse":row]))
             let args = ["--component-preview",folder.appending(path:"views/check.json").path,
                         "--component-language","zh-Hans","--fixture",folder.appending(path:"sample.json").path]
+            guard try ComponentVersion.supports(minimum) else {
+                #expect(throws: StorageError.self) { try ComponentPreview.Fixture(arguments: args) }
+                continue
+            }
             let fixture = try ComponentPreview.Fixture(arguments:args)
             let labels = try #require(fixture.driveLabels)
             #expect(fixture.displayData == ["browse":row] && fixture.webDAVOperations.isEmpty)
@@ -79,6 +85,9 @@ import Testing
                      "connector/drive.json":try JSONEncoder().encode(definition(.googledrive))]
         let linked = try #require(StoragePreviewConnector(entry:path,files:files))
         #expect(StoragePreviewConnector(entry:"views/unlinked.json",files:files) == nil)
+        files["connectors/drive.json"] = files["connector/drive.json"]
+        #expect(StoragePreviewConnector(entry:path,files:files) == nil)
+        files["connectors/drive.json"] = nil
         files["component.json"] = Data(#"{"views":[{"entry":"views/files.json","requires":["connector:googledrive","connector:googledriveagent"]}],"connectors":[{"id":"googledrive","entry":"connector/drive.json"}]}"#.utf8)
         #expect(StoragePreviewConnector(entry:path,files:files) == nil)
         let spec = linked.definition

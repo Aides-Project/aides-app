@@ -148,6 +148,7 @@ struct PageLocationSheet: View {
         }
         .padding(18)
         .managementSheetSize(SourcePanel.size(width: 464, height: 472))
+        .modalBackdropDismiss(disabled: submitting) { close(nil) }
         .desktopUIFont(.body).privacySensitive()
         .task {
             if model.directory == nil { await model.load() }

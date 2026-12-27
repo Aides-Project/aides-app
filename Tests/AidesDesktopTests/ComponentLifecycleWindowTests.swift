@@ -54,7 +54,9 @@ final class ComponentLifecycleWindowTests: XCTestCase {
                         CenterRow(item: item, width: 760, first: true, installedList: true)
                             .environment(model).padding(20)
                     } else {
-                        AreaComponentsManager(client: client, area: area, browse: nil, workspace: workspace)
+                        AreaComponentsSection(workspace: workspace, area: area, client: client) { _ in
+                            XCTFail("Removing a component must not open its settings")
+                        }
                     }
                 }
                 .frame(width: 800, height: 780)

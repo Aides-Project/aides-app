@@ -24,7 +24,7 @@ struct ProjectEditSchemaTests {
         _ = try Store(directory: directory, defaultState: initial)
         let store = try Store(directory: directory, defaultState: ServerState())
         let old = try #require(try Store.readExisting(directory: directory))
-        #expect(old.schemaVersion == 6)
+        #expect(old.schemaVersion == 8)
         #expect(old.editRevisions == nil && old.editFolders == nil)
         #expect(old.checkFolders?[project] == initial.checkFolders?[project])
         #expect(try ServerState.migrate(old.workspaceSnapshot(), rows: [:]) == nil)
@@ -38,14 +38,14 @@ struct ProjectEditSchemaTests {
             return binding
         }
         await #expect(throws: (any Error).self) { try await store.update(grant) }
-        #expect(try Store.readExisting(directory: directory)?.schemaVersion == 6)
+        #expect(try Store.readExisting(directory: directory)?.schemaVersion == 8)
         #expect(await store.snapshot().editFolders == nil)
         try await store.auxiliary { _, tx in try tx.write("DROP TRIGGER denyGrant") }
         let selected = try await store.update(grant)
         let binding = try #require(selected)
         let reopened = try Store(directory: directory, defaultState: ServerState())
         let current = await reopened.snapshot()
-        #expect(current.schemaVersion == 7)
+        #expect(current.schemaVersion == 9)
         #expect(current.editFolders?[project]?.binding == binding)
         #expect(try HostWorkspace(directory: directory).identity().id == workspace)
         let live = try Policy().editGrant(project: project, device: owner, state: current,
@@ -58,7 +58,7 @@ struct ProjectEditSchemaTests {
         }
         let closed = try Store(directory: directory, defaultState: ServerState())
         let revoked = await closed.snapshot()
-        #expect(revoked.schemaVersion == 7)
+        #expect(revoked.schemaVersion == 9)
         #expect(revoked.editFolders?[project] == nil)
         #expect(revoked.editRevisions?[project] != nil)
         #expect(revoked.editRevisions?[project] != binding.revision)
@@ -81,6 +81,16 @@ struct ProjectEditSchemaTests {
             _ = try ServerState.migrate(state.workspaceSnapshot(), rows: [:])
         }
         state.schemaVersion = 8
+        #expect(throws: StorageError.self) {
+            _ = try ServerState.migrate(state.workspaceSnapshot(), rows: [:])
+        }
+        state.components.pauseMigrationVersion = 1
+        state.editRevisions = [UUID(): UUID()]
+        #expect(throws: StorageError.self) {
+            _ = try ServerState.migrate(state.workspaceSnapshot(), rows: [:])
+        }
+        state.schemaVersion = 9
+        state.editRevisions = nil
         #expect(throws: StorageError.self) {
             _ = try ServerState.migrate(state.workspaceSnapshot(), rows: [:])
         }
