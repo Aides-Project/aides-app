@@ -78,8 +78,19 @@ struct ComponentSourceActionsTests {
             #expect(actions.selectable.contains(account.fieldID) == (status == "active"))
         }
         let duplicate = await client(for: package, connections: [account, account])
-        let ambiguous = ComponentSourceActions(item: package, entry: "search", client: duplicate, canConnect: false)
+        let ambiguous = ComponentSourceActions(item: package, entry: "search", client: duplicate, canConnect: true)
+        #expect(ambiguous.needsVerification)
+        #expect(!ambiguous.connect)
         #expect(!ambiguous.addSource)
+        let row = JSON.object(["entry": .string("search"), "kind": .string("connector"),
+                               "status": .string("needsChoice"), "reason": .string("account")])
+        let summary = ComponentCapabilitySummary(rows: [row], item: package, client: duplicate,
+                                                 services: .init(["search": .connect]), pending: [])
+        #expect(summary.group(for: row)?.id == "serviceUnknown")
+        duplicate.invalidate()
+        let invalid = ComponentSourceActions(item: package, entry: "search", client: duplicate, canConnect: true)
+        #expect(invalid.needsVerification)
+        #expect(!invalid.connect && !invalid.addSource)
     }
 
     @Test func approvalLimitsDoNotDisableExistingSourcesOrIndependentActions() async {

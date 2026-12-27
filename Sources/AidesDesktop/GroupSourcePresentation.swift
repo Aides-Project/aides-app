@@ -39,6 +39,7 @@ struct ComponentSourceActions {
     let connect: Bool
     let addSource: Bool
     private(set) var selectable = Set<String>()
+    private(set) var needsVerification = false
 
     @MainActor init(item: ComponentJSON, entry: String, client: ComponentClient, canConnect: Bool) {
         guard let connector = item["connectors"]?[entry] else {
@@ -54,18 +55,24 @@ struct ComponentSourceActions {
             addSource = true
             return
         }
+        // A missing catalog or an ambiguous identity is not proof that the
+        // user needs to sign in again. Never borrow a sibling installation.
         let rows = client.connections
-        let counts = Dictionary(grouping: rows, by: \.fieldID)
+        let counts = Dictionary(grouping: rows, by: { UUID(uuidString: $0.fieldID) })
         let declarations = Set(declared.map(\.fieldID))
-        let scoped = rows.filter { row in
-            UUID(uuidString: row.fieldID) != nil && counts[row.fieldID]?.count == 1 &&
-            row.text("installation") == item.fieldID && row.text("entry") == entry &&
-            (row["declaration"] == nil || declarations.contains(row.text("declaration")))
+        let matching = rows.filter {
+            $0.text("installation") == item.fieldID && $0.text("entry") == entry
         }
-        connections = scoped
-        connect = canConnect && scoped.isEmpty
+        let scoped = matching.filter { row in
+            guard let id = UUID(uuidString: row.fieldID), counts[id]?.count == 1 else { return false }
+            return row["declaration"] == nil || declarations.contains(row.text("declaration"))
+        }
+        let current = client.installations.contains(item) && client.catalog?["connections"]?.arrayValue != nil
+        needsVerification = !current || matching.count != scoped.count
+        connections = current ? scoped : []
+        connect = canConnect && scoped.isEmpty && !needsVerification
         let service = ServiceResourceSelection(connector: connector, entry: entry, installation: item.fieldID)
-        let eligible = scoped.filter {
+        let eligible = connections.filter {
             client.accountStatus($0.fieldID) == .active && (service?.accepts($0) ?? true)
         }
         selectable = Set(eligible.map(\.fieldID))

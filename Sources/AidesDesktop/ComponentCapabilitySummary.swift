@@ -111,6 +111,7 @@ struct ComponentCapabilitySummary {
                     guard let operation, account["serviceOperations"] != nil else { return true }
                     return account.strings("serviceOperations").contains(operation)
                 }) { return "chooseAccount" }
+                if actions?.needsVerification == true { return "serviceUnknown" }
                 if actions?.connections.isEmpty == false { return "accountReview" }
                 switch services.access(entry: entry) {
                 case .approval: return "approval"

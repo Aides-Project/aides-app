@@ -108,6 +108,10 @@ struct ComponentEntrySettings: View {
                 creatingAccount = AccountRequest(revision: revision)
             }
             .accessibilityIdentifier("component-connect-" + item.fieldID + "-" + id)
+        } else if actions.needsVerification {
+            Text(ccText("Could not verify account access. Reload before choosing a source.",
+                        "无法核实账户权限，请重新载入后再选择来源。"))
+                .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
         } else if connector == nil {
             Text(L10n.text("Unavailable")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         } else if !actions.addSource && actions.connections.isEmpty && bound.isEmpty {
@@ -568,36 +572,43 @@ struct ComponentBindingEditor: View {
     }
     private var gitHubApp: Bool { gitHub && selectedAccount?.text("method") == "oauth" }
     private var accounts: [ComponentJSON] {
-        if vercel { return client.availableAccounts.filter { vercelGrant?.accepts($0) == true } }
+        let available: [ComponentJSON]
+        if connector?.items("connections").isEmpty == false {
+            let scope = ComponentSourceActions(item: item, entry: entry.fieldID, client: client, canConnect: false)
+            available = scope.connections.filter { client.accountStatus($0.fieldID) == .active }
+        } else {
+            available = client.availableAccounts
+        }
+        if vercel { return available.filter { vercelGrant?.accepts($0) == true } }
         if gitHub {
-            return client.availableAccounts.filter {
+            return available.filter {
                 GitHubRepositoryDirectory.account($0,installation:item.fieldID) && ($0["method"] == nil || item.isOfficial)
             }
         }
-        if let standard { return client.availableAccounts.filter(standard.accepts) }
-        if let serviceResources { return client.availableAccounts.filter(serviceResources.accepts) }
+        if let standard { return available.filter(standard.accepts) }
+        if let serviceResources { return available.filter(serviceResources.accepts) }
         if cloudflare {
-            return client.availableAccounts.filter {
+            return available.filter {
                 CloudflareConnection.account($0,installation:item.fieldID,official:item.isOfficial)
             }
         }
         if notion {
-            return client.availableAccounts.filter { $0["installation"] == item["id"] && NotionConnection.matches($0) }
+            return available.filter { $0["installation"] == item["id"] && NotionConnection.matches($0) }
         }
         if driveAgent {
-            return client.availableAccounts.filter { GoogleDrivePurpose.matchesAgent($0,installation:item.fieldID) }
+            return available.filter { GoogleDrivePurpose.matchesAgent($0,installation:item.fieldID) }
         }
         if gmail {
             let route: MailConsent = gmailAgent ? .gmailagent : .gmail
             guard item.isOfficial, item["manifest"]?.fieldID == "email",
                   route.matches(ComponentAccountDraft.declarations(connector)) else { return [] }
-            return client.availableAccounts.filter {
+            return available.filter {
                 $0.text("installation") == item.fieldID && route.matches($0) && route.valid($0.strings("scopes"))
             }
         }
-        if let storage { return storage.accounts(in:client.availableAccounts,installation:item.fieldID) }
-        if let mail { return mail.accounts(in:client.availableAccounts,installation:item.fieldID) }
-        return client.availableAccounts.filter { $0.text("installation") == item.fieldID && $0.text("entry") == entry.fieldID && (oauthMail?.matches($0) ?? true) }
+        if let storage { return storage.accounts(in:available,installation:item.fieldID) }
+        if let mail { return mail.accounts(in:available,installation:item.fieldID) }
+        return available.filter { $0.text("installation") == item.fieldID && $0.text("entry") == entry.fieldID && (oauthMail?.matches($0) ?? true) }
     }
     private var selectedAccount: ComponentJSON? {
         accounts.first { $0.fieldID == draft.value.text("connection") }
