@@ -29,11 +29,18 @@ struct OfflinePlanningProbe {
         var verified = 0
         var elapsedMS = 0
         var loaded = false
+        var visible = [String:String]()
+        var receipts = [ResultRow]()
+    }
+    struct ResultRow: Encodable {
+        let account: String
+        let text: String
     }
     struct Sample: Encodable {
         let id: String
         var steps = [Step]()
         var reply = ""
+        var delivered = [ResultRow]()
         var reads = 0
         var calls = 0
         var revisions = [Int]()
@@ -146,6 +153,10 @@ struct OfflinePlanningProbe {
             registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
         var loop = AgentLoop()
         var sample = Sample(id: row.id)
+        func account(_ binding: UUID) -> String? {
+            let name = state.components.settings[binding]?["name"]?.text
+            return (row.accounts ?? ["Maple"]).first { $0 + " ledger" == name }
+        }
         while case let .lookup(deadline) = loop.next(eligible: turn.needsLookup, consumed: turn.calls,
             reads: turn.reads, now: .now, deadline: turn.deadline) {
             let plan = try turn.plan(.lookup, model: f.model)
@@ -155,18 +166,23 @@ struct OfflinePlanningProbe {
             let start = Date()
             var step = Step(input: try plan.input.reviewableText(), bytes: plan.trace.estimatedBytes)
             step.loaded = turn.items.contains { $0.kind == .skill }
+            let before = Set((await latest()).components.receipts.keys)
+            let menu = plan.input.blocks.filter { $0.kind == .progress && $0.label.hasSuffix(" · catalog") }
+                .map(\.text).joined(separator:"\n")
+            for operation in turn.catalog.operations {
+                guard let name = account(operation.binding.id) else { continue }
+                let pattern = #"\b"# + NSRegularExpression.escapedPattern(for:operation.handle) + #"-[0-9a-fA-F]{8}\b"#
+                if let range = menu.range(of:pattern,options:.regularExpression) {
+                    step.visible[name] = String(menu[range])
+                }
+            }
             do {
                 if let script {
                     // Only explicit scripted runs translate a display name to this attempt's handle.
                     let command = try #require(script.dropFirst(sample.steps.count).first)
                     var output = String(decoding: try JSONEncoder.sortedComponent(command), as: UTF8.self)
-                    for name in row.accounts ?? ["Maple"] {
-                        let pattern = #"o[0-9]+-[0-9a-fA-F]{8} "# + NSRegularExpression.escapedPattern(for: name) + " ledger · "
-                        if let range = step.input.range(of: pattern, options: .regularExpression),
-                           let handle = step.input[range].split(separator: " ").first {
-                            output = output.replacingOccurrences(of: "\"@" + name + "\"",
-                                                                 with: "\"" + handle + "\"")
-                        }
+                    for (name, handle) in step.visible {
+                        output = output.replacingOccurrences(of: "\"@" + name + "\"",with:"\"" + handle + "\"")
                     }
                     step.output = output
                 } else if #available(macOS 27.0, *) {
@@ -194,6 +210,17 @@ struct OfflinePlanningProbe {
                 if step.status == "started" { step.status = "observerError " + String(describing: type(of: error)) }
             }
             step.elapsedMS = Int(Date().timeIntervalSince(start) * 1000)
+            // A reply may echo a sample identifier from history. Count only
+            // newly created host excerpts for this task and exact binding.
+            for (id,receipt) in (await latest()).components.receipts where !before.contains(id) &&
+                receipt["source"] == .string("agent") && receipt["task"]?.uuid == claim.run.id &&
+                receipt["status"] == .string("excerpt") {
+                let binding = try #require(receipt["binding"]?.uuid)
+                let name = try #require(account(binding))
+                let preview = try #require(receipt["preview"]?.text)
+                try #require(receipt["resultDigest"]?.text == LocalImport.digest(Data(preview.utf8)))
+                step.receipts.append(ResultRow(account:name,text:preview))
+            }
             step.reads = turn.reads
             sample.steps.append(step)
             if !step.accepted { break }
@@ -202,6 +229,12 @@ struct OfflinePlanningProbe {
         let end = await latest()
         try DispatchPolicy(claim: claim, model: f.model, plan: final, registry: chat.registry).validate(end)
         sample.reply = try final.input.reviewableText()
+        for cite in final.trace.sources where cite.kind == .reference &&
+            cite.location.position.hasPrefix("operation/") {
+            let binding = try #require(account(cite.location.id))
+            let block = try #require(final.input.blocks.first { $0.citation == cite.id })
+            sample.delivered.append(.init(account:binding,text:block.text))
+        }
         sample.calls = turn.calls
         sample.reads = turn.reads
         sample.revisions = end.components.datasets.values.map(\.revision).sorted()
