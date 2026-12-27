@@ -68,28 +68,55 @@ extension TurnPreparation {
             }
             return ProjectToolResult(observation: ProjectToolResult.receipt(plan, local: local))
         }
-        let planning = try offer.planning(message, pin: pin, model: model, state: await gateway.store.snapshot())
-        var policy = DispatchPolicy(claim: claim, model: model, plan: planning, registry: registry)
-        policy.clock = clock
-        policy.lookupDeadline = deadline
-        try policy.checkDeadline()
-        let response = try await lookup(policy, deadline: deadline)
-        try await gateway.account(response, owner: claim.owner)
-        let state = await gateway.store.snapshot()
-        try policy.validate(state)
-        let grant = try intent.validate(request: pin, run: claim.run, state: state, workspace: registry.workspace)
+        var offsets = [String: Int]()
+        var calls = 0, tokens = 0, reads = 0
         let commands: [ProjectToolEdit]
         do {
-            commands = try offer.commands(from: response.output.text, run: pin.taskID, intent: intent, grant: grant,
-                                          limitedTo: planning.dependencies.projectTool?.includeContents == true ? nil : message.text)
+            while true {
+                try Task.checkCancellation()
+                let current = await gateway.store.snapshot()
+                let consumed = current.consumedLookups(for: pin.taskID)
+                guard case .lookup(let until) = loop.next(eligible: true, consumed: consumed, reads: reads,
+                                                          now: clock.now(), deadline: deadline) else {
+                    throw StorageError("Project planning reached its limit. Review the task and send a new message.")
+                }
+                let planning = try offer.planning(message, pin: pin, model: model, state: current, offsets: offsets)
+                guard let dispatch = planning.dependencies.projectTool else { throw UnconfirmedEffect() }
+                var policy = DispatchPolicy(claim: claim, model: model, plan: planning, registry: registry)
+                policy.clock = clock
+                policy.lookupDeadline = until
+                try policy.checkDeadline()
+                let response = try await lookup(policy, deadline: until)
+                try await gateway.account(response, owner: claim.owner)
+                calls += 1
+                tokens += response.output.inputTokens ?? 0
+                let state = await gateway.store.snapshot()
+                try policy.validate(state)
+                try policy.checkDeadline()
+                let output = response.output.text
+                if let requested = try dispatch.window?.request(output, offer: offer) {
+                    reads += requested.count
+                    let next = offsets.merging(requested) { _, center in center }
+                    guard local, offsets != next, reads <= LookupLimits.readsPerAttempt else {
+                        throw ProjectToolProposal.Invalid()
+                    }
+                    offsets = next
+                    continue
+                }
+                let grant = try intent.validate(request: pin, run: claim.run, state: state, workspace: registry.workspace)
+                commands = try offer.commands(from: output, run: pin.taskID, intent: intent, grant: grant,
+                                              limitedTo: dispatch.includeContents ? nil : message.text,
+                                              window: dispatch.window)
+                try policy.checkDeadline()
+                break
+            }
         } catch is ProjectToolProposal.Invalid {
             // Do not fall through into a different operation, check or component
             // to compensate for an incomplete edit proposal.
             throw StorageError("No files were written. Specify the exact file and unique text to change, or use a local model.")
         }
         try Task.checkCancellation()
-        try policy.checkDeadline()
-        let ready = loop.next(eligible: false, consumed: spent + 1, reads: 1, now: clock.now(), deadline: deadline,
+        let ready = loop.next(eligible: false, consumed: spent + calls, reads: reads, now: clock.now(), deadline: deadline,
                               steps: [.init(id: operation, requires: [])])
         guard case .perform(let id) = ready, id == operation else { throw UnconfirmedEffect() }
         // A review request throws ApprovalWait after its journal entry and wait
@@ -100,6 +127,6 @@ extension TurnPreparation {
         }
         try Task.checkCancellation()
         return ProjectToolResult(observation: ProjectToolResult.receipt(plan, local: local),
-                                 calls: 1, tokens: response.output.inputTokens ?? 0)
+                                 calls: calls, tokens: tokens)
     }
 }

@@ -84,7 +84,8 @@ struct ProjectToolOffer: Sendable {
     }
 
     func commands(from text: String, run: UUID, intent: ProjectEditIntent,
-                  grant: ProjectEditGrant, limitedTo userText: String?) throws -> [ProjectToolEdit] {
+                  grant: ProjectEditGrant, limitedTo userText: String?,
+                  window: ProjectToolWindow? = nil) throws -> [ProjectToolEdit] {
         guard intent.directoryPath == nil else { throw ProjectToolProposal.Invalid() }
         let edits = try ProjectToolProposal.decode(text, nonce: nonce, offered: Set(files.map(\.reference)))
         let operation = try ProjectToolEdit.operation(run: run)
@@ -106,7 +107,7 @@ struct ProjectToolOffer: Sendable {
                       userText.range(of: old, options: .literal) != nil,
                       userText.range(of: new, options: .literal) != nil else { throw ProjectToolProposal.Invalid() }
             }
-            let proposed = try edit.candidate(original: file.original)
+            let proposed = try edit.candidate(original: file.original, visible: window?.excerpt(file)?.range)
             let id = try OperationGateway.operationID(TaskBasis.fingerprint([operation.uuidString, source]))
             let input = ProjectEditInput(id: id, kind: edit.kind, name: source, destination: to, text: proposed)
             return ProjectToolEdit(input: input, offered: file.target, destination: destination)

@@ -7,11 +7,26 @@ extension ProjectToolOffer {
         let offer: ProjectToolOffer
         let local: Bool
         let includeContents: Bool
+        var window: ProjectToolWindow?
 
         private struct Reference: Encodable {
             let ref: String
             let path: String
             let original: String?
+            var excerpt: String?
+            var offset: String?
+            var bytes: String?
+        }
+
+        private var contentGuide: String {
+            guard includeContents else {
+                return "Contents withheld. Use only exact old and new strings from the user, or propose creation if requested."
+            }
+            guard window != nil else { return "The original field contains the complete file. Absent means a new slot." }
+            return """
+            original is a complete file. excerpt is only a fragment, with UTF-8 byte offset and total file bytes. Neither field means a new slot. Only replace unique text visible in the current fragment.
+            If needed, instead of edits, request a fragment centered on a zero-based byte offset or first literal match. Return only {"offer":"\(offer.nonce)","read":[{"ref":"F1","offset":"8192"},{"ref":"F2","find":"heading"}]}. Use 1 to \(LookupLimits.batchSize.upperBound) distinct refs with excerpts. No other keys.
+            """
         }
 
         private var instructions: String {
@@ -21,18 +36,23 @@ extension ProjectToolOffer {
             Return only one JSON object {"offer":"\(offer.nonce)","edits":[...]} with all requested edits. Use each ref exactly once, including move destinations. No prose, markdown or extra keys.
             Allowed rows: {"ref":"F1","op":"modify","old":"unique exact text","new":"replacement"}, {"ref":"F2","op":"create","new":"content"}, {"ref":"F3","op":"move","to":"F4"}, {"ref":"F5","op":"delete"}.
             Modify with one exact, minimal, unambiguous substitution per file. Preserve unrelated edits. Use old="" only if the whole original is empty.
-            \(includeContents ? "The original field contains the complete file. Absent means a new slot." : "Contents withheld. Use only exact old and new strings from the user, or propose creation if requested.")
+            \(contentGuide)
             If unclear, return {"offer":"\(offer.nonce)","edits":[]}.
             """
         }
 
         func input(for pin: ContextRequest, message: ModelMessage, state: ServerState) throws -> ModelContext {
-            guard let intent = pin.editIntent, local || (!includeContents && !intent.needsDiscovery &&
+            guard let intent = pin.editIntent, window == nil || (local && includeContents),
+                  local || (!includeContents && !intent.needsDiscovery &&
                 pin.selection?.lookup == true && pin.basis?.approvedCloud == true) else { throw OperationGateway.Denied() }
             let references = try offer.files.map { file in
                 let path = file.target.path.value
                 guard intent.includes(path), local || message.text.range(of: path, options: .literal) != nil else {
                     throw OperationGateway.Denied()
+                }
+                if let excerpt = try window?.excerpt(file), let original = file.original {
+                    return Reference(ref: file.reference, path: path, original: nil, excerpt: excerpt.text,
+                                     offset: String(excerpt.range.lowerBound), bytes: String(original.utf8.count))
                 }
                 return Reference(ref: file.reference, path: path, original: includeContents ? file.original : nil)
             }
@@ -77,11 +97,25 @@ extension ProjectToolOffer {
     }
 
     /// Except for an explicitly continued user request, no history, preferences, attachments, workspace search results or prior
-    /// model output in the editing step. Never truncate a file to fit.
-    func planning(_ message: ModelMessage, pin: ContextRequest, model: ModelProfile, state: ServerState) throws -> ContextPlan {
+    /// model output in the editing step. A fragment is never presented as a full file.
+    func planning(_ message: ModelMessage, pin: ContextRequest, model: ModelProfile, state: ServerState,
+                  offsets: [String: Int] = [:]) throws -> ContextPlan {
         let local = model.kind.isLocal
-        for include in local ? [true, false] : [false] {
-            let dispatch = Dispatch(offer: self, local: local, includeContents: include)
+        var options = [Dispatch]()
+        if local {
+            let bytes = files.reduce(0) { $0 + ($1.original?.utf8.count ?? 0) }
+            if offsets.isEmpty, bytes <= ProjectEditBudget.directFileBytes {
+                options.append(.init(offer: self, local: true, includeContents: true))
+            }
+            for width in [4096, 2048, 1024, 512, 256, 128] {
+                guard files.contains(where: { ($0.original?.utf8.count ?? 0) > width }),
+                      files.count * width <= ProjectEditBudget.directFileBytes else { continue }
+                options.append(.init(offer: self, local: true, includeContents: true,
+                                     window: .init(width: width, offsets: offsets)))
+            }
+        }
+        if offsets.isEmpty { options.append(.init(offer: self, local: local, includeContents: false)) }
+        for dispatch in options {
             let input = try dispatch.input(for: pin, message: message, state: state)
             guard ContextBudget(model: model, purpose: .reply).accommodates(input) else { continue }
             var dependencies = PlanDependencies(local: local, scopeRevision: pin.scope.revision,

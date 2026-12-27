@@ -51,7 +51,7 @@ struct ProjectToolProposal: Sendable {
 
     /// Literal byte matching deliberately rejects canonical Unicode aliases and
     /// overlapping occurrences. Preserve the outer bytes, BOM and line style.
-    func candidate(original: String?) throws -> String? {
+    func candidate(original: String?, visible: Range<Int>? = nil) throws -> String? {
         guard kind == .modify else {
             guard (kind == .create) == (original == nil) else { throw Invalid() }
             return new
@@ -80,6 +80,13 @@ struct ProjectToolProposal: Sendable {
         let search = Data(needle.utf8)
         guard !search.isEmpty, let range = bytes.range(of: search),
               bytes.range(of: search, in: (range.lowerBound + 1)..<bytes.endIndex) == nil else { throw Invalid() }
+        // A fragment can authorize a local substitution only inside the bytes
+        // the model actually saw. Match uniqueness is always file-wide.
+        if let visible {
+            let skip = prefix.utf8.count
+            guard visible.lowerBound <= range.lowerBound + skip, range.upperBound + skip <= visible.upperBound
+            else { throw Invalid() }
+        }
         var revised = bytes
         revised.replaceSubrange(range, with: replacement.utf8)
         // A replacement ending at EOF must preserve the existing final newline.
