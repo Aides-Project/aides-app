@@ -31,6 +31,8 @@ struct LookupScopeTests {
         #expect(LookupIntent("请对照日报.md与周报.md。").filenames == ["日报.md","周报.md"])
         #expect(LookupIntent("查阅Alpha.md和周报.md并说明变化。").filenames == ["alpha.md","周报.md"])
         #expect(LookupIntent("请用日报.md而非周报.md。").filenames == ["日报.md"])
+        #expect(LookupIntent("请用「日报.md和周报.md」。").conflictingNames)
+        #expect(!LookupIntent("请用「日报.md」和「周报.md」。").conflictingNames)
         #expect(LookupIntent("请打开日报.md或周报.md。").suspended)
         #expect(LookupIntent("查阅日报.md如果替代周报.md。").suspended)
         #expect(!LookupScope("请在不使用任何方法的情况下查阅项目资料。").permitsMethod)
@@ -69,7 +71,7 @@ struct LookupScopeTests {
     }
 
     @Test(arguments: ["查阅其他备料.md。", "请用备料.md或者Broken.md。", "改写‘查阅备料.md’。",
-                      "查阅备料.md，别打开备料.md。",
+                      "查阅备料.md，别打开备料.md。","请查阅「项目内的备料.md」。",
                       "请对照备料.md和不存在的备料.md。", "Do not open 备料.md or use any methods."])
     func uncertainAdjoiningNamesNeverFallBack(_ question: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

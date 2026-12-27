@@ -83,6 +83,12 @@ struct LookupIntent {
         }
         suspended = suspended || replacing
         conflictingNames = !filenames.isDisjoint(with:excluded)
+        if quoted, !unsplitNames.isEmpty {
+            // A quoted title is one literal address. Never open two shorter
+            // titles when the user quoted a single unavailable compound name.
+            let outer = RecallPolicy.direct(original).lowercased()
+            if unsplitNames.contains(where: { !outer.contains($0) }) { conflictingNames = true }
+        }
         filenames.subtract(excluded)
         if !excluded.isEmpty && filenames.isEmpty { documents = false; methods = false }
     }
