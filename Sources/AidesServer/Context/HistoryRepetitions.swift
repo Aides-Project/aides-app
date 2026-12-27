@@ -16,6 +16,14 @@ extension ChatHistory {
         }
     }
 
+    // Even byte-identical instructions (for example two rollbacks) can
+    // carry separate decisions. Only consider single-question exchanges.
+    static func reportQuestion(_ text: String) -> Bool {
+        text.utf8.count <= 240 && (text.last == "?" || text.last == "？") &&
+            !text.dropLast().contains(where: { ".。!！?？:：\n".contains($0) }) &&
+            RecallPolicy.direct(text) == text && !TaskContext.startsScope(text)
+    }
+
     /// An assistant may repeat an unsupported statement while answering
     /// several tangential questions. Keep the last complete pair, including
     /// the proposal a later user response might accept, refuse or correct.
@@ -48,8 +56,8 @@ extension ChatHistory {
         // Require a direct user statement about the same subject. One
         // common word or a matching code alone cannot identify an echo.
         func payload(_ reply: String, after original: String) -> Substring? {
-            let shared = overlap(original).intersection(overlap(reply))
-            guard shared.count >= 2,
+            let shared = overlap(original)
+            guard shared.count >= 2, shared.isSubset(of: overlap(reply)),
                   RecallPolicy.direct(original) == original, RecallPolicy.direct(reply) == reply else { return nil }
             if numbered(reply) {
                 guard let previous = value(original), let key = value(reply), previous != key,
@@ -83,9 +91,7 @@ extension ChatHistory {
             let text = user.text
             // A statement, new condition, quote or changed scope ends the
             // group. Never discard user decisions between repeated claims.
-            guard text.utf8.count <= 240, asks(text), !numbered(text),
-                  !text.dropLast().contains(where: { ".。!！?？:：\n".contains($0) }),
-                  RecallPolicy.direct(text) == text, !TaskContext.startsScope(text) else {
+            guard Self.reportQuestion(text), !numbered(text) else {
                 lastReport = nil
                 lastQuestion = nil
                 anchor = text.utf8.count <= 512 && !text.contains(where: { "?？".contains($0) }) ? text : nil

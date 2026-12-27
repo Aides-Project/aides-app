@@ -379,7 +379,7 @@ struct ChatHistory {
                           prior[0].text.utf8.elementsEqual(user.text.utf8),
                           prior[1].text.utf8.elementsEqual(next.text.utf8),
                           positions[prior[1].id] == i - 1, let source = pairs[next.id]?.reportSource,
-                          source == pairs[prior[1].id]?.reportSource {
+                          source == pairs[prior[1].id]?.reportSource, Self.reportQuestion(user.text) {
                     // Both LocalPairs passed the same target, visibility and
                     // single-call checks. Never equate two distinct attempts
                     // by the wording of an error alone.
