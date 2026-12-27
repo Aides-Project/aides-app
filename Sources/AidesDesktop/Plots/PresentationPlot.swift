@@ -111,6 +111,17 @@ extension EnvironmentValues {
     }
 }
 
+struct PlotSaveNotice: View {
+    let filename: String
+
+    var body: some View {
+        let chinese = DesktopLocalization.shared.language.resolved == .simplifiedChinese
+        Label((chinese ? "已保存到本机  " : "Saved on this Mac  ") + filename, systemImage: "checkmark")
+            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            .privacySensitive()
+    }
+}
+
 struct PresentationPlot: View {
     let title: String
     let data: PlotData
@@ -122,6 +133,8 @@ struct PresentationPlot: View {
     @ViewState private var selected: Int?
     @ViewState private var savePanel: NSSavePanel?
     @ViewState private var failed = false
+    @ViewState private var savedFile: String?
+    private var chinese: Bool { DesktopLocalization.shared.language.resolved == .simplifiedChinese }
 
     private var bounds: PlotViewport { custom ?? PlotViewport(data) }
     private var markers: String { L10n.text("Intersections") }
@@ -132,25 +145,34 @@ struct PresentationPlot: View {
         let point = selected.flatMap { rows.indices.contains($0) ? rows[$0].point : nil }
         VStack(alignment:.leading,spacing:10) {
             Text(title).desktopUIFont(.headline)
-            HStack(spacing:6) {
-                Button { custom = viewport.zoom(0.5) } label: {
-                    Label(L10n.text("Zoom in"),systemImage:"plus.magnifyingglass")
-                }.disabled(viewport.zoom(0.5) == nil)
-                Button { custom = viewport.zoom(2) } label: {
-                    Label(L10n.text("Zoom out"),systemImage:"minus.magnifyingglass")
-                }.disabled(viewport.zoom(2) == nil)
-                Button { custom = nil } label: {
-                    Label(L10n.text("Reset plot range"),systemImage:"arrow.counterclockwise")
-                }.disabled(custom == nil)
-                Spacer(minLength:4)
-                if !preview, lease?.current == true {
-                    Menu {
-                        Button(L10n.text("Export chart as PNG…")) { export(png:true) }
-                        Button(L10n.text("Export all data as CSV…")) { export(png:false) }
-                    } label: { Label(L10n.text("Export"),systemImage:"square.and.arrow.up") }
-                        .disabled(savePanel != nil).fixedSize()
+            SettingsPairLayout {
+                HStack(spacing: 6) {
+                    Button { custom = viewport.zoom(0.5) } label: {
+                        Label(L10n.text("Zoom in"), systemImage: "plus.magnifyingglass")
+                    }.disabled(viewport.zoom(0.5) == nil).help(L10n.text("Zoom in"))
+                    Button { custom = viewport.zoom(2) } label: {
+                        Label(L10n.text("Zoom out"), systemImage: "minus.magnifyingglass")
+                    }.disabled(viewport.zoom(2) == nil).help(L10n.text("Zoom out"))
+                    Button { custom = nil } label: {
+                        Label(L10n.text("Reset plot range"), systemImage: "arrow.counterclockwise")
+                    }.disabled(custom == nil).help(L10n.text("Reset plot range"))
                 }
-            }.labelStyle(.iconOnly).buttonStyle(.desktopFlat)
+                .labelStyle(.iconOnly).buttonStyle(DesktopIconButtonStyle())
+                if !preview, lease?.current == true {
+                    DesktopActionMenu {
+                        Button(PlotExportChoice.component.label(png: true, chinese: chinese) + "…") { export(png: true) }
+                        Button(PlotExportChoice.component.label(png: false, chinese: chinese) + "…") { export(png: false) }
+                    } label: { Label(L10n.text("Export"), systemImage: "square.and.arrow.up") }
+                    .disabled(savePanel != nil)
+                    .accessibilityIdentifier("component-plot-export")
+                }
+            }
+            if let savedFile {
+                PlotSaveNotice(filename: savedFile)
+            } else if failed {
+                Text(L10n.text("Could not export the chart. Choose a new filename and try again."))
+                    .foregroundStyle(DesktopWarning())
+            }
             PlotGraphic(data:data,viewport:viewport,palette:palette,typography:typography,markerLabel:markers,
                         selection:point,height:max(210,typography.uiSize * 17))
                 .padding(10).background(palette.surface.color,in:RoundedRectangle(cornerRadius:10))
@@ -173,10 +195,6 @@ struct PresentationPlot: View {
                     }
                 }.desktopUIFont(.body).frame(height:typography.uiSize * 16)
             }
-            if failed {
-                Text(L10n.text("Could not export the chart. Choose a new filename and try again."))
-                    .foregroundStyle(DesktopWarning())
-            }
         }
         .onChange(of:data) { custom = nil; selected = nil; cancelExport() }
         .onChange(of:lease?.epoch) { cancelExport() }
@@ -189,6 +207,7 @@ struct PresentationPlot: View {
         let active = savePanel
         savePanel = nil
         active?.cancel(nil)
+        savedFile = nil
         failed = false
     }
 
@@ -196,8 +215,8 @@ struct PresentationPlot: View {
         guard !preview, savePanel == nil, let lease, lease.current, let parent = NSApp.keyWindow,
               parent.isVisible, parent.attachedSheet == nil else { return }
         failed = false
-        let scope = png ? L10n.text("Current plot range · PNG") : L10n.text("All series and intersections · CSV")
-        let choice = ReadingExport(basename:png ? "Chart" : "Data", suffix:png ? "png" : "csv", scope:scope)
+        savedFile = nil
+        let choice = PlotExportChoice.component.file(png: png, chinese: chinese)
         let panel = choice.panel()
         let range = bounds
         savePanel = panel
@@ -213,8 +232,10 @@ struct PresentationPlot: View {
                 return
             }
             guard lease.current else { failed = true; return }
-            do { try PlotExport.write(bytes,to:url) }
-            catch { failed = true }
+            do {
+                try PlotExport.write(bytes, to: url)
+                savedFile = url.lastPathComponent
+            } catch { failed = true }
         }
     }
 }

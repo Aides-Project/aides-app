@@ -15,11 +15,12 @@ struct ChatChartBlock: View {
         Group {
             if let data, context.isCurrent {
                 ChatChartPanel(context: context, data: data)
-            } else if failed {
+            } else if failed, context.isCurrent, context.block.artifact != nil {
                 VStack(alignment: .leading, spacing: 8) {
                     context.fallback
                     let chinese = DesktopLocalization.shared.language.resolved == .simplifiedChinese
-                    Button(chinese ? "无法读取图表，重试" : "Chart unavailable. Retry") { attempt += 1 }
+                    Text(chinese ? "无法读取图表。" : "Chart unavailable.").desktopUIFont(.callout)
+                    Button(L10n.text("Retry loading")) { attempt += 1 }
                         .desktopUIFont(.callout).buttonStyle(.desktopFlat)
                 }
             } else if context.block.artifact == nil || !context.isCurrent {
@@ -55,6 +56,7 @@ private struct ChatChartPanel: View {
     @ViewState private var filter = ChatChartFilter()
     @ViewState private var details = false
     @ViewState private var panel: NSSavePanel?
+    @ViewState private var savedFile: String?
     @ViewState private var pending: Task<Void, Never>?
     @ViewState private var failed = false
 
@@ -70,25 +72,26 @@ private struct ChatChartPanel: View {
             ChatChartGraphic(data: data, context: chart, hidden: filter.hidden) { index in
                 filter.toggle(index, in: data)
             }
-            HStack(spacing: 6) {
-                zoomControls
-                Spacer(minLength: 2)
-                if pending != nil { ProgressView().controlSize(.small) }
-                Menu {
+            SettingsPairLayout {
+                HStack(spacing: 6) { zoomControls }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(DesktopIconButtonStyle())
+                DesktopActionMenu {
                     if !filter.hidden.isEmpty {
                         section(hidden: filter.hidden, count: visible.count)
                     }
                     section(hidden: [], count: data.chart.points.count)
                 } label: {
-                    Label(chinese ? "导出图表或数据" : "Export chart or data", systemImage: "square.and.arrow.up")
+                    if pending != nil { ProgressView().controlSize(.small) }
+                    else { Label(L10n.text("Export"), systemImage: "square.and.arrow.up") }
                 }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel(chinese ? "导出图表或数据" : "Export chart or data")
                 .disabled(pending != nil || panel != nil)
                 .accessibilityIdentifier("chat-chart-export")
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.desktopFlat)
-            if failed {
+            if let savedFile {
+                PlotSaveNotice(filename: savedFile)
+            } else if failed {
                 Text(chinese ? "导出失败，请检查访问权限并使用新文件名。" :
                         "Export failed. Check access and choose a new filename.")
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
@@ -130,13 +133,12 @@ private struct ChatChartPanel: View {
     }
 
     private func section(hidden: Set<Int>, count: Int) -> some View {
-        let all = hidden.isEmpty
-        let scope = all ? (chinese ? "全部数据" : "All data") : (chinese ? "可见系列" : "Visible series")
-        return Section("\(scope) (\(count))") {
+        let choice = PlotExportChoice.chat(filtered: !hidden.isEmpty, rows: count)
+        return Section(choice.title(chinese: chinese)) {
             if ChatChartGraphic.canDraw(data.chart, indices: data.indices(hiding: hidden)) {
-                Button(chinese ? "导出完整范围的 PNG…" : "Export full-range PNG…") { export(png: true, hidden: hidden) }
+                Button(choice.label(png: true, chinese: chinese) + "…") { export(png: true, hidden: hidden) }
             }
-            Button(chinese ? "导出原始行 CSV…" : "Export source rows as CSV…") { export(png: false, hidden: hidden) }
+            Button(choice.label(png: false, chinese: chinese) + "…") { export(png: false, hidden: hidden) }
         }
     }
 
@@ -144,11 +146,9 @@ private struct ChatChartPanel: View {
         guard pending == nil, panel == nil, context.isCurrent, let parent = NSApp.keyWindow,
               parent.isVisible, parent.attachedSheet == nil else { return }
         failed = false
-        let filename = hidden.isEmpty ? "Chart" : "Chart-filtered"
+        savedFile = nil
         let count = data.indices(hiding: hidden).count
-        let series = hidden.isEmpty ? L10n.text("Chart · all data") : L10n.text("Chart · visible series")
-        let scope = png ? L10n.text("Full range · PNG · \(count) points") : L10n.text("Source rows · CSV · \(count) points")
-        let choice = ReadingExport(basename: filename, suffix: png ? "png" : "csv", scope: series + "\n" + scope)
+        let choice = PlotExportChoice.chat(filtered: !hidden.isEmpty, rows: count).file(png: png, chinese: chinese)
         let picker = choice.panel()
         panel = picker
         picker.beginSheetModal(for: parent) { response in
@@ -175,6 +175,7 @@ private struct ChatChartPanel: View {
                     guard context.isCurrent, checked.format == .chart, checked.sha256 == data.sha256
                     else { throw CancellationError() }
                     try PlotExport.write(bytes, to: destination)
+                    savedFile = destination.lastPathComponent
                 } catch {
                     if !Task.isCancelled { failed = true }
                 }
@@ -190,23 +191,29 @@ struct ChatChartTable: View {
     @Binding var selection: Int?
     let chinese: Bool
     @ViewState private var table: ChatTable?
+    @ViewState private var retry = 0
     @ViewState private var failed = false
 
     var body: some View {
         Group {
-            if let table {
+            if let table, context.isCurrent {
                 let row = Binding<Int?>(
                     get: { selection.flatMap { indices.firstIndex(of: $0) } },
                     set: { id in selection = id.flatMap { indices.indices.contains($0) ? indices[$0] : nil } }
                 )
                 ChatDataTable(table: table, context: context, chartSelection: row, chartDigest: data.sha256)
-            } else if failed {
-                context.fallback
-            } else {
+            } else if failed, context.isCurrent {
+                Text(chinese ? "无法显示这些数据行。" : "Could not display these rows.").desktopUIFont(.callout)
+                Button(L10n.text("Retry loading")) { retry += 1 }.buttonStyle(.desktopFlat)
+            } else if context.isCurrent {
                 ProgressView().controlSize(.small)
+            } else {
+                context.fallback
             }
         }
-        .task {
+        .task(id: retry) {
+            guard context.isCurrent else { return }
+            failed = false
             do {
                 let result = try await data.projectedRows(indices, chinese: chinese)
                 try Task.checkCancellation()
