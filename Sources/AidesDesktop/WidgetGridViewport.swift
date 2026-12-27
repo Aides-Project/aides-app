@@ -177,6 +177,8 @@ private struct WidgetGridLift: View {
 
     var body: some View {
         if let drag = motion.preview, drag.token == token {
+            let dx = drag.destination.minX - motion.viewport.minX - motion.origin.x
+            let dy = drag.destination.minY - motion.viewport.minY - motion.origin.y
             Text(verbatim: title(drag.item.id))
                 .desktopUIFont(.headline)
                 .lineLimit(2).padding(14)
@@ -187,7 +189,10 @@ private struct WidgetGridLift: View {
                 .shadow(color: .black.opacity(reduceMotion ? 0 : 0.18), radius: 10, y: 4)
                 .scaleEffect(reduceMotion ? 1 : 1.015)
                 .offset(x: motion.origin.x, y: motion.origin.y)
-                .transition(.opacity)
+                .transition(reduceMotion ? .opacity : .asymmetric(
+                    insertion: .opacity,
+                    removal: .offset(x: dx, y: dy).combined(with: .opacity)
+                ))
         }
     }
 }

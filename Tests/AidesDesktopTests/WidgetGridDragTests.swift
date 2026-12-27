@@ -83,6 +83,16 @@ struct WidgetGridDragTests {
         #expect(drag.nextScroll(bounds, elapsed: 0.016) == nil)
     }
 
+    @Test func aSingleCardCanUseAllVacantRowsInATallWindow() throws {
+        let grid = try WidgetGrid(projecting: [.init(id: "only", size: .small)], columns: 4)
+        let tall = CGRect(x: 0, y: 0, width: 784, height: 784)
+        var drag = try #require(WidgetGridDrag(grid: grid, geometry: geometry, token: UUID(),
+                                              press: CGPoint(x: 92, y: 92), viewport: tall))
+        #expect(drag.track(CGPoint(x: 292, y: 654), in: tall) == .preview)
+        #expect(drag.target == WidgetGridPosition(row: 3, column: 1))
+        #expect(drag.nextScroll(tall, elapsed: 0.016) == nil)
+    }
+
     @Test func rowBufferAndMinimumKeyboardScroll() {
         let rect = CGRect(x: 0, y: 600, width: 320, height: 384)
         #expect(geometry.bufferedRows(in: rect) == 2..<6)

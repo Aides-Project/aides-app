@@ -10,6 +10,7 @@ struct WidgetGridDrag {
     let token: UUID
     let item: WidgetGridItem
     let source: CGRect
+    let rows: Int
     private let start: CGPoint
     private let grab: CGPoint
     private(set) var pointer: CGPoint
@@ -28,6 +29,11 @@ struct WidgetGridDrag {
         self.geometry = geometry
         self.item = item
         source = frame
+        // A short dashboard can have several fully visible vacant rows.
+        // Include them plus one landing row beyond existing content, but
+        // never extend this limit again as the mouse holds the lower edge.
+        let available = min(CGFloat(WidgetGrid.maxRows), (viewport.height + geometry.gap) / geometry.pitch)
+        rows = min(WidgetGrid.maxRows, max(grid.rows + item.size.rows, Int(available)))
         target = position
         start = press
         pointer = press
@@ -37,10 +43,6 @@ struct WidgetGridDrag {
     var origin: CGPoint { CGPoint(x: pointer.x - grab.x, y: pointer.y - grab.y) }
     var destination: CGRect { geometry.frame(at: target, size: item.size) }
     var moved: Bool { lifted && item.position != target }
-
-    // Allow one new landing row, even for a large card grabbed at its bottom.
-    // Do not let a stationary pointer create an unbounded scrollable tail.
-    var rows: Int { min(WidgetGrid.maxRows, initial.rows + item.size.rows) }
 
     enum Change: Equatable { case waiting, tracking, preview, cancel }
 
