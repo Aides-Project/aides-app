@@ -222,8 +222,8 @@ extension TurnSession {
         var instructions = lookup ? Lookup.rules : base.applicationInstructions
         if request.basis?.lookupScope == .messageOnly {
             instructions += "\nAnswer only from the current user message. If information is missing, say so."
-        } else if request.basis?.lookupScope == .namedDocument {
-            instructions += "\nUse only the specifically requested document. If unavailable, ask the user to select it by name."
+        } else if request.basis?.lookupScope?.named == true {
+            instructions += "\nUse only the specifically requested documents. If unavailable, ask the user to select them by name."
         } else if request.basis?.recall == .selectedOnly {
             instructions += "\nUse only this turn's selected materials as evidence. A selected skill can guide formatting only. Say if the materials do not establish the answer."
         }

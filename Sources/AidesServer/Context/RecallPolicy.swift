@@ -7,35 +7,71 @@ struct LookupIntent {
     var documents = false
     var methods = false
     var supplied = false
+    var filenames = Set<String>()
+    var conflictingNames = false
+    var namedMethod: String?
 
     init(_ original: String) {
         guard original.utf8.count <= 8192 else { return }
-        let direct = RecallPolicy.direct(original).lowercased()
+        let direct = RecallPolicy.direct(original, preservingNames:true).lowercased()
         func has(_ text:String, _ pattern:String) -> Bool {
             text.range(of:pattern,options:.regularExpression) != nil
         }
-        let start = #"^\s*(?:(?:请|帮我|麻烦|实际|你|现在|但|再|然后|我需要你)|(?:please|actually|now|then|also|can you|could you|i want you to|i need you to)\s+)*"#
-        let examine = #"(?:核[实对]|审查|对[照比]|比较|\b(?:check|compare|review|verify|audit)\b)"#
-        let read = #"(?:查[询找阅看]?|搜[索查]?|检索|打开|读取?|参考|\b(?:read|consult|open|find|search|look up|inspect)\b)"#
-        let origin = #"(?:文件|文档|资料|规范|标准|报告|原件|工作区|\b(?:document|file|report|library|archive|workspace|specification|manual)s?\b)"#
-        let use = #"(?:用|使用|按|依照|遵循|借助|\b(?:use|using|with|follow|apply)\b)"#
-        let source = #"(?:根据|按照?|依据|从|使用|用|\b(?:based on|according to|from|using|use)\b)"#
+        let start = #"^\s*(?:(?:请|帮我|麻烦|实际|你|现在|但|再|然后|接着|先|逐项|我(?:需要|想让)你|[只仅](?:能|准|可)?|(?:please|actually|now|then|also|can you|could you|i want you to|i need you to|only)\s+))*"#
+        let examine = #"(?:核[实对]|审查|检[查验]|对[照比]|比较|\b(?:check|compare|review|verify|audit)\b)"#
+        let read = #"(?:查[询找阅看]?|搜[索查]?|检索|翻一下|打开|读取?|参考|\b(?:read|consult|open|find|search|look|inspect|pull)\b)"#
+        let origin = #"(?:文件|文档|资料|规范|标准|报告|原件|工作区|\b(?:document|doc|file|report|library|archive|workspace|specification|standard|manual)s?\b)"#
+        let use = #"(?:使用|用|按|依照|遵循|借助|运行|\b(?:use|using|with|follow|apply)\b)"#
+        let source = #"(?:根据|按照?|依据|从|使用|以|用|在|\b(?:based on|according to|from|using|use|i need)\b)"#
         let clauses = direct.replacingOccurrences(of:#"\.(?=\s)"#,with:"。",options:.regularExpression)
+        var listing = false, excluded = Set<String>()
         for value in clauses.split(whereSeparator:{ "。！？,，;；!?\n".contains($0) }) {
             let clause = String(value).trimmingCharacters(in:.whitespaces)
             // A colon delineates material supplied to a text operation.
             let head = String(clause.prefix { !":：".contains($0) })
-            if head != clause, has(head,#"翻译|译成|改写|润色|提取|这[一句段]|以下|\b(?:rewrite|translate|proofread|edit|following|below)\b"#) {
+            if head != clause, has(head,#"翻译|译成|改写|润色|提取|这[一句段行]|以下|\b(?:rewrite|translate|proofread|edit|following|below|this (?:sentence|line|phrase))\b"#) {
                 supplied = true
                 break
             }
             let comparing = has(head,start + examine)
+            let reading = has(head,start + read)
             let scoped = has(head,start + source + #"[^，。!?]{0,36}"# + origin)
             let application = has(head,use + #"\s*(?:the )?(?:技能|方法|skill\b|[a-z0-9]+(?:-[a-z0-9]+)+\b)"#)
-            methods = methods || comparing || application || has(head,start + #"(?:按|依照)"# + origin)
-            documents = documents || comparing || has(head,start + read) || scoped ||
-                (application && (has(head,read) || has(head,examine) || has(head,origin)))
+            let directed = comparing || reading || application || has(head,start + source)
+            let mentions: ([String],[String]) = head.contains(".") ? Self.addresses(in:head, directive:directed, listing:listing) : ([],[])
+            let target = has(head,origin) || !mentions.0.isEmpty
+            let review = has(head,start + #"(?:审查|\breview\b)"#)
+            if application, let id = head.firstMatch(of: /(?:使用|运行|用|按|\b(?:use|using|apply|follow)\s+)(?:the )?\s*([a-z0-9]+(?:-[a-z0-9]+)+)\b/) {
+                namedMethod = String(id.output.1)
+            }
+            methods = methods || review || (comparing && target) || application || has(head,start + #"(?:按|依照)"# + origin)
+            documents = documents || review || ((comparing || reading) && target) || scoped ||
+                (application && (has(head,read) || has(head,examine) || target))
+            listing = (comparing || reading) && target && mentions.0.isEmpty
+            filenames.formUnion(mentions.0)
+            excluded.formUnion(mentions.1)
         }
+        conflictingNames = !filenames.isDisjoint(with:excluded)
+        filenames.subtract(excluded)
+        if !excluded.isEmpty && filenames.isEmpty { documents = false; methods = false }
+    }
+
+    /// Keep literal addresses separate from the title search. A later clause
+    /// can extend an explicit list only if it consists of names and joiners.
+    private static func addresses(in clause:String, directive:Bool, listing:Bool) -> ([String],[String]) {
+        let name = /[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-z][a-z0-9]{0,9}(?![a-z0-9_-])/
+        let body = clause.replacingOccurrences(of:#"^(?:请|只准|仅|先|接着|现在|我想让你)*(?:打开|读取?|查[找阅看]?|核对|比较|从)(?:本?项目的)?\s*"#,with:"",options:.regularExpression)
+        let list = listing && body.replacing(name,with:"").wholeMatch(of:/[\s、]*(?:(?:and|与|和|及)[\s、]*)?/) != nil
+        let veto = body.firstMatch(of: /不要|不得|禁止|不需要|请勿|别|不属于|\b(?:never|without|not|don['’]t|nothing from|except|exclude|leave)\b/)
+        var requested = [String](), excluded = [String]()
+        for item in body.matches(of:name) {
+            if let veto, item.range.lowerBound >= veto.range.lowerBound {
+                excluded.append(String(item.output))
+            } else if directive || list {
+                requested.append(String(item.output))
+            }
+        }
+        return (requested,excluded)
     }
 }
 
@@ -46,16 +82,30 @@ enum RecallPolicy: String, Codable, Sendable {
 
     var excludesHistory: Bool { self == .excluded || self == .selectedOnly }
 
-    static func direct(_ text: String) -> String {
+    static func direct(_ text: String, preservingNames: Bool = false) -> String {
         let quotes = #"(?m)^\s*>[^\n]*|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|(?<![A-Za-z])'(?:[^']|(?<=[A-Za-z])'(?=[A-Za-z]))*'|\x60[^\x60]*\x60"#
-        return text.replacingOccurrences(of:quotes,with:" ",options:.regularExpression)
+        guard preservingNames, text.contains(".") else {
+            return text.replacingOccurrences(of:quotes,with:" ",options:.regularExpression)
+        }
+        // Only an entire single filename can survive a quotation. A quoted
+        // sentence mentioning a file is never an instruction to open it.
+        guard let expression = try? NSRegularExpression(pattern:quotes) else { return "" }
+        let result = NSMutableString(string:text)
+        for match in expression.matches(in:text,range:NSRange(location:0,length:result.length)).reversed() {
+            let quote = result.substring(with:match.range)
+            let value = quote.dropFirst().dropLast()
+            let name = !quote.trimmingCharacters(in:.whitespaces).hasPrefix(">") &&
+                value.wholeMatch(of:/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-zA-Z][a-zA-Z0-9]{0,9}/) != nil
+            result.replaceCharacters(in:match.range,with:name ? " " + String(value) + " " : " ")
+        }
+        return result as String
     }
 
     init(_ text: String) {
         func matches(_ pattern: String, in value: String) -> Bool {
             value.range(of:pattern,options:[.caseInsensitive,.regularExpression]) != nil
         }
-        let subject = #"(?:记忆|过去的?信息|以前的记录|历史记录|\b(?:memor(?:y|ies)|(?:(?:my|saved) notes?|saved facts?)|(?:prior|previous) (?:information|context|notes?)|history)\b)"#
+        let subject = #"(?:记忆|过去的?信息|以前的记录|历史记录|聊天记录|(?:之前|上次|先前|以前|过去)的?(?:聊天|对话)|\b(?:memor(?:y|ies)|(?:(?:my|saved) notes?|saved facts?)|(?:prior|earlier|previous|past) (?:information|context|notes?|chats?|conversations?)|history)\b)"#
         let veto = #"(?:不要|不许|不用|不必|禁止|请勿|别|无需|忽略|不使用|\b(?:do not|don['’]t|never|without|no|ignore)\b)"#
         let material = #"\s*(?:(?:这[份个些张]|本次|本|我发的|以下)\s*)?(?:(?:所选|选[择中])的?(?:材料|资料|附件|文档|文件)|附件|文档|文件)"#
         let english = #"(?:documents?|files?|attachments?|selection|selected (?:material|sources?))\b"#
@@ -87,9 +137,10 @@ enum RecallPolicy: String, Codable, Sendable {
 /// User constraints narrow the frozen turn. An explicitly selected method
 /// is static guidance, so a ban on tool execution does not itself remove it.
 enum LookupScope: String, Codable, Sendable {
-    case standard, noMethods, noDiscovery, noDocuments, noTools, noToolsOrMethods, messageOnly, namedDocument
+    case standard, noMethods, noDiscovery, noDocuments, noTools, noToolsOrMethods, messageOnly, namedDocument, namedPair
 
-    var canDiscover: Bool { self == .standard || self == .noMethods || self == .namedDocument }
+    var named: Bool { self == .namedDocument || self == .namedPair }
+    var canDiscover: Bool { self == .standard || self == .noMethods || named }
     var permitsMethod: Bool { self != .noMethods && self != .noToolsOrMethods && self != .messageOnly && self != .namedDocument }
 
     /// A named file selection can narrow an existing local document grant.
@@ -107,7 +158,7 @@ enum LookupScope: String, Codable, Sendable {
         let text = direct.lowercased()
         let veto = #"(?:禁止|不(?:允许|要|可|准|得|用|必|希望|需要|是让)|没有让|请勿|别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
         let exclusive = #"(?:只|仅)(?:用|以|使用|根据|按|看|基于)我?(?:发的?|这|本)(?:一?条|则)(?:消息|信息|提供|内容)|\b(?:use only|only use|based (?:solely|only) on|using only) (?:this|the current) message\b"#
-        let lookup = #"(?:查[询找阅看]?|核对|对照|检索|搜索|打开|读取?|访问|\b(?:look(?:ing)?|search(?:ing)?|check(?:ing)?|verif(?:y|ying)|consult(?:ing)?|open(?:ing)?|read(?:ing)?|access(?:ing)?)\b)"#
+        let lookup = #"(?:查[询找阅看]?|核对|对照|检索|搜索|打开|读取?|访问|\b(?:look(?:ing)?|search(?:ing)?|check(?:ing)?|verif(?:y|ying)|consult(?:ing)?|open(?:ing)?|read(?:ing)?|pull|access(?:ing)?)\b)"#
         let use = #"(?:使用|用|调(?:用)?|执行|\b(?:us(?:e|ing)|call(?:ing)?|invok(?:e|ing)|run(?:ning)?)\b)"#
         let assets = #"(?:资料库|知识库|文件|文档|材料|附件|\b(?:library|files?|documents?|attachments?)\b)"#
         let method = #"(?:技能|\bskills?\b)"#
@@ -117,7 +168,7 @@ enum LookupScope: String, Codable, Sendable {
         }
         // Separate what the user supplies from positive instructions to
         // consult another source. A question mark in quoted input is inert.
-        let supplied = #"(?:当前|这|本|下|以[下上])(?:一?段|一?条|一?句)?(?:文字|文本|段落|内容|消息|话)|本段|\b(?:this|these|current|following|below) (?:message|information|facts?|passage|text|line)|\b(?:text|passage|line) (?:below|above|i (?:am )?past)"#
+        let supplied = #"(?:当前|这|本|下|以[下上])(?:一?段|一?条|一?句|一?行)?(?:文字|文本|段落|内容|消息|话|记录)|本段|\b(?:this|these|current|following|below) (?:message|information|facts?|passage|text|line)|\b(?:text|passage|line) (?:below|above|i (?:am )?past)"#
         let limited = #"(?:只|仅|按本|根据本|\b(?:only|solely|strictly|restrict yourself to|nothing else)\b)"#
         var read = false, files = false, methods = false, toolsOff = false
         var vetoedSource = false
@@ -133,6 +184,11 @@ enum LookupScope: String, Codable, Sendable {
             // or an unrelated directive in the next clause.
             if let stop = clause.range(of:veto,options:.regularExpression) {
                 let object = String(clause[stop.upperBound...].prefix(60))
+                // “If you have no record…” requires a verified premise. It
+                // does not prohibit a search. Retain any independent veto.
+                if clause[stop].trimmingCharacters(in:.whitespaces) == "no",
+                   has(String(clause[..<stop.lowerBound]),#"\bif\b.*\bhave\s+$"#),
+                   has(object,#"^record\b"#), !has(object,veto) { continue }
                 if has(object,#"^(?:只|仅|(?:use )?only\b)"#) { continue }
                 if has(object,tools) { toolsOff = true }
                 if has(object,method) { methods = true }
@@ -147,8 +203,10 @@ enum LookupScope: String, Codable, Sendable {
                 read = true
             }
         }
+        let asksEarlier = has(text,#"(?:这次|本次|这个|本)(?:对话|聊天)|\b(?:in|from) (?:this|our) (?:conversation|chat)\b"#)
         if toolsOff && methods { self = .noToolsOrMethods }
         else if toolsOff { self = .noTools }
+        else if !read && vetoedSource && asksEarlier { self = .noDocuments }
         else if !read && (vetoedSource || has(text,#"^\s*(?:假设|假如|想象|imagine\b|suppose\b)|\bas plain text\b"#) ||
             (direct != original && has(text,#"润色|译|解释|改写|原文|\b(?:rewrite|summarize|edit|translate|rephrase|quote)\b"#))) {
             self = .messageOnly

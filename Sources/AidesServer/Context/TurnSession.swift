@@ -385,7 +385,7 @@ struct TurnSession: Sendable {
         }
         if needsLookup && !recovering && readBarrier == .ready && conditions?.scope == nil {
             // Leave room for a full batch of directed lookups after bounded automatic recall.
-            let pair = comparesLibraryPair || request.basis?.lookupScope == .namedDocument
+            let pair = comparesLibraryPair || request.basis?.lookupScope?.named == true
             let direct = RecallPolicy.direct(question)
             let query = HistoryQuery(direct)
             let terms = libraryQuestion(direct) ? query.searchTerms : []
@@ -493,9 +493,10 @@ struct TurnSession: Sendable {
             // A personal noun or pronoun may simply introduce a progress
             // update. Require retrieval intent or a question as well. Keep
             // explicit scopes, approved cloud discovery and active reads.
-            let personal = question.range(of: #"报销|账单|发票|日程|安排|会议|待办|计划|记录|资料|\b(meeting|calendar|schedule|reimbursements?|expenses?|records?|tasks?)\b"#,
+            let direct = RecallPolicy.direct(question)
+            let personal = direct.range(of: #"报销|账单|发票|日程|安排|会议|待办|计划|记录|资料|\b(meeting|calendar|schedule|reimbursements?|expenses?|records?|tasks?)\b"#,
                                           options: [.regularExpression, .caseInsensitive]) != nil
-            let explicit = question.range(of: #"工作区|领域|查找|搜索|搜一下|有哪些|\b(workspace|find)\b"#,
+            let explicit = direct.range(of: #"工作区|领域|查找|搜索|搜一下|有哪些|\b(workspace|find)\b"#,
                                           options: [.regularExpression, .caseInsensitive]) != nil
             let inquiry = personal && !continuing && (!local || asks || question.range(
                 of: #"什么|哪[些个天]|多少|几[个点场]|有没有|列出|查看|找一下|\b(what|where|which|when|show|list|search|how many|do I|are there)\b"#,
@@ -504,7 +505,7 @@ struct TurnSession: Sendable {
                 recalls || explicit || inquiry { return true }
         }
         if hasSources && (recalls || asks || !base.attachments.isEmpty || comparesLibraryPair ||
-                          request.basis?.lookupScope == .namedDocument) { return true }
+                          request.basis?.lookupScope?.named == true) { return true }
         if !catalog.resources.isEmpty, request.basis?.suppressAutomaticDocuments != true,
            LookupIntent(question).documents { return true }
         let relevant = (available && catalog.operations.contains { rank($0.searchable) > 0 })
@@ -1165,7 +1166,7 @@ struct TurnSession: Sendable {
               let prior = items.first(where: { $0.kind == .reference && $0.source.id == first.id }) else { return [] }
         let direct = RecallPolicy.direct(question).lowercased()
         guard let pair = direct.firstMatch(
-                of: /\b(?:against|versus)\s+(?:(?:the|its|our)\s+)?([a-z]{7,})\b/),
+                of: /\b(?:against|versus|with)\s+(?:(?:the|its|our|project['’]s)\s+)*([a-z]{7,})\b/),
               direct[..<pair.range.lowerBound].contains((first.name.lowercased() as NSString).deletingPathExtension),
               terms.contains(String(pair.output.1)), !prior.text.localizedCaseInsensitiveContains(String(pair.output.1))
         else { return [] }
