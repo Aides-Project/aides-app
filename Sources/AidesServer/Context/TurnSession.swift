@@ -330,9 +330,13 @@ struct TurnSession: Sendable {
         let used = Set(items.compactMap { state.context.notes[$0.source.id]?.source })
         // Goals are quotations from these same originals. A summary's
         // recency alone is not evidence that it belongs in this reply.
-        for message in history.search(question, automatic:true) where !used.contains(message.id) && message.id != selection?.reference {
-            let hit = HistoryExcerpt(message, version: history.version(of: message), query: HistoryQuery(question))
-            addHistory(hit, explicit: false)
+        let subject = history.automaticSubject(question)
+        let hits = history.search(subject, automatic:true)
+        if !hits.isEmpty {
+            let match = HistoryQuery(subject)
+            for message in hits where !used.contains(message.id) && message.id != selection?.reference {
+                addHistory(HistoryExcerpt(message, version: history.version(of: message), query: match), explicit: false)
+            }
         }
         if let message = access.reference, !recent.contains(message.id) {
             add(.reference, .init(message.id), "Selected message · " + message.role.rawValue, message.text,

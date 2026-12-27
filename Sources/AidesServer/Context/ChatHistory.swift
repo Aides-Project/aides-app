@@ -358,6 +358,19 @@ struct ChatHistory {
 
     func version(of message: Message) -> Int { localPairs[message.id]?.revision ?? 1 }
 
+    // Repeated short headings on long submissions describe their form.
+    // Keep the body searchable, and leave explicit recall and codes intact.
+    func automaticSubject(_ query: String) -> String {
+        guard !earlier.isEmpty, query.utf8.count > 512,
+              let end = query.prefix(80).firstIndex(where:\.isNewline),
+              end != query.startIndex, !query.contains(where: { "？?".contains($0) }) else { return query }
+        let heading = String(query[...end])
+        guard recent.suffix(4).filter({ $0.role == .user && $0.text.hasPrefix(heading) }).count == 2,
+              !HistoryQuery(heading).hasIdentifier, !TaskContext.historical(query),
+              !TaskContext.recalls(query), !TaskContext.continues(query) else { return query }
+        return String(query[query.index(after:end)...])
+    }
+
     func search(_ query: String, automatic: Bool = false) -> [Message] {
         guard !earlier.isEmpty else { return [] }
         let match = HistoryQuery(query)
