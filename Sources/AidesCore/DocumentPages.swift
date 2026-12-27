@@ -101,14 +101,24 @@ package final class DocumentPages {
         defer { timing["ocr",default:0] += SelectedMaterial.ms(start) }
         let lines = try MaterialVision.recognize(image)
         guard ContinuousClock.now < deadline else { throw SelectedMaterial.narrow }
-        if original.isEmpty { return MaterialVision.rows(lines).joined(separator: "\n") }
+        return MaterialVision.rows(Self.supplement(lines, beside:original)).joined(separator: "\n")
+    }
+
+    static func supplement(_ lines: [MaterialVision.Line], beside original: String) -> [MaterialVision.Line] {
+        if original.isEmpty { return lines }
         // Keep OCR supplementary. Do not replace a native value with an OCR guess.
         func compact(_ value: String) -> String {
             value.filter { !$0.isWhitespace && !"，。·,；;".contains($0) }
         }
         let native = compact(original)
-        let extra = lines.filter { !native.contains(compact($0.value)) }
-        return MaterialVision.rows(extra).joined(separator: "\n")
+        let rows = Set(original.split(whereSeparator:\.isNewline).map { compact(String($0)) })
+        return lines.filter {
+            let value = compact($0.value)
+            // Short identifiers and quantities are not duplicates of longer
+            // fields or dates just because the same characters occur there.
+            return !value.isEmpty && !rows.contains(value) &&
+                (value.count < 12 || !value.contains(where:\.isLetter) || !native.contains(value))
+        }
     }
 
     /// Library imports recover missing and header-only pages. Do not run

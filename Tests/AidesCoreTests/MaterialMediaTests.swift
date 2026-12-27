@@ -5,6 +5,15 @@ import Testing
 @testable import AidesCore
 
 struct MaterialMediaTests {
+    @Test func aShortChartValueSurvivesALongerHeaderField() {
+        let lines = ["24", "86.1", "TX3", "2024", "Long matching sentence"].map {
+            MaterialVision.Line(value:$0, box:.zero)
+        }
+        let result = DocumentPages.supplement(lines,beside:
+            "2024\n186.15\nTTX3A\nLong matching sentence continued.")
+        #expect(result.map(\.value) == ["24","86.1","TX3"])
+    }
+
     @Test func ocrCoordinatesStayLocalAndGenuineCoordinateLikeFieldsSurvive() throws {
         let lines = [
             MaterialVision.Line(value:"−17.25",box:CGRect(x:921,y:107,width:63,height:20)),

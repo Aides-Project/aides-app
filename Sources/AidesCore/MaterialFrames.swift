@@ -34,6 +34,7 @@ enum MaterialFrames {
         defer { generator.cancelAllCGImageGeneration() }
         var seen = Set<String>(), attempted = [String]()
         var frames = [(time:Double, heading:String, rows:[MaterialVision.Row])]()
+        var images = [(time:Double, bytes:Data)]()
         var sampled = Set<String>()
         var unreadable = 0, duplicates = 0
         for at in times {
@@ -81,16 +82,21 @@ enum MaterialFrames {
             }
             let label = "Frame " + stamp
             let imageLimit = ChatImageSnapshot.maximumImageCount
-            if options.pixels, draft.images.count < imageLimit {
+            if options.pixels, images.count < imageLimit {
                 let encode = Date()
                 let bytes = try MaterialVision.jpeg(image,budget:ChatImageSnapshot.maximumGroupBytes / min(imageLimit,times.count))
-                draft.images.append((label.replacingOccurrences(of:":",with:"-"),bytes))
+                images.append((time,bytes))
                 draft.timing["encode",default:0] += SelectedMaterial.ms(encode)
             }
             var text = "[\(label) · \(image.width)×\(image.height), top left · OCR]"
             if abs(time-at) > 0.001 { text += " Requested \(MaterialTime.format(at))." }
             if rows.isEmpty { text += " No readable text." }
             frames.append((time,text,rows))
+        }
+        // Prioritize relevant instants when selecting pixels, then present
+        // those same instants in the chronological order used for OCR.
+        for image in images.sorted(by:{ $0.time < $1.time }) {
+            draft.images.append(("Frame " + MaterialTime.format(image.time),image.bytes))
         }
         draft.coverage.append(attempted.isEmpty ? "No video frame was read in this interval." :
             "Video sampled at \(attempted.sorted().joined(separator:", ")). Brief changes may be missing.")
