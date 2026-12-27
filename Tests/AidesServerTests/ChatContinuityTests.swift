@@ -1,0 +1,187 @@
+import AidesCore
+import AidesExecution
+import Foundation
+import Testing
+@testable import AidesServer
+
+/// The mock provider echoes the question. Inspect the dispatched context and
+/// durable identities, never the quality of the synthetic answer.
+private struct Conversation {
+    let fixture: OperationFixture
+    var service: AidesService { fixture.service }
+    var registry: ComponentRegistry { .init(workspace: service.host.directory) }
+
+    func submit(_ question: String, peer: Bool = false, selection: TurnSelection? = nil,
+                file: ChatFileAttachment? = nil) async throws -> ClaimedReply {
+        let input = NewMessage(text: question, modelID: fixture.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: file.map { [$0] },
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selection)
+        _ = try await service.message(in: fixture.chat.id, input: input, deviceID: peer ? fixture.peer : fixture.owner)
+        return try #require(try await service.store.claimQueuedReply())
+    }
+
+    func plan(_ claim: ClaimedReply) async throws -> ContextPlan {
+        let state = await service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: fixture.model, snapshot: state)
+        var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: fixture.model,
+                                            registry: registry, base: base)
+        return try session.plan(.reply, model: fixture.model)
+    }
+
+    func complete(_ claim: ClaimedReply, _ plan: ContextPlan) async throws {
+        let policy = DispatchPolicy(claim: claim, model: fixture.model, plan: plan, registry: registry)
+        let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                                   localModels: service.localModels, client: ModelClient())
+        let result = try await gateway.invoke(policy)
+        try await service.store.update { state in
+            try policy.validate(state, verifyFiles: false)
+            try state.completeReply(claim, model: policy.model, result: result, trace: plan.trace)
+        }
+    }
+
+    @discardableResult
+    func reply(_ question: String, peer: Bool = false, selection: TurnSelection? = nil,
+               file: ChatFileAttachment? = nil) async throws -> DispatchPolicy {
+        let claim = try await submit(question, peer: peer, selection: selection, file: file)
+        let plan = try await plan(claim)
+        try await complete(claim, plan)
+        return DispatchPolicy(claim: claim, model: fixture.model, plan: plan, registry: registry)
+    }
+}
+
+struct ChatContinuityTests {
+    enum Scenario: String, CaseIterable {
+        case match, english, goal, control
+        var matches: Bool { self == .match || self == .english }
+        var indexed: Bool { self == .goal || self == .english }
+
+        var opening: String {
+            // Keep every seed exactly 1,900 bytes. An uninterrupted run of
+            // 40 letters disables safeNote indexing without changing replay.
+            let token = self == .english ? "Cobalt" : "蓝杉"
+            let pad = indexed ? String(repeating: "a ", count: 20) : String(repeating: "a", count: 40)
+            let head = token + " " + pad + " " + String(repeating: "notes ", count: 64)
+            let body = head + (self == .english ? "Limit 17. " : "限额十七。")
+            return body.padding(toLength: body.count + 1900 - body.utf8.count, withPad: "z ", startingAt: 0)
+                .dropLast() + "."
+        }
+
+        var questions: [String] {
+            let filler = (2...6).map { String(repeating: "f\($0) ", count: 700) + "." }
+            let query = switch self {
+            case .match: "蓝杉两种方案"
+            case .english: "Cobalt options"
+            default: "描写晚霞"
+            }
+            let rest = self == .english
+                ? ["Continue", "Use option two", "Correction, limit 29", "Sketch winter", "Go on"]
+                : ["继续", "按第二个", "改为二十九", "换题，谈谈雪景", "接着说"]
+            return [opening] + filler + [query] + rest
+        }
+    }
+
+    @Test(arguments: Scenario.allCases)
+    func acrossWindow(_ scenario: Scenario) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = Conversation(fixture: f)
+        var ids = [UUID: String]()
+        var pairs = [[UUID]]()
+        let start = ContinuousClock.now
+        for (offset, text) in scenario.questions.enumerated() {
+            let n = offset + 1
+            let sent = try await chat.reply(text, peer: n == 9)
+            let plan = sent.plan
+            let input = plan.input
+            let pair = [sent.claim.origin, sent.claim.run.id]
+            ids[pair[0]] = "U\(n)"
+            ids[pair[1]] = "A\(n)"
+            let recent = input.history.compactMap(\.sourceMessageID)
+            let sources = plan.trace.sources.filter { $0.kind == .history }
+            let extra = sources.map(\.location.id)
+            let all = recent + extra + [pair[0]]
+            let duplicates = all.count - Set(all).count
+            let goals = sources.filter { $0.label == "Earlier user goal" }.count
+            let state = await chat.service.store.snapshot()
+            let trace = try #require(state.context.traces[pair[1]])
+            #expect(input.currentMessage.sourceMessageID == pair[0] && input.currentMessage.role == .user)
+            #expect(input.history.map(\.role.rawValue) == (0..<recent.count).map { $0.isMultiple(of: 2) ? "user" : "assistant" })
+            #expect(duplicates == 0)
+            #expect(try input.inputBytes() == trace.estimatedBytes)
+            #expect(input.blocks.filter { $0.kind == .history }.map(\.citation) == sources.map(\.id))
+            let late = input.blocks.contains { $0.text.contains("十七") || $0.text.contains("Limit 17") }
+            let history = recent.compactMap { ids[$0] }.joined(separator: ",")
+            let blocks = extra.compactMap { ids[$0] }.joined(separator: ",")
+            print("continuity \(scenario.rawValue) \(n) H=\(history) B=\(blocks) goals=\(goals) dup=\(duplicates) bytes=\(trace.estimatedBytes) restricted=\(trace.restricted) gaps=\(trace.omissions.count) late=\(late)")
+            if n <= 6 {
+                #expect(recent == pairs.flatMap { $0 })
+                #expect(extra.isEmpty)
+            }
+            if n == 6 {
+                #expect(state.app.chats[0].messages.reduce(0) { $0 + $1.text.utf8.count } > 24_000)
+                #expect((state.context.summaries[pairs[0][1]] != nil) == scenario.indexed)
+            }
+            if n >= 7 {
+                #expect(goals == 0, "Unrelated goal at turn \(n)")
+                #expect(recent == pairs.dropFirst().flatMap { $0 }, "Missing recent pair at turn \(n)")
+                // The English correction also matches "Limit" past character 360.
+                if (n == 7 && scenario.matches) || (n == 10 && scenario == .english) {
+                    #expect(extra.contains(pairs[0][0]))
+                    #expect(trace.restricted)
+                    #expect(!MemoryWorkspaceAdapter.canReference(pair[1], in: state))
+                } else {
+                    #expect(extra.isEmpty)
+                }
+            }
+            pairs.append(pair)
+        }
+        print("continuity \(scenario.rawValue) elapsed=\(start.duration(to: .now))")
+    }
+
+    @Test func templateTrimForgetsDiscardedMatches() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = Conversation(fixture: f)
+        let seed = Scenario.match.questions
+        let first = try await chat.reply(seed[0])
+        for text in seed[1...5] { try await chat.reply(text) }
+        let claim = try await chat.submit(seed[6])
+        var plan = try await chat.plan(claim)
+        let removed = Set([first.claim.origin, first.claim.run.id])
+        #expect(plan.trace.sources.contains { removed.contains($0.location.id) })
+        while plan.input.blocks.contains(where: { $0.kind == .history }) {
+            try #require(try plan.trimOptional())
+        }
+        #expect(!plan.trace.restricted && plan.trace.sources.isEmpty)
+        #expect(!plan.dependencies.uses.contains { use in
+            if case let .history(id, _, _) = use { return removed.contains(id) }
+            if case let .note(id, _) = use { return removed.contains(id) }
+            return false
+        })
+        try await chat.complete(claim, plan)
+        let follow = try await chat.reply("继续")
+        #expect(follow.plan.input.history.suffix(2).compactMap(\.sourceMessageID) == [claim.origin, claim.run.id])
+    }
+
+    @Test func cancellationSelectionAndArchive() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = Conversation(fixture: f)
+        let first = try await chat.reply("Alder")
+        let cancelled = try await chat.submit("Skipped")
+        _ = try await chat.service.cancelTask(cancelled.run.id, deviceID: f.owner)
+        var selection = TurnSelection(revision: await chat.service.store.snapshot().contextRevision ?? 0)
+        selection.reference = first.claim.origin
+        selection.modelID = f.model.id
+        let once = try await chat.reply("Use this once", selection: selection)
+        let file = try await chat.reply("Read this", file: .init(name: "fixture.txt", text: "Restricted material"))
+        let follow = try await chat.reply("继续", peer: true)
+        #expect(follow.plan.input.history.compactMap(\.sourceMessageID) == [first.claim.origin, first.claim.run.id])
+        #expect(once.plan.trace.restricted && file.plan.trace.restricted)
+        #expect(follow.plan.input.attachments.isEmpty)
+        #expect(!follow.plan.trace.omissions.isEmpty, "Show how to supply the missing material again")
+        _ = try await chat.service.archive(id: f.chat.id, report: nil, deviceID: f.owner)
+        await #expect(throws: (any Error).self) { try await chat.submit("New message") }
+    }
+}
