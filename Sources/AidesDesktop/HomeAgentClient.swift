@@ -76,7 +76,17 @@ final class HomeAgentClient {
             session.reading?.cancel()
             session.expiry?.cancel()
             session.delivering?.cancel()
-            if let prior = session.previousNotices { session.notices.withdraw(prior) }
+            if let prior = session.previousNotices {
+                session.notices.withdraw(prior)
+            } else {
+                // The initial read may fail or be revoked before a cold launch
+                // has enumerated banners left by the previous process.
+                Task { [weak self, notices = session.notices] in
+                    let prior = await notices.delivered()
+                    guard self?.session == nil else { return }
+                    notices.withdraw(prior.filter { $0.hasPrefix(HomeAgentNotices.prefix) })
+                }
+            }
         }
         session = nil
         snapshot = nil
@@ -265,7 +275,14 @@ final class HomeAgentClient {
         let identifier = session.identifier(item)
         session.attempted.insert(identifier)
         let request = HomeAgentAction(workspaceID: session.workspaceID, action: .claim, item: item)
-        guard let claim = try? await session.api.claim(request), claim.granted, self.session === session else { return }
+        let claim = try? await session.api.claim(request)
+        guard self.session === session else { return }
+        if claim?.granted != true {
+            // A different Mac may already have handled this question. A lost
+            // receipt is also ambiguous, so refresh without replaying the claim.
+            await refresh()
+            return
+        }
 
         // An acknowledgement can race the claim, permission dialog or the
         // add itself. Eligibility ends at claim, validity ends at withdrawal.
