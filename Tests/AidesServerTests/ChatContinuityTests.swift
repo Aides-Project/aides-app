@@ -52,6 +52,29 @@ struct ContinuityConversation {
 }
 
 struct ChatContinuityTests {
+    @Test func recurringHeadingCannotSelectUnrelatedOlderReports() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture:f)
+        let header = "每周摘要\n"
+        for (i, letter) in "风雨雪霜云山海江".enumerated() {
+            let body = String(repeating:String(letter),count:860)
+            let text = header + (i == 0 ? "停放位置 RU54。\n" : "") + body
+            let sent = try await chat.reply(text,peer:i.isMultiple(of:2))
+            #expect(sent.plan.trace.sources.isEmpty)
+            #expect(!sent.plan.trace.restricted)
+            #expect(sent.plan.input.history.count == min(8,i*2))
+        }
+        let claim = try await chat.submit(header + "停放位置是什么？")
+        let plan = try await chat.plan(claim)
+        #expect(try plan.input.reviewableText().contains("RU54"))
+        let state = await chat.service.store.snapshot()
+        let thread = try #require(state.app.chats.first { $0.id == claim.run.chatID })
+        let index = try #require(thread.messages.firstIndex { $0.id == claim.origin })
+        let history = ChatHistory(state,chat:thread,before:index,work:claim.run,local:true)
+        #expect(!history.search(header).isEmpty)
+    }
+
     @Test(arguments:[false,true]) func refittingShortHistoryKeepsTheQuestionAndCorrection(_ initial: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
