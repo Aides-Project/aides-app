@@ -73,7 +73,8 @@ extension ReadingIntegratedTests {
             if purpose == .testCases {
                 #expect(report.cases?.compactMap(\.name) == ["total", "average", "weekend"])
             } else { #expect(report.cases == nil) }
-            capture = try #require(row.captureID)
+            try #require(row.captureID != nil)
+            capture = row.captureID
             try output.write(rows, "commands-" + purpose.rawValue)
         }
         let edits = try await service.store.routedEditResult(task, device: viewer).summary

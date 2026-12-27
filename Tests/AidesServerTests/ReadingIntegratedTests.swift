@@ -163,8 +163,9 @@ struct ReadingIntegratedTests {
         defer { f.cleanup() }
         let failing = scenario == "failedCheck"
         let sender = scenario == "zh" ? f.peer : f.owner
-        let viewer = sender == f.owner ? f.peer : f.owner
         let service = f.service
+        let reader = try await service.pair(code: service.host.createInvite(), name: "Reader")
+        let viewer = reader.deviceID
         let prompts: [String: String] = try read("requests")
         let changes: [Change] = try read("edits")
         let project = try await project(f, changes: changes, sender: sender, failing: failing)
@@ -232,6 +233,7 @@ struct ReadingIntegratedTests {
         try output.write(turn.workspaceID, "workspace")
         try await verifyReceipts(f, turn: turn, viewer: viewer, failing: failing, output: output)
         try await verifySources(f, turn: turn, viewer: viewer, chat: chat, photos: photos, output: output)
+        let export = try await verifyPreview(f, turn: turn, reply: reply, reader: reader, output: output)
         _ = try await service.message(in: f.chat.id, input: input, deviceID: sender)
         try #require(try await service.store.claimQueuedReply() == nil)
         let reopened = try await AidesService(host: service.host)
@@ -243,6 +245,7 @@ struct ReadingIntegratedTests {
         for file in changes {
             #expect(try Data(contentsOf: f.folder.appending(path: file.path)) == Data(file.after.utf8), "\(file.path)")
         }
+        try await verifyRevocation(reopened, turn: turn, sender: sender, viewer: viewer, document: docs[0].id, revision: export)
     }
 }
 #endif
