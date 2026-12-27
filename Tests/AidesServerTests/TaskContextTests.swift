@@ -182,6 +182,39 @@ extension TaskContextTests {
 }
 
 extension TaskContextTests {
+    @Test(arguments:["请把张数调整为27张。", "取消烫金，其他不变。"])
+    func fittedContinuationChecksTheOriginalChange(_ change: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture:f)
+        let first = try await chat.reply("任务：做卡片\n张数：18张\n装饰：烫金",answer:"OK")
+        let second = try await chat.reply(change,peer:true,answer:"OK")
+        for number in 0..<5 {
+            try await chat.reply("Log \(number)",answer:String(repeating:"filler ",count:750))
+        }
+        let claim = try await chat.submit("继续。")
+        var plan = try await chat.plan(claim)
+        let state = await chat.service.store.snapshot()
+        for length in [f.model.contextLength, 4096] {
+            var small = f.model
+            small.contextLength = length
+            while !ContextBudget(model:small,purpose:.reply).accommodates(plan.input) {
+                try #require(try plan.trimOptional())
+            }
+            let wire = try plan.input.reviewableText()
+            #expect(wire.contains("做卡片") && wire.contains(change))
+            #expect(wire.contains("18张") == change.hasPrefix("取消"))
+            #expect(wire.contains("装饰：烫金") != change.hasPrefix("取消"))
+            let policy = DispatchPolicy(claim:claim,model:f.model,plan:plan,registry:chat.registry)
+            try policy.validate(state)
+            for id in [first.claim.origin,second.claim.origin] {
+                var excluded = state
+                try excluded.editMemory(.init(excluded.contextRevision ?? 0,.exclude(id,true)),device:f.peer)
+                #expect(throws: ApprovalExpired.self) { try policy.validate(excluded) }
+            }
+        }
+    }
+
     @Test func focusedUpdatesAndPartialWithdrawalsKeepOnlyTheActiveFields() {
         func recover(_ opening: String, _ update: String) -> String {
             let input = [opening, update] + (0..<5).map { "Unrelated entry \($0)" }

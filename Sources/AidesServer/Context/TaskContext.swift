@@ -39,9 +39,9 @@ struct TaskContext {
 
     private static func lines(_ text: String) -> [(Line, String)] {
         guard text.utf8.count <= 8192,
-              text.contains(":") || text.contains("：") || text.contains("改") || text.contains("换") || choice(text) ||
-                matches(text, #"^(?:change|set)\b"#),
-              !matches(text, #"^(?:引用|引文|原文|摘录|转发|检查清单|原来|曾经|据说|[>“「『"]|(?:quote|example|checklist|originally|previously|imported)\b)|\x60{3}"#)
+              text.contains(":") || text.contains("：") || choice(text) ||
+                matches(text, #"改[为成]|换成|调整为|现在是|^(?:please )?(?:change|set|update)\b"#),
+              !matches(text, #"^\s*(?:引用|引文|原文|摘录|转发|检查清单|原来|曾经|据说|如果|假设|[>“「『"]|(?:if|suppose|quote|example|checklist|originally|previously|imported)\b)|\x60{3}"#)
         else { return [] }
         var result = [(Line, String)]()
         for raw in text.split(whereSeparator: \.isNewline).prefix(96) {
@@ -61,9 +61,9 @@ struct TaskContext {
             } else {
                 let edit = labeled && ["更正","更新","修改","correction","update"].contains(key)
                 let value = edit ? parts[1].trimmingCharacters(in: .whitespaces) : line
-                let normalized = value.lowercased().replacingOccurrences(of: #"^(?:(?:change|set) (?:the )?|把|将)"#, with: "", options: .regularExpression)
-                if let separator = normalized.range(of: #"改为|改成|换成|调整为| (?:to|is now) "#, options: .regularExpression),
-                   edit || matches(value, #"改为|改成|换成|调整为|^(?:change|set)\b"#) {
+                let normalized = value.lowercased().replacingOccurrences(of: #"^(?:(?:please )?(?:change|set|update) (?:the )?|(?:请)?[把将])"#, with:"", options:.regularExpression)
+                if let separator = normalized.range(of: #"改为|改成|换成|调整为|现在是| (?:to|is now) "#, options: .regularExpression),
+                   edit || matches(value, #"改[为成]|换成|调整为|现在是|^(?:please )?(?:change|set|update)\b"#) {
                     let field = normalized[..<separator.lowerBound].trimmingCharacters(in: .whitespaces)
                     if !field.isEmpty && field.count <= 28 { result.append((.correction(field), line)) }
                 } else if labeled && key.count <= 28 && key.allSatisfy({ $0.isLetter || $0.isNumber || $0 == " " }) {
@@ -76,6 +76,31 @@ struct TaskContext {
 
     static func hasChoice(_ text: String) -> Bool {
         lines(text).contains { if case .choice = $0.0 { true } else { false } }
+    }
+
+    // Only a named part of the last structured request can be withdrawn
+    // without crossing a task boundary. Keep the actual withdrawal, and
+    // never remove a field on the strength of a substring or an example.
+    private static func withdrawnField(_ text: String, in prior: ArraySlice<[Message]>) -> String? {
+        guard text.utf8.count <= 320, RecallPolicy.direct(text) == text,
+              let match = text.lowercased().wholeMatch(of: /\s*(?:请)?(?:取消|撤回|cancel |revoke )([\p{L}\d -]{1,40})[，,。.！!]\s*(.+)/),
+              matches(String(match.2), #"^(?:其[他余]|仍|保留|keep |leave )"#),
+              !matches(String(match.2), #"取消|撤回|(?:cancel|revoke)\b|[?？]"#) else { return nil }
+        let target = match.1.trimmingCharacters(in:.whitespaces)
+        guard !target.isEmpty else { return nil }
+        for pair in prior.reversed() {
+            let user = pair[0]
+            guard user.text.utf8.count <= 8192, !endsScope(user.text) else { break }
+            let entries = lines(user.text)
+            guard entries.contains(where: { if case .boundary = $0.0 { true } else { false } }) else { continue }
+            let keys = entries.compactMap { entry, line -> String? in
+                guard case .field(let key) = entry, let colon = line.firstIndex(where:{ ":：".contains($0) }) else { return nil }
+                let value = line[line.index(after:colon)...].trimmingCharacters(in:.whitespaces).lowercased()
+                return key == target || value == target ? key : nil
+            }
+            return keys.count == 1 ? keys[0] : nil
+        }
+        return nil
     }
 
     static func continues(_ text: String) -> Bool {
@@ -126,8 +151,11 @@ struct TaskContext {
         let present = matches(query, #"当前|现在|现用|最新|现行|目前|有效|\b(?:current|currently|latest|now|active|in force)\b"#)
         let picking = matches(query, #"^(?:就)?(?:按|选|采用|用|第|(?:take|use|choose|pick|the)\b)"#) &&
             (choice(query) || matches(query, #"最后|上一个|\blast (?:one|choice|option)\b"#))
-        let current = lines(query)
-        if endsScope(query) || current.contains(where: { if case .boundary = $0.0 { true } else { false } }) || picking {
+        let window = turns.suffix(limit)
+        let stopping = endsScope(query)
+        let withdrawal = stopping ? withdrawnField(query,in:window) : nil
+        let current = withdrawal.map { [(Line.correction($0),query)] } ?? lines(query)
+        if (stopping && withdrawal == nil) || current.contains(where: { if case .boundary = $0.0 { true } else { false } }) || picking {
             return Self(suppressed: hits)
         }
         let edits = current.compactMap { kind, _ -> String? in
@@ -151,17 +179,21 @@ struct TaskContext {
             remaining -= text.utf8.count
             result.quotes.append(Quote(original: message, text: text, score: score))
         }
-        let window = turns.suffix(limit)
         for i in window.indices.reversed() {
             let pair = window[i]
             let user = pair[0]
             guard user.text.utf8.count <= 8192 else { break }
+            let entries: [(Line,String)]
             if endsScope(user.text) {
-                if focused { result.suppressed.formUnion(hits) }
-                break
+                guard focused, let key = withdrawnField(user.text,in:window[..<i]) else {
+                    if focused { result.suppressed.formUnion(hits) }
+                    break
+                }
+                entries = [(.correction(key),user.text)]
+            } else {
+                if !focused && !hits.contains(user.id) { continue }
+                entries = lines(user.text)
             }
-            if !focused && !hits.contains(user.id) { continue }
-            let entries = lines(user.text)
             guard !entries.isEmpty else { continue }
             // A keyword match alone never volunteers the rest of a task.
             if !focused {
