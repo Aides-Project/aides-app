@@ -21,8 +21,20 @@ struct WeeklyReportInputs: Equatable, Sendable {
     let chinese: Bool
 
     init(_ request: WeeklyReportRevisionRequest, state: ServerState, device: UUID) throws {
+        guard request.valid else { throw ArtifactFileError.unavailable }
+        try self.init(checked: request, state: state, device: device)
+    }
+
+    init(original: ArtifactAccess, digest: String, state: ServerState, device: UUID) throws {
+        guard original.purpose == .saveAs, original.reference.revision == 1 else { throw ArtifactFileError.unavailable }
+        let request = WeeklyReportRevisionRequest(report: original, cover: nil, canvas: nil, plan: nil,
+                                                   expectedDigest: digest)
+        try self.init(checked: request, state: state, device: device)
+    }
+
+    private init(checked request: WeeklyReportRevisionRequest, state: ServerState, device: UUID) throws {
         let source = request.report
-        guard request.valid, let message = source.owningMessage(in: state.app), message.role == .assistant,
+        guard let message = source.owningMessage(in: state.app), message.role == .assistant,
               let blocks = message.presentation?.blocks, let file = blocks.first(where: { $0.id == "weekly-report" }),
               file.kind == "file", file.artifact == source.reference, file.payload == nil, file.text == nil,
               ["阅读周报.md", "Weekly reading report.md"].contains(file.fallback),
@@ -71,6 +83,10 @@ struct WeeklyReportInputs: Equatable, Sendable {
         guard LocalImport.digest(bytes) == receipt.documentDigest,
               let csv = String(data: bytes, encoding: .utf8), let table = VerifiedReplyTable(csv: csv),
               table.weeklyReport(chinese: chinese) == original else { throw ArtifactFileError.invalid }
+        if cover == nil && canvas == nil {
+            guard receipt.request.expectedDigest == report.sha256 else { throw ArtifactFileError.invalid }
+            return original
+        }
         if let canvas {
             let document = try CanvasDocument.decode(files.read(canvas))
             guard let plan = WeeklyCanvasPlan(document: document), table.weeklyReading?.readingPlan == plan else {
