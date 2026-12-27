@@ -59,7 +59,11 @@ extension AidesService {
                 let review = CJ.object((row.objectValue ?? [:]).filter {
                     ["operationID", "digest", "summary", "review", "timestamp"].contains($0.key)
                 })
-                return details(row, review: review)
+                var result = details(row, review: review)
+                if explicitReview && !summaryOnly {
+                    result.homeEvent = state.homeEventReference(run, sequence: sequence, for: device)
+                }
+                return result
             }
             guard let pin = state.context.requests[id], let plan = pin.projectWork else {
                 let last = state.agentReceipts(id).map(\.1).filter { $0["status"] != .string("excerpt") }.max {
