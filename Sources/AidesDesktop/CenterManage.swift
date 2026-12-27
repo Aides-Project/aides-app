@@ -109,17 +109,14 @@ struct CenterManage: View {
                 .desktopUIFont(.title3, weight: .semibold).accessibilityAddTraits(.isHeader)
             CenterDetailFact(label: L10n.text("Workspace host"), value: model.hostName, width: width)
             if !package.canJoinArea {
-                Text(verbatim: package.componentSummary)
-                    .foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
+                let reason = package.flag("invalid")
+                    ? ccText("The host could not verify this installation.", "主机无法核验这份安装。")
+                    : package.componentSummary
+                Text(verbatim: reason).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
             }
             if package.isOfficial {
                 if item.needsUpdate || item.status == "repair" || package.flag("invalid") {
-                    Button(package.flag("invalid") || item.status == "repair" ? L10n.text("Repair…") : ccText("Review update", "复核更新")) {
-                        model.review(item)
-                    }
-                    .disabled(model.readOnly || item.entry == nil || !["available", "repair"].contains(item.status))
-                    .accessibilityIdentifier("center-review-update")
-                    .padding(.vertical, 6)
+                    updateAction(package).padding(.vertical, 6)
                 }
                 policy(scope).padding(.vertical, 6)
             } else {
@@ -134,6 +131,23 @@ struct CenterManage: View {
             Divider().padding(.vertical, 10)
             CenterUninstallButton(item: item, origin: .manage)
             packageDetails(package).padding(.top, 14)
+        }
+    }
+
+    @ViewBuilder private func updateAction(_ package: ComponentJSON) -> some View {
+        if !model.readOnly, item.entry != nil, ["available", "repair"].contains(item.status) {
+            Button(package.flag("invalid") || item.status == "repair" ? L10n.text("Repair…") : ccText("Review update", "复核更新")) {
+                model.review(item)
+            }
+            .accessibilityIdentifier("center-review-update")
+        } else {
+            SettingsActions {
+                Text(ccText("No verified replacement is available. Reload the signed catalog to check again.",
+                            "暂时没有可核验的替代版本。请重新载入签名目录后再检查。"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(L10n.text("Reload")) { Task { await model.load(force: true) } }
+            }
         }
     }
 

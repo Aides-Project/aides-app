@@ -29,7 +29,6 @@ private final class UninstallHost {
     func open() async -> CenterModel {
         workspace.deviceID = device
         workspace.state.areas = [member, manager]
-        workspace.error = nil
         #if DEBUG
         workspace.previewConnection(.init(mode: .remote("https://studio.example.test")))
         #endif
@@ -86,7 +85,7 @@ struct CenterUninstallTests {
         await manage.confirm(in: model)
         #expect(host.writes.count == 1 && model.installed.isEmpty)
         #expect(model.current == nil && model.searchText == "example")
-        #expect(model.workspace.error == nil)
+        #expect(model.uninstallIssue == nil)
     }
 
     @Test func lostReceiptReconcilesWithoutASecondUninstall() async throws {
@@ -97,7 +96,7 @@ struct CenterUninstallTests {
         await list.confirm(in: model)
         await list.confirm(in: model)
         #expect(model.page == .installed && model.installed.isEmpty)
-        #expect(host.writes.count == 1 && model.workspace.error != nil)
+        #expect(host.writes.count == 1 && model.uninstallIssue != nil)
     }
 
     @Test func staleOrRejectedReviewsNeverChangeTheTarget() async throws {
@@ -120,7 +119,7 @@ struct CenterUninstallTests {
         host.reject = true
         let rejected = try #require(CenterUninstallReview(current, from: .installed, in: model))
         await rejected.confirm(in: model)
-        #expect(host.writes.count == 1 && model.workspace.error != nil)
+        #expect(host.writes.count == 1 && model.uninstallIssue != nil)
         #expect(model.installed.count == 1 && model.installed.first?.id == item.id)
     }
 

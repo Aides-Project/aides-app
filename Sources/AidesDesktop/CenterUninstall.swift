@@ -38,10 +38,11 @@ struct CenterUninstallReview {
     private static func summary(_ package: ComponentJSON, in model: CenterModel) -> String {
         let manifest = package["manifest"]
         let name = manifest?.fieldName ?? package.componentName
+        let display = name == package.componentName ? name : package.componentName + " (" + name + ")"
         let version = manifest?.text("version") ?? ""
         let source = package.isOfficial ? L10n.text("Official") :
             (package.text("source") == "local" ? L10n.text("Local") : L10n.text("Community"))
-        var lines = [name + " " + version, L10n.text("Workspace host") + "  " + model.hostName, source]
+        var lines = [display + " " + version, L10n.text("Workspace host") + "  " + model.hostName, source]
         if !package.isOfficial, package.text("source") == "github" { lines.append(package.text("repository")) }
         let others = model.client.installations.filter { $0.fieldID != package.fieldID }
         if others.contains(where: { $0["manifest"]?.fieldName == name || $0.componentName == package.componentName }) {
@@ -82,14 +83,15 @@ struct CenterUninstallReview {
         // never resend a destructive request. CenterModel reconciles navigation.
         await model.load()
         guard scope.session == ComponentUpdateHost.current(model.workspace) else { return }
+        if let current = model.client.catalog?["workspaceID"], current != scope.workspaceID { return }
         if receipt?.flag("cleanupPending") == true {
-            model.workspace.error = ccText("Connection cleanup is pending. Check Settings → Accounts.",
+            model.uninstallIssue = ccText("Connection cleanup is pending. Check Settings → Accounts.",
                                            "连接清理尚未完成。请查看设置 → 账户。")
         } else if model.client.revision == nil || model.client.installations.contains(where: { $0.fieldID == scope.package.fieldID }) {
-            model.workspace.error = ccText("Could not confirm the uninstall. Reload Installed before trying again.",
+            model.uninstallIssue = ccText("Could not confirm the uninstall. Reload Installed before trying again.",
                                            "无法确认卸载结果。请刷新“已安装”列表，再决定是否重试。")
         } else if receipt == nil {
-            model.workspace.error = ccText("The component is no longer installed. Check Settings → Accounts to verify connection cleanup.",
+            model.uninstallIssue = ccText("The component is no longer installed. Check Settings → Accounts to verify connection cleanup.",
                                            "该组件已不在已安装列表中。请到设置 → 账户核对连接清理情况。")
         }
     }
@@ -105,7 +107,11 @@ struct CenterUninstallButton: View {
         let list = origin == .installed
         let full = ccText("Uninstall from Workspace…", "从工作区卸载…")
         Button(role: .destructive) {
-            review = CenterUninstallReview(item, from: origin, in: model)
+            guard let request = CenterUninstallReview(item, from: origin, in: model) else {
+                model.uninstallIssue = L10n.text("This installation changed. Reopen the component to continue.")
+                return
+            }
+            review = request
         } label: {
             Text(verbatim: list ? L10n.text("Uninstall…") : full)
                 .desktopUIFont(list ? .callout : .body)
@@ -117,6 +123,7 @@ struct CenterUninstallButton: View {
         .accessibilityLabel(full + " " + item.name)
         .accessibilityIdentifier(list ? "center-uninstall-" + item.shortID : "center-uninstall")
         .onChange(of: model.navigationID) { review = nil }
+        .onChange(of: item.id) { review = nil }
         .onChange(of: model.client.revision) { review = nil }
         .onChange(of: ComponentUpdateHost.current(model.workspace)) { review = nil }
         .alert(ccText("Uninstall from the workspace?", "从工作区卸载组件？"),
