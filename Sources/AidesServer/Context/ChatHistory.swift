@@ -7,6 +7,18 @@ struct ChatHistory {
     let restrictedIDs: Set<UUID>
     let previousUnavailable: Bool
     let localPairs: [UUID: LocalPair]
+    let taskTurns: ArraySlice<[Message]>
+
+    /// Older derived user corrections stay private to the final local reply.
+    /// The history tools continue to see only their original catalog.
+    func taskSource(_ location: SourceLocation) -> Message? {
+        guard location.position == "task", let pair = localPairs[location.id],
+              pair.revision == location.version,
+              let turn = taskTurns.first(where: { $0.last?.id == pair.reply }),
+              let original = turn.first(where: { $0.id == location.id }),
+              original.role == .user || !pair.derived else { return nil }
+        return original
+    }
 
     /// One entry per eligible pair, addressable by either original message.
     /// A single forward pass verifies parents before children. Never walk
@@ -81,10 +93,16 @@ struct ChatHistory {
                 (try? state.resolve(chat))?.path == pin.scope.path ? pin : nil
         }
         var turns = [[Message]]()
+        var start = 0
         var legacy: [Message] = []
         for i in messages.indices where messages[i].role == .user {
             let user = messages[i]
             let next = i + 1 < index ? messages[i + 1] : nil
+            let before = turns.count
+            defer {
+                // Neither side of a gap may supply a definition for the other.
+                if turns.count == before || pairs[user.id] == nil { start = turns.count }
+            }
             // Exclude both sides of the exchange before ranking or truncation.
             let userLevel = CloudBoundary.classify(user.text)
             let answerLevel = next.map { $0.role == .assistant ? CloudBoundary.classify($0.text) : .ordinary } ?? .ordinary
@@ -142,6 +160,7 @@ struct ChatHistory {
             previousUnavailable = false
         }
         localPairs = pairs
+        taskTurns = localRequest == nil ? [] : turns[start...].suffix(TaskContext.limit)
         recent = turns.suffix(count).flatMap { $0 }
         // The exception is for the recent window alone. Do not offer
         // derived replies to search_history, read_history or new excerpts.

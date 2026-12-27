@@ -352,6 +352,10 @@ extension ServerState {
             return .document(try catalog.resource(location.id, version: location.version), location)
         case .history:
             let history = ChatHistory(self, chat: chat, before: index, work: work, local: local)
+            if location.position == "task" {
+                guard let message = history.taskSource(location) else { throw invalid }
+                return .text(message.text)
+            }
             guard context.forgotten[location.id] == nil,
                   let message = (history.earlier + history.recent).first(where: { $0.id == location.id }) else { throw invalid }
             return .text(message.text)

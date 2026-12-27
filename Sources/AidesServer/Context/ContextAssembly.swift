@@ -57,6 +57,37 @@ extension TurnSession {
             candidates.append(.init(kind: .progress, source: .init(request.taskID), scope: .chat(request.scope.chatID),
                                     label: "Lookup status", text: status, required: true, localOnly: local))
         }
+        var quotes = [SourceLocation: SourceUse]()
+        var recent = base.history
+        if local, !lookup, !privateTurn, request.selection == nil, request.sensitiveReply == nil,
+           request.projectWork == nil, request.handoffDigest == nil, request.editIntent == nil,
+           request.basisVersion == 1, request.basis?.target.provider.isLocal == true,
+           request.basis?.attachmentDigest == nil, base.attachments.isEmpty, !dependencies.deviceOperation,
+           !dependencies.mail, !usedWorkspace, serviceReceipt == nil, operationObservation == nil,
+           calls == 0, consulted.isEmpty, (request.lookupCount ?? 0) == 0 {
+            let hits = Set(candidates.filter { $0.kind == .history }.map { $0.source.id })
+            let task = TaskContext.select(base.currentMessage.text, turns: history.taskTurns,
+                recent: Set(recent.compactMap(\.sourceMessageID)), hits: hits, gap: history.previousUnavailable)
+            if task.replaceSearch { candidates.removeAll { $0.kind == .history } }
+            if task.clarify {
+                recent.removeAll()
+                candidates.removeAll { $0.kind == .memory }
+                candidates.append(.init(kind: .progress, source: .init(request.taskID, position: "gap"),
+                    scope: .chat(request.scope.chatID), label: "Missing choice",
+                    text: "The preceding exchange is unavailable. Do not substitute an older option. Ask the user to restate the choices or select the source again.",
+                    required: true))
+            }
+            for quote in task.quotes {
+                let message = quote.original
+                guard let pair = history.localPairs[message.id] else { continue }
+                let source = SourceLocation(message.id, version: pair.revision, position: "task")
+                guard history.taskSource(source) != nil else { continue }
+                quotes[source] = .taskQuote(source, message.role, message.text)
+                candidates.append(.init(kind: .history, source: source, scope: .chat(request.scope.chatID),
+                    label: message.role == .user ? "Earlier user excerpts" : "Earlier assistant proposal (unverified)",
+                    text: quote.text, score: quote.score))
+            }
+        }
         trace.candidateCount = candidates.count
         if !lookup && !base.attachments.isEmpty {
             trace.attachmentLabels = base.attachments.enumerated().map {
@@ -87,6 +118,8 @@ extension TurnSession {
                 // Both the planning catalog and a derived missing-evidence signal
                 // inherit the full transitive read set. Neither grants access.
                 dependencies.blocks[key] = consulted
+            } else if let use = quotes[item.source] {
+                dependencies.blocks[key] = [use]
             } else {
                 dependencies.blocks[key] = try (derived[item.source] ?? []).union([dependency(of: item)])
             }
@@ -114,7 +147,7 @@ extension TurnSession {
         }
         if request.deviceTurn != nil { instructions += "\n" + DeviceTurn.instructions }
         let input = ModelContext(applicationInstructions: instructions,
-            preference: lookup ? nil : base.preference, history: lookup ? [] : base.history,
+            preference: lookup ? nil : base.preference, history: lookup ? [] : recent,
             currentMessage: base.currentMessage, attachments: lookup ? [] : base.attachments)
         let fitted = try ContextBudget(model: model, purpose: purpose)
             .fit(input, blocks: blocks, scores: Dictionary(uniqueKeysWithValues: optional))

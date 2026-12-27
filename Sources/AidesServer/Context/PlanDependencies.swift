@@ -13,6 +13,7 @@ enum SourceUse: Hashable, Sendable {
     case skill(UUID, Int, MethodUse)
     case note(UUID, Int)
     case history(UUID, MessageRole, String)
+    case taskQuote(SourceLocation, MessageRole, String)
     case selectedMessage(UUID)
     case record(UUID)
     case attachmentStatus(UUID)
@@ -113,9 +114,12 @@ struct PlanDependencies: Sendable {
         }
         ids.subtract(covered)
         for key in keys {
-            guard let uses = blocks[key], uses.count == 1,
-                  case let .history(id, _, _)? = uses.first else { return nil }
-            ids.insert(id)
+            guard let uses = blocks[key], uses.count == 1 else { return nil }
+            switch uses.first {
+            case let .history(id, _, _): ids.insert(id)
+            case let .taskQuote(source, _, _): ids.insert(source.id)
+            default: return nil
+            }
         }
         guard let taskID else { return nil }
         var replies = Set<UUID>()
@@ -162,7 +166,7 @@ struct PlanDependencies: Sendable {
 private extension SourceUse {
     var usesHistory: Bool {
         switch self {
-        case .history, .historyAvailable: true
+        case .history, .taskQuote, .historyAvailable: true
         default: false
         }
     }
@@ -286,6 +290,9 @@ struct TurnAccess {
                 }
             case let .note(id, version):
                 guard catalog.notes.contains(where: { $0.id == id && $0.version == version }) else { throw changed }
+            case let .taskQuote(source, role, text):
+                guard local, let message = history?.taskSource(source),
+                      message.role == role, message.text == text else { throw changed }
             case let .history(id, role, text):
                 guard let message = messages[id], message.role == role, message.text == text else { throw changed }
             case let .record(token):
