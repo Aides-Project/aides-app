@@ -230,10 +230,25 @@ public actor MLXRuntime {
                     config: reasoning, tokenizer: context.tokenizer
                 )
             } ?? false
+            // Only a dedicated special token used by this template's open
+            // assistant header may end generation. Never scan decoded prose.
+            var configuration = context.configuration
+            let tokenizer = context.tokenizer
+            if let id = tokenizer.convertTokenToId(Self.roleMarker),
+               !configuration.eosTokenIds.contains(id), tokenizer.convertIdToToken(id) == Self.roleMarker {
+                let header = tokenizer.encode(text:Self.roleMarker + "assistant\n",addSpecialTokens:false)
+                let count = template.text.tokens.size
+                if (2...16).contains(header.count), count >= header.count,
+                   Self.isRoleBoundary(id, raw:tokenizer.decode(tokenIds:[id],skipSpecialTokens:false),
+                       visible:tokenizer.decode(tokenIds:[id],skipSpecialTokens:true), header:header,
+                       suffix:template.text.tokens.flattened()[(count-header.count)..<count].asArray(Int.self)) {
+                    configuration.eosTokenIds.insert(id)
+                }
+            }
             try await beforeInference()
             let iterator = try TokenIterator(input: input, model: context.model, parameters: parameters)
             let (events, worker) = generateTask(
-                promptTokenCount: promptTokens, modelConfiguration: context.configuration,
+                promptTokenCount: promptTokens, modelConfiguration: configuration,
                 tokenizer: context.tokenizer, iterator: iterator, reasoningPrimedInside: promptPrimesReasoning
             )
             return try await withTaskCancellationHandler {
@@ -282,6 +297,13 @@ public actor MLXRuntime {
         #else
         throw MLXRuntimeError.unavailable
         #endif
+    }
+
+    private static let roleMarker = "<|im_start|>"
+
+    nonisolated static func isRoleBoundary(_ id: Int, raw: String, visible: String,
+                                            header: [Int], suffix: [Int]) -> Bool {
+        raw == roleMarker && visible.isEmpty && header.count > 1 && header.first == id && header == suffix
     }
 
     /// Only the server may reselect a reviewed plan and update its dependencies and citations.

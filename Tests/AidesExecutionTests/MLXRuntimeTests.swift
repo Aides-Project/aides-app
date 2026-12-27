@@ -7,6 +7,16 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 
+@Test func stopOnlyForAnActualDedicatedChatHeader() {
+    let token = "<|im_start|>"
+    let header = [890,2,37]
+    #expect(MLXRuntime.isRoleBoundary(890,raw:token,visible:"",header:header,suffix:header))
+    #expect(!MLXRuntime.isRoleBoundary(890,raw:token,visible:token,header:header,suffix:header))
+    #expect(!MLXRuntime.isRoleBoundary(890,raw:token,visible:"",header:[50,61,74,2,37],suffix:[50,61,74,2,37]))
+    #expect(!MLXRuntime.isRoleBoundary(890,raw:token,visible:"",header:header,suffix:[890,12,37]))
+    #expect(!MLXRuntime.isRoleBoundary(890,raw:"unknown",visible:"",header:header,suffix:header))
+}
+
 @Test func templateOverflowRequiresAReselectedPlanBeforeDispatch() throws {
     #expect(try MLXRuntime.generationLimit(promptTokens: 6_144, contextLength: 8_192, requested: 2_048) == 2_048)
     #expect(try MLXRuntime.generationLimit(promptTokens: 7_680, contextLength: 8_192, requested: 512) == 512)
