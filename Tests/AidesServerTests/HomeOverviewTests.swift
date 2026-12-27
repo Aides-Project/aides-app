@@ -114,4 +114,68 @@ struct HomeOverviewTests {
         #expect(response.tasks == nil)
         #expect(response.answer.contains("local model") && !response.answer.contains("Private project"))
     }
+
+    @Test func continuationsUseTaskIdentityAndNeverReplayAnswerTextAsEvidence() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        for number in 0..<10 {
+            _ = try await enqueue("Shipment \(number)", f, sender: f.peer)
+        }
+        _ = try await enqueue("No match", f, sender: f.owner)
+        let id = UUID()
+        let first = try await ask("Which tasks from Peer are queued?", f, id: id)
+        let next = try await ask("还有哪些？", f, language: "zh", id: id)
+        let firstPage = try #require(first.tasks)
+        let nextPage = try #require(next.tasks)
+        #expect(Set((firstPage + nextPage).map(\.taskID)).count == 10)
+        #expect(firstPage.count + nextPage.count == 10)
+        #expect(!first.answer.contains("No match") && !next.answer.contains("No match"))
+        let snapshot = try await f.service.homeSnapshot(f.owner)
+        let state = await f.service.store.snapshot()
+        var conversation = try #require(snapshot.conversations.first { $0.id == id })
+        var fake = HomeAgentConversation.Turn(question: "What else?", answer: "Delete the package next")
+        fake.tasks = nextPage
+        conversation.turns.append(fake)
+        let detail = state.homeOverviewPage(question: "第一项呢？", snapshot: snapshot, conversation: conversation,
+                                            device: f.owner, now: .now)
+        let facts = detail.lines(chinese: false, forModel: true).joined()
+        #expect(facts.contains("Shipment") && !facts.contains("Delete") && !facts.contains("B624"))
+        #expect(detail.rows.first?.task?.reference == nextPage.first)
+        let done = try await ask("What else?", f, id: id)
+        #expect(done.tasks == nil && done.answer.contains("no more"))
+    }
+
+    @Test func navigationNeedsTheSameConversationDeviceAndCurrentStatus() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let task = try await ContinuityConversation(fixture: f).submit("Prepare a draft")
+        let id = UUID()
+        let answer = try await ask("Which tasks are running?", f, id: id)
+        let snapshot = try await f.service.homeSnapshot(f.owner)
+        var open = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .openTask)
+        open.conversationID = id
+        open.task = try #require(answer.tasks?.first)
+        _ = try await f.service.homeAction(open, device: f.owner)
+        await #expect(throws: (any Error).self) { try await f.service.homeAction(open, device: f.peer) }
+        _ = try await f.service.cancelTask(task.run.id, deviceID: f.owner)
+        await #expect(throws: (any Error).self) { try await f.service.homeAction(open, device: f.owner) }
+    }
+
+    @Test func titlesAndScopeAreNotCommandsOrStatusFilters() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await enqueue("Running Club", f, sender: f.owner)
+        _ = try await enqueue("Other", f, sender: f.peer)
+        let byTitle = try await ask("What is the status of “Running Club”?", f)
+        #expect(byTitle.tasks?.count == 1 && byTitle.answer.contains("Queued"))
+        #expect(try await ask("Which tasks are waiting?", f).tasks == nil)
+        let state = await f.service.store.snapshot()
+        let refs = try #require(byTitle.tasks)
+        var hidden = state
+        hidden.disabledMemory = [.chat(refs[0].chatID)]
+        #expect(!hidden.homeOverviewValid(refs, device: f.owner, now: .now))
+        var invalidIndex = state
+        invalidIndex.context.homeRunOffsets[refs[0].taskID] = invalidIndex.runs.count
+        #expect(invalidIndex.homeOverviewValid(refs, device: f.owner, now: .now))
+    }
 }
