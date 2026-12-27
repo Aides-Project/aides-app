@@ -80,11 +80,12 @@ struct DecisionEvidenceTests {
                         requested: messages[2 - count].0, rollback: messages[3].0)
     }
 
-    @Test func anEllipticalUndoRemainsWithTheNamedObject() async throws {
+    @Test(arguments: ["Undo the last change.", "撤回上次修改。"])
+    func anEllipticalUndoRemainsWithTheNamedObject(_ undo: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
-        let steps = ["Exhibit KV73 has backdrop LK62.", "KV73 改成 AR25。", "Undo the last change."]
+        let steps = ["Exhibit KV73 has backdrop LK62.", "KV73 改成 AR25。", undo]
         var messages = [(UUID, String)]()
         for str in steps {
             let sent = try await chat.reply(str, answer: "OK.")
@@ -137,5 +138,49 @@ struct DecisionEvidenceTests {
         let claim = try await chat.submit("Continue.")
         let plan = try await chat.plan(claim)
         #expect(!plan.trace.sources.contains { $0.label.contains("rollback") || $0.label.contains("requested version") })
+    }
+}
+
+extension DecisionEvidenceTests {
+    @Test(arguments: ["Change PL72 to UH54.", "PL72 改成 UH54。"])
+    func quotedExamplesAndConditionalTargetsCannotEstablishAVersion(_ update: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("Translate: The courtyard arch PL72 uses maple sample FG96.", answer: "译文。")
+        try await chat.reply(update, answer: "OK.")
+        try await chat.reply("Undo the last change.", answer: "Done.")
+        try await advance(chat)
+        let plan = try await chat.plan(chat.submit("Which sample is requested for the courtyard arch PL72?"))
+        #expect(!plan.trace.sources.contains { $0.label.contains("requested version") })
+    }
+
+    @Test(arguments: ["New topic. The outer gate needs hinges.", "Update the glaze to ivory."])
+    func laterChangeOrTaskBoundarySupersedesTheRollback(_ intervening: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("Task: Make cups\nGlaze: moss", answer: "OK.")
+        try await chat.reply("Update the glaze to marine.", answer: "OK.")
+        try await chat.reply("Undo the last change.", answer: "Done.")
+        try await chat.reply(intervening, answer: "Noted.")
+        try await advance(chat)
+        let plan = try await chat.plan(chat.submit("Continue."))
+        #expect(!plan.trace.sources.contains { $0.label.contains("requested version") })
+    }
+
+    @Test func anUnavailableDecisionCannotAuthorizeAProposal() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("Please suggest an arch for courtyard PL72.",
+                             file: .init(name: "one-turn.txt", text: "Private dimensions."),
+                             answer: "I suggest a larch arch, reference SK89.")
+        try await chat.reply("我采纳你的建议。", answer: "OK.")
+        try await advance(chat)
+        let plan = try await chat.plan(chat.submit("What arch did I choose for courtyard PL72?", peer: true))
+        let body = try plan.input.reviewableText()
+        #expect(!body.contains("SK89") && !body.contains("Private dimensions."))
+        #expect(!plan.trace.sources.contains { $0.label.contains("adoption") })
     }
 }
