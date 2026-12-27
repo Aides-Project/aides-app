@@ -349,6 +349,17 @@ def exercise(server, root, preview, selected_only=False):
             if refs:
                 require("INSIDE19" in peer.request("GET","/context/source/"+task+"/"+refs[0]["id"])["text"],
                         "The selected original was lost")
+            for question in ["修改了哪些文件？","What files did you change?","Which files were changed?",
+                             "哪些文件修改了？","请告诉我，上一轮修改了哪些项目文件？"]:
+                request = dict(payload,text=question)
+                if attachment:
+                    request["attachments"] = [dict(id=uid(),kind="file",name="changes.txt",text="Changed B.swift.")]
+                task = caller.post(path,request)["tasks"][-1]["id"]
+                fixtures["wait_for_task"](client,task,"completed")
+                trace = peer.request("GET","/context/trace/"+task)
+                require(trace["calls"]==1 and (trace.get("attachmentLabels") if attachment else
+                        any(r["kind"]=="reference" and "Zebra" in r["label"] for r in trace["sources"])),
+                        "A scoped question was intercepted by the project receipt shortcut")
         print("PASS exclusive local attachments, paired documents, unrelated requests and explicit comparisons")
         return
     require(peer.request("GET", "/context/components")["revision"] == revision, "Binding sync failed")

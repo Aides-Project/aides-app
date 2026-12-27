@@ -43,6 +43,43 @@ struct ProjectEditInquiryTests {
         return run
     }
 
+    @Test func selectedMaterialCannotBeReplacedByAPreviousEditReceipt() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create private.md")
+        _ = try await tool.execute([tool.edit("private.md", "private test body", new: true)])
+        _ = try await f.service.cancelTask(tool.claim.run.id, deviceID: f.owner)
+        let store = f.service.store
+        for explicit in [true, false] {
+            var selection = TurnSelection(revision: await store.snapshot().contextRevision ?? 0)
+            selection.modelID = f.model.id
+            selection.selectedOnly = true
+            let input = NewMessage(text: explicit ? "Which files were changed?" : "只看附件，修改了哪些文件？",
+                modelID:f.model.id, approveCloud:false, cloudPreferenceRevision:nil, computerObservation:nil,
+                attachments:[.init(name:"diff.txt", text:"changed file B.swift")], toolkitResourceID:nil,
+                toolkitMailAccountID:nil, selection:explicit ? selection : nil, requestID:UUID())
+            _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
+                try await f.service.message(in:f.chat.id, input:input, deviceID:f.owner)
+            }
+            let claim = try #require(try await store.claimQueuedReply())
+            let state = await store.snapshot()
+            #expect(state.context.requests[claim.run.id]?.basis?.recall == .selectedOnly)
+            #expect(state.editInquiryLanguage(claim.run) == nil)
+            let gateway = ModelGateway(host:f.service.host, store:store, chatGPT:f.service.chatGPT,
+                localModels:f.service.localModels, client:ModelClient())
+            let status = await AgentRuntime(claim, gateway:gateway, notifications:ReplyNotifications(),
+                registry:.init(workspace:f.service.host.directory), useLoop:true).run()
+            try #require(status == .completed)
+            let next = await store.snapshot()
+            #expect(next.runs.last?.editInquiry == nil)
+            #expect(next.context.traces[claim.run.id]?.calls == 1)
+            #expect(next.context.traces[claim.run.id]?.attachmentLabels?.first?.contains("diff.txt") == true)
+            #expect(next.app.chats.first { $0.id == f.chat.id }?.messages.last?.text.contains("private.md") == false)
+        }
+        let inquiry = try await Self.ask(f,text:"Which files were changed?")
+        #expect(inquiry.projectEditHistory == tool.claim.run.id)
+    }
+
     @Test func sameNameNeverSelectsAnotherConversation() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
