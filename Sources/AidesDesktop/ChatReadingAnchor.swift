@@ -1,0 +1,91 @@
+import SwiftUI
+
+enum ChatReadingSpace: Hashable { case transcript }
+
+/// Measure in transcript coordinates, independent of scroll movement. Retain
+/// the first visible paragraph if a placeholder above it changes size. During a
+/// user gesture or explicit navigation only sample positions, never fight it.
+struct ChatReadingAnchor {
+    struct Row: Equatable, Sendable {
+        let id: UUID
+        let isSection: Bool
+        let rect: CGRect
+    }
+
+    private var rows: [Row] = []
+    var offset: CGFloat = 0
+
+    mutating func update(_ next: [Row], enabled: Bool, inset: CGFloat) -> CGFloat? {
+        defer { rows = next }
+        guard enabled, offset > 0 else { return nil }
+        let edge = offset + inset
+        let candidates = rows.filter { $0.rect.maxY > edge }
+        guard let row = candidates.min(by: { left, right in
+            let a = max(edge, left.rect.minY), b = max(edge, right.rect.minY)
+            return a == b ? left.isSection && !right.isSection : a < b
+        }), let replacement = next.first(where: { $0.id == row.id }) else { return nil }
+        let delta = replacement.rect.minY - row.rect.minY
+        guard delta.isFinite, abs(delta) >= 1 else { return nil }
+        offset = max(0, offset + delta)
+        return offset
+    }
+}
+
+private struct ChatReadingRows: PreferenceKey {
+    static let defaultValue: [ChatReadingAnchor.Row] = []
+    static func reduce(value: inout [ChatReadingAnchor.Row], nextValue: () -> [ChatReadingAnchor.Row]) {
+        value += nextValue()
+    }
+}
+
+private struct ChatReadingMarker: ViewModifier {
+    let message: UUID?
+    @ViewState private var identity = UUID()
+    func body(content: Content) -> some View {
+        content.background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: ChatReadingRows.self, value: [
+                    .init(id: message ?? identity, isSection: message == nil,
+                          rect: proxy.frame(in: .named(ChatReadingSpace.transcript)))
+                ])
+            }.allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+}
+
+private struct ChatReadingScroll: ViewModifier {
+    final class StateBox {
+        var anchor = ChatReadingAnchor()
+    }
+    let chat: UUID
+    @Binding var position: ScrollPosition
+    let enabled: Bool
+    let headerHeight: CGFloat
+    @ViewState private var state = StateBox()
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: chat) { state.anchor = ChatReadingAnchor() }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + headerHeight }
+                action: { _, y in state.anchor.offset = y }
+            .onPreferenceChange(ChatReadingRows.self) { rows in
+                if let y = state.anchor.update(rows, enabled: enabled, inset: 0) {
+                    position.scrollTo(y: y)
+                }
+            }
+    }
+}
+
+extension View {
+    func chatReadingAnchor(chat: UUID, position: Binding<ScrollPosition>, enabled: Bool, headerHeight: CGFloat) -> some View {
+        modifier(ChatReadingScroll(chat: chat, position: position, enabled: enabled, headerHeight: headerHeight))
+    }
+
+    func chatReadingSection(_ index: Int) -> some View {
+        modifier(ChatReadingMarker(message: nil))
+    }
+
+    func chatSelectionGroup(_ message: UUID) -> some View {
+        modifier(ChatReadingMarker(message: message))
+    }
+}
