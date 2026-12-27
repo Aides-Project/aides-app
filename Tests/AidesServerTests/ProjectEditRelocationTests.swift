@@ -140,3 +140,66 @@ struct ProjectEditRelocationTests {
         #expect(try await tool.batch().receipts.isEmpty)
     }
 }
+
+extension ProjectEditRelocationTests {
+    enum Interruption: CaseIterable { case clean, occupiedSource, replacedObject }
+
+    /// Stop after the actual rename, without publishing a final receipt.
+    /// A new journal lease must be able to infer both ends, never replay.
+    @Test(arguments: [false, true], Interruption.allCases)
+    func recoveryRequiresBothEnds(_ deletion: Bool, _ stop: Interruption) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let original = f.folder.appending(path: "from.md")
+        let bytes = Data("pre-existing changes\r\n".utf8)
+        try bytes.write(to: original)
+        let tool = try await Tool(f, prompt: deletion ? "Delete from.md" : "Move from.md to to.md")
+        let proposed = try command(tool, from: "from.md", to: deletion ? nil : "to.md")
+        await #expect(throws: ApprovalWait.self) { try await tool.execute([proposed]) }
+        let state = await f.service.store.snapshot()
+        let grant = tool.grant
+        let workspace = f.service.host.directory
+        let renamed = try ProjectEditJournal.access(directory: workspace, workspace: grant.workspace,
+                                                   create: false) { journal -> URL in
+            var batch = try #require(try journal.batches().first)
+            let decision = approve(batch.plan, count: 1)
+            try state.requirePairedDevice(f.owner)
+            try batch.authorize(decision, device: f.owner)
+            try journal.saveBatch(&batch)
+            let witness = try ProjectEditWitness(batch: batch, index: 0, workspace: workspace)
+            let dispatch = try witness.prepare(operation: batch.plan.id, order: journal.nextEditOrder())
+            batch.setStatus(0, .dispatched, receipt: dispatch)
+            try journal.saveBatch(&batch)
+            try FileSaveDisk.commitLock.withLock {
+                try dispatch.storage.withParent(recovery: true) { storage in
+                    try ProjectEditRelocation.commit(item: witness.item, source: witness.source,
+                        destination: witness.destination, grant: grant, storage: storage, slot: witness.slot) {
+                        let run = try #require(state.runs.first { $0.id == batch.plan.run })
+                        let request = try #require(state.context.requests[run.id])
+                        let intent = try #require(request.editIntent)
+                        let current = try intent.validate(request: request, run: run, state: state, workspace: workspace)
+                        try #require(current == grant)
+                        try witness.unchanged(dispatch)
+                    }
+                }
+            }
+            return deletion ? dispatch.storage.root.appending(path: witness.slot) : f.folder.appending(path: "to.md")
+        }
+        let path = try #require(renamed)
+        if stop == .occupiedSource { try bytes.write(to: original) }
+        if stop == .replacedObject { try bytes.write(to: path, options: .atomic) }
+        let reconciled = try ProjectEditJournal.access(directory: workspace, workspace: grant.workspace,
+                                                       create: false) { journal in
+            try tool.gateway.editBatches(project: grant.project, state: state, journal: journal)
+        }
+        let batch = try #require(reconciled?.first)
+        let receipt = try #require(batch.receipts.values.first)
+        #expect(receipt.status == (stop == .clean ? .verified : .unknown))
+        #expect((receipt.expires != nil) == (stop == .clean))
+        #expect((receipt.recovery != nil) == (stop == .clean && deletion))
+        #expect((receipt.pin != nil) == (stop == .clean && !deletion))
+        #expect(try Data(contentsOf: path) == bytes)
+        #expect(fm.fileExists(atPath: original.path) == (stop == .occupiedSource))
+        #expect(try await tool.batch() == batch)
+    }
+}
