@@ -605,15 +605,18 @@ struct ChatView: View {
     }
 
     private func pickFiles() async {
-        guard canPickFiles, !isPickingFiles, let captured = turnTarget else { return }
+        guard canPickFiles, !isPickingFiles, let captured = turnTarget, let model = selectedModel else { return }
         isPickingFiles = true
         defer { isPickingFiles = false }
         do {
-            if let selected = try await ChatFilePicker.select(
-                keeping: draftAttachments, supportsImages: selectedModel?.acceptsLocalImages == true,
-                contentSize: typography.contentSize, query: draft, contextLength: selectedModel?.contextLength,
+            if var selected = try await ChatFilePicker.select(
+                keeping: draftAttachments, supportsImages: model.acceptsLocalImages,
+                contentSize: typography.contentSize, query: draft, contextLength: model.contextLength,
                 current: { captured == turnTarget && canPickFiles }
             ), captured == turnTarget, canPickFiles {
+                for index in selected.indices.dropFirst(draftAttachments.count) {
+                    selected[index].reviewRecipient = .init(model)
+                }
                 draftAttachments = selected
             }
         } catch {

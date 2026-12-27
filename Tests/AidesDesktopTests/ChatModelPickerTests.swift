@@ -99,5 +99,11 @@ struct ChatModelPickerTests {
         #expect(ChatSendCheck.attachments([text], model: local()) == nil)
         #expect(ChatSendCheck.attachments([image], model: local()) != nil)
         #expect(ChatSendCheck.attachments([image], model: local(vision: true)) == nil)
+        var reviewed = text
+        var recipient = local()
+        reviewed.reviewRecipient = .init(recipient)
+        #expect(ChatSendCheck.attachments([reviewed],model:recipient) == nil)
+        recipient.contextLength = recipient.contextLength == 4096 ? 8192 : 4096
+        #expect(ChatSendCheck.attachments([reviewed],model:recipient) != nil)
     }
 }

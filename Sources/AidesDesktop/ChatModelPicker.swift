@@ -77,6 +77,9 @@ enum ChatSendCheck {
     static func attachments(_ files: [ChatFileAttachment], model: ModelProfile?) -> String? {
         guard !files.isEmpty else { return nil }
         guard model?.supportsLocalFiles == true else { return L10n.text("Choose an available local model to send attachments.") }
+        if let model, files.compactMap(\.reviewRecipient).contains(where: { $0 != .init(model) }) {
+            return L10n.text("The receiving model changed. Remove and review the affected files again.")
+        }
         if files.contains(where: { $0.image != nil }), model?.acceptsLocalImages != true {
             return L10n.text("Choose a local model with image input to send pictures.")
         }

@@ -33,6 +33,21 @@ public struct ChatFileAttachment: Codable, Identifiable, Sendable {
     // A preview and its pictures are one choice in the composer. This UI
     // identity is never an authority, a wire field, or a stored reference.
     package var reviewGroup: UUID?
+    package var reviewRecipient: Recipient?
+
+    package struct Recipient: Equatable, Sendable {
+        private let id: UUID
+        private let name: String
+        private let context: Int?
+        private let vision: Bool
+
+        package init(_ model: ModelProfile) {
+            id = model.id
+            name = model.model
+            context = model.contextLength
+            vision = model.acceptsLocalImages
+        }
+    }
     private enum CodingKeys: String, CodingKey {
         case id, name, kind, text, image, entries, truncated, keepSnapshot, showImageInReply
     }
