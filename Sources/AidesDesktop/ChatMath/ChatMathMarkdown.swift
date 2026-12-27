@@ -32,7 +32,8 @@ struct ChatMathMarkdown {
             let c = chars[i]
             // A relative reference destination may itself contain dollars.
             // A placeholder here would survive as part of the actual link.
-            if c == "[", (i == 0 || chars[i - 1].isWhitespace),
+            if c == "[", chars[safeMath: i + 1] != "^",
+               chars[..<i].suffix(4).reversed().prefix(while: { !$0.isNewline }).allSatisfy(\.isWhitespace),
                let end = chars[(i + 1)..<min(chars.count, i + 1_001)].firstIndex(where: {
                    $0 == "]" || $0 == "[" || $0.isNewline
                }), chars[end] == "]", chars[safeMath: end + 1] == ":" {
