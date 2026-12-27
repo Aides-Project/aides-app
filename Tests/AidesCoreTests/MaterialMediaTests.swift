@@ -5,6 +5,46 @@ import Testing
 @testable import AidesCore
 
 struct MaterialMediaTests {
+    @Test func focusedTableKeepsSignedRowsAndDuplicateKeysInSourceOrder() throws {
+        var rows = ["Unit: kg | Key | Delta"] + (1...80).map { "record | AY\($0) | −3.05" }
+        rows[5] = "record | AY49 | +4.40"
+        rows[12] = "record | AY490 | +6.00"
+        let chosen = try SelectedMaterial.matchingRows(rows,options:.init(query:"查 AY49 和 ay32 的数值"), budget:400)
+        #expect(chosen?.indices == [0,5,32,49])
+        #expect(chosen?.missing == 0)
+        let missing = try SelectedMaterial.matchingRows(rows,options:.init(query:"Value of AY4902?"),budget:500)
+        #expect(missing?.indices == [] && missing?.missing == 1)
+        let partial = try SelectedMaterial.matchingRows(rows,options:.init(query:"AY49 and AX3?"),budget:500)
+        #expect(partial?.indices == [0,5,49] && partial?.missing == 1)
+        for options in [MaterialOptions(query:"AY49",focusRows:false), .init(query:"AY49",pixels:true),
+                        .init(query:"AY49",range:"0,0,200,300"),.init(query:"What colour is AY49?"),
+                        .init(query:"整张表包括 AY49 的合计？"),.init(query:"Show all records after AY49")] {
+            #expect(try SelectedMaterial.matchingRows(rows, options:options, budget:500) == nil)
+        }
+        #expect(throws:StorageError.self) {
+            try SelectedMaterial.matchingRows(rows,options:.init(query:"AY49"),budget:50)
+        }
+    }
+
+    @Test func recurringScreensPreserveExactTimesAndDifferentCellLayouts() {
+        var screens = [MaterialFrames.Screen]()
+        func add(_ text: String, _ time: Double, x: Double = 25, pixels: Bool = false) {
+            MaterialFrames.record([.init(value:text,box:.init(x:x,y:50,width:140,height:80))],
+                                  size:.init(width:640,height:360), time:time, at:time,
+                                  pixels:pixels, screens:&screens)
+        }
+        add("A",13)
+        add("B",9.125)
+        add("A",4)
+        add("A",13.5,x:28)
+        add("A",14,pixels:true)
+        #expect(screens.count == 4)
+        #expect(screens[0].first == 4)
+        #expect(screens[0].stamps == "00:00:04.000, 00:00:13.000")
+        #expect(screens[1].stamps == "00:00:09.125")
+        #expect(screens[2].times == [13.5] && screens[3].times == [14])
+    }
+
     @Test func aShortChartValueSurvivesALongerHeaderField() {
         let lines = ["24", "86.1", "TX3", "2024", "Long matching sentence"].map {
             MaterialVision.Line(value:$0, box:.zero)
