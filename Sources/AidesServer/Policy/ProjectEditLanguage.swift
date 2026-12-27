@@ -27,45 +27,75 @@ extension ProjectEditDirective {
             #"\b(quoted|forwarded|hypothetically|instead|elsewhere|simulate|simulation|pretend|hypothesis|unchanged|wait)\b"#,
             #"\b(for example|how to|what happens|another area|as an example|dry run|before (making|editing|changing|writing|saving|applying))\b"#,
             #"\b(only (show|describe|read)|show me first|plan first|the following text|is an example|translate this|summarize this)\b"#,
-            #"\b(no (writes?|edits?|changes?|saving|modifications?)|no files? (written|changed)|for discussion)\b"#
+            #"\b(no (writes?|edits?|changes?|saving|modifications?)|no files? (written|changed)|for discussion)\b"#,
+            // Reject a qualifier even inside an otherwise valid replacement
+            // instruction, including Unicode dashes and unseparated Chinese.
+            #"\b(?:dry[\s\p{Pd}]*run|intact|untouched|unsaved|illustration|later)\b"#,
+            #"\b(?:only|just|merely|solely)\s+(?!edit\b|modify\b|change\b|update\b|create\b|fix\b|delete\b|move\b|rename\b)"#,
+            #"\b(?:diff|patch|proposal|plan|example|reference|discussion|review|display|reading)\s+only\b"#,
+            #"\b(?:but|except|subject to|for (?:reference|illustration|consideration)|on condition|pending (?:approval|review))\b(?!\s+(?:keep\s+)?[\p{L}\d_./-]+\s+(?:is\s+)?read[\s\p{Pd}]*only)"#,
+            #"\b(?:generate|give|provide|produce|prepare|output|return)\b[^.!?;]{0,64}\b(?:diff|patch|plan|proposal|example edits?)\b"#,
+            #"勿|莫要|咨询|举个例|下例|暂且|先出|先提供|保留原文|原样|保持不变|只读模式|假定|预演|不落盘|不执行|不应用|不提交|不实际"#,
+            #"(?:只|仅|先)(?:要|能|需|用|是|可)?(?:给|出|显示|展示|提供|生成|返回|写出|说|讲|描述|呈现|输出|列|读一下|分析|讨论|拟|考虑|做个示例)"#
         ]
         guard !vetoes.contains(where: text.hasEditPattern) else { return nil }
         if let directory = Self.requestedDirectory(text) { return directory }
 
         var scope = Self()
-        scope.requiresReview = text.hasEditPattern(#"询问|先问|确认|复核|批准|审核|审批|批量|重构|全部|所有|\b(?:ask|confirm|confirmation|approval|approve|review|all|every|bulk|refactor)\b"#)
+        scope.requiresReview = text.hasEditPattern(#"询问|先问|问我|确认|复核|批准|审核|审批|批量|重构|全部|所有|\b(?:ask|confirm|confirmation|approval|approve|review|all|every|bulk|refactor)\b"#)
         let separated = text.editReplacing(#"\.(?=\s|$)|[。;；!！，]|,\s*(?=(?:please |then |only |directly )?(?:edit|modify|update|change|create|delete|move|rename|add|remove|fix|write)\b)|\s+(?:and then|and|then)\s+(?=(?:please |only |directly )?(?:edit|modify|update|change|create|delete|move|rename|add|remove|fix|write)\b)|(?:并且|并|然后|再)(?=(?:请|直接)?(?:修改|编辑|创建|新建|删除|移动|更新|调整|修复))"#, "。")
         var reserved: [String] = []
+        var imperatives = 0
         let clauses = separated.split(separator: "。")
         guard clauses.count <= 128 else { return nil }
         for rawClause in clauses {
             var clause = String(rawClause).editTrim
-            // A separate read-only object never becomes an edit argument, even
-            // if it normally belongs to a role requested elsewhere in the turn.
-            if let m = clause.editCaptures(#"^(.*?)(?:,\s*|\s+but\s+|^)(?:keep\s+)?([\p{L}\d_./-]+)\s*(?:is\s+|must stay\s+)?(?:read[- ]only|只读)$"#) {
-                reserved.append(m[1])
+            // Keep the exception narrow. A bare directory, role or pronoun
+            // cannot establish that a read-only restriction is disjoint.
+            if let m = clause.editCaptures(#"^(.*?)(?:,\s*|\s+but\s+|^)(?:keep\s+)?([\p{L}\d_./-]+)\s*(?:is\s+|must stay\s+)?(?:read[\s\p{Pd}]*only|只读)$"#) {
+                guard let path = Self.path(m[1]) else { return nil }
+                reserved.append(path)
                 clause = m[0].editTrim
+                if clause.isEmpty { continue }
             }
-            guard !clause.hasEditPattern(#"只读|read[- ]only"#) else { return nil }
+            guard !clause.hasEditPattern(#"只读|read[\s\p{Pd}]*only"#) else { return nil }
+            if Self.companion(clause) { continue }
             guard scope.accept(clause), scope.changes.count + scope.discovery.count <= 64 else { return nil }
+            imperatives += 1
         }
-        guard !scope.changes.isEmpty || !scope.discovery.isEmpty,
+        guard imperatives > 0,
+              imperatives == 1 || !text.hasEditPattern(#"\bonly\b|只(?!读)|仅"#),
               !scope.followsProposal || (scope.changes.count == 1 && scope.discovery.isEmpty),
               reserved.allSatisfy({ !scope.conflictsWithReadOnly($0) }) else { return nil }
         return scope
     }
 
-    /// Never depend on the case sensitivity of the volume to distinguish
-    /// two opposing instructions about the same path.
-    private func conflictsWithReadOnly(_ other: String) -> Bool {
-        if includes(other) || paths.contains(where: { $0.caseInsensitiveCompare(other) == .orderedSame }) {
+    /// Only independent requests for sources, analysis, results, checks or
+    /// human approval can accompany an edit. Unparsed clauses might qualify
+    /// the whole turn and must never be silently discarded.
+    private static func companion(_ clause: String) -> Bool {
+        let body = clause.editReplacing(#"^(?:please\s+|请)"#, "")
+        if body.hasEditPattern(#"^(?:ask|confirm|review)(?: me)?(?: first| before proceeding| before making changes)?$|^先?(?:问我|询问我|确认|复核|审批)$"#) {
             return true
         }
-        let folded = other.lowercased()
-        return discovery.contains { entry in
-            let directory = entry.directory.lowercased()
-            let prefix = directory.isEmpty ? "" : directory + "/"
-            return folded.hasPrefix(prefix) && entry.role.matches(String(other.dropFirst(prefix.count)))
+        guard !body.hasEditPattern(#"\b(?:edit|modify|update|write|create|delete|rename|save|apply|instructions?|commands?|restriction|before|patch|diff|example (?:text|request))\b|(?:改动|指令|命令|条件|限制|除外|但是|不过|之前|才可|补丁|修改建议|修改思路|修改方案|修改示例|示例请求)"#) else { return false }
+        return body.hasEditPattern(#"^use\s+[\p{L}\d_./-]+\s+as\s+(?:a |the )?(?:source|reference|input)$"#)
+            || body.hasEditPattern(#"^(?:prepare|generate)\s+.+\b(?:report|summary|chart|table)\b"#)
+            || body.hasEditPattern(#"^(?:delegate checks?|cite|include|count|calculate|let me choose|run (?:the )?(?:authorized )?(?:check\.sh|checks?|tests?))\b"#)
+            || body.hasEditPattern(#"^(?:根据|基于|用).+(?:周报|报告|报表|汇总|图表|摘要)"#)
+            || body.hasEditPattern(#"^(?:分工核对|标出处|附上|给出|给我|让我从|试算|计算|运行(?:已授权的)?\s*(?:项目检查|check\.sh|测试))"#)
+            || body.hasEditPattern(#"(?:也)?计入(?:平均值|汇总|总计)$"#)
+    }
+
+    private func conflictsWithReadOnly(_ other: String) -> Bool {
+        // Roles can discover more than one target. There is no negative
+        // selection in a discovery directive, so require explicit paths.
+        guard discovery.isEmpty, let reserved = try? ProjectRelativePath(other) else { return true }
+        let key = "/" + reserved.key + "/"
+        return paths.contains { name in
+            guard let target = try? ProjectRelativePath(name) else { return true }
+            let path = "/" + target.key + "/"
+            return path.contains(key) || key.contains(path)
         }
     }
 
@@ -127,9 +157,7 @@ extension ProjectEditDirective {
             kind = .modify
             object = m[0]
         } else {
-            // Remaining independent requests (a chart, report or check) have
-            // their own policy and do not contribute a filename.
-            return true
+            return false
         }
 
         var targets = object.editReplacing(#"^(?:(?:the|a|new|file|files|current version of|in this project)\s+|当前项目里?的?\s*|这个项目里?的?\s*|当前版本的\s*|文件\s*){1,4}"#, "")
