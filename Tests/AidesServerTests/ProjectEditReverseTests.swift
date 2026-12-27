@@ -172,3 +172,60 @@ struct ProjectEditReverseTests {
         }
     }
 }
+
+extension ProjectEditReverseTests {
+    @Test func undoReviewedMoveAndDeletionRequiresFreshDecisionAndRestoresBothObjects() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let source = f.folder.appending(path: "note.md")
+        let moved = f.folder.appending(path: "archive/note.md")
+        let deleted = f.folder.appending(path: "old.md")
+        try FileManager.default.createDirectory(at: moved.deletingLastPathComponent(), withIntermediateDirectories: false)
+        try Data("draft".utf8).write(to: source)
+        try Data("old\r\n".utf8).write(to: deleted)
+        var a = stat(), b = stat()
+        try #require(lstat(source.path, &a) == 0 && lstat(deleted.path, &b) == 0)
+        let tool = try await Tool(f, prompt: "Move note.md to archive/note.md. Delete old.md.")
+        let move = ProjectToolEdit(input: .init(kind: .move, name: "note.md", destination: "archive/note.md"),
+                                   source: try ProjectEditTarget.read(grant: tool.grant, path: "note.md").target,
+                                   destination: try ProjectEditTarget.vacant(grant: tool.grant, path: "archive/note.md"))
+        let delete = ProjectToolEdit(input: .init(kind: .delete, name: "old.md"),
+                                     source: try ProjectEditTarget.read(grant: tool.grant, path: "old.md").target,
+                                     destination: nil)
+        await #expect(throws: ApprovalWait.self) { try await tool.execute([move, delete]) }
+        let run = tool.claim.run.id
+        func decide(_ summary: ProjectEditResults, device: UUID) async throws -> ProjectEditResults {
+            let review = try #require(summary.reviews.first)
+            let decision = ProjectEditReviewRequest(revision: summary.revision, id: review.id,
+                                                     fingerprint: review.fingerprint, sequence: review.sequence,
+                                                     selected: review.selected)
+            return try await f.service.store.editResult(run, device: device, command: .decide(decision)).summary
+        }
+        func reverse(_ summary: ProjectEditResults, action: ProjectEditDirection) async throws -> ProjectEditResults {
+            let request = ProjectEditReverseRequest(id: UUID(), revision: summary.revision,
+                                                     action: action, selected: summary.files.map(\.id))
+            return try await f.service.store.editResult(run, device: f.owner, command: .reverse(request)).summary
+        }
+        let initial = try await f.service.store.editResult(run, device: f.owner).summary
+        let applied = try await decide(initial, device: f.owner)
+        try #require(applied.files.count == 2 && applied.files.allSatisfy(\.canUndo))
+        let pending = try await reverse(applied, action: .undo)
+        #expect(pending.reviews.first?.action == .undo && pending.reviews.first?.id != initial.reviews.first?.id)
+        #expect(try Data(contentsOf: moved) == Data("draft".utf8))
+        #expect(!FileManager.default.fileExists(atPath: deleted.path))
+        let restored = try await decide(pending, device: f.peer)
+        #expect(restored.files.count == 2 && restored.files.allSatisfy(\.canRedo))
+        var current = stat()
+        #expect(lstat(source.path, &current) == 0 && current.st_ino == a.st_ino)
+        #expect(lstat(deleted.path, &current) == 0 && current.st_ino == b.st_ino)
+        #expect(try Data(contentsOf: deleted) == Data("old\r\n".utf8))
+        #expect(!FileManager.default.fileExists(atPath: moved.path))
+        let redo = try await reverse(restored, action: .redo)
+        #expect(redo.reviews.first?.action == .redo && redo.reviews.first?.id != pending.reviews.first?.id)
+        try Data("foreign".utf8).write(to: moved)
+        await #expect(throws: (any Error).self) { try await decide(redo, device: f.peer) }
+        #expect(try Data(contentsOf: moved) == Data("foreign".utf8))
+        #expect(try Data(contentsOf: source) == Data("draft".utf8))
+        #expect(try Data(contentsOf: deleted) == Data("old\r\n".utf8))
+    }
+}
