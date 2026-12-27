@@ -209,6 +209,22 @@ extension ServerState {
                 }
                 if let groups = week.groupedSummary { blocks.append(groups) }
                 blocks += week.quotes
+                if week.request.forecast {
+                    if week.reading.mean != nil,
+                       let work = mixedCanvas(claim: claim, plan: plan, table: week.table,
+                                              source: week.source, key: week.identity.key),
+                       work.format == .canvas, work.source == week.source, work.replacing == nil,
+                       let canvas = stage(work, blockID: "weekly-forecast", kind: "canvas",
+                                          fallback: zh ? "下周阅读试算" : "Next week’s reading plan") {
+                        blocks.append(canvas)
+                    } else {
+                        let message = week.reading.mean == nil
+                            ? (zh ? "请补齐七天的记录后再试算。" : "Complete all seven days to try next week’s plan.")
+                            : (zh ? "试算未启用。请单独允许使用本周的汇总数据再试。" :
+                               "The forecast is unavailable. Check permission to use this week’s totals for the forecast.")
+                        blocks.append(.init(id: "forecast-unavailable", kind: "fallback", fallback: message))
+                    }
+                }
                 if week.request.details,
                    let table = resolveBlock(.init(id: "weekly-table", kind: "table",
                                                   fallback: "Table", source: week.identity.key)) {
@@ -279,6 +295,13 @@ extension ServerState {
                 guard refs.contains(record.ref), record.workspaceID == scope.workspaceID,
                       record.chatID == scope.chatID, record.messageID == id,
                       record.areaID == scope.areaID, record.projectID == scope.projectID else { return nil }
+                if record.format == .canvas, let week = prepared.projection?.week {
+                    guard record.source == week.source, let request = context.requests[id],
+                          hasReportCanvasInput(request) else {
+                        unavailable.append(record.ref)
+                        continue
+                    }
+                }
                 do {
                     try object.insert(into: &index)
                 } catch {

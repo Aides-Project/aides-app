@@ -15,7 +15,7 @@ struct MixedReplySourceTests {
         let root: URL
 
         init(_ root: URL, question: String, csv: String = "day,minutes\nMonday,20\nTuesday,30",
-             secondCSV: Bool = false, note: String = "Second document.") async throws {
+             secondCSV: Bool = false, note: String = "Second document.", forecast: Bool = false) async throws {
             let f = try LookupFixture(root, question: question, file: "Practice.csv", contents: csv, chooseBoth: true)
             var state = f.state
             let bytes = Data((secondCSV ? "day,minutes\nMonday,5\nTuesday,5" : note).utf8)
@@ -27,6 +27,12 @@ struct MixedReplySourceTests {
             request.basis = nil
             request.basisVersion = nil
             request.selection?.documents = [f.first.id, other.id]
+            if forecast {
+                request.selection?.approved = [f.first.id, other.id]
+                request.selection?.skill = nil
+                request.selection?.reportCanvas = .init(documentID: f.first.id, version: f.first.version,
+                                                        bindingID: f.first.binding)
+            }
             try request.freeze(work: f.work, model: f.model, in: state)
             state.context.requests[request.taskID] = request
             let token = AttemptToken(workspaceID: request.scope.workspaceID, taskID: request.taskID,
@@ -144,7 +150,7 @@ extension MixedReplySourceTests {
             from: Data(contentsOf: files.appending(path: "requests.json")))
         let csv = try String(contentsOf: files.appending(path: "week.csv"), encoding: .utf8)
         let note = try String(contentsOf: files.appending(path: "notes.md"), encoding: .utf8)
-        var f = try await Fixture(root, question: try #require(prompts[language]), csv: csv, note: note)
+        var f = try await Fixture(root, question: try #require(prompts[language]), csv: csv, note: note, forecast: true)
         let message = try f.complete("Invented result 999")
         let chat = f.claim.chatID
         let device = f.request.deviceID
@@ -159,6 +165,17 @@ extension MixedReplySourceTests {
         #expect(blocks.contains { $0.text?.contains("海雾散了") == true })
         #expect(blocks.allSatisfy { !$0.fallback.contains("999") })
         let store = ArtifactFiles(directory: root)
+        let canvas = try #require(blocks.first { $0.kind == "canvas" }?.artifact)
+        let scope = f.request.scope
+        let run = ArtifactAccess(workspaceID: scope.workspaceID, areaID: scope.areaID, chatID: chat,
+                                 messageID: message.id, reference: canvas, purpose: .run)
+        let export = ArtifactAccess(workspaceID: scope.workspaceID, areaID: scope.areaID, chatID: chat,
+                                    messageID: message.id, reference: canvas, purpose: .export)
+        let work = try f.state.requireArtifact(run, deviceID: device)
+        #expect(work.format == .canvas)
+        #expect(throws: (any Error).self) { try f.state.requireArtifact(export, deviceID: device) }
+        let program = String(decoding: try store.read(work), as: UTF8.self)
+        #expect(!program.contains("海雾散了") && !program.contains("第四章") && !program.contains("Invented result"))
         let details = try #require(blocks.first { $0.kind == "table" })
         let rows = try #require(f.state.artifacts.values.first { $0.ref == details.artifact })
         #expect(rows.format == .csv && rows.sha256 == details.payload?["sha256"]?.stringValue)
@@ -234,5 +251,22 @@ extension MixedReplySourceTests {
         #expect(remaining.first?.artifact == nil && remaining.first?.payload == nil)
         let kept = try #require(tables.last?.artifact)
         #expect(remaining.compactMap(\.artifact) == [kept])
+    }
+}
+
+extension MixedReplySourceTests {
+    @Test func forecastRequestAloneNeverGrantsInputUse() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Fixtures/ReadingBaseline/week.csv")
+        let csv = try String(contentsOf: file, encoding: .utf8)
+        var f = try await Fixture(root, question: "写一份阅读周报，展示每日明细，并试算下周的阅读计划。", csv: csv)
+        let reply = try f.complete("Reply")
+        let blocks = try #require(reply.presentation?.blocks)
+        #expect(blocks.contains { $0.kind == "table" })
+        #expect(blocks.contains { $0.kind == "fallback" && $0.fallback.contains("试算") })
+        #expect(!blocks.contains { $0.kind == "canvas" })
+        #expect(!f.state.artifacts.values.contains { $0.format == .canvas })
     }
 }
