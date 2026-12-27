@@ -33,23 +33,24 @@ struct ContactAddressHandoff: View {
                     .desktopUIFont(.caption).foregroundStyle(ReviewSecondary())
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                Menu {
+                DesktopActionMenu {
                     ForEach(choices) { target in
                         Button { choose(target) } label: {
-                            Label(title(target) + " · " + label(target),
-                                  systemImage: target.calendar == nil ? "envelope" : "calendar")
+                            VStack(alignment: .leading, spacing: 3) {
+                                Label(title(target), systemImage: target.calendar == nil ? "envelope" : "calendar")
+                                Text(verbatim: label(target, choices)).desktopUIFont(.callout)
+                            }
                         }
                     }
                 } label: {
                     Label(L10n.text("Use selected email address…"), systemImage: "person.crop.circle.badge.checkmark")
                 }
-                .desktopSelectionControl()
                 .accessibilityIdentifier("contact-address-handoff")
             }
         }
         .sheet(item: $delivery) { item in
             ContactDeliverySheet(workspace: workspace, delivery: item, title: title(item.destination),
-                                 destination: label(item.destination))
+                                 destination: label(item.destination, choices))
         }
         .onChange(of: appleSelection) {
             delivery?.close()
@@ -62,17 +63,21 @@ struct ContactAddressHandoff: View {
         target.calendar == nil ? L10n.text("Email draft") : L10n.text("Calendar invitation preview")
     }
 
-    private func label(_ target: ContactDestination) -> String {
+    private func label(_ target: ContactDestination, _ choices: [ContactDestination]) -> String {
+        HandoffDestinationLabel.display(scopeName(target), id: target.id,
+            choices: choices.map { ($0.id, scopeName($0)) })
+    }
+
+    private func scopeName(_ target: ContactDestination) -> String {
         let scope: String
         switch target.purpose {
         case .draft(let account):
             scope = [client.accountLabel(account), target.link.text("entry"), workspace.deviceLabel(workspace.files.board.host)]
-                .joined(separator: " · ")
+                .filter { !$0.isEmpty }.joined(separator: "\n")
         case .invitation(let device):
-            scope = [target.link["apple"]?.text("label") ?? "", workspace.deviceLabel(device)].joined(separator: " · ")
+            scope = [target.link["apple"]?.text("label") ?? "", workspace.deviceLabel(device)].filter { !$0.isEmpty }.joined(separator: "\n")
         }
-        return [client.entryTitle(target.view), scope, String(target.link.fieldID.prefix(8)),
-                String(target.id.prefix(8))].joined(separator: " · ")
+        return [client.entryTitle(target.view), scope].joined(separator: "\n")
     }
 
     private func choose(_ target: ContactDestination) {
@@ -115,11 +120,11 @@ struct ContactDeliverySheet: View {
     private var sourceName: String {
         if let card = delivery.card {
             return ["Nextcloud", card.source.account.fieldName, String(card.source.account.fieldID.prefix(8)),
-                    card.source.book, card.address.caption].joined(separator: " · ")
+                    card.source.book, card.address.caption].filter { !$0.isEmpty }.joined(separator: "\n")
         }
         let source = delivery.destination.sourceLink["apple"]
         let device = UUID(uuidString: source?.text("device") ?? "")
-        return [source?.text("label") ?? "", workspace.deviceLabel(device)].joined(separator: " · ")
+        return [source?.text("label") ?? "", workspace.deviceLabel(device)].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     var body: some View {
@@ -127,7 +132,7 @@ struct ContactDeliverySheet: View {
             if delivery.current, let pending = delivery.waiting {
                 ComponentApprovalSheet(source: delivery.checkingCard ? sourceName + " → " + destination : destination,
                                        summary: pending.text("summary"), detail: pending["review"],
-                                       devices: DecisionDevices.localReview(in: workspace)) { choice in
+                                       devices: DecisionDevices(pending).labels(in: workspace, reviewing: true)) { choice in
                     task = Task { await delivery.decide(pending, allow: choice == true) }
                 }
                 .disabled(delivery.busy)
@@ -185,6 +190,9 @@ struct ContactDeliverySheet: View {
         .confirmationDialog(L10n.text("Discard unsaved changes?"), isPresented: $discard, titleVisibility: .visible) {
             Button(L10n.text("Keep editing"), role: .cancel) {}
             Button(L10n.text("Discard changes"), role: .destructive) { if !delivery.busy { dismiss() } }
+        } message: {
+            Text(calendar ? ccText("Discard this invitation preview and its times?", "放弃本次邀请预览及时间设置？")
+                          : ccText("Discard this unsaved subject and message?", "放弃未保存的主题和正文？"))
         }
         .onDisappear {
             task?.cancel()

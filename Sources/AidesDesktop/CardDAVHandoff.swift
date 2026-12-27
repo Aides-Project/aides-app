@@ -74,6 +74,6 @@ struct CardDAVHandoff: View {
 
 extension CardDAVAddress {
     var caption: String {
-        [String(id), label, value].filter { !$0.isEmpty }.joined(separator: " · ")
+        "\(id). " + [label, value].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 }

@@ -1,6 +1,17 @@
 import AidesCore
 import SwiftUI
 
+/// Keep the same name in the picker and in review. Only ambiguous destinations need a code.
+enum HandoffDestinationLabel {
+    static func display(_ name: String, id: String, choices: [(id: String, name: String)]) -> String {
+        let matches = choices.filter { $0.name == name && $0.id != id }
+        guard !matches.isEmpty else { return name }
+        let short = id.prefix(8)
+        let code = matches.contains { $0.id.prefix(8) == short } ? id : String(short)
+        return name + " (\(code))"
+    }
+}
+
 struct CalendarReminderHandoff: View {
     let workspace: Workspace
     let client: ComponentClient
@@ -16,23 +27,22 @@ struct CalendarReminderHandoff: View {
                 Text(L10n.text("Check Activity before copying this event again."))
                     .desktopUIFont(.caption).foregroundStyle(ReviewSecondary())
             } else if !targets.isEmpty {
-                Menu {
+                DesktopActionMenu {
                     ForEach(targets) { target in
                         Button { choose(target) } label: {
-                            Text(verbatim: label(target.link, target.device) + " · " + target.id.prefix(8))
+                            Text(verbatim: destination(target, choices: targets))
                         }
                     }
                 } label: {
                     Label(L10n.text("Copy event title to Reminders…"), systemImage: "checklist")
                 }
-                .desktopSelectionControl()
                 .accessibilityIdentifier("calendar-reminder-handoff")
             }
         }
         .sheet(item: $delivery) { item in
             CalendarReminderSheet(workspace: workspace, delivery: item,
                 source: label(item.target.sourceLink, item.target.sourceDevice),
-                destination: label(item.target.link, item.target.device))
+                destination: destination(item.target, choices: targets))
                 .onDisappear { if item.submitted { submitted = true } }
         }
         .onChange(of: selection) {
@@ -44,8 +54,13 @@ struct CalendarReminderHandoff: View {
     }
 
     private func label(_ link: ComponentJSON, _ device: UUID) -> String {
-        [link["apple"]?.text("label") ?? "", workspace.deviceLabel(device), String(link.fieldID.prefix(8))]
-            .joined(separator: " · ")
+        [link["apple"]?.text("label") ?? "", workspace.deviceLabel(device)]
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    private func destination(_ target: CalendarReminderTarget, choices: [CalendarReminderTarget]) -> String {
+        HandoffDestinationLabel.display(label(target.link, target.device), id: target.id,
+            choices: choices.map { ($0.id, label($0.link, $0.device)) })
     }
 
     private func choose(_ target: CalendarReminderTarget) {
@@ -73,6 +88,7 @@ struct CalendarReminderSheet: View {
                     devices: DecisionDevices(pending).labels(in: workspace, reviewing: true)) { choice in
                         task = Task { await delivery.decide(pending, allow: choice == true) }
                     }
+                    .disabled(delivery.busy)
                     .task { await delivery.pickup(pending) }
             } else {
                 VStack(alignment: .leading, spacing: 14) {
@@ -83,8 +99,7 @@ struct CalendarReminderSheet: View {
                                 ReviewField(title: L10n.text("Source"), value: source)
                                 ReviewField(title: L10n.text("Destination"), value: destination)
                                 Text(verbatim: delivery.selection.title).desktopContentFont()
-                                Text(verbatim: L10n.text("Starts at") + " · " + delivery.selection.start)
-                                    .desktopUIFont(.caption).foregroundStyle(ReviewSecondary())
+                                ReviewField(title: L10n.text("Starts at"), value: delivery.selection.start)
                                 if let message = delivery.message {
                                     if delivery.saved {
                                         Label(message, systemImage: "checkmark.circle")
