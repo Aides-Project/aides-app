@@ -74,9 +74,10 @@ extension RunFollowUp {
     /// making its field mandatory. Match a complete name from the original,
     /// never just a shared suffix or the value of an unrelated field.
     private static func fieldReminder(_ change: String, in original: String) -> Bool {
-        guard let note = change.wholeMatch(of: /(?:记得|不要省略)(首行|第一行|末行|最后一行|最后)的([\p{Han}]{2,12})[。！]?/),
+        // Han script extensions also match 。. Keep punctuation outside the name.
+        guard let note = change.wholeMatch(of: /(?:记得|不要省略)(首行|第一行|末行|最后一行|最后)的([\p{Han}&&\p{L}]{2,12})[。！]?/),
               let last = lastInstruction(original),
-              let rule = last.line.wholeMatch(of: /(首行|第一行|末行|最后一行)(?:写上|保留)(?:本次)?([\p{Han}]{2,12})\s+[\w-]{1,64}[，,]必须包含([\p{Han}]{2,12})/),
+              let rule = last.line.wholeMatch(of: /(首行|第一行|末行|最后一行)(?:写上|保留)(?:本次)?([\p{Han}&&\p{L}]{2,12})\s+[\w-]{1,64}[，,]必须包含([\p{Han}&&\p{L}]{2,12})/),
               rule.output.2.hasSuffix(String(rule.output.3)), !last.before.contains(String(rule.output.3)),
               note.output.2 == rule.output.2 || note.output.2 == rule.output.3 else { return false }
         func first(_ position: Substring) -> Bool { position == "首行" || position == "第一行" }
