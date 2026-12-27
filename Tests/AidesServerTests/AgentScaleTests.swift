@@ -150,6 +150,40 @@ struct AgentScaleTests {
         #expect(turn.reads == 1)
     }
 
+    @Test(arguments: [
+        ("Read at most three entries from Catalog 0.", 3),
+        ("请在 Catalog 0 看前两笔。", 2),
+        ("仅显示 Catalog 0 的两条。", 2),
+        ("The note says “two entries”. Inspect six entries from Catalog 0.", 6),
+        ("请查 Catalog 0。示例写着「只看两条」，实际取六条。", 6),
+        (String(repeating: "Background. ", count: 185) + "Inspect four rows of Catalog 0.", 4),
+        ("请在 Catalog 0 查两笔记录。" + String(repeating: "背景。", count: 264), 2)
+    ])
+    func explicitFirstPage(_ text: String, _ cap: Int) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(1, enabled: 1, perPackage: 1, on: f, paged: true)
+        let chat = ContinuityConversation(fixture: f)
+        let claim = try await chat.submit(text, peer: true)
+        let store = f.service.store
+        let state = await store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        let live = fixedState(state)
+        var turn = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        _ = try turn.plan(.lookup, model: f.model)
+        let handle = try #require(turn.offers.first { $0.name.contains("Catalog 0") }?.handle)
+        func read(_ count: Int) -> String {
+            #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":\#(count)}}]}"#
+        }
+        #expect(turn.readConstraint?.contains("at most \(cap)") == true)
+        _ = try await turn.evaluate(read(1), latest: live)
+        _ = try turn.plan(.lookup, model: f.model)
+        await #expect(throws: LookupFailure.self) { try await turn.evaluate(read(cap + 1), latest: live) }
+        #expect(turn.reads == 1)
+    }
+
     @Test func duplicateBindingIdentity() {
         let area = UUID()
         let first = ComponentBinding(area: area, component: UUID().uuidString, kind: .connector, entry: "ledger")
