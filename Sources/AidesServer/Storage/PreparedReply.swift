@@ -150,7 +150,20 @@ extension ServerState {
         func resolveBlock(_ block: PresentationProposal.Block) -> MessageBlock? {
             guard !Task.isCancelled else { return nil }
             switch block.kind {
-            case "table": return plan.trace.restricted ? nil : MessageBlock.proposedTable(block)
+            case "table":
+                if block.source == nil {
+                    guard !plan.trace.restricted, plan.presentationOffer?.sources.isEmpty == true,
+                          block.payload?["key"] == nil else { return nil }
+                    return MessageBlock.proposedTable(block)
+                }
+                guard let table = projection.resolveTable(block, render: {
+                    $0.sourceBlock(id: $1, key: $2, chinese: $3)
+                }), let attachment = projection.tableAttachment(block),
+                   table.payload?["sha256"]?.stringValue == ArtifactFormat.digest(attachment.data),
+                   let staged = stage(attachment, blockID: block.id, kind: "table", fallback: table.fallback)
+                else { return nil }
+                return MessageBlock(id: block.id, kind: "table", fallback: table.fallback,
+                                    payload: table.payload, artifact: staged.artifact)
             case "chart", "file", "canvas":
                 let attachment = ReplyAttachment.resolve(block, plan: plan, projection: projection)
                 let fallback = block.source == nil ? block.fallback : projection.fallback(block)
@@ -196,6 +209,11 @@ extension ServerState {
                 }
                 if let groups = week.groupedSummary { blocks.append(groups) }
                 blocks += week.quotes
+                if week.request.details,
+                   let table = resolveBlock(.init(id: "weekly-table", kind: "table",
+                                                  fallback: "Table", source: week.identity.key)) {
+                    blocks.append(table)
+                }
                 blocks += week.explanation
                 if let file = stage(week.download, blockID: "weekly-report", kind: "file",
                                     fallback: zh ? "阅读周报.md" : "Weekly reading report.md") {

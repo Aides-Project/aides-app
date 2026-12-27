@@ -159,6 +159,11 @@ extension MixedReplySourceTests {
         #expect(blocks.contains { $0.text?.contains("海雾散了") == true })
         #expect(blocks.allSatisfy { !$0.fallback.contains("999") })
         let store = ArtifactFiles(directory: root)
+        let details = try #require(blocks.first { $0.kind == "table" })
+        let rows = try #require(f.state.artifacts.values.first { $0.ref == details.artifact })
+        #expect(rows.format == .csv && rows.sha256 == details.payload?["sha256"]?.stringValue)
+        #expect(try store.read(rows) == VerifiedReplyTable(csv: csv)?.csv)
+        #expect(details.payload?["rows"] == nil)
         let chart = try #require(f.state.artifacts.values.first { $0.format == .chart })
         let report = try #require(f.state.artifacts.values.first { $0.format == .markdown })
         #expect(try ChatChart.decode(store.read(chart)).points.map(\.y) == [25, 40, 55, 20, 30, 65, 45])
@@ -199,5 +204,35 @@ extension MixedReplySourceTests {
                 #expect(blocks.contains { $0.id.hasSuffix(":groups") && $0.text?.contains("65") == true })
             }
         }
+    }
+}
+
+extension MixedReplySourceTests {
+    @Test func twoExplicitTablesKeepIndependentArtifactsAndRevokeJustOne() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var f = try await Fixture(root, question: "Show both tables as a table.", secondCSV: true)
+        let offer = try #require(f.plan.presentationOffer)
+        let first = try #require(f.plan.trace.sources.first { $0.location.id == f.source.first.id }?.id)
+        let second = try #require(f.plan.trace.sources.first { $0.location.id == f.other.id }?.id)
+        let reply = try f.complete(offer.header + "\n" + #"""
+        {"summary":"Measurements","blocks":[
+          {"kind":"table","source":"\#(second)","fallback":"Fake"},
+          {"kind":"markdown","text":"Comparison"},
+          {"kind":"table","source":"\#(first)","fallback":"Fake"}]}
+        """#)
+        let tables = try #require(reply.presentation?.blocks.filter { $0.kind == "table" })
+        #expect(tables.compactMap { $0.payload?["key"]?.stringValue } == [second, first])
+        #expect(Set(tables.compactMap { $0.artifact?.id }).count == 2)
+        let revokedID = f.other.id
+        f.state.documents?.removeAll { $0.id == revokedID }
+        let projected = ChatProjection.$enabled.withValue(true) {
+            f.state.projectedMessage(reply, chatID: f.claim.chatID, deviceID: f.request.deviceID)
+        }
+        let remaining = try #require(projected.presentation?.blocks)
+        #expect(remaining.prefix(3).map(\.kind) == ["fallback", "markdown", "table"])
+        #expect(remaining.first?.artifact == nil && remaining.first?.payload == nil)
+        let kept = try #require(tables.last?.artifact)
+        #expect(remaining.compactMap(\.artifact) == [kept])
     }
 }
