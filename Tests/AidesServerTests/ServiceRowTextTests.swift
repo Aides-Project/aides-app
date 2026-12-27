@@ -108,7 +108,9 @@ extension ServiceRowTextTests {
         let binding = "Notes · 笔记", code = "1234ABCD"
         let source = ServiceRowText.recordSource(binding: binding, account: "Work", shortID: code)
         let record = ServiceRowText.qualified("row · one", by: "v2")
-        #expect(ServiceRowText.details([source, record]) == "Notes · 笔记 / Work (1234ABCD)\nrow · one (v2)")
+        let stamp = "2026-12-01T00:00:00Z"
+        #expect(ServiceRowText.qualified(binding, by: "read") == "Notes · 笔记 (read)")
+        #expect(ServiceRowText.details([source, record, stamp]) == "Notes · 笔记 / Work (1234ABCD)\nrow · one (v2)\n\(stamp)")
         #expect(ServiceRowText.recordSource(binding: binding, account: binding, shortID: code) == "Notes · 笔记 (1234ABCD)")
         #expect(ServiceRowText.recordSource(binding: nil, account: "", shortID: code) == code)
     }
