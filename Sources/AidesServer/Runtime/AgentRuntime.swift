@@ -134,7 +134,8 @@ actor AgentRuntime {
             // Only the final validated answer can safely expose these replies.
             let previewsText = !privateTurn && !plan.dependencies.mail && plan.presentationOffer == nil &&
                 !plan.checksPlainTotal && plan.chartClarification == nil
-            let stream = try await notifications.openStream(claim.owner, previewsText: previewsText)
+            let stream = try await notifications.openStream(claim.owner, previewsText: previewsText,
+                                                            steeringSequence: plan.steering.sequence)
             streamID = stream
             do {
                 let result: CallResult

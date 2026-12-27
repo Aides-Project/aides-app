@@ -20,7 +20,16 @@ private enum FollowUpError {
 extension AidesService {
     func followUp(in id: UUID, input: ChatFollowUpRequest, deviceID: UUID) async throws -> AppState {
         guard id == input.chatID else { throw FollowUpError.changed }
-        return try await store.submitFollowUp(input, device: deviceID, host: host.deviceDescription)
+        let state = try await store.submitFollowUp(input, device: deviceID, host: host.deviceDescription)
+        if input.mode == .steer, let attempt = input.attemptID {
+            let key = ChatSubmission.messageID(device: deviceID, chat: id, request: input.requestID)
+            if let entry = state.chatFollowUps.first(where: { $0.id == key && $0.taskID == input.taskID }),
+               entry.replacesDraft == true {
+                let owner = AttemptToken(workspaceID: input.workspaceID, taskID: input.taskID, attemptID: attempt)
+                await jobs.notifications.supersede(owner, through: entry.sequence)
+            }
+        }
+        return state
     }
 
     func withdrawFollowUp(in id: UUID, input: ChatFollowUpWithdrawal, deviceID: UUID) async throws -> AppState {
@@ -177,6 +186,13 @@ private extension ServerState {
         ]
         context.followUpOwners[FollowUpKey(device: device, request: input.requestID)] = task
         context.followUpRevision = app.revision + 1
-        if input.mode == .steer { try reviewSteering(at:index) }
+        if input.mode == .steer {
+            try reviewSteering(at:index)
+            // Independent questions and status-only observations do not
+            // participate in the main request, even on a second client.
+            if context.requests[task]?.steering.sequence == receipt.sequence {
+                context.requests[task]?.followUps?[additions.count].display.replacesDraft = true
+            }
+        }
     }
 }

@@ -116,19 +116,22 @@ public struct ReplyPreview: Codable, Identifiable, Sendable {
     public let id: UUID
     public let ownerAttemptID: UUID?
     public let streamGeneration: Int?
+    /// Highest main-task amendment incorporated by this draft.
+    public let steeringSequence: Int?
     public let attemptID: UUID
     public let chatID: UUID
     public let originMessageID: UUID
     public let text: String
 
     private enum CodingKeys: String, CodingKey {
-        case id, attemptID, ownerAttemptID, streamGeneration, chatID = "threadID", originMessageID, text
+        case id, attemptID, ownerAttemptID, streamGeneration, steeringSequence, chatID = "threadID", originMessageID, text
     }
 
     public init(id: UUID, attemptID: UUID, chatID: UUID, originMessageID: UUID, text: String,
-                ownerAttemptID: UUID? = nil, streamGeneration: Int? = nil) {
+                ownerAttemptID: UUID? = nil, streamGeneration: Int? = nil, steeringSequence: Int? = nil) {
         self.ownerAttemptID = ownerAttemptID
         self.streamGeneration = streamGeneration
+        self.steeringSequence = steeringSequence
         self.id = id
         self.attemptID = attemptID
         self.chatID = chatID

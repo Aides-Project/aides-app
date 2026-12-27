@@ -81,6 +81,8 @@ package struct ChatFollowUp: Codable, Equatable, Identifiable, Sendable {
     package var progress: TaskProgress?
     package var answer: String?
     package var continued: Bool?
+    /// Set by the host only when the main request has changed.
+    package var replacesDraft: Bool?
 
     package init(id: UUID, chatID: UUID, taskID: UUID, originMessageID: UUID, attemptID: UUID?,
                  mode: ChatFollowUpMode, text: String, sequence: Int,

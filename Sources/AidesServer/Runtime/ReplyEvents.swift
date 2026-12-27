@@ -15,6 +15,7 @@ struct ReplyEvents: Sendable {
     private var origin: UUID?
     private var stream: UUID?
     private var generation = 0
+    private var steeringSequence = 0
     private var text = ""
     private var filter: PresentationStreamFilter?
     private var bytesRemaining = 0
@@ -27,15 +28,23 @@ struct ReplyEvents: Sendable {
         self.origin = origin
     }
 
-    mutating func openStream(_ owner: AttemptToken, previewsText: Bool = true) -> UUID? {
+    mutating func openStream(_ owner: AttemptToken, previewsText: Bool = true, steeringSequence: Int = 0) -> UUID? {
         guard self.owner == owner else { return nil }
         replacesDraft = replacesDraft || !text.isEmpty
         text = ""
-        filter = previewsText ? PresentationStreamFilter() : nil
+        filter = previewsText && steeringSequence >= self.steeringSequence ? PresentationStreamFilter() : nil
+        self.steeringSequence = max(steeringSequence, self.steeringSequence)
         bytesRemaining = MessagePresentationLimits.maxBytes
         generation += 1
         stream = stream == nil ? owner.attemptID : UUID()
         return stream
+    }
+
+    /// Retire only the obsolete preview. The worker still owns the
+    /// in-flight result and must account for it exactly once.
+    mutating func supersede(_ token: AttemptToken, through sequence: Int) -> Bool {
+        guard token == owner, stream != nil, sequence > steeringSequence else { return false }
+        return openStream(token, previewsText: false, steeringSequence: sequence) != nil
     }
 
     @discardableResult
@@ -65,7 +74,8 @@ struct ReplyEvents: Sendable {
     var cursor: ReplyPreview? {
         guard let owner, let chatID, let origin, let stream, replacesDraft || !text.isEmpty else { return nil }
         return .init(id: owner.taskID, attemptID: stream, chatID: chatID, originMessageID: origin, text: text,
-                     ownerAttemptID: owner.attemptID, streamGeneration: generation)
+                     ownerAttemptID: owner.attemptID, streamGeneration: generation,
+                     steeringSequence: steeringSequence == 0 ? nil : steeringSequence)
     }
 }
 
@@ -86,8 +96,15 @@ actor ReplyNotifications {
         wake()
     }
 
-    func openStream(_ token: AttemptToken, previewsText: Bool = true) throws -> UUID {
-        guard let id = events.openStream(token, previewsText: previewsText) else { throw CancellationError() }
+    func supersede(_ token: AttemptToken, through sequence: Int) {
+        guard events.supersede(token, through: sequence) else { return }
+        wakeFirstText()
+        wake()
+    }
+
+    func openStream(_ token: AttemptToken, previewsText: Bool = true, steeringSequence: Int = 0) throws -> UUID {
+        guard let id = events.openStream(token, previewsText: previewsText, steeringSequence: steeringSequence)
+        else { throw CancellationError() }
         if events.cursor != nil { wakeFirstText() } // empty replacement for a prior draft
         return id
     }
