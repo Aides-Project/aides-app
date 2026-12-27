@@ -527,8 +527,13 @@ struct TurnSession: Sendable {
               request.steering.sequence == 0, question.utf8.count <= 1024,
               direct.range(of:#"不[要用得能]|勿|禁止|排除|仅[限用]|只[看用读]|翻译|\b(?:no|not|never|don['’]t|except|without|exclude|translate|only (?:read|use|search))\b"#,
                            options:[.regularExpression,.caseInsensitive]) == nil else { return false }
-        return checksWithMethod(direct) || direct.range(of:#"资料库|项目资料|对照|对比|比较|核对|审查|\b(?:library|compare|against|project documents)\b"#,
-                            options:[.regularExpression,.caseInsensitive]) != nil
+        if checksWithMethod(direct) || direct.range(of:#"资料库|项目资料|对照|对比|比较|核对|审查|\b(?:library|compare|against|project documents)\b"#,
+                            options:[.regularExpression,.caseInsensitive]) != nil { return true }
+        // Consult the bounded indexes only when a requested source could
+        // not already be identified by its title. Preserve the read slots.
+        guard LookupIntent(direct).requestsSource else { return false }
+        let query = HistoryQuery(direct)
+        return !catalog.resources.prefix(8).contains { query.score($0.document.name) > 0 }
     }
 
     // A conformance question by itself is not authority to open files.
