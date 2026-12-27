@@ -46,10 +46,11 @@ struct MiroPanel: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             Text(verbatim:title).desktopUIFont(.title2,weight:.semibold)
-            Text(verbatim:client.pagePresentation(binding).label).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            let source = client.pagePresentation(binding).label
+            if source != title { NativePanelFact(words("Source", "来源"), source) }
             if ChatSession(workspace) == nil {
                 Text(L10n.text("Offline"))
-            } else if let session, session.current {
+            } else if let session, session.binding == binding, session.current {
                 panel(session)
                     .id(ObjectIdentifier(session))
                     .task {
@@ -63,17 +64,24 @@ struct MiroPanel: View {
         }
         .frame(maxWidth:.infinity,alignment:.leading)
         .privacySensitive()
-        .task(id:ChatSession(workspace)) { await load() }
-        .id(reload)
+        .buttonStyle(.desktopFlat)
+        .task(id: ReadContext(chat: ChatSession(workspace), binding: binding, epoch: client.epoch, reload: reload)) { await load() }
         .onChange(of:session?.current) { if $1 == false { session?.close() } }
         .onDisappear { session?.close(); session = nil }
     }
 
+    private struct ReadContext: Equatable {
+        let chat: ChatSession?
+        let binding: ComponentJSON
+        let epoch, reload: UUID
+    }
+
     private func load() async {
+        guard !Task.isCancelled else { return }
         session?.close()
         session = nil
         failed = false
-        guard let context = ChatSession(workspace), let device = context.device else { return }
+        guard let context = ChatSession(workspace), let device = context.device else { failed = true; return }
         let epoch = client.epoch
         do {
             let response = try await client.pageRequest("page",binding:binding)
@@ -101,10 +109,10 @@ struct MiroPanel: View {
                 options: session.resources.map { root in
                     DesktopOption(root, root.dropFirst(5).replacingOccurrences(of: ".", with: "  /  "))
                 })
-            HStack {
+            NativePanelActions {
                 Button(session.board == nil && session.receipts.isEmpty ?
                        words("Open board","打开白板") : words("Refresh board","刷新白板"),action:session.read)
-                    .accessibilityIdentifier("miro-read")
+                    .buttonStyle(.desktopFlatProminent).accessibilityIdentifier("miro-read")
                 if session.busy { ProgressView().controlSize(.small) }
                 if let context = session.links, let url = session.original, let target = context.destination(url) {
                     ServiceLinkButton(context:context,target:target)
@@ -115,7 +123,7 @@ struct MiroPanel: View {
                 Text(words("Retry after \(seconds) seconds.","请在 \(seconds) 秒后重试。"))
             }
             ForEach(session.receipts,id:\.fieldID) { receipt in
-                Text(verbatim:"#"+receipt.fieldID+" · "+words.state(receipt.text("state")))
+                NativePanelFact("#" + receipt.fieldID, words.state(receipt.text("state")))
             }
             if let board = session.board {
                 MiroWorkbench(session:session,board:board,words:words).id(session.revision)

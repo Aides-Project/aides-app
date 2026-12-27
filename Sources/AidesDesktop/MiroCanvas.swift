@@ -114,7 +114,7 @@ struct MiroCanvas: View {
             Button(words("Fit board","适应白板"),systemImage:"arrow.up.left.and.arrow.down.right") {
                 viewport.fit(visible,in:size)
             }
-        }.labelStyle(.iconOnly)
+        }.labelStyle(.iconOnly).buttonStyle(.desktopFlat)
     }
 
     private func adjust(_ factor: CGFloat) { viewport.zoom = max(0.00001,min(8,viewport.zoom*factor)) }
@@ -230,8 +230,7 @@ struct MiroCanvas: View {
             (fill.contrast(with:.init(0,0,0)) >= fill.contrast(with:.init(1,1,1)) ? .black : .white)
         let title = (item.row.flag("locked") ? "🔒 " : "") + (item.title.isEmpty ? "#"+item.id : item.title)
         if item.isFrame {
-            let label = "#"+item.id+" · "+item.title
-            let text = Text(verbatim:label).font(typography.uiFont(.caption,weight:.medium)).foregroundColor(ink)
+            let text = Text(verbatim:title).font(typography.uiFont(.caption,weight:.medium)).foregroundColor(ink)
             context.draw(text,in:CGRect(x:box.minX,y:box.minY-20,width:w,height:18))
         } else {
             context.clip(to:outline)
