@@ -229,6 +229,7 @@ struct NoteSource: ContextSource {
 
     func items(in scope: ResolvedScope, purpose: ContextPurpose, budget: Int) throws -> [ContextItem] {
         guard purpose == .reply else { return [] }
+        let query = HistoryQuery(question)
         var result: [ContextItem] = []
         for level in scope.path {
             for note in notes where note.scope == level && note.availableForRead(through: cutoff) {
@@ -238,7 +239,7 @@ struct NoteSource: ContextSource {
                     continue
                 }
                 if let source = note.source, excluded.contains(source) && note.automatic { continue }
-                let score = ContextBuilder.score(question, in: note.topic + " " + note.value)
+                let score = query.factScore(topic:note.topic,value:note.value)
                 guard score > 0 else { continue }
                 result.append(.init(kind: .memory, source: .init(note.id, version: note.version), scope: level,
                     label: note.topic.isEmpty ? "Saved fact" : note.topic, text: note.value,
@@ -248,7 +249,10 @@ struct NoteSource: ContextSource {
         let constraints = result.filter { $0.kind == .instruction }
         let ranked = result.filter { $0.kind == .memory }.sorted {
             if $0.score != $1.score { return $0.score > $1.score }
-            return (scope.path.firstIndex(of: $0.scope) ?? 0) > (scope.path.firstIndex(of: $1.scope) ?? 0)
+            if $0.scope != $1.scope {
+                return (scope.path.firstIndex(of: $0.scope) ?? 0) > (scope.path.firstIndex(of: $1.scope) ?? 0)
+            }
+            return $0.source.id.uuidString < $1.source.id.uuidString
         }
         var remaining = budget
         return constraints + ranked.filter { item in

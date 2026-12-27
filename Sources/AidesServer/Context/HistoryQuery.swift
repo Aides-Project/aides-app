@@ -1,6 +1,6 @@
 import Foundation
 
-/// History-only matching. Bound query preparation and count each distinct
+/// Bound query preparation and count each distinct
 /// term once, even when a whole paragraph was pasted repeatedly.
 struct HistoryQuery {
     private let terms: [String: Int]
@@ -15,10 +15,13 @@ struct HistoryQuery {
         literal = q.utf8.count <= 256 ? q : ""
         var weights = [String: Int]()
         Self.enumerate(q) { term in
-            guard weights.count < 64, !Self.common.contains(term),
-                  term.count > 1 || q.count == 1 || term.first?.isNumber == true else { return }
-            let identifier = term.contains("-") || term.contains(where: \.isNumber) && term.contains(where: \.isLetter)
-            weights[term] = identifier ? 512 : term.first?.isNumber == true ? 6 : min(8, term.count)
+            guard !term.isEmpty, weights.count < 64, !Self.common.contains(term) else { return }
+            // isNumber includes ideographs such as 一, which are also letters.
+            // A code requires a decimal digit and a separate letter.
+            let digit = term.utf8.contains { (48...57).contains($0) }
+            guard term.count > 1 || q.count == 1 || digit else { return }
+            let identifier = digit && term.contains(where: \.isLetter)
+            weights[term] = identifier ? 512 : digit ? 6 : min(8, term.count)
         }
         terms = weights
     }
@@ -34,7 +37,12 @@ struct HistoryQuery {
             }
             token = ""
         }
-        for c in text {
+        for raw in text {
+            var c = raw
+            if !raw.isASCII, let value = raw.unicodeScalars.first?.value, (0xff01...0xff5e).contains(value),
+               raw.unicodeScalars.count == 1, let narrow = UnicodeScalar(value - 0xfee0) {
+                c = Character(narrow)
+            }
             if !c.isASCII, let scalar = c.unicodeScalars.first?.value,
                (0x3400...0x9fff).contains(scalar) || (0x20000...0x323af).contains(scalar) {
                 flush()
@@ -53,6 +61,36 @@ struct HistoryQuery {
     func score(_ text: String) -> Int {
         var ignored: [String] = []
         return score(text, matches: &ignored)
+    }
+
+    var hasIdentifier: Bool { terms.values.contains(512) }
+
+    func matchesIdentifier(in text: String) -> Bool {
+        guard hasIdentifier else { return false }
+        var found = false
+        Self.enumerate(text.lowercased()) { if terms[$0] == 512 { found = true } }
+        return found
+    }
+
+    /// An explicitly named subject outranks incidental matches inside a
+    /// body. A lone generic word in a multi-term query cannot select facts.
+    func factScore(topic: String, value: String) -> Int {
+        guard !terms.isEmpty else { return 0 }
+        var title = [String]()
+        let heading = score(topic, matches:&title)
+        let named = !title.isEmpty && (title.count >= 2 || title.count == terms.count ||
+            title[0] == topic.lowercased() || terms[title[0]] == 512)
+        var body = [String]()
+        let detail = score(value, matches:&body)
+        let specific = body.contains { terms[$0] == 512 }
+        if named || specific { return 1024 + heading + min(512,detail) }
+        let words = body.filter { $0.first?.unicodeScalars.first?.properties.isIdeographic != true }
+        let ideographs = body.count - words.count
+        // A four-character shared prefix gives three overlapping bigrams.
+        // Prefer the subject unless the body has independent evidence.
+        guard words.count >= 2 || ideographs >= (topic.isEmpty ? 2 : 4) ||
+            (!body.isEmpty && body.count == terms.count) else { return 0 }
+        return heading + detail
     }
 
     /// Weak evidence only for the first short follow-up to a matched pair.

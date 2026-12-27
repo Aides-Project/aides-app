@@ -25,14 +25,15 @@ extension TurnSession {
         }
         if let id = request.selection?.reference { dependencies.mandatory.insert(.selectedMessage(id)) }
         var derived = [SourceLocation: Set<SourceUse>]()
-        if !lookup {
-            let references = items.filter { $0.kind == .reference && !mailSources.contains($0.source.id) }.prefix(3)
+        if local, !lookup, !privateTurn, TaskContext.combinesMemory(base.currentMessage.text) {
+            let references = items.filter { $0.kind == .reference && !mailSources.contains($0.source.id) &&
+                $0.source.workspaceSource?.kind != .memory }.prefix(3)
             let hints = references.map { String($0.text.prefix(500)) }
             if !hints.isEmpty {
                 let memory = NoteSource(notes: catalog.notes.filter { $0.type != .instruction }, question: hints.joined(separator: " "),
                                         cutoff: request.cutoff, excluded: Set(base.history.compactMap(\.sourceMessageID)))
                 let selected = try memory.items(in: request.scope, purpose: .reply, budget: 2048)
-                for item in selected where !candidates.contains(where: { $0.source == item.source }) {
+                for item in selected where !candidates.contains(where: { $0.source.id == item.source.id }) {
                     derived[item.source] = Set(try references.map { try dependency(of: $0) })
                     candidates.append(item)
                 }
