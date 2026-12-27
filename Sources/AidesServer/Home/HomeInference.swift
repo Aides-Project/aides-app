@@ -86,10 +86,17 @@ struct HomeInference: Sendable {
         model.kind == .mlx && model.downloadAvailable == true && model.connectionID == nil && !model.model.isEmpty
     }
 
-    private static func blocks(_ evidence: [String], purpose: HomeInferencePurpose) throws -> [ContextBlock] {
-        guard evidence.count <= purpose.evidenceLimit,
-              evidence.allSatisfy({ $0.utf8.count <= 8_192 && !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
-        else { throw HomeInferenceError.insufficientEvidence }
+    private static func blocks(_ evidence: [String], purpose: HomeInferencePurpose,
+                               extended: Set<Int> = []) throws -> [ContextBlock] {
+        guard evidence.count <= purpose.evidenceLimit else { throw HomeInferenceError.insufficientEvidence }
+        // Byte limits only bound admission work. MLX measures the actual
+        // template tokens before dispatch. Never truncate an authorized fact.
+        for (index, fact) in evidence.enumerated() {
+            let limit = extended.contains(index + 1) ? 32_768 : 8_192
+            guard fact.utf8.count <= limit, !fact.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw HomeInferenceError.insufficientEvidence
+            }
+        }
         if purpose == .observation {
             let distinct = Set(evidence.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
             guard distinct.count == evidence.count, distinct.count >= 2 else { throw HomeInferenceError.insufficientEvidence }
@@ -100,16 +107,23 @@ struct HomeInference: Sendable {
         }
     }
 
-    func assess(model: ModelProfile, evidence: [String], requiredEvidence: Set<Int> = [],
-                expectedReason: HomeAssessment.Reason? = nil, validate: @escaping Validation) async throws -> HomeAssessment {
-        try await assess(model: model, evidence: evidence, windows: [1_024, 2_048],
-                         requiredEvidence: requiredEvidence, expectedReason: expectedReason, validate: validate)
+    static func observationWindows(requiredEvidence: Set<Int>, allowExtendedWindow: Bool) -> [Int] {
+        allowExtendedWindow && !requiredEvidence.isEmpty ? [1_024, 2_048, 4_096, 8_192] : [1_024, 2_048]
     }
 
-    private func assess(model: ModelProfile, evidence: [String], windows: [Int], requiredEvidence: Set<Int> = [],
-                        expectedReason: HomeAssessment.Reason? = nil,
+    func assess(model: ModelProfile, evidence: [String], requiredEvidence: Set<Int> = [],
+                expectedReason: HomeAssessment.Reason? = nil, allowExtendedWindow: Bool = false,
+                validate: @escaping Validation) async throws -> HomeAssessment {
+        let windows = Self.observationWindows(requiredEvidence: requiredEvidence, allowExtendedWindow: allowExtendedWindow)
+        return try await assess(model: model, evidence: evidence, windows: windows,
+                                extended: allowExtendedWindow ? requiredEvidence : [],
+                                requiredEvidence: requiredEvidence, expectedReason: expectedReason, validate: validate)
+    }
+
+    private func assess(model: ModelProfile, evidence: [String], windows: [Int], extended: Set<Int>,
+                        requiredEvidence: Set<Int> = [], expectedReason: HomeAssessment.Reason? = nil,
                         validate: @escaping Validation) async throws -> HomeAssessment {
-        let blocks = try Self.blocks(evidence, purpose: .observation)
+        let blocks = try Self.blocks(evidence, purpose: .observation, extended: extended)
         guard requiredEvidence.allSatisfy({ $0 > 0 && $0 <= blocks.count }), expectedReason?.positive != false else {
             throw HomeInferenceError.insufficientEvidence
         }
@@ -146,7 +160,10 @@ struct HomeInference: Sendable {
     func benchmark(model: ModelProfile, evidence: [String], window: Int?) async throws -> HomeAssessment {
         guard let window else { return try await assess(model: model, evidence: evidence) {} }
         guard [512, 1_024, 2_048, 4_096, 8_192].contains(window) else { throw ModelExecutionError.inputLimit }
-        return try await assess(model: model, evidence: evidence, windows: [window]) {}
+        // Every fixed arm sees the same intact facts. No required IDs or
+        // expected reason are injected into a blind comparison.
+        let all = Set(1...HomeInferencePurpose.observation.evidenceLimit)
+        return try await assess(model: model, evidence: evidence, windows: [window], extended: all) {}
     }
     #endif
 
@@ -202,42 +219,59 @@ struct HomeInference: Sendable {
             try Task.checkCancellation()
             guard ContinuousClock.now < deadline else { throw HomeInferenceError.timeout }
         }
-        try await check()
+        return try await Self.fit(windows: windows, capacity: capacity, validate: check) { window, dispatch in
+            let guarded = client.checkingDispatch(dispatch)
+            var selected = model
+            selected.contextLength = window
+            let profile = selected
+            let limit = min(purpose.outputLimit, window / 4)
+            let output = try await Self.beforeDeadline(deadline) {
+                try await library.withModel(profile) { location in
+                    var request = ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
+                        context: context, maxOutputTokens: limit, localModel: location,
+                        requiresCompleteOutput: true, greedyLocalDecoding: background)
+                    request.homePurpose = purpose
+                    return try await guarded.generate(request)
+                }
+            }
+            guard output.networkBytes == 0, let input = output.inputTokens, (1...(window - limit)).contains(input),
+                  let generated = output.outputTokens, (1...limit).contains(generated),
+                  background || !output.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ModelExecutionError.unexpectedResponse
+            }
+            return output
+        }
+    }
+
+    /// MLX fits the real template before checking dispatch. A failed fit can
+    /// try the next permitted window. Once dispatch starts no error or model
+    /// response can trigger a second generation for this assessment.
+    static func fit(windows: [Int], capacity: Int, validate: @escaping Validation,
+                    attempt: (Int, @escaping Validation) async throws -> ModelOutput)
+        async throws -> (output: ModelOutput, window: Int) {
         let dispatched = Mutex(false)
-        let guarded = client.checkingDispatch {
-            dispatched.withLock { $0 = true }
-            try await check()
+        let dispatch: Validation = {
+            let first = dispatched.withLock { used in
+                if used { return false }
+                used = true
+                return true
+            }
+            guard first else { throw ModelExecutionError.unexpectedResponse }
+            try await validate()
         }
         var attempted = 0
         for requested in windows {
             let window = min(capacity, requested)
             guard window > attempted else { break }
             attempted = window
-            var selected = model
-            selected.contextLength = window
-            let profile = selected
-            let limit = min(purpose.outputLimit, window / 4)
+            try await validate()
             do {
-                let output = try await Self.beforeDeadline(deadline) {
-                    try await library.withModel(profile) { location in
-                        var request = ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
-                            context: context, maxOutputTokens: limit, localModel: location,
-                            requiresCompleteOutput: true, greedyLocalDecoding: background)
-                        request.homePurpose = purpose
-                        return try await guarded.generate(request)
-                    }
-                }
-                try await check()
-                guard output.networkBytes == 0, let input = output.inputTokens, (1...(window - limit)).contains(input),
-                      let generated = output.outputTokens, (1...limit).contains(generated),
-                      !output.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    throw ModelExecutionError.unexpectedResponse
-                }
+                let output = try await attempt(window, dispatch)
+                guard dispatched.withLock({ $0 }) else { throw ModelExecutionError.unexpectedResponse }
+                try await validate()
                 return (output, window)
             } catch MLXRuntimeError.contextExceeded {
-                // Only retry a failed template fit, never a dispatched call.
                 guard !dispatched.withLock({ $0 }) else { throw MLXRuntimeError.contextExceeded }
-                try await check()
             }
         }
         throw MLXRuntimeError.contextExceeded
