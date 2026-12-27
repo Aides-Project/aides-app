@@ -300,6 +300,10 @@ extension AgentScaleTests {
     @Test(arguments: [
         "Do not use any tools. Can you explain the schedule?",
         "Which schedule operations are available? Please do not run them.",
+        "Check the schedule. Read only after I approve. First outline the steps.",
+        "查看课表？等我同意后再读，先给计划。",
+        "For this schedule check, give me a plan only.",
+        "能查一下课表吗？现在只要方案。",
         "查看课表，数量按照刚才的约定，找不到那个约定就问我，别直接取。",
         "请不要调用工具，解释一下课表是什么？",
         "Follow the sampling guide to choose the number of rows. If it is missing ask first. Check the schedule?",
@@ -339,6 +343,8 @@ extension AgentScaleTests {
     @Test(arguments: [
         "Check the first 3 rows of the schedule. Do not modify anything.",
         "不修改，只查课表前3行，可以吗？",
+        "I approve now. Check the first 3 rows of the schedule.",
+        "我同意了，现在请查询课表前3行，可以吗？",
         "What schedule operations are available? Please run the read tool to check the first 3 rows."
     ])
     func independentCountAfterGapIsStillReadable(_ question: String) async throws {
