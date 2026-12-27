@@ -74,7 +74,12 @@ struct ComponentRules: View {
     @Binding var confirmation: ComponentConfirmation?
     @Binding var error: String?
     @ViewState private var adding: AreaDataScope?
-    @ViewState private var selected: String?
+    var selection: Binding<String?>? = nil
+    @ViewState private var localSelection: String?
+    private var selected: String? {
+        get { (selection ?? $localSelection).wrappedValue }
+        nonmutating set { (selection ?? $localSelection).wrappedValue = newValue }
+    }
 
     private var scope: AreaDataScope? { AreaDataScope(workspace, client: client, revision: revision) }
     private var areaName: String { workspace.state.areas.first { $0.id == client.area }?.name ?? "" }
@@ -124,7 +129,7 @@ struct ComponentRules: View {
                 }.padding(12)
             }
         }
-        .onChange(of: current?.fieldID) { if current == nil { selected = nil } }
+        .onChange(of: current?.fieldID, initial: true) { if verified, current == nil { selected = nil } }
         .onChange(of: ChatSession(workspace)) { adding = nil; selected = nil }
     }
 

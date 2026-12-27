@@ -152,7 +152,7 @@ final class ComponentClient {
         message = nil
     }
 
-    func refresh(force: Bool = false, languagesOnly: Bool = false) async {
+    func refresh(force: Bool = false, languagesOnly: Bool = false, refreshRuns: Bool = false) async {
         let id = UUID()
         refreshID = id
         do {
@@ -163,7 +163,11 @@ final class ComponentClient {
                     // Do not display any pre-revocation data while the new catalog travels.
                     catalog = nil
                     epoch = UUID()
-                } else if stamp["widgetRevision"]?.intValue == widgetRevision { return }
+                } else if !refreshRuns, stamp["widgetRevision"]?.intValue == widgetRevision {
+                    // Queue and dispatch only change the workspace revision.
+                    // The rules page reads through on those subscription events.
+                    return
+                }
             }
             var payload: Payload = ["localeCapability":.number(Double(NativePresentation.localizedVersion))]
             if languagesOnly { payload["languagesOnly"] = .bool(true) }

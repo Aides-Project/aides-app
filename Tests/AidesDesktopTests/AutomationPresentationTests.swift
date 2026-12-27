@@ -74,3 +74,24 @@ struct AutomationPresentationTests {
         #expect(!AreaRulePolicy.schedule(rule, language: .simplifiedChinese).contains(" · "))
     }
 }
+
+extension AutomationPresentationTests {
+    @Test func workspaceEventsRefreshRunStateEvenAtTheSameConfigurationRevision() async {
+        var reads = 0
+        let client = ComponentClient(area: area) { request in
+            let revision = ComponentJSON.number(4)
+            if request["action"] == .string("revision") { return .object(["revision": revision]) }
+            reads += 1
+            let status = reads == 1 ? "queued" : "running"
+            return .object(["revision": revision, "installations": .array([]),
+                            "rules": .array([.object(["id": .string("test"), "status": .string(status)])])])
+        }
+        await client.refresh()
+        let epoch = client.epoch
+        await client.refresh()
+        #expect(reads == 1 && client.rules.first?.text("status") == "queued")
+        await client.refresh(refreshRuns: true)
+        #expect(reads == 2 && client.rules.first?.text("status") == "running")
+        #expect(client.epoch == epoch && client.revision == 4)
+    }
+}

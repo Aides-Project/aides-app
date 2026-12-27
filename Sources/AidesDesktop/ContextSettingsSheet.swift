@@ -303,7 +303,10 @@ struct ContextManagement: View {
         .environment(CenterMedia?.none)
         .environment(\.componentArtworkPending, false)
         .componentRefresh(workspace, client: directory,
-                          blocked: (page == .data || page == .rules) && (history.dirty || history.blocked))
+                          blocked: (page == .data || page == .rules) && (history.dirty || history.blocked),
+                          generation: page == .rules ? 1 : 0) {
+            await directory?.refresh(refreshRuns: page == .rules)
+        }
         .environment(\.accountNavigation, AccountNavigation { workspaceID, connection in
             guard workspaceID == workspace.currentWorkspaceID else { return }
             leave(.page(.accounts(connection.map { AccountLocation(workspace: workspaceID, destination: .connection($0)) })))
@@ -696,13 +699,16 @@ private struct ContextCollections: View {
     @ViewState private var confirmation: ComponentConfirmation?
     @ViewState private var error: String?
     @ViewState private var performing = false
+    // Keep only the navigation key while a changed catalog is in flight.
+    // Rule content is always resolved from the replacement catalog.
+    @ViewState private var selectedRule: String?
 
     var body: some View {
         Group {
             if let revision = client.revision {
                 if rules {
                     ComponentRules(workspace: workspace, client: client, revision: revision,
-                                   confirmation: $confirmation, error: $error)
+                                   confirmation: $confirmation, error: $error, selection: $selectedRule)
                 } else {
                     ComponentDataSettings(workspace: workspace, client: client, revision: revision,
                                           confirmation: $confirmation, error: $error)
@@ -712,7 +718,7 @@ private struct ContextCollections: View {
         .disabled(client.busy || performing)
         .background { Color.clear.preference(key: SettingsBusyKey.self, value: client.busy || performing || confirmation != nil) }
         .onChange(of: client.revision) { confirmation = nil }
-        .onChange(of: ChatSession(workspace)) { confirmation = nil; error = nil }
+        .onChange(of: ChatSession(workspace)) { confirmation = nil; error = nil; selectedRule = nil }
         .alert(confirmation?.title ?? "Aides", isPresented: Binding(
             get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }), presenting: confirmation) { change in
             Button(change.button, role: change.destructive ? .destructive : nil) {
