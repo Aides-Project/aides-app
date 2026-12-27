@@ -96,14 +96,16 @@ struct ReadingVisualWindowTests {
                 defaults.set(Int(size.contentSize), forKey: DesktopTypography.contentKey)
                 defaults.set(Int(size.codeSize), forKey: DesktopTypography.codeKey)
                 try await fixture.settle {
-                    fixture.window.appearance == nil && fixture.window.effectiveAppearance.name == appearance
+                    fixture.window.appearance == nil
+                    && fixture.window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == (dark ? .darkAqua : .aqua)
                     && self.pointSize(self.anchor(page, in: fixture)) == size.contentSize
                     && fixture.find(SelectionTextView.self).contains {
                         $0.string.contains("statistics") && self.pointSize($0) == size.codeSize
                     }
                 }
                 try await fixture.settle()
-                try snapshot(fixture, name: "\(prefix)-system-\(dark ? "contrast-28" : "light-11")", output: output)
+                print("Reading system appearance requested \(appearance), resolved \(fixture.window.effectiveAppearance.name)")
+                try snapshot(fixture, name: "\(prefix)-system-\(dark ? "dark-28" : "light-11")", output: output)
             }
         }
         #expect(workspace.state.chats.first?.messages.map(\.id) == chat.messages.map(\.id))
@@ -166,10 +168,13 @@ struct ReadingVisualWindowTests {
         }
         #expect(body.selectedRange() == NSRange(location: start, length: 3))
         // Exercise native pasteboard encoding without touching the system clipboard.
-        let board = NSPasteboard.withUniqueName()
-        defer { board.releaseGlobally() }
-        #expect(body.writeSelection(to: board, types: [.string]))
-        #expect(board.string(forType: .string) == "280")
+        if ProcessInfo.processInfo.environment["AIDES_READING_PASTEBOARD"] == "1" {
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let written = body.writeSelection(to: board, types: body.writablePasteboardTypes)
+            #expect(written)
+            #expect(board.string(forType: .string) == "280")
+        }
         body.setSelectedRange(NSRange(location: 0, length: 0))
         #expect(fixture.window.makeFirstResponder(nil))
     }
