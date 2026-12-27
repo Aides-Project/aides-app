@@ -196,13 +196,19 @@ extension ComponentFeatureJourneyTests {
         // volatile domain and restore it even if a window assertion throws.
         let domain = UserDefaults.argumentDomain
         let original = UserDefaults.standard.volatileDomain(forName: domain)
-        defer { UserDefaults.standard.setVolatileDomain(original, forName: domain) }
+        defer {
+            UserDefaults.standard.removeVolatileDomain(forName: domain)
+            UserDefaults.standard.setVolatileDomain(original, forName: domain)
+        }
         try await DesktopLocalization.$shared.withValue(localization) {
             for dark in [false, true] {
                 localization.language = dark ? .simplifiedChinese : .english
                 var arguments = original
-                arguments["aides.language"] = localization.language.rawValue
+                arguments["aides.language"] = dark ? "zh-Hans" : "en"
+                UserDefaults.standard.removeVolatileDomain(forName: domain)
                 UserDefaults.standard.setVolatileDomain(arguments, forName: domain)
+                try #require(DesktopLocalization.shared.language == (dark ? .simplifiedChinese : .english))
+                try #require(UserDefaults.standard.string(forKey: "aides.language") == (dark ? "zh-Hans" : "en"))
                 try await action(folder, preferences, dark)
             }
         }
@@ -329,6 +335,7 @@ extension ComponentFeatureJourneyTests {
                 defer { screen.window.close() }
                 try await screen.wait("youtube-\(layout)") { screen.groups == screen.names && screen.switches.count == 15 }
                 let suffix = layout + (dark ? "-zh-dark" : "-en-light")
+                #expect(screen.labels.contains(dark ? "连接器" : "Connectors"))
                 try screen.capture("youtube-" + suffix)
                 try screen.verifyLayout()
                 let expected = ["connector:youtubepublic-search"] +
