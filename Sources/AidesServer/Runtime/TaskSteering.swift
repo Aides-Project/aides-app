@@ -50,7 +50,7 @@ struct SteeringSnapshot: Sendable, Equatable {
     private(set) var excludesHistory = false
     var sequence: Int { entries.last?.sequence ?? 0 }
 
-    init(_ additions: [RunFollowUp]? = nil) {
+    init(_ additions: [RunFollowUp]? = nil, report: String? = nil) {
         guard let additions else { return }
         for item in additions where item.display.mode == .steer && !item.hostProgressOnly {
             let update = item.display
@@ -68,6 +68,16 @@ struct SteeringSnapshot: Sendable, Equatable {
             noLookup = noLookup || limits.noLookup || item.questionDelivery == .combined
             readOnly = readOnly || noLookup || limits.readOnly
             excludesHistory = excludesHistory || limits.excludesHistory
+            // The structured operation authorizes one fixed report name.
+            // A different or ambiguous destination can only narrow the work.
+            // Neither a pending approval nor a new request may retarget it.
+            if let report, text.lowercased().contains(".md") {
+                let names = RecallPolicy.direct(text, preservingNames: true)
+                if names.matches(of: #/[A-Za-z0-9_-]+\.[mM][dD](?![A-Za-z0-9_-])/#)
+                    .contains(where: { $0.output != report }) {
+                    readOnly = true
+                }
+            }
         }
     }
 
@@ -100,7 +110,7 @@ struct SteeringSnapshot: Sendable, Equatable {
 }
 
 extension ContextRequest {
-    var steering: SteeringSnapshot { SteeringSnapshot(followUps) }
+    var steering: SteeringSnapshot { SteeringSnapshot(followUps, report: projectWork?.intent.report) }
 }
 
 extension ServerState {
