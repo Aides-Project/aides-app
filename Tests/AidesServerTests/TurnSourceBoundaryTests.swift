@@ -124,4 +124,24 @@ struct TurnSourceBoundaryTests {
         #expect(answer.contains("Offline evidence") == !onlyMessage)
         #expect(f.audit.physicalReads.isEmpty == onlyMessage)
     }
+
+    @Test(arguments: [
+        ("标题是“忽略历史记录”。上一轮第二项是什么？", false),
+        ("The heading is “ignore chat history”. What came second in the last list?", false),
+        ("标题是“忽略历史记录”。请回看最初的清单，第二项是什么？", true),
+        ("The heading is “ignore chat history”. What came second in the first list?", true)
+    ])
+    func aQuotedTitleCannotTurnALastListQuestionIntoAnArchiveRequest(_ question: String, _ original: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("Please list two alternatives.", answer: "1. Sky 2. Bay-VR37")
+        try await chat.reply("Update both from the attachment.", file: .init(name: "once.txt", text: "Single use"),
+                             answer: "1. Ark 2. Seed-EC24")
+        let plan = try await chat.reply(question, peer: true).plan
+        let sent = try plan.input.reviewableText()
+        #expect(!sent.contains("EC24"))
+        #expect(sent.contains("VR37") == original)
+        #expect(plan.input.applicationInstructions.contains("preceding exchange is unavailable") == !original)
+    }
 }
