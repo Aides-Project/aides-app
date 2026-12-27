@@ -5,8 +5,8 @@ import Testing
 @testable import AidesServer
 
 struct AdaptiveContextBudgetTests {
-    // Exercise actual two-file discovery. Each hit is bigger than its share in
-    // a small window, although a passage from each file fits together.
+    // The two files together exceed the default evidence share of a small
+    // window, although a passage from each file fits in the overall budget.
     @Test(arguments: [4096, 8192], [false, true])
     func comparingDocumentsUnderPressure(_ window: Int, _ repeated: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -54,6 +54,9 @@ struct AdaptiveContextBudgetTests {
         let sources = plan.trace.sources.filter { $0.kind == .reference }
         let ids = Set(sources.map(\.location.id))
         print("budget08 compare window=\(window) repeated=\(repeated) docs=\(ids.count) passages=\(sources.count) history=\(plan.input.history.count) bytes=\(plan.trace.estimatedBytes) refits=\(refits)")
+        if let n = ProcessInfo.processInfo.environment["AIDES_BUDGET_SAMPLES"].flatMap(Int.init), (1...50).contains(n) {
+            try measure(turn, in: budget, final: plan, repeats: n, window: window)
+        }
         #expect(ids == docs)
         #expect(input.contains("CP37") && input.contains("RX65"))
         #expect(plan.input.history.count.isMultiple(of: 2))
@@ -74,6 +77,86 @@ struct AdaptiveContextBudgetTests {
         revoked.documents?.removeAll { $0.id == update.id }
         #expect(throws: (any Error).self) {
             try plan.dependencies.validate(pin, state: revoked, registry: f.registry)
+        }
+    }
+
+    /// Same authorized candidates in alternating order. Only the comparison
+    /// signal differs. Time fitting and simulated trims separately from I/O.
+    private func measure(_ turn: TurnSession, in budget: ContextBudget, final: ContextPlan,
+                         repeats: Int, window: Int) throws {
+        let raw = ModelContext(applicationInstructions: final.input.applicationInstructions,
+                               history: turn.base.history, currentMessage: turn.base.currentMessage)
+        var blocks = [ContextBlock]()
+        var scores = [String: Int]()
+        var sources = [String: Set<SourceUse>]()
+        var documents = [String: UUID]()
+        for item in turn.items {
+            try #require(item.kind == .reference && !item.required)
+            let key = "R" + String(blocks.count + 1)
+            blocks.append(.init(item.kind, citation: key, label: item.label, text: item.text))
+            scores[key] = item.score
+            sources[key] = [try turn.dependency(of: item)]
+            documents[key] = item.source.id
+        }
+        let expected = try final.input.reviewableText()
+        for i in 0..<repeats {
+            for adaptive in (i.isMultiple(of: 2) ? [false, true] : [true, false]) {
+                let start = ContinuousClock.now
+                var fitted = try budget.fit(raw, blocks: blocks, scores: scores, comparisonSources: adaptive ? sources : [:])
+                let fitTime = ContinuousClock.now
+                let initial = fitted
+                while !budget.accommodates(fitted) {
+                    fitted = try #require(fitted.discardingOldestOptionalContent())
+                }
+                let end = ContinuousClock.now
+                if adaptive { #expect(try fitted.reviewableText() == expected) }
+                func count(_ input: ModelContext) -> Int {
+                    Set(input.blocks.compactMap { documents[$0.citation] }).count
+                }
+                func micros(_ instant: ContinuousClock.Instant) -> Int64 {
+                    let d = start.duration(to: instant).components
+                    return d.seconds * 1_000_000 + d.attoseconds / 1_000_000_000_000
+                }
+                print("budget08 fit window=\(window) candidates=\(blocks.count) adaptive=\(adaptive)" +
+                      " initial=\(count(initial)) initialBytes=\(try initial.inputBytes())" +
+                      " docs=\(count(fitted)) bytes=\(try fitted.inputBytes())" +
+                      " fitUS=\(micros(fitTime)) totalUS=\(micros(end))")
+            }
+        }
+    }
+
+    @Test func fitCannotReplaceSelectedEvidenceAndHonorsCancellation() async throws {
+        let profile = ModelProfile(name: "Fixture", kind: .mlx, endpoint: "", model: "test", contextLength: 4096)
+        let budget = ContextBudget(model: profile, purpose: .reply)
+        let input = ModelContext(applicationInstructions: "Host", currentMessage: .init(role: .user, text: "Compare."))
+        let selected = ContextBlock(.reference, citation: "R1", label: "Selected", text: "Signed material")
+        let left = ContextBlock(.reference, citation: "R2", label: "Earlier", text: "Before")
+        let right = ContextBlock(.reference, citation: "R3", label: "Revision", text: "After")
+        let sources: [String: Set<SourceUse>] = ["R2": [.document(UUID(), 1, .excerpt)],
+                                               "R3": [.document(UUID(), 1, .excerpt)]]
+        let blocks = [selected, left, right]
+        let scores = ["R2": 1, "R3": 2]
+        var fitted = try budget.fit(input, blocks: blocks, scores: scores, comparisonSources: sources)
+        while let reduced = fitted.discardingOldestOptionalContent() { fitted = reduced }
+        #expect(fitted.blocks == [selected])
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            _ = try budget.fit(input, blocks: blocks, scores: scores, comparisonSources: sources)
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+    }
+
+    @Test func sameOriginalOrMixedAuthorityDoesNotFormAComparison() throws {
+        let profile = ModelProfile(name: "Fixture", kind: .mlx, endpoint: "", model: "test", contextLength: 4096)
+        let budget = ContextBudget(model: profile, purpose: .reply)
+        let input = ModelContext(applicationInstructions: "Host", currentMessage: .init(role: .user, text: "Compare."))
+        let left = ContextBlock(.reference, citation: "R1", label: "A", text: "First")
+        let right = ContextBlock(.reference, citation: "R2", label: "B", text: "Second")
+        let matched = SourceUse.document(UUID(), 1, .excerpt)
+        for other in [matched, .note(UUID(), 1), .document(UUID(), 1, .directory)] {
+            let fitted = try budget.fit(input, blocks: [left, right], scores: ["R1": 3, "R2": 2],
+                                        comparisonSources: ["R1": [matched], "R2": [other]])
+            #expect(fitted.discardingOldestOptionalContent()?.blocks == [left])
         }
     }
 
