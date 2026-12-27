@@ -36,6 +36,14 @@ final class HomeAgentReading {
         return Binding(get: { self.positions[key] ?? ScrollPosition(idType: String.self) },
                        set: { self.positions[key] = $0 })
     }
+    @ObservationIgnored private var ordinary = [UUID: HomeChatPosition]()
+    func ordinaryPosition(for chat: UUID) -> HomeChatPosition {
+        if let place = ordinary[chat] { return place }
+        let place = HomeChatPosition()
+        ordinary[chat] = place
+        return place
+    }
+
     private var drafts = [Target: String]()
     private(set) var savedDrafts = [Target]()
 

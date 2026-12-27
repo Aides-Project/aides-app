@@ -1177,6 +1177,8 @@ struct WorkspaceView: View {
             documentRequest: $documentRequest, chatJump: $chatJump
         )
         .id(chat.id)
+        .environment(\.homeChatPosition, navigation.location == .home && workspace.home.supported
+                     ? homeReading.ordinaryPosition(for: chat.id) : nil)
         .environment(\.selectionContext, chatSelection(chat,destination:destination))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.chat.color)
