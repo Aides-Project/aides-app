@@ -689,3 +689,76 @@ extension AgentScaleTests {
         #expect(state.components.datasets.mapValues(\.revision) == end.components.datasets.mapValues(\.revision))
     }
 }
+
+extension AgentScaleTests {
+    // Deliberately exercise the actual lookup menu, parser, operation store
+    // and final citation. A "verified" proposal alone is not a data receipt.
+    @Test(arguments: [
+        ("Inspect only the first two entries of Catalog 0.", 2, 1, false, true),
+        ("请只查看 Catalog 0 的前两笔记录。", 2, 1, false, true),
+        ("Use the Reading guide. Only inspect the first two rows of Catalog 0.", 2, 1, true, true),
+        ("按所选方法只查 Catalog 0 的前两条。", 2, 1, true, true),
+        ("Check the first two rows of Catalog 0.", 1, 1, false, false),
+        ("Check Catalog 0. I may need a larger sample.", 2, 1, false, false),
+        ("Inspect two rows of each item in Catalog 0.", 2, 2, false, false)
+    ])
+    func verifiedFirstPage(_ question: String, _ size: Int, _ operations: Int,
+                           _ method: Bool, _ exhausted: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(1, enabled: 1, perPackage: operations, on: f,
+                          guidance: method ? "Default to four rows. A smaller user limit always wins." : nil,
+                          paged: true)
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        try await store.update { state in
+            let id = try #require(state.components.datasets.keys.first)
+            state.components.datasets[id]?.records["rows"] = (1...4).map { n in
+                .object(["id": .string("proof-\(n)")])
+            }
+            state.revise()
+        }
+        let original = await latest()
+        var selection = TurnSelection(revision: original.contextRevision ?? 0)
+        selection.modelID = f.model.id
+        selection.lookup = true
+        selection.approved = [try #require(original.bindings?.first { $0.kind == .connector }?.id)]
+        if method { selection.skill = try #require(original.bindings?.first { $0.kind == .skill }?.id) }
+        let claim = try await chat.submit(question, peer: true, selection: selection)
+        let state = await latest()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        _ = try turn.plan(.lookup, model: f.model)
+        if method {
+            #expect(!turn.offers.contains { $0.op == "read_operation" })
+            let supplement = try #require(turn.offers.first { $0.op == "read_resource" }?.handle)
+            let request = #"{"requests":[{"op":"read_resource","handle":"\#(supplement)"}]}"#
+            _ = try await turn.evaluate(request, latest: latest)
+            #expect(turn.needsLookup && turn.verifiedCount == 0)
+            _ = try turn.plan(.lookup, model: f.model)
+        }
+        let handle = try #require(turn.offers.first { $0.op == "read_operation" }?.handle)
+        func read(_ n: Int) -> String {
+            #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":\#(n)}}]}"#
+        }
+        if method {
+            await #expect(throws: LookupFailure.self) { try await turn.evaluate(read(4), latest: latest) }
+            #expect((await latest()).agentReceipts(claim.run.id).isEmpty)
+        }
+        let observed = try await turn.evaluate(read(size), latest: latest)
+        #expect(observed.verified == 1 && !observed.answer)
+        #expect(turn.needsLookup == !exhausted)
+        let receipts = (await latest()).agentReceipts(claim.run.id)
+        let row = try #require(receipts.first?.1)
+        #expect(receipts.count == 1 && row["status"] == .string("excerpt"))
+        let actual = try #require(row["preview"]?.text)
+        #expect(actual.contains("proof-\(size)") && !actual.contains("proof-\(size + 1)"))
+        let reply = try turn.plan(.reply, model: f.model)
+        let source = try #require(reply.trace.sources.first { $0.location.position.hasPrefix("operation/") })
+        #expect(reply.input.blocks.contains { $0.citation == source.id && $0.text == actual })
+        try reply.dependencies.validate(pin, state: await latest(), registry: chat.registry)
+    }
+}
