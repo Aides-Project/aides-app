@@ -66,5 +66,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.output.exists() or not args.input.is_file() or args.input.stat().st_size > 8_388_608:
         parser.error("Use a synthetic JSONL input up to 8 MiB and a new output file.")
-    with tempfile.TemporaryDirectory(prefix="aides-home-mlx-", dir="/private/tmp") as tmp:
-        run(args, Path(tmp))
+    with tempfile.TemporaryDirectory(prefix="aides-home-mlx-") as tmp:
+        run(args, Path(tmp).resolve(strict=True))
