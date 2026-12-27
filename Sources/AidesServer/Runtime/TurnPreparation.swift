@@ -99,11 +99,19 @@ struct TurnPreparation: Sendable {
         var observation: String?
         planning: while true {
             try Task.checkCancellation()
-            let spent = await gateway.store.snapshot().consumedLookups(for: pin.taskID)
+            let latest = await latestState()
+            let steering = try turn.syncSteering(in: latest)
+            let spent = latest.consumedLookups(for: pin.taskID)
             let book = steps.isEmpty ? nil : try await gateway.store.operationBook(claim)
             // A blocked or refused project operation must never induce a
             // second filesystem action through component or device tools.
-            let independentLookup = pin.editIntent == nil && pin.editBlock == nil && turn.needsLookup
+            let independentLookup = !steering.noLookup && pin.editIntent == nil && pin.editBlock == nil && turn.needsLookup
+            if let book, let plan = pin.projectWork, book.completed < plan.operations.count,
+               steering.blocks(plan.operations[book.completed].action),
+               book.current?.status != .unknown && book.current?.status != .dispatched {
+                observation = book.observation + "\nRemaining operations were not dispatched after the user narrowed the task."
+                break planning
+            }
             let action = decision.next(eligible: independentLookup, consumed: spent, reads: turn.reads,
                 now: clock.now(), deadline: turn.deadline, steps: steps, completed: book?.verified ?? [],
                 paused: book?.current?.status == .pending)
@@ -120,8 +128,11 @@ struct TurnPreparation: Sendable {
                 saved.decision = decision
                 saved.accounted = spent
                 saved.device = pin.deviceID
-                let advanced = try await operations.perform(id, claim: claim, model: model, gateway: gateway,
+                let advanced: Int
+                do {
+                    advanced = try await operations.perform(id, claim: claim, model: model, gateway: gateway,
                                                             book: book, checkpoint: saved)
+                } catch is SteeringChanged { continue planning }
                 step += advanced
                 // A new dispatch and a verified result each advance the
                 // checkpoint once. A reconciled receipt only advances once.
@@ -136,7 +147,8 @@ struct TurnPreparation: Sendable {
             case .lookup(let deadline): until = deadline
             }
             turn.recheckTarget(in: await latestState())
-            let plan = try turn.plan(.lookup, model: model)
+            var staged = turn
+            let plan = try staged.plan(.lookup, model: model).incorporating(steering, model: model)
             var policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
             policy.lookupDeadline = until
             policy.clock = clock
@@ -145,6 +157,7 @@ struct TurnPreparation: Sendable {
             do {
                 let result = try await lookup(policy, deadline: until)
                 try await gateway.account(result, owner: claim.owner)
+                turn = staged
                 inputTokens += result.output.inputTokens ?? 0
                 lookups += 1
                 try policy.validate(await latestState())
@@ -156,11 +169,18 @@ struct TurnPreparation: Sendable {
                 let facts = try await turn.evaluate(result.output.text, latest: latestState)
                 phase = decision.observe(facts)
                 if facts.missing > 0 { reason = .insufficientEvidence }
+            } catch is SteeringChanged {
+                // A stale proposal is not a lookup failure and must never
+                // trigger the automatic fallback or a fresh grant.
+                continue planning
             } catch let error where error is LookupFailure || error is LookupTimedOut {
                 let latest = await latestState()
-                try policy.validate(latest)
+                do { try policy.validate(latest) }
+                catch is SteeringChanged { continue planning }
+                turn = staged
                 guard decision.beginFallback() else { break }
                 do { try await turn.fallback(latest: latestState) }
+                catch is SteeringChanged { continue planning }
                 catch let error as StorageError { throw ApprovalExpired(error) }
                 lookups = latest.context.calls.values.filter {
                     $0.attemptID == claim.owner.attemptID && $0.purpose == .lookup && $0.dispatchedAt != nil

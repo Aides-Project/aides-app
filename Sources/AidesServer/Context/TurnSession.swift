@@ -183,7 +183,7 @@ struct ResolvedLookup {
 
 /// A value owned by one attempt. No handles are saved, returned to clients, or accepted in chat text.
 struct TurnSession: Sendable {
-    let request: ContextRequest
+    private(set) var request: ContextRequest
     private(set) var catalog: TurnCatalog
     let base: ModelContext
     let local: Bool
@@ -242,6 +242,20 @@ struct TurnSession: Sendable {
     private var question: String { base.currentMessage.text }
 
     private(set) var targetAvailable = false
+
+    mutating func syncSteering(in state: ServerState) throws -> SteeringSnapshot {
+        request.followUps = state.context.requests[request.taskID]?.followUps
+        let current = request.steering
+        try current.validateDevices(in: state)
+        return current
+    }
+
+    private func beforeLookup(_ state: ServerState, verifyFiles: Bool = false) throws -> TurnAccess {
+        let current = state.context.requests[request.taskID]?.steering ?? .init()
+        guard current == request.steering, !current.noLookup else { throw SteeringChanged() }
+        try current.validateDevices(in: state)
+        return try currentAccess(state, verifyFiles: verifyFiles)
+    }
 
     mutating func recheckTarget(in state: ServerState) {
         targetAvailable = targetAvailable && request.deviceTurn?.hasFileAccess(in: state, scope: request.scope) == true
@@ -354,7 +368,9 @@ struct TurnSession: Sendable {
             for resource in catalog.resources.prefix(8)
                 where reads < LookupLimits.prefetchReads && rank(resource.document.name) > 0 {
                 guard now() < deadline else { break }
-                let current = try currentAccess(await latest(), verifyFiles: true)
+                let current: TurnAccess
+                do { current = try beforeLookup(await latest(), verifyFiles: true) }
+                catch is SteeringChanged { break }
                 let active = try current.catalog.resource(resource.document.id, version: resource.document.version)
                 try prefetch(active, access: current)
             }
@@ -1299,7 +1315,7 @@ struct TurnSession: Sendable {
         guard request.basis?.recall != .selectedOnly, calls > 0, calls + (request.lookupCount ?? 0) <= LookupLimits.callsPerRun else {
             throw LookupFailure.invalidResponse
         }
-        let access = try currentAccess(await latest())
+        let access = try beforeLookup(await latest())
         // No action may guess a handle created by an earlier action in this batch.
         // Once a workspace hit is exposed, an untrusted result must not
         // influence any component call, including another read with outbound
@@ -1349,7 +1365,12 @@ struct TurnSession: Sendable {
                 updated.checked.append(incomplete)
                 continue
             }
-            let current = index == 0 ? access : try updated.currentAccess(await latest(), verifyFiles: true)
+            let current: TurnAccess
+            do { current = index == 0 ? access : try updated.beforeLookup(await latest(), verifyFiles: true) }
+            catch is SteeringChanged {
+                self = updated // preserve completed members of this batch
+                throw SteeringChanged()
+            }
             guard now() < deadline else { updated.checked.append(incomplete); continue }
             updated.reads += 1
             var candidate = updated
@@ -1383,13 +1404,13 @@ struct TurnSession: Sendable {
         omissions.append("Lookup incomplete. Used available evidence.")
         guard readBarrier == .ready, conditions?.scope == nil else { return }
         guard mailSources.isEmpty, calls > 0, now() < deadline, LookupLimits.permitsRead(after: reads) else { return }
-        let current = try currentAccess(await latest(), verifyFiles: true).catalog
+        let current = try beforeLookup(await latest(), verifyFiles: true).catalog
         if let method = current.skills.first(where: { !$0.binding.manual && !loaded.contains($0.binding.id) && rank($0.entry.searchable) > 0 }) {
             let target = SourceLocation(method.binding.id, version: method.binding.version)
             let op = Lookup(op: .load_skill, handle: nil, query: nil, filter: nil)
             let key = try Read.key(op, target: target)
             if !checked.contains(where: { $0.fingerprint == key }) {
-                let fresh = try currentAccess(await latest())
+                let fresh = try beforeLookup(await latest())
                 guard now() < deadline else { return }
                 reads += 1
                 let read = try perform(op, target: target, key: key, access: fresh)
@@ -1399,7 +1420,7 @@ struct TurnSession: Sendable {
         for resource in current.resources.prefix(8)
             where LookupLimits.permitsRead(after: reads) && rank(resource.document.name) > 0 {
             guard now() < deadline else { break }
-            let renewed = try currentAccess(await latest(), verifyFiles: true)
+            let renewed = try beforeLookup(await latest(), verifyFiles: true)
             let active = try renewed.catalog.resource(resource.document.id, version: resource.document.version)
             try prefetch(active, access: renewed)
         }
@@ -1599,6 +1620,7 @@ extension TurnSession {
         let gateway = OperationGateway(registry: registry)
         _ = try gateway.policy.scope(for: request, in: state)
         for (id, row) in state.agentReceipts(request.taskID) where row["status"] == .string("waiting") {
+            if state.context.requests[request.taskID]?.steering.readOnly == true { continue }
             guard let payload = row["payload"], row["approved"] == .bool(true),
                   row["device"]?.uuid == request.deviceID, row["digest"]?.text == (try TaskBasis.fingerprint(payload)),
                   let bindingID = row["binding"]?.uuid, let settings = state.components.settings[bindingID],
@@ -1637,6 +1659,9 @@ extension TurnSession {
         }
         let rows = fresh.agentReceipts(request.taskID)
         for (id, row) in rows where row["status"] != .string("excerpt") {
+            if row["status"] == .string("waiting"), fresh.context.requests[request.taskID]?.steering.readOnly == true {
+                continue
+            }
             guard row["status"] == .string("ok"), row["device"]?.uuid == request.deviceID,
                   row["requestDigest"]?.text == (try fresh.actionStamp(request)),
                   let key = row["actionKey"]?.text, let binding = row["binding"]?.uuid,

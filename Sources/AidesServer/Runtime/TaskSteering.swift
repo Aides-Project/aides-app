@@ -41,6 +41,10 @@ struct SteeringSnapshot: Sendable, Equatable {
         }
     }
 
+    func blocks(_ action: ProjectAction) -> Bool {
+        noLookup || (readOnly && !action.retryableRead)
+    }
+
     func validateDevices(in state: ServerState) throws {
         for id in Set(entries.map(\.device)) { try state.requirePairedDevice(id) }
     }
