@@ -45,7 +45,7 @@ struct ReadingBaselineWindowTests {
             workspace.state.chats = [chat]
             let start = ContinuousClock.now
             let timeline = ChatTimelineFixture(workspace: workspace, chat: chat, width: width, height: 960,
-                                                dark: narrow, type: type)
+                                                dark: narrow, type: type, selection: SelectionContext(workspace: workspace, workspaceID: nil, client: nil, ask: nil, active: { true }))
             defer { timeline.window.close() }
             try await timeline.settle {
                 timeline.find(SelectionTextView.self).contains { $0.string.contains(page.anchor) }
