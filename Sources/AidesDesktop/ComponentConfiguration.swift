@@ -78,10 +78,7 @@ struct ComponentConfiguration: View {
 
     static func choiceLabel(_ row: ComponentJSON, in choices: [ComponentJSON]) -> String {
         let matches = choices.filter { $0.fieldName == row.fieldName }
-        guard matches.count > 1 else { return row.fieldName }
-        let id = String(row.fieldID.prefix(8))
-        let suffix = matches.filter { $0.fieldID.hasPrefix(id) }.count == 1 ? id : row.fieldID
-        return row.fieldName + " (" + suffix + ")"
+        return AreaCollection.distinct(row.fieldName, id: row.fieldID, matches: matches)
     }
 
     static func referenceOptions(_ choices: [ComponentJSON], current: String) -> [DesktopOption<String>] {

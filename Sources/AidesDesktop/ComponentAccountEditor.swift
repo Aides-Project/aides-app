@@ -412,7 +412,11 @@ struct ComponentAccountEditor: View {
         return ComponentSignInIdentity.choices(profile)
     }
     private var busy: Bool { client.busy || signIn != nil || saving }
-    private var stale: Bool { finish != nil && client.revision != revision }
+    private var stale: Bool {
+        // During a catalog refresh the presentation owner may temporarily
+        // retain an existing sheet. Never advance the draft's revision.
+        (finish != nil || client.revision != nil) && client.revision != revision
+    }
     private var workspaceID: ComponentJSON? {
         guard client.revision == revision, client.installations.contains(item),
               let channel = workspace.componentAccountChannel, let id = client.catalog?["workspaceID"],

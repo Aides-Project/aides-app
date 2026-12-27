@@ -14,10 +14,17 @@ struct ComponentEntrySettings: View {
     let edit: (ComponentJSON?) -> Void
     var services = ComponentCapabilityServices()
     var pending: [ComponentJSON]?
-    @ViewState private var creatingAccount = false
+    private struct AccountRequest: Identifiable {
+        let id = UUID()
+        let revision: Int
+    }
+    @ViewState private var creatingAccount: AccountRequest?
     @ViewState private var connected: UUID?
     @Environment(\.accountNavigation) private var accounts
-    @ViewState private var datasetName = ""
+    @ViewState private var collection = AreaCollectionDraft()
+    @ViewState private var creatingCollection = false
+    @ViewState private var newDatasetID: String?
+    @FocusState private var editingCollection: Bool
     @ViewState private var schemaID = ""
 
     private var bound: [ComponentJSON] {
@@ -63,10 +70,11 @@ struct ComponentEntrySettings: View {
         .buttonStyle(.desktopFlat)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("component-entry-" + item.fieldID + "-" + kind + "-" + entry.fieldID)
-        .preference(key: SettingsDraftKey.self, value: !datasetName.isEmpty || !schemaID.isEmpty)
-        .sheet(isPresented: $creatingAccount) {
-            ComponentAccountEditor(workspace: workspace, client: client, revision: revision, item: item, entry: entry,
-                                   connected: { connected = $0 })
+        .preference(key: SettingsDraftKey.self, value: !collection.name.isEmpty || !schemaID.isEmpty)
+        .preference(key: SettingsBusyKey.self, value: creatingCollection)
+        .sheet(item: $creatingAccount) { request in
+            ComponentAccountEditor(workspace: workspace, client: client, revision: request.revision, item: item, entry: entry,
+                                   connected: { if creatingAccount?.id == request.id { connected = $0 } })
         }
     }
 
@@ -97,7 +105,7 @@ struct ComponentEntrySettings: View {
             Button(L10n.text("Connect account…")) {
                 guard client.revision == revision, workspace.componentAccountChannel != nil,
                       services.canConnect(entry: id) else { return }
-                creatingAccount = true
+                creatingAccount = AccountRequest(revision: revision)
             }
             .accessibilityIdentifier("component-connect-" + item.fieldID + "-" + id)
         } else if connector == nil {
@@ -149,8 +157,7 @@ struct ComponentEntrySettings: View {
             return (name.isEmpty ? client.entryTitle(row) : name) == title
         }
         let sameSource = sameName.count > 1 ? sameName.filter { client.bindingSource($0, workspace: workspace) == source } : []
-        let displayTitle = ComponentConfiguration.choiceLabel(binding.updating("name", .string(title)), in:
-            sameSource.map { $0.updating("name", .string(title)) })
+        let displayTitle = AreaCollection.distinct(title, id: binding.fieldID, matches: sameSource)
         return VStack(alignment: .leading, spacing: 6) {
             let header = kind == "connector" ? item.sourceTitle(entry) : item.displayName(kind, entry)
             if displayTitle != header || bound.count > 1 {
@@ -209,15 +216,47 @@ struct ComponentEntrySettings: View {
         Button(label) { edit(nil) }
             .accessibilityIdentifier("add-binding-" + item.fieldID + "-" + kind + "-" + entry.fieldID)
         if let schemas = connector?.items("datasets"), !schemas.isEmpty {
+            if collection.isEditing {
+                newCollection(schemas).disabled(creatingCollection)
+            } else {
+                if let newDatasetID, let saved = client.datasets.first(where: { $0.fieldID == newDatasetID }) {
+                    Text(verbatim: ccText("Created “\(saved.fieldName)” in Area data.", "已在领域数据中新建“\(saved.fieldName)”。"))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
+                }
+                Button(ccText("New collection", "新建集合")) {
+                    newDatasetID = nil
+                    collection.begin()
+                }
+            }
+        }
+    }
+
+    private func newCollection(_ schemas: [ComponentJSON]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !workspace.isLocalMode {
+                SettingsDetail(L10n.text("Workspace host"), value: workspace.deviceLabel(workspace.files.board.host, includeHost: false))
+            }
             if schemas.count > 1 {
                 DesktopPicker(L10n.text("Data structure"), selection: $schemaID,
                     options: [DesktopOption("", L10n.text("None"))] + schemas.map {
                         DesktopOption($0.fieldID, ComponentConfiguration.choiceLabel($0, in: schemas))
                     }, placeholder: L10n.text("Unavailable"))
             }
-            DesktopEditableField(L10n.text("Dataset name"), text: $datasetName)
-            Button(L10n.text("Create dataset")) { createDataset() }
-                .disabled(datasetName.trimmed.isEmpty || (schemas.count > 1 && schemaID.isEmpty))
+            TextField(L10n.text("Collection name"), text: $collection.name)
+                .desktopInput(.name).focused($editingCollection).onAppear { editingCollection = true }
+                .onSubmit(createDataset)
+            if collection.tooLong {
+                Text(L10n.text("Use up to 120 characters.")).foregroundStyle(DesktopWarning())
+            }
+            SettingsActions(alignment: .trailing) {
+                Button(L10n.text("Cancel")) {
+                    collection.cancel()
+                    schemaID = ""
+                }
+                Button(L10n.text("Create"), action: createDataset)
+                    .buttonStyle(.desktopFlatProminent)
+                    .disabled(collection.title == nil || (schemas.count > 1 && schemaID.isEmpty))
+            }
         }
     }
 
@@ -238,15 +277,27 @@ struct ComponentEntrySettings: View {
     }
 
     private func createDataset() {
-        guard let area = client.area else { return }
+        guard let area = client.area, !creatingCollection, !client.busy, client.revision == revision,
+              client.areaEnabled, !client.isPaused(item), let title = collection.title,
+              let schemas = connector?.items("datasets"),
+              let schema = schemas.count == 1 ? schemas.first : schemas.first(where: { $0.fieldID == schemaID })
+        else { return }
+        creatingCollection = true
+        let session = ChatSession(workspace)
         Task {
+            defer { creatingCollection = false }
             do {
-                try await client.change("createDataset", ["area": .string(area.uuidString), "name": .string(datasetName.trimmed),
-                    "schema":.string(schemaID.isEmpty ? connector?.items("datasets").first?.fieldID ?? "" : schemaID),
-                    "installation": .string(item.fieldID), "entry": .string(entry.fieldID)], at: revision)
-                datasetName = ""
+                let result = try await client.change("createDataset", [
+                    "area": .string(area.uuidString), "name": .string(title), "schema": .string(schema.fieldID),
+                    "installation": .string(item.fieldID), "entry": .string(entry.fieldID)
+                ], at: revision)
+                guard session == ChatSession(workspace) else { return }
+                newDatasetID = result["dataset"]?.stringValue
+                collection.created(title)
                 schemaID = ""
-            } catch { self.error = L10n.error(error.localizedDescription) }
+            } catch {
+                if session == ChatSession(workspace) { self.error = L10n.error(error.localizedDescription) }
+            }
         }
     }
 
@@ -1277,9 +1328,7 @@ struct ComponentBindingEditor: View {
             let source = key == "connector" ? client.bindingSource(item, workspace: workspace) :
                 (key == "connection" ? (ComponentMailProfile.account(item)?.title ?? item.accountDetail) : "")
             let matches = groups[name] ?? []
-            let prefix = String(item.fieldID.prefix(8))
-            let suffix = matches.filter { $0.fieldID.hasPrefix(prefix) }.count == 1 ? prefix : item.fieldID
-            let title = matches.count > 1 ? name + " (" + suffix + ")" : name
+            let title = AreaCollection.distinct(name, id: item.fieldID, matches: matches)
             let detail = source.split(separator: "\n").first.map(String.init)
             options.append(.init(item.fieldID, title, detail: detail == title ? nil : detail))
         }
@@ -1473,10 +1522,7 @@ extension ComponentClient {
     func sourceAccountTitle(_ account: ComponentJSON, in choices: [ComponentJSON]) -> String {
         let label = accountLabel(account)
         let matches = choices.filter { accountLabel($0) == label }
-        guard matches.count > 1 else { return label }
-        let prefix = String(account.fieldID.prefix(8))
-        let suffix = matches.filter { $0.fieldID.hasPrefix(prefix) }.count == 1 ? prefix : account.fieldID
-        return label + " (" + suffix + ")"
+        return AreaCollection.distinct(label, id: account.fieldID, matches: matches)
     }
 
     /// Skills refer to a connector by identity. Views and widgets additionally
