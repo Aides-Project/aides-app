@@ -1,0 +1,205 @@
+import AidesCore
+import SwiftUI
+
+extension HomeAgentItem.Kind {
+    var preferenceTitle: String {
+        switch self {
+        case .approval: L10n.text("Waiting for approval")
+        case .waiting: L10n.text("Tasks waiting for you")
+        case .connection: L10n.text("Connection issues")
+        case .meeting: L10n.text("Schedule changes")
+        case .automation: L10n.text("Automation issues")
+        }
+    }
+}
+
+enum HomeAgentCopy {
+    static func date(_ date: Date) -> String {
+        date.formatted(.dateTime.month(.abbreviated).day().hour().minute().locale(L10n.locale))
+    }
+
+    static func failure(_ error: Error) -> String {
+        if case ServerError.response(409, _) = error {
+            return L10n.text("Home has changed. Check the latest items and try again.")
+        }
+        return L10n.text("Couldn’t update Home. Check your connection and try again.")
+    }
+}
+
+struct HomeAgentSettingsView: View {
+    let workspace: Workspace
+    let manageModels: () -> Void
+    @ViewState private var busy = false
+    @ViewState private var failure: String?
+    @ViewState private var cleared = false
+    @ViewState private var clearing = false
+
+    static func options(current: UUID?, models: [ModelProfile]) -> [DesktopOption<UUID?>] {
+        let installed = models.filter { $0.kind == .mlx && $0.canRun }
+        var options: [DesktopOption<UUID?>] = [.init(nil, L10n.text("No local model"))]
+        if let current, !installed.contains(where: { $0.id == current }) {
+            options.append(.init(current, L10n.text("Model unavailable"), systemImage: "exclamationmark.circle", disabled: true))
+        }
+        return options + installed.map { .init($0.id, $0.localPickerName, systemImage: "cpu") }
+    }
+
+    var body: some View {
+        Group {
+            if !workspace.home.supported {
+                Text(L10n.text("Update Aides on the workspace host to use Home Agent."))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let snapshot = workspace.home.snapshot {
+                form(snapshot)
+            } else {
+                HomeAgentUnavailable(workspace: workspace)
+            }
+        }
+        .preference(key: SettingsBusyKey.self, value: busy)
+        .onChange(of: WorkspaceRouteLease(workspace)) {
+            failure = nil
+            busy = false
+            cleared = false
+            clearing = false
+        }
+    }
+
+    private func form(_ snapshot: HomeAgentSnapshot) -> some View {
+        let settings = snapshot.settings
+        let paused = settings.pausedUntil.flatMap { $0 > .now ? $0 : nil }
+        return Form {
+            Section {
+                Toggle(L10n.text("Enable Home Agent"), isOn: binding(snapshot, \.enabled))
+                    .accessibilityIdentifier("home-agent-enabled")
+                if settings.enabled {
+                    SettingsActions {
+                        if let paused {
+                            Text(L10n.text("Paused until \(HomeAgentCopy.date(paused))"))
+                            Button(L10n.text("Resume now")) { change(snapshot) { $0.pausedUntil = nil } }
+                        } else {
+                            Button(L10n.text("Pause for one hour")) {
+                                change(snapshot) { $0.pausedUntil = Date.now.addingTimeInterval(3600) }
+                            }
+                        }
+                    }
+                }
+            } footer: {
+                Text(L10n.text("Applies to all devices in this workspace. Turning it off leaves chats, approvals and scheduled reminders in place."))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Section {
+                DesktopPicker(L10n.text("Home model"), selection: binding(snapshot, \.modelID),
+                              options: Self.options(current: settings.modelID, models: workspace.state.models))
+                    .accessibilityIdentifier("home-agent-model")
+                SettingsActions {
+                    if settings.modelID != nil && !snapshot.modelAvailable {
+                        Text(L10n.text("Model unavailable")).foregroundStyle(DesktopWarning())
+                    }
+                    Button(L10n.text("Manage models"), action: manageModels)
+                }
+                Toggle(L10n.text("Proactive suggestions"), isOn: binding(snapshot, \.suggestions))
+                    .accessibilityIdentifier("home-agent-suggestions")
+                    .accessibilityHint(L10n.text("Review related changes with the local model."))
+            } footer: {
+                Text(L10n.text("Choose a model installed on the workspace host. Home never switches to a cloud model."))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Section {
+                Toggle(L10n.text("Home notifications"), isOn: binding(snapshot, \.notifications))
+                    .accessibilityIdentifier("home-agent-notifications")
+                if settings.notifications {
+                    if workspace.home.notificationPermission == "denied" {
+                        Text(L10n.text("Allow notifications for Aides in System Settings.")).foregroundStyle(DesktopWarning())
+                    } else if workspace.home.notificationPermission == "unavailable" {
+                        Text(L10n.text("Notifications are unavailable on this Mac.")).foregroundStyle(DesktopWarning())
+                    }
+                }
+            } header: {
+                DesktopSectionHeader(L10n.text("On this Mac"))
+            } footer: {
+                Text(L10n.text("Only for time-sensitive items. Turning this off keeps the same items in Home."))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Section {
+                ForEach(HomeAgentItem.Kind.allCases, id: \.self) { kind in
+                    Toggle(kind.preferenceTitle, isOn: Binding(get: { !settings.muted.contains(kind) }, set: { enabled in
+                        change(snapshot) {
+                            if enabled { $0.muted.remove(kind) }
+                            else { $0.muted.insert(kind) }
+                        }
+                    }))
+                }
+            } header: {
+                DesktopSectionHeader(L10n.text("Show items in Home"))
+            }
+            Section {
+                Button(L10n.text("Clear Home data…"), role: .destructive) { clearing = true }
+                    .accessibilityIdentifier("home-agent-clear")
+                    .confirmationDialog(L10n.text("Clear Home data?"), isPresented: $clearing, titleVisibility: .visible) {
+                        Button(L10n.text("Clear Home data"), role: .destructive) {
+                            perform(.init(workspaceID: snapshot.workspaceID, action: .clear))
+                        }
+                        Button(L10n.text("Cancel"), role: .cancel) {}
+                    } message: {
+                        Text(L10n.text("Clears Home conversations, links and item history across this workspace. Original tasks and chats stay in place. Active items may reappear."))
+                    }
+                if cleared { Text(L10n.text("Home data cleared.")) }
+            }
+        }
+        .formStyle(.desktopSettings)
+        .toggleStyle(.switch)
+        .disabled(busy)
+        .safeAreaInset(edge: .bottom) {
+            if let failure {
+                Text(verbatim: failure).foregroundStyle(DesktopWarning()).padding(.vertical, 8)
+            }
+        }
+    }
+
+    private func binding<T>(_ snapshot: HomeAgentSnapshot, _ key: WritableKeyPath<HomeAgentSettings, T>) -> Binding<T> {
+        Binding(get: { snapshot.settings[keyPath: key] }, set: { value in
+            change(snapshot) { $0[keyPath: key] = value }
+        })
+    }
+
+    private func change(_ snapshot: HomeAgentSnapshot, _ update: (inout HomeAgentSettings) -> Void) {
+        var settings = snapshot.settings
+        update(&settings)
+        if !settings.enabled { settings.pausedUntil = nil }
+        var request = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .settings)
+        request.settings = settings
+        perform(request)
+    }
+
+    private func perform(_ action: HomeAgentAction) {
+        let lease = WorkspaceRouteLease(workspace)
+        guard !busy, workspace.home.snapshot?.workspaceID == action.workspaceID else { return }
+        busy = true
+        failure = nil
+        cleared = false
+        Task {
+            defer { if lease == WorkspaceRouteLease(workspace) { busy = false } }
+            guard lease == WorkspaceRouteLease(workspace) else { return }
+            do {
+                try await workspace.home.perform(action)
+                guard lease == WorkspaceRouteLease(workspace) else { return }
+                cleared = action.action == .clear
+            } catch {
+                guard lease == WorkspaceRouteLease(workspace) else { return }
+                failure = HomeAgentCopy.failure(error)
+                await workspace.home.refresh()
+            }
+        }
+    }
+}
+
+struct HomeAgentUnavailable: View {
+    let workspace: Workspace
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Text(L10n.text("Home is unavailable."))
+            Button(L10n.text("Retry")) { Task { await workspace.home.refresh() } }
+                .buttonStyle(.desktopFlat)
+        }
+    }
+}

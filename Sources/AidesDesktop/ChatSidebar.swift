@@ -12,6 +12,7 @@ struct ChatSidebar: View {
     let canEdit: Bool
     let search: () -> Void
     var area: ChatSidebarArea? = nil
+    var home: HomeAgentSidebar? = nil
     var lease: WorkspaceRouteLease? = nil
     let newChat: (UUID?) -> Void
     let archiveChat: (UUID) -> Void
@@ -22,6 +23,7 @@ struct ChatSidebar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
+            if let home { home.padding(.horizontal, 8).padding(.bottom, 12) }
 
             GeometryReader { viewport in
                 ScrollView {

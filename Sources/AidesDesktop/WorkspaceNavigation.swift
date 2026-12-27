@@ -23,6 +23,7 @@ struct DraftChatLocation: Hashable {
 }
 
 enum WorkspacePage: Equatable {
+    case homeAgent
     case dashboard
     case component(String)
     case activity
@@ -43,6 +44,13 @@ struct WorkspaceNavigation {
     var collapsedProjects = Set<UUID>()
     var collapsedPages = Set<UUID>()
 
+    /// Explicit Home presses differ from restoring a location during keyboard
+    /// navigation. The latter still remembers ordinary chats and composers.
+    mutating func openHome() {
+        navigate(to: .home)
+        show(.homeAgent)
+    }
+
     mutating func navigate(to next: WorkspaceLocation) {
         if next == location {
             if next != .home { show(.dashboard) }
@@ -56,6 +64,7 @@ struct WorkspaceNavigation {
         switch page {
         case let .compose(destination): guard destination.location == location else { return }
         case .chat: break
+        case .homeAgent: guard location == .home else { return }
         default: guard location != .home else { return }
         }
         lastPage[location] = page
