@@ -26,12 +26,17 @@ package enum RemoteEditCall: Codable, Equatable, Sendable {
     case inventory(UUID, [UUID], [UUID])
     case permit(UUID, UUID, String)
     case deliver(UUID, Data?)
+    case fetch(UUID, Int)
+    case upload(RemoteEditFragment)
 }
 
 package enum RemoteEditReply: Codable, Equatable, Sendable {
     case idle
     case revoked([UUID])
     case job(RemoteEditJob)
+    case start(RemoteEditJob, RemoteEditFragment)
+    case fragment(RemoteEditFragment)
+    case progress(UUID, Int)
     case authorized(UUID, UUID, String)
     case accepted(UUID)
 }

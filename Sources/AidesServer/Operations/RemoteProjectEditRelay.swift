@@ -22,6 +22,15 @@ final class RemoteEditRelay: Sendable {
         let pickup = ContinuousClock.now + .seconds(6)
         let expires = ContinuousClock.now + .seconds(85)
         var delivered = false
+        var source: RemoteEditFragment.Source?
+        var offset = 0
+        var receiver: RemoteEditFragment.Receiver?
+        var responseBytes = 0
+        var transferDeadline: ContinuousClock.Instant?
+        var receiving: Bool { offset == job.payload.count && receiver == nil }
+        var live: Bool {
+            expires > .now && (transferDeadline.map { $0 > .now } ?? true)
+        }
         var permitted = Set<UUID>()
         var result: Result<Data, ProjectIO>?
     }
@@ -29,10 +38,16 @@ final class RemoteEditRelay: Sendable {
     private struct Queue {
         var peers = [UUID: Inventory]()
         var requests = [Request]()
+
+        // Count each whole declared result before accepting its first frame.
+        // Partial and final results share the same bounded per-store budget.
+        func fits(_ additional: Int) -> Bool {
+            (0...RemoteEditFragment.limit).contains(additional) &&
+                requests.reduce(additional, { $0 + $1.job.payload.count + $1.responseBytes }) <= 64 << 20
+        }
     }
 
     private let queue = Mutex(Queue())
-    private static let payloadLimit = 27 << 20
 
     func available(_ target: UUID, selection: UUID? = nil, state: ServerState) -> Bool {
         guard let current = queue.withLock({ $0.peers[target] }), current.until > .now,
@@ -54,13 +69,13 @@ final class RemoteEditRelay: Sendable {
     }
 
     func submit(_ job: RemoteEditJob, state: ServerState, check: @escaping Check) throws {
-        guard job.payload.count <= Self.payloadLimit,
+        guard job.payload.count <= RemoteEditFragment.limit,
               available(job.binding.target, selection: job.selection, state: state) else { throw ProjectIO.unavailable }
         try check(state, nil, nil)
         try queue.withLock { q in
             guard let peer = q.peers[job.binding.target], peer.until > .now,
                   peer.available.contains(job.selection), q.requests.count < 32,
-                  q.requests.reduce(0, { $0 + $1.job.payload.count }) + job.payload.count <= 64 << 20,
+                  q.fits(job.payload.count),
                   !q.requests.contains(where: { $0.job.id == job.id }) else { throw ProjectIO.unavailable }
             try peer.session.validate(in: state)
             q.requests.append(Request(job: job, session: peer.session, check: check))
@@ -71,10 +86,16 @@ final class RemoteEditRelay: Sendable {
         queue.withLock { $0.requests.removeAll { $0.job.id == id } }
     }
 
+    func validateReceiver(_ id: UUID, state: ServerState) throws {
+        let session = queue.withLock { $0.requests.first { $0.job.id == id }?.session }
+        guard let session else { throw ProjectIO.changed }
+        try session.validate(in: state)
+    }
+
     func result(_ id: UUID) throws -> Data? {
         try queue.withLock { q in
             guard let request = q.requests.first(where: { $0.job.id == id }) else { throw ProjectIO.changed }
-            guard request.expires > .now, request.delivered || request.pickup > .now else {
+            guard request.live, request.delivered || request.pickup > .now else {
                 throw request.permitted.isEmpty ? ProjectIO.unavailable : ProjectIO.uncertain
             }
             return try request.result?.get()
@@ -122,11 +143,68 @@ final class RemoteEditRelay: Sendable {
             discard(request.job.id)
             throw error
         }
+        let bytes = request.job.payload
+        let source = bytes.count > RemoteEditFragment.size
+            ? try RemoteEditFragment.Source(job: request.job.id, data: bytes) : nil
         return try queue.withLock { q in
             guard let i = q.requests.firstIndex(where: { $0.job.id == request.job.id }),
                   !q.requests[i].delivered else { throw ProjectIO.changed }
             q.requests[i].delivered = true
+            if let source {
+                let first = try source.fragment(at: 0)
+                q.requests[i].source = source
+                q.requests[i].offset = first.bytes.count
+                q.requests[i].transferDeadline = .now + .seconds(8)
+                return .start(request.job.replacingPayload(Data()), first)
+            }
+            q.requests[i].offset = bytes.count
             return .job(request.job)
+        }
+    }
+
+    private func authorizeFrame(_ session: WorkspaceSession, job: UUID, state: ServerState) throws {
+        let check: Check = try queue.withLock { q in
+            guard let request = q.requests.first(where: { $0.job.id == job }),
+                  request.session == session, request.delivered, request.result == nil, request.live
+            else { throw Abort(.conflict) }
+            return request.check
+        }
+        try check(state, nil, nil)
+    }
+
+    func fetch(_ session: WorkspaceSession, job: UUID, offset: Int, state: ServerState) throws -> RemoteEditReply {
+        try authorizeFrame(session, job: job, state: state)
+        return try queue.withLock { q in
+            guard let i = q.requests.firstIndex(where: { $0.job.id == job }),
+                  q.requests[i].live, q.requests[i].offset == offset, let source = q.requests[i].source
+            else { throw Abort(.conflict) }
+            let part = try source.fragment(at: offset)
+            q.requests[i].offset += part.bytes.count
+            if q.requests[i].offset == part.total {
+                q.requests[i].source = nil
+                q.requests[i].transferDeadline = nil
+            }
+            return .fragment(part)
+        }
+    }
+
+    func upload(_ session: WorkspaceSession, part: RemoteEditFragment, state: ServerState) throws -> RemoteEditReply {
+        try authorizeFrame(session, job: part.job, state: state)
+        return try queue.withLock { q in
+            guard let i = q.requests.firstIndex(where: { $0.job.id == part.job }),
+                  q.requests[i].live, q.requests[i].source == nil else { throw Abort(.conflict) }
+            if q.requests[i].receiver == nil {
+                guard q.fits(part.total) else { throw Abort(.conflict) }
+                q.requests[i].receiver = try RemoteEditFragment.Receiver(part, job: part.job)
+                q.requests[i].responseBytes = part.total
+            } else if let data = try q.requests[i].receiver?.append(part) {
+                q.requests[i].receiver = nil
+                q.requests[i].transferDeadline = nil
+                q.requests[i].result = .success(data)
+                return .accepted(part.job)
+            }
+            q.requests[i].transferDeadline = .now + .seconds(8)
+            return .progress(part.job, part.offset + part.bytes.count)
         }
     }
 
@@ -134,7 +212,7 @@ final class RemoteEditRelay: Sendable {
                  data: Data?, state: ServerState) throws -> RemoteEditReply {
         guard let request = queue.withLock({ q in q.requests.first { $0.job.id == job } }),
               request.session == session, request.delivered, request.result == nil,
-              request.expires > .now, (data?.count ?? 0) <= Self.payloadLimit else { throw Abort(.conflict) }
+              request.live, request.receiving, (data?.count ?? 0) <= RemoteEditFragment.size else { throw Abort(.conflict) }
         if let item {
             guard let fingerprint, fingerprint.utf8.count == 64, fingerprint.allSatisfy(\.isHexDigit),
                   request.permitted.count < ProjectEditBudget.hardItems,
@@ -143,13 +221,18 @@ final class RemoteEditRelay: Sendable {
         try request.check(state, item, fingerprint)
         return try queue.withLock { q in
             guard let i = q.requests.firstIndex(where: { $0.job.id == job }),
-                  q.requests[i].result == nil, request.expires > .now else { throw Abort(.conflict) }
+                  q.requests[i].result == nil, q.requests[i].receiving, q.requests[i].live else { throw Abort(.conflict) }
             if let item, let fingerprint {
                 guard q.requests[i].permitted.insert(item).inserted else { throw Abort(.conflict) }
                 return .authorized(job, item, fingerprint)
             }
-            if let data { q.requests[i].result = .success(data) }
-            else { q.requests[i].result = .failure(request.permitted.isEmpty ? .changed : .uncertain) }
+            if let data {
+                guard q.fits(data.count) else { throw Abort(.conflict) }
+                q.requests[i].responseBytes = data.count
+                q.requests[i].result = .success(data)
+            } else {
+                q.requests[i].result = .failure(request.permitted.isEmpty ? .changed : .uncertain)
+            }
             return .accepted(job)
         }
     }
@@ -177,8 +260,17 @@ extension OperationGateway {
         try relay.submit(job, state: state, check: check)
         defer { relay.discard(job.id) }
         return try await withTaskCancellationHandler {
+            var recheck = ContinuousClock.now
             while true {
                 try Task.checkCancellation()
+                // A revoked/offline target may send no further frames. Drop its
+                // in-memory buffers promptly even without another HTTP call.
+                if .now >= recheck {
+                    let live = await store.snapshot()
+                    try relay.validateReceiver(job.id, state: live)
+                    try check(live, nil, nil)
+                    recheck = .now + .milliseconds(300)
+                }
                 if let data = try relay.result(job.id) {
                     try check(await store.snapshot(), nil, nil)
                     return data

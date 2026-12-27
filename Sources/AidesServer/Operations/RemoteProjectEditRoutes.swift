@@ -12,7 +12,7 @@ func registerRemoteProjectEdits(_ api: RoutesBuilder, service: AidesService) {
             state.context.remoteEdits.available(device.id, state: state) ? device.id : nil
         })
     }
-    api.on(.POST, "project-edit-device", body: .collect(maxSize: "40mb")) { request in
+    api.on(.POST, "project-edit-device", body: .collect(maxSize: "2mb")) { request in
         let caller = try await service.authenticatedSession(request)
         guard ChatProjection.projectEditEnabled else { throw Abort(.upgradeRequired) }
         let call = try decode(RemoteEditCall.self, request)
@@ -55,6 +55,10 @@ extension StateStore where State == ServerState {
         case .inventory(let workspace, let saved, let available):
             guard workspace == caller.workspace else { throw Abort(.forbidden) }
             return try relay.inventory(caller, saved: saved, available: available, state: state)
+        case .fetch(let job, let offset):
+            return try relay.fetch(caller, job: job, offset: offset, state: state)
+        case .upload(let part):
+            return try relay.upload(caller, part: part, state: state)
         case .permit(let job, let item, let seal):
             return try relay.receive(caller, job: job, item: item, fingerprint: seal, data: nil, state: state)
         case .deliver(let job, let data):
