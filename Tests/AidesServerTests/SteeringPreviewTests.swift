@@ -6,7 +6,7 @@ import Synchronization
 import Testing
 
 struct SteeringPreviewTests {
-    @Test(arguments: ["correction", "queue", "question", "progress"])
+    @Test(arguments: ["correction", "earlyEnd", "missingUsage", "stop", "queue", "question", "progress"])
     func previewTracksTheAcceptedMainRequest(_ scenario: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -21,6 +21,7 @@ struct SteeringPreviewTests {
         _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.owner)
         let claim = try #require(try await store.claimQueuedReply())
         let notifications = f.service.jobs.notifications
+        let replaces = ["correction", "earlyEnd", "missingUsage", "stop"].contains(scenario)
         let steps = Mutex(0)
         @Sendable func preview() async throws -> ReplyPreview {
             let current = try await notifications.preview(after: UUID(), byteCount: 0)
@@ -33,6 +34,8 @@ struct SteeringPreviewTests {
                 let output: String
                 if step == 1 {
                     try #require(request.context.currentMessage.text == goal)
+                    let draft = try #require(request.localDraft)
+                    #expect(!draft.isSuperseded)
                     await emit("Welcome, ")
                     let before = try await preview()
                     #expect(before.text == "Welcome, ")
@@ -46,12 +49,23 @@ struct SteeringPreviewTests {
                     await emit("four guests!")
                     let late = try await preview()
                     #expect(accepted.ownerAttemptID == before.ownerAttemptID && late.ownerAttemptID == before.ownerAttemptID)
-                    if scenario == "correction" {
+                    #expect(draft.isSuperseded == replaces)
+                    if replaces {
                         #expect(receipt.status == .received && receipt.replacesDraft == true)
                         #expect(accepted.steeringSequence == receipt.sequence)
                         #expect(accepted.text.isEmpty && accepted.attemptID != before.attemptID)
                         #expect(late.text.isEmpty && late.attemptID == accepted.attemptID)
                         #expect((accepted.streamGeneration ?? -1) > (before.streamGeneration ?? -1))
+                        if scenario == "stop" {
+                            _ = try await f.service.cancelTask(claim.run.id, deviceID: f.owner)
+                            throw CancellationError()
+                        }
+                        if scenario == "missingUsage" { throw CancellationError() }
+                        if scenario == "earlyEnd" {
+                            // A local token worker ended with usage, never an answer.
+                            #expect(!Task.isCancelled)
+                            throw SupersededLocalDraft(inputTokens: 11, outputTokens: 2)
+                        }
                     } else {
                         #expect(receipt.replacesDraft != true)
                         #expect(accepted.attemptID == before.attemptID && accepted.text == before.text)
@@ -59,15 +73,19 @@ struct SteeringPreviewTests {
                     }
                     output = "Welcome, four guests!"
                 } else if scenario == "question" {
+                    #expect(request.localDraft == nil)
                     #expect(request.context.currentMessage.text == "How long is an hour?")
                     output = "Sixty minutes."
                 } else {
-                    #expect(scenario == "correction" && request.context.userUpdates == [update])
+                    #expect(replaces && request.context.userUpdates == [update])
+                    let applied = await store.snapshot().chatState(for: f.peer).chatFollowUps.first
+                    #expect(applied?.status == .applied)
                     await emit("Welcome, seven guests!")
                     let fresh = try await preview()
                     #expect(fresh.text == "Welcome, seven guests!" && fresh.steeringSequence == 1)
                     // A late duplicate acknowledgment cannot clear the replacement.
                     await notifications.supersede(claim.owner, through: 1)
+                    #expect(request.localDraft?.isSuperseded != true)
                     #expect(try await preview().attemptID == fresh.attemptID)
                     output = "Welcome, seven guests!"
                 }
@@ -77,13 +95,47 @@ struct SteeringPreviewTests {
                                    localModels: library.library, client: client)
         let result = await AgentRuntime(claim, gateway: gateway, notifications: notifications,
             registry: .init(workspace: f.service.host.directory), useLoop: true).run()
-        try #require(result == .completed)
         let state = await store.snapshot()
-        let expected = ["correction", "question"].contains(scenario) ? 2 : 1
         let calls = state.context.calls.values.filter { $0.taskID == claim.run.id && $0.purpose == .reply }
+        let answer = state.app.chats.first { $0.id == f.chat.id }?.messages.first { $0.id == claim.run.id }
+        if scenario == "missingUsage" || scenario == "stop" {
+            #expect(result == (scenario == "stop" ? .cancelled : .waiting))
+            #expect(calls.count == 1 && calls.first?.receivedAt == nil)
+            #expect(answer == nil && state.context.requests[claim.run.id]?.steeredReplyID == nil)
+            return
+        }
+        try #require(result == .completed)
+        let expected = replaces || scenario == "question" ? 2 : 1
         #expect(steps.withLock { $0 } == expected && calls.count == expected)
         #expect(calls.allSatisfy { $0.receivedAt != nil })
-        let answer = state.app.chats.first { $0.id == f.chat.id }?.messages.first { $0.id == claim.run.id }
-        #expect(answer?.text == (scenario == "correction" ? "Welcome, seven guests!" : "Welcome, four guests!"))
+        #expect(answer?.text == (replaces ? "Welcome, seven guests!" : "Welcome, four guests!"))
+        if scenario == "earlyEnd" {
+            let final = try #require(state.context.requests[claim.run.id]?.steeredReplyID)
+            #expect(state.context.calls[final]?.outputTokens == 5)
+            #expect(state.context.traces[claim.run.id]?.calls == 2)
+            #expect(state.context.traces[claim.run.id]?.inputTokens == 21)
+            #expect(state.app.metrics.requests == 2 && state.app.metrics.outputTokens == 7)
+            #expect(!state.hasReplySlot(claim.run.id))
+        }
+    }
+
+    @Test func onlyVisibleDraftOfTheTargetAttemptCanStop() async throws {
+        let owner = AttemptToken(workspaceID: UUID(), taskID: UUID(), attemptID: UUID())
+        let other = AttemptToken(workspaceID: owner.workspaceID, taskID: owner.taskID, attemptID: UUID())
+        let notifications = ReplyNotifications()
+        await notifications.begin(owner, chatID: UUID(), origin: UUID())
+        let hidden = LocalReplyDraft()
+        _ = try await notifications.openStream(owner, localDraft: hidden)
+        await notifications.supersede(owner, through: 1)
+        #expect(!hidden.isSuperseded)
+        let active = LocalReplyDraft()
+        let stream = try await notifications.openStream(owner, steeringSequence: 1, localDraft: active)
+        try #require(await notifications.append("Ready", owner: owner, stream: stream))
+        await notifications.supersede(other, through: 2)
+        await notifications.supersede(owner, through: 1)
+        #expect(!active.isSuperseded)
+        await notifications.supersede(owner, through: 2)
+        #expect(active.isSuperseded && !hidden.isSuperseded)
+        await notifications.end(owner, status: .completed)
     }
 }
