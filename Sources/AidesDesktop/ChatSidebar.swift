@@ -185,6 +185,16 @@ enum SidebarRowActions {
     case project(enabled: Bool, id: UUID, activityEnabled: Bool, activity: (() -> Void)?,
                  settings: () -> Void, newChat: () -> Void)
     case archive(enabled: Bool, action: () -> Void)
+
+    func showsActions(active: Bool, enabled: Bool, hovered: Bool,
+                      keyboardFocused: Bool, readerFocused: Bool, selected: Bool) -> Bool {
+        switch self {
+        case .project:
+            active && enabled && (hovered || keyboardFocused || readerFocused)
+        case .archive:
+            selected || (active && enabled && hovered) || keyboardFocused
+        }
+    }
 }
 
 struct SidebarListRow<Content: View>: View {
@@ -213,15 +223,14 @@ struct SidebarListRow<Content: View>: View {
 
     private var hovered: Bool { isEnabled && active && isHovering }
     private var showsActions: Bool {
-        if isProject {
-            return active && isEnabled && (isHovering || focusedControl != nil || readerControl != nil)
-        }
-        return selected || hovered || focusedControl != nil
+        rowActions?.showsActions(active: active, enabled: isEnabled, hovered: isHovering,
+                                 keyboardFocused: focusedControl != nil, readerFocused: readerControl != nil,
+                                 selected: selected) ?? false
     }
 
     var body: some View {
         HStack(spacing: 0) {
-            let button = Button { perform(action) } label: {
+            let button = Button { perform(action, from: .row) } label: {
                 content()
                     .desktopUIFont(.body, weight: selected ? .medium : .regular)
                     .foregroundStyle(selected ? palette.selection.foreground : palette.text.color)
@@ -287,12 +296,18 @@ struct SidebarListRow<Content: View>: View {
         }
     }
 
-    private func perform(_ action: () -> Void) {
-        // A click can leave a keyboard focus ring on the button, including
-        // after a sheet closes. Only keyboard navigation should retain it.
-        if isProject, let event = NSApp?.currentEvent,
-           event.type == .leftMouseDown || event.type == .leftMouseUp {
-            focusedControl = nil
+    private func perform(_ action: () -> Void, from control: Control) {
+        // A click also focuses a focusable button. In a fast click the focus
+        // change may land after the action. Never clear a different control.
+        // Keyboard activation runs directly in onKeyPress.
+        if isProject, readerControl == nil {
+            if focusedControl == control {
+                focusedControl = nil
+            } else {
+                Task { @MainActor in
+                    if focusedControl == control, readerControl == nil { focusedControl = nil }
+                }
+            }
         }
         action()
     }
@@ -312,7 +327,7 @@ struct SidebarListRow<Content: View>: View {
 
     private func projectButton(_ icon: String, title: LocalizedText, control: Control,
                                enabled: Bool, action: @escaping () -> Void) -> some View {
-        let button = rowButton(icon, title: title, enabled: enabled, action: action)
+        let button = rowButton(icon, title: title, enabled: enabled) { perform(action, from: control) }
         return projectControl(button, control: control, enabled: enabled, action: action)
     }
 
@@ -321,7 +336,7 @@ struct SidebarListRow<Content: View>: View {
     ) -> some View {
         let caption = L10n.text(title)
         let highlighted = enabled && hovered && hoveredIcon == icon
-        return Button { perform(action) } label: {
+        return Button(action: action) {
             let image = Image(systemName: icon)
                 .desktopUIFont(.caption, weight: .medium)
                 .foregroundStyle(highlighted ? palette.link : palette.secondary.color)
