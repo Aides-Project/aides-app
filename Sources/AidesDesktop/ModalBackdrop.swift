@@ -205,7 +205,15 @@ enum ModalBackdrop {
     /// A temporary menu may run its own monitor before or after ours.
     static func consume(_ event: NSEvent) {
         consumed = event
-        if event.type == .leftMouseDown { press?.cancelled = true }
+        guard event.type == .leftMouseDown else { return }
+        press?.cancelled = true
+        guard let source = event.window, covers(event) else { return }
+        // The transient can consume down *after* our monitor passed it on
+        // or *before* we receive it at all. Keep its release and any trailing
+        // double-click out of the newly uncovered window in both cases.
+        press = Press(source: source, registration: nil, origin: event.locationInWindow, cancelled: true)
+        lastRoot = root(source)
+        lastTime = ProcessInfo.processInfo.systemUptime
     }
 
     static func covers(_ event: NSEvent) -> Bool { hit(event) != nil }
