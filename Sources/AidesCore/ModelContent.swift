@@ -16,17 +16,38 @@ public enum ModelContent {
         #"\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}"#,
         #"\bhttp://127\.0\.0\.1:[0-9]{1,5}/oauth/[a-z0-9_-]+\?(?:[^\s#]*&)?(?:code|state)=[^\s&]+"#,
         #"(?:https?|imaps?)://[^\s/]+:[^\s/]+@"#,
-        #"\b(?:authorization[\s"']*:\s*(?:bearer|basic)|bearer)\s+[^\s",]{4,}"#,
-        #"(?:password|passwd|passcode|(?:access|refresh|id)?[_ -]?token|api[_ -]?key|(?:client[_ -]?)?secret|code[_ -]?verifier|(?:user|device)[_ -]?code|private[_ -]?key|otp|verification code|one[- ]time code|密码|口令|私钥|密钥|令牌|验证码|动态码)["']?\s*(?:[:=]|\bis\b|是|为)\s*["']?[^\s"']+"#,
+        #"\b(?:authorization[\s"']*:\s*(?:bearer|basic)|bearer)\s+[^\s",]{4,}"#
+    ])
+
+    // Check the required separator first. The full expression uses the
+    // exact same rule on the same normalized string, including word boundaries.
+    private static let separator = #"(?:[:=]|\bis\b|是|为)"#
+    private static let assignment = expressions([
+        separator,
+        #"(?:password|passwd|passcode|(?:access|refresh|id)?[_ -]?token|api[_ -]?key|(?:client[_ -]?)?secret|code[_ -]?verifier|(?:user|device)[_ -]?code|private[_ -]?key|otp|verification code|one[- ]time code|密码|口令|私钥|密钥|令牌|验证码|动态码)["']?\s*"#
+            + separator + #"\s*["']?[^\s"']+"#
+    ])
+
+    // Each of these rules requires at least three adjacent decimal digits.
+    // Use ICU's Unicode digit class for the prerequisite as well as the match.
+    private static let threeDigits = try! NSRegularExpression(pattern: #"\d{3}"#)
+    private static let numericCredentials = expressions([
         #"(?:otp|verification code|security code|one[- ]time (?:code|password)|验证码|校验码|动态码)\s*\d{4,10}"#,
         #"\d{4,10}\s*(?:is your (?:verification code|otp|security code)|是您的验证码)"#
     ])
-    private static let sensitive = expressions([
+    private static let numericIdentities = expressions([
         #"(?<!\d)\d{6}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:[0-2]\d|3[01])\d{3}[\dX](?!\d)"#,
         #"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)"#,
+        #"(?:passport|national[ _-]?id|identity[ _-]?card|ssn|social security|credit card|card number)(?:[ _-]?(?:number|no\.?))?[\s:="']+(?:is\s+)?[a-z0-9-]*\d{3,}"#
+    ])
+
+    private static let sensitive = expressions([
         #"(?:身份证|证件|护照|社保|银行卡|信用卡)(?:件)?(?:号(?:码)?|号码)?[\s:="']*(?:是|为)?\s*[a-z0-9-]{4,}"#,
-        #"(?:passport|national[ _-]?id|identity[ _-]?card|ssn|social security|credit card|card number)(?:[ _-]?(?:number|no\.?))?[\s:="']+(?:is\s+)?[a-z0-9-]*\d{3,}"#,
-        #"(?:病历|病史|病情|医嘱|诊断|确诊|处方明细|检查报告|化验结果|住院记录|medical[ _-]?(?:record|history)|diagnos(?:is|ed)|patient[ _-]?(?:record|history)|prescription details)"#
+        #"(?:病历|病史|病情|医嘱|诊断|确诊|处方明细|检查报告|化验结果|住院记录)"#,
+        #"medical[ _-]?(?:record|history)"#,
+        #"diagnos(?:is|ed)"#,
+        #"patient[ _-]?(?:record|history)"#,
+        #"prescription details"#
     ])
 
     // Only existence matters. Keeping alternatives separate lets ICU use
@@ -53,9 +74,14 @@ public enum ModelContent {
         let normalized = text.precomposedStringWithCompatibilityMapping
             .replacingOccurrences(of: #"[\p{Cf}\\]"#, with: "", options: .regularExpression)
         let range = NSRange(location: 0, length: normalized.utf16.count)
-        if credentials.contains(where: { $0.firstMatch(in: normalized, range: range) != nil }) { return .credential }
-        if level == .ordinary,
-           sensitive.contains(where: { $0.firstMatch(in: normalized, range: range) != nil }) { return .sensitive }
+        func matches(_ rule: NSRegularExpression) -> Bool {
+            rule.firstMatch(in: normalized, range: range) != nil
+        }
+        if credentials.contains(where: matches) || assignment.allSatisfy(matches) { return .credential }
+        let hasDigits = matches(threeDigits)
+        if hasDigits && numericCredentials.contains(where: matches) { return .credential }
+        if level == .ordinary && (sensitive.contains(where: matches) ||
+            (hasDigits && numericIdentities.contains(where: matches))) { return .sensitive }
         return level
     }
 }
