@@ -293,8 +293,13 @@ extension AppleHostTests {
         }
         await #expect(throws:(any Error).self) { try await f.send("approve",id:request,fields:["allow":.bool(true)]) }
         #expect(try await f.receive(.poll).ticket == nil)
-        try await f.service.store.update { $0.components.pausedAreas = [f.binding.area] }
+        try await f.service.store.update { state in
+            var disabled = try state.activeBinding(f.binding.id)
+            disabled.enabled = false
+            try state.bind(disabled)
+        }
         await #expect(throws:(any Error).self) { try await f.send("list") }
+        #expect(try await f.receive(.poll).ticket == nil)
     }
 
     @Test func failuresAndInterruptionsHaveNarrowNonReplayableReceipts() async throws {
@@ -332,7 +337,7 @@ extension AppleHostTests {
         let approval = Task { try await f.send("approve",id:key,fields:["allow":.bool(true)]) }
         defer { approval.cancel() }
         let lease = try await f.claim()
-        try await f.service.store.update { $0.components.pausedAreas = [UUID()] }
+        try await f.service.store.update { $0.rotateComponentEpoch(f.binding.component, in: UUID()) }
         _ = try await f.receive(.check,ticket:lease)
         try await f.service.store.update { $0.components.settings[f.binding.id] = nil }
         await #expect(throws:(any Error).self) {

@@ -120,6 +120,30 @@ struct FileSaveFixture {
             device:device ?? second, delivery:delivery)
     }
 
+    /// Revoke only the file connector from another paired device. The Area
+    /// membership, saved resource selection and page remain in place.
+    func disableFileSource() async throws {
+        let state = await service.store.snapshot()
+        let source = try state.pageConnector(page)
+        let saved = try HostFileSelection.grants(#require(state.components.settings[source.id]))
+        try #require(!saved.isEmpty)
+        let binding: CJ = .object(["id":.id(source.id), "version":.int(source.version),
+            "installation":.string(source.component), "area":.id(source.area),
+            "kind":.string("connector"), "entry":.string(source.entry), "enabled":.bool(false),
+            "resources":.array([.string("file")]), "operations":.array([])])
+        let gateway = OperationGateway(registry: ComponentRegistry(workspace: service.host.directory))
+        _ = try await gateway.manage(.object(["action":.string("bind"), "binding":binding,
+            "revision":.int(state.contextRevision ?? 0)]), device:first, service:service)
+        let changed = await service.store.snapshot()
+        let disabled = try #require(changed.bindings?.first { $0.id == source.id })
+        #expect(!disabled.enabled && disabled.version > source.version)
+        #expect(changed.componentMembership == state.componentMembership)
+        let retained = try HostFileSelection.grants(#require(changed.components.settings[source.id]))
+        #expect(retained.mapValues(\.pin) == saved.mapValues(\.pin))
+        #expect(retained.mapValues(\.actions) == saved.mapValues(\.actions))
+        #expect(throws:(any Error).self) { try changed.activeBinding(source.id) }
+    }
+
     func listing() async throws -> (CJ,CJ,CJ,CJ) {
         let page = try await call("list")
         let rows = try #require(page["data"]?["items"]?.list)
