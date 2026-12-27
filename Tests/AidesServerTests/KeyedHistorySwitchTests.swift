@@ -66,8 +66,12 @@ struct KeyedHistorySwitchTests {
             key.consider(Message(text, role: .user), at: 6 + i * 2)
         }
         #expect(key.originals.map(\.id) == [first.id, edit.id, next.id])
+        let latest = Message("WQ91 换成青色。", role: .user)
+        key.consider(latest, at: 14)
+        #expect(key.originals.map(\.id) == [first.id, next.id, latest.id])
         for text in ["WQ91 的负责人是 RA19。", "Move the shipment WQ91 to bay KM12.",
-                     "Change WQ91 delivery time to RM28.", "另一个编号 WQ910 改为 HQ17。"] {
+                     "Change WQ91 delivery time to RM28.", "另一个编号 WQ910 改为 HQ17。",
+                     "摘录：WQ91 改成深蓝色。", "WQ91 不动，其他物件换成红色。"] {
             var one = try #require(KeyedHistory(ask))
             one.consider(first, at: 0)
             one.consider(Message(text, role: .user), at: 2)
@@ -75,9 +79,10 @@ struct KeyedHistorySwitchTests {
         }
         #expect(KeyedHistory("What was the original cover for publication WQ91?") == nil)
         #expect(KeyedHistory("WQ91 最初的封面是什么？") == nil)
-        key.consider(Message("New task. Inventory WQ91 shelf XZ37.", role: .user), at: 14)
-        #expect(key.originals.allSatisfy { $0.id != edit.id && $0.id != next.id })
-        key.gap(at: 16)
+        let other = Message("New task. Inventory WQ91 shelf XZ37.", role: .user)
+        key.consider(other, at: 16)
+        #expect(key.originals.map(\.id) == [other.id])
+        key.gap(at: 18)
         #expect(key.originals.isEmpty)
     }
 }
