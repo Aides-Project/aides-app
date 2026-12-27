@@ -255,15 +255,51 @@ final class OfficialInstallTicket {
 /// The review uses the validated catalog verbatim for targets, including any
 /// program or network origin, regardless of which component declares it.
 struct ComponentImpact {
+    let effects: [String]
+    let destinations: [String]
+    let programs: [String]
+    let missingDestination: Bool
+    let missingProgram: Bool
     let sensitive: [String]
 
     init(_ capabilities: [ComponentJSON]) {
-        let effects = capabilities.flatMap { $0.strings("effects") }.filter { $0 != "read" }
+        let declared = capabilities.flatMap { $0.strings("effects") }
+        effects = Self.unique(declared)
+        destinations = Self.unique(capabilities.map { $0.text("destination") })
+        programs = Self.unique(capabilities.map { $0.text("program") })
+        // Keep the gap visible even when other operations have explicit targets.
+        // A connection ID is not an origin and a host adapter is not a program.
+        missingDestination = capabilities.contains {
+            $0.strings("effects").contains("outbound") && $0.text("destination").isEmpty
+        }
+        missingProgram = capabilities.contains {
+            $0.strings("effects").contains("execute") && $0.text("program").isEmpty
+        }
         let targets = capabilities.flatMap { operation in
             ["program", "destination", "connection"].compactMap { operation[$0]?.stringValue }
         }
+        sensitive = Self.unique(Self.labels(effects.filter { $0 != "read" }) + targets)
+    }
+
+    private static func unique(_ values: [String]) -> [String] {
         var seen = Set<String>()
-        sensitive = (Self.labels(effects) + targets).filter { seen.insert($0).inserted }
+        return values.filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    /// Each effect appears once in the summary. Keep unknown declarations
+    /// visible, and leave per-operation identifiers in the expanded review.
+    var dataActions: [String] {
+        Self.labels(effects.filter { $0 != "execute" && $0 != "outbound" })
+    }
+
+    var outboundTargets: [String] {
+        destinations + (missingDestination
+            ? [ccText("Some destinations aren't listed. Check before sending.", "部分外发目标未列出，请在发送前核对。")] : [])
+    }
+
+    var executionTargets: [String] {
+        programs + (missingProgram
+            ? [ccText("Some operations can run without a named program.", "部分操作可执行，但未列出程序名。")] : [])
     }
 
     static func labels(_ effects: [String]) -> [String] {
