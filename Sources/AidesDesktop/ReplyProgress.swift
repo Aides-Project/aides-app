@@ -14,15 +14,40 @@ extension RunSummary {
 /// A resumed reply can belong to an earlier message in the same chat.
 struct ChatReplyRows {
     private(set) var byOrigin: [UUID: RunSummary] = [:]
+    private(set) var byAnswer: [UUID: RunSummary] = [:]
     private(set) var legacyErrors = [RunSummary]()
     private(set) var hasDetachedPending = false
 
-    init(chat: Chat, tasks: [RunSummary], origins: [UUID: UUID]?) {
+    init(chat: Chat, tasks: [RunSummary], origins: [UUID: UUID]?,
+         workspaceID: UUID? = nil, project: Project? = nil) {
+        // Route a task once, never by proximity or message text. Legacy
+        // replies have no host-projected turn and keep the original row.
+        var users = Set<UUID>()
+        var turns = [UUID: ChatTurnIdentity]()
+        if workspaceID != nil {
+            for message in chat.messages {
+                guard message.handoff == nil, message.privateReplyExpiry == nil else { continue }
+                if message.role == .user { users.insert(message.id) }
+                if message.role == .assistant, let turn = message.turnIdentity {
+                    turns[message.id] = turn
+                }
+            }
+        }
         for task in tasks where task.chatID == chat.id {
             let needsOrigin = task.hasOperations == true || (origins == nil && task.status != .completed)
             let origin = origins?[task.id] ?? (needsOrigin ? task.inputMessageID : nil)
             guard task.isReply(in: chat.id, to: origin) else { continue }
-            if let origin {
+            if task.status == .completed, let turn = turns[task.id] {
+                guard let origin, users.contains(origin), task.inputMessageID == origin,
+                      turn.originMessageID == origin, turn.taskID == task.id,
+                      turn.chatID == chat.id, turn.workspaceID == workspaceID,
+                      turn.projectID == chat.projectID else { continue }
+                if let projectID = chat.projectID {
+                    guard let project, project.id == projectID, project.areaID == turn.areaID,
+                          chat.areaID == nil || chat.areaID == project.areaID else { continue }
+                } else if turn.areaID != chat.areaID { continue }
+                byAnswer[task.id] = task
+            } else if let origin {
                 byOrigin[origin] = task
             } else if task.isPendingReply {
                 hasDetachedPending = true
@@ -70,13 +95,18 @@ struct ReplyHistory {
     private(set) var truncated = false
     var after: Int { events.last?.sequence ?? 0 }
 
-    mutating func append(_ page: TaskProgressPage, for task: RunSummary, origin: UUID) throws {
+    mutating func append(_ page: TaskProgressPage, for task: RunSummary, origin: UUID,
+                         turn: ChatTurnIdentity? = nil) throws {
         guard let summary = page.summary, summary.taskID == task.id, summary.originMessageID == origin,
               summary.sequence > 0, summary.status == task.status, page.events.count <= 100,
               events.last.map({ $0.workspaceID == summary.workspaceID }) ?? true,
               task.isReply(in: summary.chatID, to: origin) else { throw ServerError.invalidResponse }
+        if let turn, !summary.isResult(for: turn) { throw ServerError.invalidResponse }
         if page.reset {
-            guard !page.hasMore, page.events.isEmpty else { throw ServerError.invalidResponse }
+            guard !page.hasMore, page.events.isEmpty, summary.sequence >= after,
+                  events.last?.status.isTerminal != true || events.last == summary else {
+                throw ServerError.invalidResponse
+            }
             events = [summary]
             truncated = true
             return
@@ -136,6 +166,10 @@ extension ReplyHistory {
 }
 
 extension TaskProgress {
+    func isResult(for turn: ChatTurnIdentity) -> Bool {
+        status == .completed && phase == .completed && ChatResultIdentity(self, turn: turn) != nil
+    }
+
     func belongs(to task: RunSummary, workspace: UUID?, origin: UUID) -> Bool {
         sequence > 0 && workspaceID == workspace && taskID == task.id &&
             task.isReply(in: chatID, to: origin) && originMessageID == origin && task.status == status
