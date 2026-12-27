@@ -51,9 +51,10 @@ struct WorkspaceView: View {
 
     private var active: AreaSession? { areaSession?.scope == scope ? areaSession : nil }
     private var pages: [AreaDestination] { active?.client.destinations() ?? [] }
-    private var pending: Int {
-        guard let active else { return 0 }
-        return (active.inbox?.items.count ?? 0) + AreaRunFeed(workspace: workspace, area: active.scope.id).pending
+    private var activity: SidebarActivity {
+        guard let active else { return SidebarActivity(receipts: [], runs: []) }
+        return SidebarActivity(receipts: active.inbox?.items ?? [],
+                               runs: AreaRunFeed(workspace: workspace, area: active.scope.id).rows)
     }
 
     private var scopedChats: [Chat] {
@@ -640,7 +641,7 @@ struct WorkspaceView: View {
                 projects: workspace.state.projects.filter { $0.areaID == area.id },
                 legacyProjects: workspace.state.projects.filter { $0.areaID == nil },
                 workspace: workspace, pages: pages, current: navigation.page, show: { showPage($0, in: area.id) },
-                pending: pending, collapsedPages: $navigation.collapsedPages, collapsedProjects: $navigation.collapsedProjects,
+                activity: activity, collapsedPages: $navigation.collapsedPages, collapsedProjects: $navigation.collapsedProjects,
                 openSettings: { showPage(.areaSettings, in: area.id) },
                 newProject: { creationSheet = .project(area.id) },
                 adoptProject: { projectID in Task { await workspace.adoptProject(projectID, into: area.id) } }

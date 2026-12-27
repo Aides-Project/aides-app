@@ -10,7 +10,7 @@ struct ChatSidebarArea {
     let pages: [AreaDestination]
     let current: WorkspacePage?
     let show: (WorkspacePage) -> Void
-    let pending: Int
+    let activity: SidebarActivity
     @Binding var collapsedPages: Set<UUID>
     @Binding var collapsedProjects: Set<UUID>
     let openSettings: () -> Void
@@ -22,14 +22,22 @@ struct ChatSidebarArea {
                        labelHelp: L10n.text("Activity"), action: { show(.activity) }) {
             HStack {
                 Label(L10n.text("Activity"), systemImage: "clock.arrow.circlepath")
-                if pending > 0 {
-                    Spacer(minLength: 4)
-                    Text(pending, format: .number)
+                Spacer(minLength: 4)
+                if activity.inProgress {
+                    Image(systemName: "clock")
+                        .desktopUIFont(.caption)
+                        .foregroundStyle(palette.secondary.color)
+                        .accessibilityLabel(ccText("In progress", "进行中"))
+                        .help(ccText("In progress", "进行中"))
+                }
+                if activity.pending > 0 {
+                    Text(activity.pending, format: .number)
                         .desktopUIFont(.caption, weight: .semibold, monospacedDigit: true)
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .foregroundStyle(palette.warning)
                         .background(palette.surface.color, in: .capsule)
-                        .accessibilityLabel(L10n.text("Pending · \(pending)"))
+                        .accessibilityLabel(ccText("\(activity.pending) pending", "\(activity.pending) 项待处理"))
+                        .help(ccText("Needs attention", "待处理"))
                 }
             }
         }.accessibilityIdentifier("area-activity")
