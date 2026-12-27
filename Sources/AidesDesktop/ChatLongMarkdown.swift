@@ -12,8 +12,16 @@ struct ChatMarkdownSnapshot {
 
     @concurrent
     static func parse(_ source: String, streaming: Bool, previous: Self?) async -> Self? {
+        if streaming { return parseShort(source, previous: previous) }
+        guard let document = await ChatMarkdownDocument.parse(source) else { return nil }
+        return Self(source: source, document: document, prefixBytes: 0, prefixSections: 0)
+    }
+
+    /// The short streaming path must render synchronously on the first frame.
+    /// Longer streams call this same parser from the concurrent method above.
+    static func parseShort(_ source: String, previous: Self?) -> Self? {
         guard !Task.isCancelled else { return nil }
-        let offset = streaming ? independentPrefix(source) : 0
+        let offset = independentPrefix(source)
         if offset > 0, let index = source.utf8.index(source.utf8.startIndex, offsetBy: offset).samePosition(in: source) {
             let base: ChatMarkdownDocument
             let reuse = previous.flatMap { old -> Self? in
@@ -38,8 +46,7 @@ struct ChatMarkdownSnapshot {
             document.sections += ChatMarkdownDocument(String(source[index...])).sections
             return Self(source: source, document: document, prefixBytes: offset, prefixSections: base.sections.count)
         }
-        guard let document = await ChatMarkdownDocument.parse(source) else { return nil }
-        return Self(source: source, document: document, prefixBytes: 0, prefixSections: 0)
+        return Self(source: source, document: ChatMarkdownDocument(source), prefixBytes: 0, prefixSections: 0)
     }
 
     private static func independentPrefix(_ text: String) -> Int {

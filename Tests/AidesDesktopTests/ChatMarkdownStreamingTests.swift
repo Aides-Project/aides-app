@@ -3,6 +3,15 @@ import Testing
 @testable import AidesDesktop
 
 struct ChatMarkdownStreamingTests {
+    @Test func shortStreamsRenderImmediatelyAndReuseOnlyIndependentParagraphs() throws {
+        let first = try #require(ChatMarkdownSnapshot.parseShort("One\n\nTw", previous: nil))
+        let next = try #require(ChatMarkdownSnapshot.parseShort("One\n\nTwo", previous: first))
+        #expect(content(next.document) == ["One", "Two"])
+        #expect(next.prefixSections == 1)
+        let list = try #require(ChatMarkdownSnapshot.parseShort("1. One\n\n2. Two", previous: next))
+        #expect(list.prefixBytes == 0)
+    }
+
     @Test func chunksDoNotCreateParagraphsOrCorruptTheLastFence() async throws {
         let paragraphs = (0..<51).map { "段落 \($0) " + String(repeating: "x", count: 80) }
         let start = paragraphs.joined(separator: "\n\n")
