@@ -212,10 +212,8 @@ struct MailConsentTests {
     }
 
     @Test func googleAndFastmailDescriptionsAreLocalizedWithoutRawScopeNames() {
-        for key in ["Gmail · Manual access","Gmail · Local Agent","Previous cloud permission · unavailable",
-                    "Sign in to the primary Fastmail mailbox. Aliases share its inbox. Choose a verified sender when writing a message."] {
-            #expect(L10n.lookup(key,language:.simplifiedChinese) != key)
-        }
+        let key = "Sign in to the primary Fastmail mailbox. Aliases share its inbox. Choose a verified sender when writing a message."
+        #expect(L10n.lookup(key, language: .simplifiedChinese) != key)
         let old = MailConsent.gmailagent.summary(["mail.cloud"])
         #expect(!old.contains("mail.cloud"))
         #expect(MailConsent.gmail.title != MailConsent.gmailagent.title)

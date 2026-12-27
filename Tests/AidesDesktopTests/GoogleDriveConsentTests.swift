@@ -22,7 +22,7 @@ struct GoogleDriveConsentTests {
         #expect(access.profile(entry:id,choice:choice,standard:false) == nil)
         #expect(!purpose.validProfile(profile.updating("drivePurpose",.string("alias"))))
         #expect(!purpose.validProfile(profile.updating("scopes",.array([.string("drive.cloud")]))))
-        #expect(L10n.lookup("Google Drive · Local Agent",language:.simplifiedChinese) == "Google 云端硬盘 · 本地智能体")
+        #expect(GoogleDrivePurpose.view.title != GoogleDrivePurpose.agent.title)
 
         let client = purpose == .view ? "123-human.apps.googleusercontent.com" : "456-agent.apps.googleusercontent.com"
         let authorization = base + "?scope=https://www.googleapis.com/auth/drive.file%20openid" +

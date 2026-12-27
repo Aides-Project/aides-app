@@ -1,3 +1,4 @@
+import AidesCore
 import Foundation
 import Testing
 @testable import AidesDesktop
@@ -58,6 +59,27 @@ struct DesktopLocalizationTests {
     }
 
     #if DEBUG
+    @Test func connectionTitlesIdentifyTheAccessBeingRequestedInBothLanguages() throws {
+        let name = "consent-localization-" + UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: name))
+        defer { preferences.removePersistentDomain(forName: name) }
+        let localization = DesktopLocalization(preferences: preferences)
+        DesktopLocalization.$shared.withValue(localization) {
+            localization.language = .english
+            #expect(GoogleDrivePurpose.view.title == "Google Drive files")
+            #expect(GoogleDrivePurpose.agent.title == "Google Drive for local agents")
+            #expect(MailConsent.gmail.title == "Manual Gmail access")
+            #expect(MailConsent.gmailagent.title == "Gmail for local agents")
+            #expect(MailConsent.gmailagent.label("mail.cloud") == "Previous cloud permission unavailable")
+            localization.language = .simplifiedChinese
+            #expect(GoogleDrivePurpose.view.title == "Google 云端硬盘文件")
+            #expect(GoogleDrivePurpose.agent.title == "供本地智能体使用的 Google 云端硬盘")
+            #expect(MailConsent.gmail.title == "手动访问 Gmail")
+            #expect(MailConsent.gmailagent.title == "供本地智能体使用的 Gmail")
+            #expect(MailConsent.gmailagent.label("mail.cloud") == "原云端权限已不可用")
+        }
+    }
+
     @Test func richChatLanguageChangesPreserveLiteralFilenamesAndAgentCounts() throws {
         let name = "rich-chat-localization-" + UUID().uuidString
         let preferences = try #require(UserDefaults(suiteName: name))

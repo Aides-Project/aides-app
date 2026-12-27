@@ -1,6 +1,4 @@
 {
-  "Google Drive · Files": "Google 云端硬盘 · 文件",
-  "Google Drive · Local Agent": "Google 云端硬盘 · 本地智能体",
   "Install the official Google Drive component to connect this account.": "请安装官方 Google 云端硬盘组件，再连接此账户。",
   "Google Drive sign-in is unavailable. The host has no approved Drive API configuration for files.": "暂时无法登录 Google 云端硬盘。主机缺少已审核的文件访问 API 配置。",
   "Google Drive Agent is unavailable. The host needs an approved AI client and Drive MCP access.": "暂时无法使用 Google 云端硬盘智能体。主机需要已审核的 AI 客户端和 Drive MCP 访问权限。",

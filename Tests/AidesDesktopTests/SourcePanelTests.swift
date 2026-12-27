@@ -99,7 +99,7 @@ struct SourcePanelTests {
                         explanation: compact
                             ? L10n.lookup("macOS chooses the calendar. Aides can add events but cannot read them back.")
                             : L10n.lookup("Only this account and calendar will be available for the selected actions."),
-                        options: compact ? [L10n.lookup("System calendar · Add only")] : ["Work › Team", "Home › Team"],
+                        options: compact ? [ccText("Add to the system calendar only", "仅向系统日历添加日程")] : ["Work › Team", "Home › Team"],
                         confirm: L10n.lookup("Use this calendar"), locked: compact)
                     var replies = [Int?]()
                     let form = SourceListForm(list: list) { replies.append($0) }
