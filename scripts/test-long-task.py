@@ -132,7 +132,9 @@ def exercise(server, root, seconds, log):
         require([s["action"] for s in rows] == actions and all(s["status"] == "verified" for s in rows)
                 and rows[1]["exitCode"] == 0 and rows[2]["id"] == expected, "Lost or duplicated operation")
         report = folder / name
-        require(expected in report.read_text() and sha(b"PROJECT-SENTINEL\n") in report.read_text(),
+        output = b"PROJECT-SENTINEL\n"
+        digest = sha(f"Aides-stdio-v1:{len(output)}:".encode() + output)
+        require(expected in report.read_text() and digest in report.read_text(),
                 "Written report does not match approved operation or script output")
         require("verified its identity" in reply["result"] and "PROJECT-SENTINEL" not in reply["result"],
                 "Model missed verified facts or saw raw output")
