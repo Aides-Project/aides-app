@@ -179,6 +179,9 @@ actor AgentRuntime {
                         finalTrace.inputTokens += call.inputTokens ?? 0
                     }
                 }
+                if policy.plan.steering.sequence > 0 {
+                    state.context.requests[policy.claim.run.id]?.steeredReplyID = result.id
+                }
                 try state.completeReply(policy.claim, model: policy.model, result: result, trace: finalTrace, prepared: prepared)
             }
             await gateway.store.scheduleChatCardExpiry(policy.claim.run.id)
@@ -235,7 +238,10 @@ actor AgentRuntime {
     private func fail(_ error: any Error) async -> WorkStatus {
         let status: WorkStatus
         let message: String
-        if error is ProjectIO || error is UnconfirmedEffect {
+        if error is SteeringLimit {
+            status = .failed
+            message = "The reply limit was reached. Check completed actions before sending any remaining work as a new message."
+        } else if error is ProjectIO || error is UnconfirmedEffect {
             status = .waiting
             message = "The operation cannot be confirmed. Check the host before starting a new request."
         } else if let failure = error as? ModelExecutionError {

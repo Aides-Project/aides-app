@@ -200,7 +200,7 @@ struct TurnSession: Sendable {
     private var documents = DocumentSource()
     private var displayed = Set<SourceUse>()
     private var presented = Set<SourceUse>()
-    private let conditions: ReadConditions?
+    private var conditions: ReadConditions?
     private(set) var consulted = Set<SourceUse>()
     private var provenance = [SourceLocation: SourceUse]()
     private var supplements = [String: (TurnCatalog.Skill, String)]()
@@ -247,6 +247,18 @@ struct TurnSession: Sendable {
         request.followUps = state.context.requests[request.taskID]?.followUps
         let current = request.steering
         try current.validateDevices(in: state)
+        if current.sequence > 0, var combined = conditions {
+            for item in current.entries {
+                let additional = ReadConditions(item.direct, operations: catalog.operations)
+                combined.forbidden = combined.forbidden || additional.forbidden
+                combined.prior = combined.prior || additional.prior
+                combined.method = combined.method || additional.method
+                combined.readOnly = combined.readOnly || current.readOnly
+                if let scope = additional.scope { combined.scope = combined.scope?.intersection(scope) ?? scope }
+                if let limit = additional.rowCeiling { combined.rowCeiling = min(combined.rowCeiling ?? limit, limit) }
+            }
+            conditions = combined
+        }
         return current
     }
 
@@ -1200,6 +1212,7 @@ struct TurnSession: Sendable {
                 host:componentHost, delivery:invocation, requestKey:key)
         } catch is CancellationError { throw CancellationError() }
         catch is ApprovalWait { throw ApprovalWait() }
+        catch is SteeringChanged { throw SteeringChanged() }
         catch is UnconfirmedEffect { throw UnconfirmedEffect() }
         catch is StorageError { throw StorageError("Component authority changed. Select it again.") }
         catch {
@@ -1614,6 +1627,7 @@ extension TurnSession {
     mutating func continueActions(latest: @Sendable () async -> ServerState) async throws {
         guard let componentStore else { throw UnconfirmedEffect() }
         let state = await latest()
+        _ = try syncSteering(in: state)
         if state.agentReceipts(request.taskID).contains(where:{ $0.1["mail"] == .bool(true) }) {
             guard state.context.mail[request.taskID]?.active(request.taskID,in:state) == true else { throw CheckpointError() }
         }
@@ -1639,7 +1653,10 @@ extension TurnSession {
             do { _ = try await call.executeAgent(approval: true) }
             catch is CancellationError { throw CancellationError() }
             catch {
-                let status = await latest().components.receipts[id]?["status"]?.text
+                let live = await latest()
+                let status = live.components.receipts[id]?["status"]?.text
+                if error is SteeringChanged, live.context.requests[request.taskID]?.steering.readOnly == true,
+                   status == "waiting" || status == "failed" { continue }
                 if status == "failed" { throw StorageError("Component action failed. Review the latest data.") }
                 if status == "waiting" { throw StorageError("The proposed action changed. Review it again.") }
                 throw UnconfirmedEffect()
@@ -1659,7 +1676,8 @@ extension TurnSession {
         }
         let rows = fresh.agentReceipts(request.taskID)
         for (id, row) in rows where row["status"] != .string("excerpt") {
-            if row["status"] == .string("waiting"), fresh.context.requests[request.taskID]?.steering.readOnly == true {
+            if row["status"] == .string("waiting") || row["steeredBeforeLaunch"] == .bool(true),
+               fresh.context.requests[request.taskID]?.steering.readOnly == true {
                 continue
             }
             guard row["status"] == .string("ok"), row["device"]?.uuid == request.deviceID,

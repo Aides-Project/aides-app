@@ -17,6 +17,9 @@ struct ModelGateway: Sendable {
         try policy.validate(snapshot)
         try policy.validateMaterial(snapshot)
         let plan = policy.plan
+        if plan.steering.sequence > 0 && !snapshot.hasReplySlot(policy.claim.run.id) {
+            throw SteeringLimit()
+        }
         if let pass = policy.refinement, plan.purpose == .extraction {
             return try await perform(policy, model: pass.profile, input: pass.input, purpose: .extraction)
         }
@@ -50,15 +53,7 @@ struct ModelGateway: Sendable {
                 try policy.checkServiceDestination(model, purpose: purpose, in: state)
                 try policy.checkDeadline()
                 if policy.plan.steering.sequence > 0 && purpose != .review {
-                    if purpose == .reply {
-                        let replies = state.context.calls.values.filter {
-                            $0.taskID == policy.claim.run.id && $0.attemptID == policy.claim.owner.attemptID &&
-                                $0.purpose == .reply && $0.dispatchedAt != nil
-                        }
-                        guard replies.count < OperationLimits.replies else {
-                            throw StorageError("New instructions arrived after the reply limit. Review and retry this task.")
-                        }
-                    }
+                    guard state.hasReplySlot(policy.claim.run.id) else { throw SteeringLimit() }
                     try state.applySteering(policy.plan.steering, to: policy.claim.run.id)
                 }
                 try state.reserveCall(id, for: policy.claim, purpose: purpose, modelID: model.id,

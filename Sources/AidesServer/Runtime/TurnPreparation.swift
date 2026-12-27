@@ -157,10 +157,12 @@ struct TurnPreparation: Sendable {
             do {
                 let result = try await lookup(policy, deadline: until)
                 try await gateway.account(result, owner: claim.owner)
-                turn = staged
                 inputTokens += result.output.inputTokens ?? 0
                 lookups += 1
                 try policy.validate(await latestState())
+                // Advance the evidence step only for a current proposal.
+                // The durable dispatch above still consumed a call slot.
+                turn = staged
                 guard clock.now() < until else { throw LookupTimedOut() }
                 if !enabled {
                     if try await !turn.consume(result.output.text, latest: latestState) { decision.finish() }

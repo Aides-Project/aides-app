@@ -193,6 +193,7 @@ extension OperationGateway {
         let (_, catalog) = try runCatalog(for: request, in: state, local: local, checking: nil)
         let target = SourceLocation(binding.id, version: binding.version, position: operation)
         let item = try catalog.operation(target)
+        try state.checkComponentSteering(request, operation: item.descriptor)
         guard catalog.unambiguous(item), let settings = state.components.settings[binding.id],
               let schema = item.descriptor["input"], let execution = item.descriptor["execution"],
               let values = input.objectValue else { throw ComponentAdapterError.denied }

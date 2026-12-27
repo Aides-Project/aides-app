@@ -1,9 +1,11 @@
 import AidesCore
 import Foundation
+import Vapor
 
 /// A changed generation invalidates an unsent proposal, not the attempt or
 /// its receipts. Queue entries and display-only changes never participate.
 struct SteeringChanged: Error {}
+struct SteeringLimit: Error {}
 
 struct SteeringSnapshot: Sendable, Equatable {
     struct Entry: Sendable, Equatable {
@@ -11,6 +13,7 @@ struct SteeringSnapshot: Sendable, Equatable {
         let device: UUID
         let sequence: Int
         let text: String
+        let direct: String
         let cloudModel: TaskBasis.Model?
         let cloudPreferenceRevision: Int?
     }
@@ -25,14 +28,14 @@ struct SteeringSnapshot: Sendable, Equatable {
         for item in additions where item.display.mode == .steer {
             let update = item.display
             guard update.status == .received || update.status == .applied else { continue }
-            entries.append(.init(id: update.id, device: item.deviceID, sequence: update.sequence,
-                                 text: update.text, cloudModel: item.cloudModel,
-                                 cloudPreferenceRevision: item.cloudPreferenceRevision))
             // A supplement is never permission. Preserve every previous
             // restriction, including on attempt recovery and approval resume.
             let direct = update.text.replacingOccurrences(
                 of: #"(?m)^[ \t]*>.*$|\x60[^\x60]*\x60|“[^”]*”|「[^」]*」|‘[^’]*’|"[^"]*""#,
                 with: " ", options: .regularExpression)
+            entries.append(.init(id: update.id, device: item.deviceID, sequence: update.sequence,
+                                 text: update.text, direct: direct, cloudModel: item.cloudModel,
+                                 cloudPreferenceRevision: item.cloudPreferenceRevision))
             let limits = ReadConditions(direct, operations: [])
             noLookup = noLookup || limits.forbidden
             readOnly = readOnly || noLookup || limits.readOnly || direct.range(
@@ -69,12 +72,46 @@ extension ServerState {
         guard !current.readOnly, planned == nil || current == planned else { throw SteeringChanged() }
     }
 
+    /// A document or tool cannot confer permission to send a supplement.
+    /// Keep untrusted generated arguments on the host for steered tasks.
+    func checkComponentSteering(_ request: ContextRequest, operation: CJ) throws {
+        let live = context.requests[request.taskID]?.steering ?? .init()
+        guard live.sequence > 0 || request.steering.sequence > 0 else { return }
+        guard live == request.steering else { throw SteeringChanged() }
+        try live.validateDevices(in: self)
+        let effects = Set(operation["effects"]?.strings ?? [])
+        guard !live.noLookup, !effects.isEmpty, !effects.contains("outbound"),
+              operation["connection"] == nil,
+              let execution = operation["execution"],
+              let adapter = execution["adapter"]?.text, ["storage", "javascript"].contains(adapter),
+              !live.readOnly || (effects == ["read"] && execution["proposes"] == nil)
+        else { throw ComponentAdapterError.denied }
+    }
+
+    // Uncertain handoffs count. Neither a new attempt nor a follow-up
+    // creates fresh slots for a steered task.
+    func hasReplySlot(_ id: UUID) -> Bool {
+        var used = 0
+        for call in context.calls.values where call.taskID == id && call.purpose == .reply {
+            used += 1
+            if used >= OperationLimits.replies { return false }
+        }
+        return true
+    }
+
     /// Called by admission inside the same transaction that records the
     /// supplement. Do not resume an unknown delivery or an expired grant.
     mutating func reviewSteering(at index: Int) throws {
         let run = runs[index]
         guard let request = context.requests[run.id], request.steering.sequence > 0 else {
             throw ObsoleteAttempt()
+        }
+        guard hasReplySlot(run.id) else {
+            throw Abort(.conflict, reason: "The last reply is in progress. Queue this message or send it after the task finishes.")
+        }
+        if let latest = request.followUps?.last?.display, let progress = latest.progress,
+           progress.taskID == run.id, let answer = progress.answer(to: latest.text) {
+            context.requests[run.id]?.followUps?[latest.sequence - 1].display.answer = answer
         }
         guard run.status == .waiting, request.needsNewApproval != true,
               request.steering.readOnly,
@@ -97,9 +134,6 @@ extension ServerState {
         var changed = false
         for i in items.indices where items[i].display.mode == .steer && items[i].display.status == .received {
             let item = items[i].display
-            if let progress = item.progress, progress.taskID == id {
-                items[i].display.answer = progress.answer(to: item.text)
-            }
             items[i].display.continued = item.sequence == snapshot.sequence ? true : nil
             changed = true
         }

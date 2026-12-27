@@ -55,6 +55,7 @@ struct ContextRequest: Codable, Sendable {
     var sensitiveReply: SensitiveReplyConsent?
     var handoffDigest: String?
     var followUps: [RunFollowUp]?
+    var steeredReplyID: UUID?
     var queuedAfter: UUID?
     var queueHistoryRevision: Int?
 
