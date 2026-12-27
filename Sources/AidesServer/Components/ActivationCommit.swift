@@ -6,9 +6,9 @@ extension ServerState {
     /// Only host-computed rows enter this transaction. A partial external setup
     /// commits the independent rows and the membership, never speculative grants.
     mutating func commitActivation(_ tx: ActivationTransaction, preview: CJ, registry: ComponentRegistry,
-                                   proof: GitHubSelection?) throws -> CJ {
+                                   proof: GitHubSelection?, revoke: (Set<UUID>) -> Void = { _ in }) throws -> CJ {
         let key = tx.installation.uuidString
-        try editContext(tx.revision, device: tx.device)
+        try beginContextEdit(tx.revision, device: tx.device)
         try editAreaComponents(.object([
             "action":.string("join"), "workspaceID":.id(tx.workspace), "area":.id(tx.area),
             "installation":.id(tx.installation), "generation":.id(tx.generation)
@@ -39,12 +39,12 @@ extension ServerState {
                         connector = id
                     }
                     binding = try activateEntry(row, kind:kind, entry:entry, tx:tx, connector:connector,
-                                                slots:slots, registry:registry, proof:proof)
+                                                slots:slots, registry:registry, proof:proof, revoke:revoke)
                     if kind == .connector { connectors[entry] = binding.id }
                     if kind == .widget && row["binding"] == nil { widgets.append(binding.id) }
                     updated.append((row,binding))
                 } else if row["shouldDisable"] == .bool(true) {
-                    binding = try disableForActivation(row, tx:tx, kind:kind, entry:entry)
+                    binding = try disableForActivation(row, tx:tx, kind:kind, entry:entry, revoke:revoke)
                 } else { continue }
                 let change = !ready ? "disabled" : row["binding"] == nil ? "created" :
                     row["version"]?.intValue == binding.version ? "unchanged" : "updated"
@@ -74,6 +74,7 @@ extension ServerState {
         ])
         tx.persist(result, in:&self)
         try ActivationTransaction.checkpoint("receipt")
+        revise()
         return result
     }
 
@@ -115,12 +116,12 @@ extension ServerState {
 
     private mutating func activateEntry(_ row: CJ, kind: EntryKind, entry: String, tx: ActivationTransaction,
                                         connector: UUID?, slots: [String:CJ], registry: ComponentRegistry,
-                                        proof: GitHubSelection?) throws -> ComponentBinding {
+                                        proof: GitHubSelection?, revoke: (Set<UUID>) -> Void) throws -> ComponentBinding {
         let intent = tx.request["intent"]
         let source = kind == .connector && intent?["sources"]?[entry] != nil
         if row["binding"] != nil && !source {
             return try repairBinding(row, area:tx.area, installation:tx.installation, connector:connector,
-                                     slots:slots, registry:registry, device:tx.device)
+                                     slots:slots, registry:registry, device:tx.device, revoke:revoke)
         }
         var fields: [String:CJ] = [
             "kind":.string(kind.rawValue), "entry":.string(entry), "area":.id(tx.area),
@@ -140,7 +141,7 @@ extension ServerState {
             if !slots.isEmpty { fields["slots"] = .object(slots) }
             raw = try activationBinding(.object(fields), request:tx.request, device:tx.device, registry:registry)
         } else { raw = .object(fields) }
-        if let prior = row["binding"]?.uuid { cancelComponentReviews([prior]) }
+        if let prior = row["binding"]?.uuid { revoke(try suspendComponentWork([prior], retirePages: false)) }
         let id = try saveBinding(raw, registry:registry, device:tx.device, github:proof)
         guard row["binding"] == nil || row["binding"]?.uuid == id else { throw Abort(.conflict) }
         return try activeBinding(id)
@@ -149,7 +150,8 @@ extension ServerState {
     /// Revocations must work without renewing or presenting a resource ticket.
     /// Keep scoped settings for repair, but revoke old reviews and identities.
     private mutating func disableForActivation(_ row: CJ, tx: ActivationTransaction,
-                                               kind: EntryKind, entry: String) throws -> ComponentBinding {
+                                               kind: EntryKind, entry: String,
+                                               revoke: (Set<UUID>) -> Void) throws -> ComponentBinding {
         guard let id = row["binding"]?.uuid, var binding = bindings?.first(where: { $0.id == id }),
               binding.version == row["version"]?.intValue, binding.area == tx.area,
               binding.component == tx.installation.uuidString, binding.kind == kind, binding.entry == entry,
@@ -161,7 +163,7 @@ extension ServerState {
                 $0.binding == id && $0.disabledGeneration == binding.generation && $0.suspendedSelection == true
             }) == true else { throw Abort(.conflict) }
         }
-        cancelComponentReviews([id])
+        revoke(try suspendComponentWork([id], retirePages: false))
         binding.enabled = false
         if kind == .connector, var settings = components.settings[id]?.objectValue {
             settings["operations"] = .array([])

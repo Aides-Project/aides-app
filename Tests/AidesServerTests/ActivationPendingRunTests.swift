@@ -1,0 +1,118 @@
+#if DEBUG
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct ActivationPendingRunTests {
+    enum Change: CaseIterable, Sendable { case wholeArea, member, lastOperation, narrow }
+
+    private func change(_ mode: Change, _ f: ActionFixture) async throws {
+        let state = await f.latest()
+        let package = try #require(state.installed?[f.binding.component])
+        let gateway = OperationGateway(registry: .init(workspace: f.service.host.directory, testImports: true))
+        var fields: [String:CJ] = [
+            "workspaceID": .id(try #require(state.workspaceID)), "area": .id(f.binding.area),
+            "revision": .int(try #require(state.contextRevision))
+        ]
+        if mode != .wholeArea {
+            fields["installation"] = .string(package.storageKey)
+            fields["generation"] = .id(try #require(package.generation))
+        }
+        switch mode {
+        case .wholeArea, .member:
+            fields["action"] = .string(mode == .member ? "componentEnabled" : "areaEnabled")
+            fields["enabled"] = .bool(false)
+        case .lastOperation, .narrow:
+            fields["action"] = .string("activationPreview")
+            fields["version"] = .string(package.manifest.version)
+            fields["activationVersion"] = .int(1)
+            fields["hostCapabilities"] = HostCapability.advertisement
+            fields["presentationVersions"] = .array(NativePresentation.supported.map(CJ.int))
+            fields["intent"] = .object([
+                "repair": .bool(true),
+                "operations": .object(["work": .array(mode == .narrow ? [.string("list")] : [])])
+            ])
+            let preview = try await gateway.manage(.object(fields), device: f.base.peer, service: f.service)
+            let row = try #require(preview["entries"]?.list.first)
+            if mode == .narrow {
+                #expect(row["status"] == .string("ready"))
+                #expect(row["operations"]?.strings == ["list"])
+            } else { #expect(row["shouldDisable"] == .bool(true)) }
+            fields["action"] = .string("activate")
+            fields["requestID"] = .id(UUID())
+            fields["digest"] = preview["digest"]
+        }
+        _ = try await gateway.manage(.object(fields), device: f.base.peer, service: f.service)
+    }
+
+    @Test(arguments: Change.allCases, [true, false])
+    func peerRevokesReviewInOneJournalEntry(_ mode: Change, _ approved: Bool) async throws {
+        let f = try await ActionFixture(cloud: true)
+        defer { f.base.cleanup() }
+        try await f.proposeChange()
+        let decision = try await f.review(allow: true)
+        let task = f.request.taskID
+        if approved {
+            _ = try await f.service.decide(task, input: decision, device: f.base.owner)
+        }
+        let before = await f.latest()
+        #expect(before.runs.first?.status == (approved ? .queued : .waiting))
+        let (start, prior) = try await f.service.store.inspect { _, tx in
+            let ledger = TaskLedger(tx)
+            return (try ledger.head(), try ledger.summary(task)?.display.sequence)
+        }
+        try await change(mode, f)
+        let after = await f.latest()
+        #expect(after.app.revision == before.app.revision + 1)
+        #expect(after.context.transitions?.revision == after.app.revision)
+        #expect(after.context.replyRevision != after.app.revision)
+        #expect(after.runs.first?.status == .cancelled)
+        #expect(after.runs.first?.approvedCloud == false)
+        #expect(after.components.receipts[decision.id]?["status"] == .string("denied"))
+        #expect(after.components.receipts[decision.id]?["payload"] == nil)
+        #expect(after.components.receipts[decision.id]?["approved"] == nil)
+        #expect(after.components.datasets[f.data]?.revision == 0)
+        let (end, event) = try await f.service.store.inspect { _, tx in
+            let ledger = TaskLedger(tx)
+            return (try ledger.head(), try ledger.summary(task)?.display)
+        }
+        let previousSequence = try #require(prior)
+        #expect(end.generation == start.generation)
+        #expect(end.position == start.position + 1)
+        #expect(event?.status == .cancelled)
+        #expect(event?.sequence == previousSequence + 1)
+        await #expect(throws: (any Error).self) {
+            try await f.service.decide(task, input: decision, device: f.base.owner)
+        }
+        let disk = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
+        #expect(disk.runs.first?.status == .cancelled)
+        #expect(disk.components.datasets[f.data]?.revision == 0)
+    }
+
+    @Test func changedBindingPreservesUncertainDispatchAndOtherReviews() async throws {
+        let f = try await ActionFixture(cloud: true)
+        defer { f.base.cleanup() }
+        try await f.proposeChange()
+        let decision = try await f.review(allow: true)
+        let sent = UUID(), uncertain = UUID(), other = UUID()
+        try await f.service.store.update { state in
+            for (id, status) in [(sent,"dispatching"), (uncertain,"unknown"), (other,"waiting")] {
+                state.components.receipts[id] = .object([
+                    "binding": .id(id == other ? UUID() : f.binding.id),
+                    "status": .string(status), "payload": .string("synthetic")
+                ])
+            }
+        }
+        try await change(.narrow, f)
+        let after = await f.latest()
+        #expect(after.components.receipts[decision.id]?["status"] == .string("denied"))
+        #expect(after.components.receipts[other]?["status"] == .string("waiting"))
+        #expect(after.components.receipts[other]?["payload"] == .string("synthetic"))
+        for id in [sent, uncertain] {
+            #expect(after.components.receipts[id]?["status"] == .string("unknown"))
+            #expect(after.components.receipts[id]?["payload"] == nil)
+        }
+    }
+}
+#endif

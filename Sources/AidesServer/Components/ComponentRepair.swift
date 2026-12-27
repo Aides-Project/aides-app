@@ -165,7 +165,8 @@ extension ServerState {
     /// Called only with a server-recomputed, confirmed row inside the activation
     /// transaction. The desktop never supplies the settings used for this edit.
     mutating func repairBinding(_ row: CJ, area: UUID, installation: UUID, connector: UUID?,
-                                slots: [String:CJ]?, registry: ComponentRegistry, device: UUID) throws -> ComponentBinding {
+                                slots: [String:CJ]?, registry: ComponentRegistry, device: UUID,
+                                revoke: (Set<UUID>) -> Void = { _ in }) throws -> ComponentBinding {
         try requirePairedDevice(device)
         let id = try row.identifier("binding")
         guard row["status"] == .string("ready"), let old = bindings?.first(where: { $0.id == id }),
@@ -231,7 +232,7 @@ extension ServerState {
         raw["manual"] = .bool(old.manual)
         raw["eligible"] = .bool(old.eligible)
         raw["projects"] = .array(old.projects.map(CJ.id))
-        cancelComponentReviews([id])
+        revoke(try suspendComponentWork([id], retirePages: false))
         try saveBinding(.object(raw), registry: registry, device: device)
         guard let saved = bindings?.first(where: { $0.id == id }), saved.version == old.version + 1,
               saved.generation != old.generation, saved.enabled, saved.projects == old.projects,

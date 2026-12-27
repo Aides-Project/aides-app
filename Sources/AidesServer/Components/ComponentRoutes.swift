@@ -270,7 +270,7 @@ extension OperationGateway {
             _ = try tx.review(in:state, registry:registry)
             let proof = try await activationSourceProof(p, state:state, device:device, service:service)
             let deadline = ContinuousClock.now + .seconds(30)
-            try await service.store.checkedUpdate(check: { original,_ in
+            let revoked = try await service.store.checkedUpdate(check: { original,_ in
                 guard try policy.page(device, in:original) == scope, ContinuousClock.now < deadline,
                       let package = original.installed?[tx.installation.uuidString],
                       package.generation == tx.generation else { throw Abort(.conflict) }
@@ -282,9 +282,14 @@ extension OperationGateway {
                 try grant.check(registry, in:current)
                 guard current.components.activationReceipts?[tx.id] == nil else { throw Abort(.conflict) }
                 let plan = try tx.review(in:current, registry:registry)
-                _ = try current.commitActivation(tx, preview:plan, registry:registry, proof:proof)
+                var cancelled = Set<UUID>()
+                _ = try current.commitActivation(tx, preview:plan, registry:registry, proof:proof) {
+                    cancelled.formUnion($0)
+                }
                 try grant.check(registry, in:current)
+                return cancelled
             }
+            if !revoked.isEmpty { await ServiceApprovals.shared.invalidate(service.store, operations: revoked) }
         } catch {
             // A racing request may already have consumed this revision or its
             // one-use ticket. Never repeat a write to find out who committed.
@@ -499,6 +504,12 @@ extension OperationGateway {
                 try manage(p, device: device, state: &current)
                 return .object([:])
             }
+            if ["join", "leave", "areaEnabled", "componentEnabled"].contains(action) {
+                try current.beginContextEdit(revision, device: device)
+                let revoked = try current.editAreaComponents(p, registry: registry)
+                current.revise()
+                return .array(revoked.map(CJ.id))
+            }
             try current.editContext(revision,device:device)
             switch action {
             case "install":
@@ -512,9 +523,6 @@ extension OperationGateway {
                     throw Abort(.conflict)
                 }
                 return .object(["installation": .id(instance), "generation": .id(generation)])
-            case "join", "leave", "areaEnabled", "componentEnabled":
-                let revoked = try current.editAreaComponents(p, registry: registry)
-                return .array(revoked.map(CJ.id))
             case "policy":
                 let key = try p.identifier("installation").uuidString
                 let mode = try p.field("updatePolicy")

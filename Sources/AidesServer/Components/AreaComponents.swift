@@ -166,7 +166,7 @@ extension ServerState {
             }
         }
         let ids = Set((bindings ?? []).filter { $0.area == area && (member == nil || $0.component == member) }.map(\.id))
-        let revoked: Set<UUID> = enabled ? [] : try suspendComponentWork(ids)
+        let revoked: Set<UUID> = enabled ? [] : try suspendComponentWork(ids, retirePages: true)
         // Keep rule configuration and the deduplication ledger. Do not dispatch
         // old queued events, catch up missed dates or re-emit a dataset update.
         for (id, raw) in components.rules where raw["area"]?.uuid == area &&
@@ -193,14 +193,17 @@ extension ServerState {
         return revoked
     }
 
-    private mutating func suspendComponentWork(_ ids: Set<UUID>) throws -> Set<UUID> {
-        // Retire open pages without changing connector dependencies or grants.
+    mutating func suspendComponentWork(_ ids: Set<UUID>, retirePages: Bool) throws -> Set<UUID> {
+        // A pause must retire open pages. A binding edit already rotates its
+        // own version and must still match the reviewed generation.
         var retired = [UUID:ComponentBinding]()
-        for i in (bindings ?? []).indices {
-            guard let b = bindings?[i], ids.contains(b.id), b.kind == .view || b.kind == .widget else { continue }
-            guard b.version < Int.max else { throw Abort(.conflict) }
-            retired[b.id] = b
-            bindings?[i].version += 1
+        if retirePages {
+            for i in (bindings ?? []).indices {
+                guard let b = bindings?[i], ids.contains(b.id), b.kind == .view || b.kind == .widget else { continue }
+                guard b.version < Int.max else { throw Abort(.conflict) }
+                retired[b.id] = b
+                bindings?[i].version += 1
+            }
         }
         var revoked = Set<UUID>()
         var waiting = Set<UUID>()
@@ -226,15 +229,29 @@ extension ServerState {
             }
         }
         cancelComponentReviews(ids)
-        // editContext runs before this mutation. Drop temporary material
-        // against the new permissions inside the same transaction.
+        // Drop temporary material against the new permissions in this transaction.
         pruneChatCards()
         if !context.appleReviews.isEmpty { pruneAppleReviews() }
         pruneServicePreviews()
-        for task in waiting where runs.contains(where: {
-            $0.id == task && ($0.status == .waiting || $0.status == .queued) && $0.error != "componentUnknown"
-        }) {
-            _ = try cancelReply(task)
+        // A settings change also invalidates the client snapshot. Unlike
+        // cancelReply this must not create a reply-only revision per task.
+        guard !waiting.isEmpty else { return revoked }
+        context.replyRevision = nil
+        for index in runs.indices where waiting.contains(runs[index].id) {
+            let run = runs[index]
+            guard run.status == .waiting || run.status == .queued, run.error != "componentUnknown" else { continue }
+            let uncertain = agentReceipts(run.id).contains {
+                $0.1["status"] == .string("unknown") || $0.1["status"] == .string("dispatching")
+            }
+            if uncertain {
+                transitionRun(at: index, to: .waiting)
+                runs[index].error = "componentUnknown"
+            } else {
+                transitionRun(at: index, to: .cancelled)
+            }
+            runs[index].approvedCloud = false
+            runs[index].updatedAt = .now
+            discardChatAttachments(for: run.id)
         }
         return revoked
     }

@@ -21,10 +21,16 @@ extension ServerState {
     }
 
     mutating func editContext(_ revision: Int, device: UUID) throws {
+        try beginContextEdit(revision, device: device)
+        revise()
+    }
+
+    /// A transaction that also transitions runs calls revise() once, after
+    /// recording all changes against the same upcoming journal revision.
+    mutating func beginContextEdit(_ revision: Int, device: UUID) throws {
         try requirePairedDevice(device)
         guard contextRevision == revision else { throw Abort(.conflict, reason: "Context changed. Reload and retry.") }
         contextRevision = revision + 1
-        revise()
     }
 
     mutating func editMemory(_ edit: MemoryEdit, device: UUID) throws {
