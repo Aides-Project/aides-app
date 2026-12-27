@@ -79,6 +79,11 @@ extension ProjectEditDirective {
               imperatives == 1 || !text.hasEditPattern(#"\bonly\b|只(?!读)|仅"#),
               !scope.followsProposal || (scope.changes.count == 1 && scope.discovery.isEmpty),
               reserved.allSatisfy({ !scope.conflictsWithReadOnly($0) }) else { return nil }
+        // Admission reports blocked targets as a scope failure. Independently
+        // carry the strictest known review requirement into the whole turn.
+        if scope.paths.contains(where: { ProjectEditRiskPolicy.target($0) == .review }) {
+            scope.requiresReview = true
+        }
         return scope
     }
 

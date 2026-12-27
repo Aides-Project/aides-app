@@ -86,12 +86,18 @@ struct ProjectEditDirective: Codable, Sendable, Equatable {
 
     func includes(_ path: String) -> Bool {
         guard !path.isEmpty else { return false }
-        return paths.contains { $0 == path || (path.hasSuffix("/") && $0.hasPrefix(path)) }
+        let inScope = paths.contains { $0 == path || (path.hasSuffix("/") && $0.hasPrefix(path)) }
             || discovery.contains { $0.contains(path) }
+        guard inScope else { return false }
+        // Do not disclose a protected name during either local or remote
+        // discovery, even if a broad role such as "tests" would match it.
+        let name = path.hasSuffix("/") ? String(path.dropLast()) : path
+        return ProjectEditRiskPolicy.target(name) != .blocked
     }
 
     func allows(_ kind: ProjectEditKind, path: String, destination: String? = nil) -> Bool {
-        guard !path.isEmpty, !path.hasSuffix("/") else { return false }
+        guard !path.hasSuffix("/"), includes(path),
+              destination.map(ProjectEditRiskPolicy.target) != .blocked else { return false }
         if paths.contains(path) {
             return changes.contains { $0.kind == kind && $0.name == path && $0.destination == destination }
         }

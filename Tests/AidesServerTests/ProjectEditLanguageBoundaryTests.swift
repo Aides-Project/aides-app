@@ -45,6 +45,20 @@ struct ProjectEditLanguageBoundaryTests {
         }
     }
 
+    @Test func reviewScopeAndProtectedTargetsArePreserved() throws {
+        let mixed = try #require(ProjectEditDirective.parse("Edit docs/one.txt and Package.swift."))
+        #expect(mixed.requiresReview)
+        let direct = try #require(ProjectEditDirective.parse("Edit credentials.json."))
+        #expect(!direct.includes("credentials.json"))
+        #expect(!direct.allows(.modify, path: "credentials.json"))
+        let role = try #require(ProjectEditDirective.parse("Update tests under credentials."))
+        #expect(!role.includes("credentials/"))
+        #expect(!role.includes("credentials/tests/test_day.py"))
+        #expect(!role.allows(.modify, path: "credentials/tests/test_day.py"))
+        let move = try #require(ProjectEditDirective.parse("Move docs/one.txt to credentials/other.txt."))
+        #expect(!move.allows(.move, path: "docs/one.txt", destination: "credentials/other.txt"))
+    }
+
     @Test func replacementArgumentsContributeNoNewAuthority() throws {
         for text in [
             "Please edit docs/one.txt and replace before with after.",
