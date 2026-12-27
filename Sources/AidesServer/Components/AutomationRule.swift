@@ -30,7 +30,7 @@ struct AutomationRule: Codable, Sendable {
     var executionDevice: UUID { executor ?? device }
     var notificationDevice: UUID { recipient ?? device }
     let binding: UUID
-    let bindingVersion: Int
+    private(set) var bindingVersion: Int
     let area: UUID
     let name: String
     let operation: String
@@ -41,7 +41,14 @@ struct AutomationRule: Codable, Sendable {
     let weekday: Int?
     let budget: Int
     let model: UUID?
-    let lock: String
+    private(set) var lock: String
+    // Private comparison inputs for one explicit reauthorization after
+    // migration. No data, resource handle, account secret or grant is copied.
+    struct PreviousSelection: Codable, Sendable {
+        let generation: UUID?
+        let operations: [String]
+    }
+    var previousSelection: PreviousSelection?
     let dataset: UUID?
     var network: Bool?
     var etag: String?
@@ -214,6 +221,47 @@ struct AutomationRule: Codable, Sendable {
         }
     }
 
+    /// Verify today's grant and, independently, compare it to the old lock.
+    /// Ignore only the rotated binding version/generation and a narrowing of
+    /// the operation list. Never transfer a schedule to another account,
+    /// dataset, execution definition, resource, host, model or recipient.
+    func restoredSource(in state: ServerState) throws -> ComponentBinding {
+        guard !enabled, status != .revoked, let previousSelection, workspace == state.workspaceID,
+              let index = state.bindings?.firstIndex(where: { $0.id == binding }),
+              var fields = state.components.settings[binding]?.objectValue,
+              let selected = fields["operations"]?.strings, selected.contains(operation),
+              Set(selected).isSubset(of: previousSelection.operations)
+        else { throw Abort(.forbidden) }
+        let active = try state.activeBinding(binding)
+        guard active.area == area, active.version > bindingVersion else { throw Abort(.forbidden) }
+        var comparison = state
+        var original = active
+        original.version = bindingVersion
+        original.generation = previousSelection.generation
+        comparison.bindings?[index] = original
+        fields["operations"] = .array(previousSelection.operations.map(CJ.string))
+        comparison.components.settings[binding] = .object(fields)
+        guard try comparison.automationLock(binding: original, operation: operation, input: input,
+            device: device, model: model, executor: executor, recipient: recipient) == lock else {
+            throw Abort(.forbidden)
+        }
+        return active
+    }
+
+    mutating func reauthorize(in state: ServerState, by actor: UUID, now: Date) throws {
+        if previousSelection != nil, try state.activeBinding(binding).version != bindingVersion {
+            let active = try restoredSource(in: state)
+            bindingVersion = active.version
+            lock = try state.automationLock(binding: active, operation: operation, input: input,
+                device: device, model: model, executor: executor, recipient: recipient)
+        }
+        previousSelection = nil
+        enabled = true
+        approvedBy = actor
+        try state.preventDuplicatePlan(self)
+        try validate(state, now: now)
+    }
+
     func due(in state: ServerState, now: Int) -> Bool {
         guard enabled, !suspended(in: state), current == nil, spent < budget else { return false }
         if trigger == .record || syncInFlight(in: state) { return false }
@@ -341,6 +389,12 @@ extension ServerState {
             ["id","name","binding","trigger","schedule","weekday","timeZone","operation","status","enabled",
              "budget","spent","bindingVersion","model","modelCalls","tokens","lastRefresh","retryAfter","network"].contains(key)
         }
+        if !rule.enabled, rule.previousSelection != nil, components.rules[rule.id] == raw,
+           let active = try? rule.restoredSource(in: self) {
+            // Let clients offer Resume only against the verified current source.
+            // This projection changes neither the saved rule nor its authority.
+            result["bindingVersion"] = .int(active.version)
+        }
         result["configuredEnabled"] = .bool(rule.enabled)
         result["version"] = .int(rule.version)
         result["creator"] = .id(rule.device)
@@ -419,6 +473,11 @@ extension ServerState {
             if let installations, let source, !installations.contains(source.component) { continue }
             var rule = try automation(raw)
             guard rule.id == id else { throw Abort(.conflict) }
+            if let source, source.enabled, source.version == rule.bindingVersion, rule.status != .revoked,
+               let operations = components.settings[source.id]?["operations"]?.strings,
+               operations.contains(rule.operation), rule.previousSelection == nil {
+                rule.previousSelection = .init(generation: source.generation, operations: operations)
+            }
             try rule.stop(at: now)
             components.sync?[id] = nil
             components.rules[id] = try .encoding(rule)
@@ -449,10 +508,7 @@ extension ServerState {
         if enabled {
             guard rule.spent < rule.budget, rule.version < Int.max else { throw Abort(.forbidden) }
             try rule.stop(at: now)
-            rule.enabled = true
-            rule.approvedBy = device
-            try preventDuplicatePlan(rule)
-            try rule.validate(self, now: now)
+            try rule.reauthorize(in: self, by: device, now: now)
             if rule.trigger == .schedule, let schedule = rule.schedule {
                 rule.next = try AutomationRule.nextTime(schedule, zone: rule.timeZone, weekday: rule.weekday, after: now)
             }

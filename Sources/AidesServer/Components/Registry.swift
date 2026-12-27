@@ -171,7 +171,7 @@ extension ServerState {
         }
         if existing != nil {
             revokeFileLocations([proposal.id])
-            retireSyncs(binding: proposal.id)
+            retireSyncs(binding: proposal.id, editingBinding: true)
         }
         var binding = proposal
         binding.version = (existing?.version ?? 0) + 1
