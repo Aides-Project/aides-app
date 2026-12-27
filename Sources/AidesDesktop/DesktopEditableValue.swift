@@ -78,13 +78,15 @@ struct DesktopEditableValue<Editor: View>: View {
     @Environment(\.desktopTypography) private var type
     @Environment(\.isEnabled) private var enabled
     @ViewState private var session: DesktopEditSession?
+    @ViewState private var startEditing: Bool
     @FocusState private var editing: Bool
     @FocusState private var buttonFocused: Bool
 
     init(_ title: String, value: String, secure: Bool = false, multiline: Bool = false,
-         onBegin: (() -> Void)? = nil, onRevert: @escaping () -> Void, @ViewBuilder editor: @escaping () -> Editor) {
+         initiallyEditing: Bool = false, onBegin: (() -> Void)? = nil, onRevert: @escaping () -> Void, @ViewBuilder editor: @escaping () -> Editor) {
         self.title = title
         self.value = value
+        _startEditing = ViewState(initialValue: initiallyEditing && value.isEmpty && !secure)
         self.secure = secure
         self.multiline = multiline
         self.onBegin = onBegin
@@ -151,6 +153,13 @@ struct DesktopEditableValue<Editor: View>: View {
         }
         .desktopUIFont(.body, weight: .regular)
         .foregroundStyle(palette.text.color)
+        .onAppear {
+            // An explicit creation command starts one normal editing session.
+            // Revisiting the field or clearing an existing value must not reopen it.
+            guard startEditing else { return }
+            startEditing = false
+            if session == nil && value.isEmpty { toggle() }
+        }
         .onChange(of: editing) { _, focused in
             // After Return, SwiftUI may deliver the old field's blur only
             // when the pencil is pressed again. It cannot close a new session.

@@ -37,6 +37,11 @@ struct AreaIconEntry: Identifiable {
 enum AreaIconCatalog {
     static let available = entries.filter { $0.id.isAvailable }
 
+    static func hasMatch(in category: AreaIconCategory, search: String) -> Bool {
+        let term = search.trimmed
+        return available.contains { (category == .all || $0.category == category) && $0.matches(term) }
+    }
+
     static func results(category: AreaIconCategory, search: String, recent: String) -> [AreaIconEntry] {
         let term = search.trimmed
         let options = available.filter { (category == .all || $0.category == category) && $0.matches(term) }

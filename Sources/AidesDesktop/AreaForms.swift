@@ -8,6 +8,7 @@ struct AreaDetailsFields: View {
     var submitting: Bool
     var submitName: () -> Void
     var showNameHint = false
+    var creating = false
     var revertName: (() -> Void)?
 
     @Environment(\.desktopPalette) private var palette
@@ -29,7 +30,7 @@ struct AreaDetailsFields: View {
                         .foregroundStyle(palette.areaIcon(tint).color)
                         .frame(width: max(20, typography.uiSize))
                         .accessibilityHidden(true)
-                    DesktopEditableValue(L10n.text("Area name"), value: name,
+                    DesktopEditableValue(L10n.text("Area name"), value: name, initiallyEditing: creating,
                                          onRevert: revertName ?? { [old = name] in name = old }) {
                         TextField(L10n.text("Area name"), text: $name, prompt: Text(L10n.text("Area name")))
                             .labelsHidden()
@@ -41,7 +42,7 @@ struct AreaDetailsFields: View {
                 }
                 if name.trimmed.count > 80 {
                     Text(L10n.text("Use up to 80 characters.")).desktopUIFont(.callout).foregroundStyle(palette.warning)
-                } else if showNameHint {
+                } else if name.trimmed.isEmpty && (showNameHint || !name.isEmpty) {
                     Text(L10n.text("Use 1 to 80 characters after trimming spaces."))
                         .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                 }
@@ -131,7 +132,15 @@ struct AreaDetailsFields: View {
             action: { columns = $0 }
         .frame(height: typography.controlHeight(38) * (compact ? 2 : 4) + 2)
         .overlay {
-            if options.isEmpty { Text(L10n.text("No matching icons")).foregroundStyle(palette.secondary.color) }
+            if options.isEmpty {
+                VStack(spacing: 6) {
+                    Text(L10n.text("No matching icons")).foregroundStyle(palette.secondary.color)
+                    if category != .all && AreaIconCatalog.hasMatch(in: .all, search: search) {
+                        Button(ccText("Search all categories", "搜索全部分类")) { category = .all }
+                            .desktopLink()
+                    }
+                }
+            }
         }
     }
 
@@ -287,7 +296,7 @@ struct NewAreaSheet: View {
                        changed: !name.isEmpty || icon != .folder || tint != .monochrome,
                        submitting: submitting, valid: valid, create: create) {
             AreaDetailsFields(name: $name, icon: $icon, tint: $tint, submitting: submitting,
-                              submitName: create)
+                              submitName: create, creating: true)
         }
         .accessibilityIdentifier("new-area-sheet")
     }
@@ -321,7 +330,7 @@ struct NewProjectSheet: View {
                        submitting: submitting, valid: valid, create: create) {
             if let area {
                 Label(area.name, systemImage: area.icon.displaySymbol).foregroundStyle(palette.secondary.color)
-                DesktopEditableValue(L10n.text("Name"), value: name, onRevert: { [old = name] in name = old }) {
+                DesktopEditableValue(L10n.text("Name"), value: name, initiallyEditing: true, onRevert: { [old = name] in name = old }) {
                     TextField(L10n.text("Name"), text: $name)
                         .labelsHidden().desktopInput(.name)
                         .accessibilityIdentifier("project-name")
@@ -329,6 +338,8 @@ struct NewProjectSheet: View {
                 }
                 if name.trimmed.count > 120 {
                     Text(L10n.text("Use up to 120 characters.")).foregroundStyle(DesktopWarning())
+                } else if !name.isEmpty && name.trimmed.isEmpty {
+                    Text(ccText("Enter a project name.", "请输入项目名称。")).foregroundStyle(DesktopWarning())
                 }
             } else {
                 Text(L10n.text("This Area is no longer available.")).foregroundStyle(DesktopWarning())

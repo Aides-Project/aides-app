@@ -52,17 +52,19 @@ struct AreaSettingsView: View {
                     }
                 }.frame(maxWidth: 640, alignment: .leading).padding(.horizontal, 18).padding(.vertical, 10)
             }.scrollBounceBehavior(.basedOnSize)
-            Divider()
-            SettingsActions(alignment: .trailing) {
-                Button(L10n.text("Cancel")) { form = Fields(area) }
-                    .buttonStyle(.desktopFlat).desktopUIFont(.body)
-                    .disabled(!form.dirty || submitting)
-                Button(L10n.text("Save"), action: save)
-                    .buttonStyle(.desktopFlatProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!canSave)
-                    .accessibilityIdentifier("area-save")
-            }.padding(14)
+            if form.dirty || submitting {
+                Divider()
+                SettingsActions(alignment: .trailing) {
+                    Button(L10n.text("Cancel")) { form = Fields(area) }
+                        .buttonStyle(.desktopFlat).desktopUIFont(.body)
+                        .disabled(!form.dirty || submitting)
+                    Button(L10n.text("Save"), action: save)
+                        .buttonStyle(.desktopFlatProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!canSave)
+                        .accessibilityIdentifier("area-save")
+                }.padding(14)
+            }
         }.frame(maxWidth: .infinity)
         .onChange(of: Fields(area)) { _, updated in form.receive(updated) }
         .preference(key: SettingsDraftKey.self, value: form.dirty)
