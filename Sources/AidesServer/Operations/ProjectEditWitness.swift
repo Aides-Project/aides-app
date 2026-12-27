@@ -89,12 +89,7 @@ struct ProjectEditWitness {
         }
     }
 
-    func abandon(_ receipt: ProjectEditReceipt? = nil) {
-        if item.directoryPaths != nil, item.kind == .create, let receipt {
-            try? receipt.storage.withParent(recovery: true) { fd in
-                try directoryStage(receipt).removeEmpty(in: fd, check: {})
-            }
-        }
+    func abandon() {
         // The recovery index verifies ownership, detaches the candidate
         // exclusively, then rechecks its identity before removal.
         try? vault.abandon(item: item.id)

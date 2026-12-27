@@ -73,7 +73,7 @@ extension OperationGateway {
             } catch ComponentAdapterError.unknown {
                 batch.setStatus(i, .unknown, reason: "unknown")
             } catch {
-                witness.abandon(dispatch)
+                witness.abandon()
                 if error is CancellationError {
                     batch.setStatus(i, .failed, reason: "cancelled")
                 } else if (error as? ComponentAdapterError) == .failed {
@@ -166,7 +166,7 @@ extension OperationGateway {
             try journal.saveBatch(&batch)
             for i in batch.plan.items.indices where batch.plan.items[i].reason == "interrupted" {
                 let witness = try ProjectEditWitness(batch: batch, index: i, workspace: registry.workspace)
-                witness.abandon(batch.receipts[witness.item.id])
+                witness.abandon()
             }
         }
     }

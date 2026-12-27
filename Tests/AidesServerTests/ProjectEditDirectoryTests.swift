@@ -196,3 +196,29 @@ extension ProjectEditDirectoryTests {
         #expect(!fm.fileExists(atPath: f.folder.appending(path: "docs").path))
     }
 }
+
+extension ProjectEditDirectoryTests {
+    @Test func interruptedPrivateStageRequiresOwnershipAndNoActiveDispatchForCleanup() throws {
+        let workspace = fm.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let project = workspace.appending(path: "project")
+        try fm.createDirectory(at: project, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: workspace) }
+        let root = try ComponentFilePin.choose(project, directory: true)
+        let vault = ProjectEditRecovery(directory: workspace, workspace: UUID())
+        let item = UUID(), start = Date.now
+        let folder = try vault.reserve(operation: UUID(), item: item, root: root, bytes: 0, now: start)
+        let names = [item.uuidString + ".dirs", "b"]
+        let staged = try folder.withParent(recovery: true) { try ProjectEditDirectory.stage(names, in: $0) }
+        try vault.stageDirectory(item: item, staged: staged)
+        let late = start.addingTimeInterval(86_401)
+        try vault.purgeExpired(now: late, holding: [item])
+        try folder.withParent(recovery: true) { try staged.validate(in: $0) }
+        let extra = folder.root.appending(path: names[0] + "/b/other")
+        try Data("protected".utf8).write(to: extra)
+        try vault.purgeExpired(now: late, holding: [])
+        #expect(try Data(contentsOf: extra) == Data("protected".utf8))
+        try fm.removeItem(at: extra)
+        try vault.purgeExpired(now: late, holding: [])
+        #expect(!fm.fileExists(atPath: folder.root.appending(path: names[0]).path))
+    }
+}

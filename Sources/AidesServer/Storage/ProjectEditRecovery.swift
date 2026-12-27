@@ -31,6 +31,11 @@ struct ProjectEditRecovery {
         let digest: Data
     }
 
+    private struct DirectoryCandidate: Codable, Equatable {
+        let names: [String]
+        let identities: [String]
+    }
+
     private struct Entry: Codable, Equatable {
         let operation: UUID
         let projectIdentity: String
@@ -41,6 +46,7 @@ struct ProjectEditRecovery {
         var verified: Date?
         var slot: Slot?
         var candidate: Slot?
+        var directoryCandidate: DirectoryCandidate?
         var transferred = false
 
         var deadline: Date? { verified?.addingTimeInterval(ProjectEditRecovery.lifetime) }
@@ -150,11 +156,43 @@ struct ProjectEditRecovery {
     func stage(item: UUID, pin: ComponentFilePin) throws {
         guard try transaction({ index in
             guard let entry = index.entries[item], entry.verified == nil, entry.dependencies.isEmpty,
-                  entry.candidate == nil, entry.folderIdentity == pin.identity, pin.size <= entry.bytes
+                  entry.directoryCandidate == nil, entry.candidate == nil, entry.folderIdentity == pin.identity, pin.size <= entry.bytes
             else { throw Self.invalid }
             index.entries[item]?.candidate = try capture(pin, operation: entry.operation, item: item)
             return true
         }) == true else { throw Self.invalid }
+    }
+
+    /// A crash between directory staging and dispatch can leave private
+    /// empty folders. A reservation alone does not prove their ownership.
+    func stageDirectory(item: UUID, staged: ProjectEditDirectory) throws {
+        guard try transaction({ index in
+            guard let entry = index.entries[item], entry.verified == nil, entry.candidate == nil,
+                  entry.directoryCandidate == nil, staged.names.first == item.uuidString + ".dirs",
+                  try ComponentFilePin.withRecoveryFolder(
+                    workspace: directory, workspaceID: workspace, operation: entry.operation, create: false,
+                    { folder, _, fd in
+                        guard folder.identity == entry.folderIdentity else { throw Self.invalid }
+                        try staged.validate(in: fd)
+                        return true
+                    }) == true else { throw Self.invalid }
+            index.entries[item]?.directoryCandidate = .init(names: staged.names, identities: staged.identities)
+            return true
+        }) == true else { throw Self.invalid }
+    }
+
+    private func discardDirectory(_ entry: Entry, item: UUID) throws {
+        guard let stage = entry.directoryCandidate else { return }
+        let candidate = try ProjectEditDirectory(stage.names, stage.identities)
+        guard candidate.names.first == item.uuidString + ".dirs" else { throw Self.invalid }
+        _ = try ComponentFilePin.withRecoveryFolder(
+            workspace: directory, workspaceID: workspace, operation: entry.operation, create: false
+        ) { folder, _, fd in
+            guard folder.identity == entry.folderIdentity else { throw Self.invalid }
+            var info = stat()
+            if fstatat(fd, candidate.names[0], &info, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT { return }
+            try candidate.removeEmpty(in: fd, check: {})
+        }
     }
 
     /// Called only after the writer checked both sides of the rename. A
@@ -195,6 +233,7 @@ struct ProjectEditRecovery {
                 }
             }
             entry.candidate = nil
+            entry.directoryCandidate = nil
             entry.verified = at
             index.entries[item] = entry
             return at.addingTimeInterval(Self.lifetime)
@@ -222,6 +261,7 @@ struct ProjectEditRecovery {
             guard let entry = index.entries[item] else { return }
             guard entry.verified == nil else { throw Self.invalid }
             if let candidate = entry.candidate { try discard(candidate) }
+            try discardDirectory(entry, item: item)
             try requireEmpty(entry, item: item)
             for dependency in entry.dependencies {
                 if let slot = index.entries[dependency]?.slot { try check(slot) }
@@ -241,6 +281,7 @@ struct ProjectEditRecovery {
             { folder, _, fd in
                 guard folder.identity == entry.folderIdentity else { throw Self.invalid }
                 try FileSaveDisk.vacant(Self.name(item), in: fd)
+                try FileSaveDisk.vacant(item.uuidString + ".dirs", in: fd)
                 return true
             }
         ) == true else { throw Self.invalid }
@@ -311,6 +352,7 @@ extension ProjectEditRecovery {
                 if entry.verified == nil {
                     do {
                         if let candidate = entry.candidate { try discard(candidate) }
+                        try discardDirectory(entry, item: id)
                         try requireEmpty(entry, item: id)
                     } catch { continue }
                 } else if !entry.transferred, let slot = entry.slot {

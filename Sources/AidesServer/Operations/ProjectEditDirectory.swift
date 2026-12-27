@@ -12,6 +12,7 @@ struct ProjectEditDirectory {
     init(_ names: [String], _ identities: [String]) throws {
         guard !names.isEmpty, names.count <= 32, identities.count == names.count,
               Set(identities).count == identities.count else { throw ProjectIO.changed }
+        for name in names { try ComponentFilePin.validate(name) }
         self.names = names
         self.identities = identities
     }
@@ -124,9 +125,16 @@ extension ProjectEditWitness {
         guard let ids = source.directoryIDs, let names = source.directoryNames else { throw ProjectIO.changed }
         var receipt = ProjectEditReceipt(order: order, storage: storage, staged: nil)
         if ids.isEmpty {
-            receipt.directoryIDs = try storage.withParent(recovery: true) {
-                try ProjectEditDirectory.stage([directorySlot] + names.dropFirst(), in: $0).identities
+            let staged = try storage.withParent(recovery: true) {
+                try ProjectEditDirectory.stage([directorySlot] + names.dropFirst(), in: $0)
             }
+            do {
+                try vault.stageDirectory(item: item.id, staged: staged)
+            } catch {
+                try? storage.withParent(recovery: true) { try staged.removeEmpty(in: $0, check: {}) }
+                throw error
+            }
+            receipt.directoryIDs = staged.identities
         } else {
             receipt.directoryIDs = ids
         }
@@ -150,8 +158,8 @@ extension ProjectEditWitness {
             if item.kind == .create {
                 try receipt.storage.withParent(recovery: true) { base in
                     try directoryStage(receipt).validate(in: base)
-                    try check()
                     try FileSaveDisk.vacant(names[0], in: parent)
+                    try check()
                     try ProjectEditExchange.commit(from: base, old: directorySlot, to: parent, new: names[0], swap: false)
                 }
             } else {
