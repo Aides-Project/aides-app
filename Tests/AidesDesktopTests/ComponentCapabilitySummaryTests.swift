@@ -10,7 +10,9 @@ struct ComponentCapabilitySummaryTests {
     private let binding = UUID()
 
     private var item: ComponentJSON {
-        let source = ComponentJSON.object(["connections": .array([.object(["id": .string("account")])])])
+        let source = ComponentJSON.object(["connections": .array([.object(["id": .string("account")])]),
+            "operations": .array([.object(["id": .string("sync"), "connection": .string("account")]),
+                                  .object(["id": .string("local")])])])
         return .object(["id": .string(installation.uuidString), "memberAreas": .array([.string(area.uuidString)]),
                         "connectors": .object(["search": source, "collection": source])])
     }
@@ -86,6 +88,22 @@ struct ComponentCapabilitySummaryTests {
         #expect(summary.group(for: row, option: local)?.id == "file")
         #expect(summary.group(for: row)?.canChooseSource(row) == true)
         #expect(summary.group(for: row)?.canConnect(row) == false)
+    }
+
+    @Test func turnedOffLocalOperationsRemainSelectableDuringServiceReview() async {
+        let local = ComponentJSON.object(["id": .string("local"), "selected": .bool(false)])
+        let remote = local.updating("id", .string("sync"))
+        let row = source("search").updating("status", .string("disabled")).updating("reason", .string("disabled"))
+            .updating("options", .array([local, remote]))
+        let summary = ComponentCapabilitySummary(rows: [row], item: item, client: await client(),
+            services: .init(["search": .approval]), pending: [])
+        #expect(summary.off == [row])
+        #expect(summary.group(for: row, option: local) == nil)
+        #expect(summary.group(for: row, option: remote)?.serviceBlocked == true)
+        let paused = ComponentCapabilitySummary(rows: [skill, row], item: item, client: await client(enabled: false),
+            services: .init(), pending: [])
+        #expect(paused.active.isEmpty)
+        #expect(paused.group(for: skill)?.id == "areaPaused")
     }
 
     @Test func unreadApprovalAndChangedBindingsDoNotClaimAvailability() async {

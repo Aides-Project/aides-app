@@ -28,6 +28,7 @@ struct ComponentCapabilityGroup: Identifiable {
         case "dependency": ccText("Paused until the required feature is enabled", "所需功能未启用，已暂停")
         case "partial": ccText("Some actions are unavailable", "部分操作暂不可用")
         case "unknown": ccText("Could not verify this feature. Reload to check again.", "无法核实功能状态，请重新载入。")
+        case "componentPaused": ccText("Paused in this Area", "已在此领域暂停")
         case "areaPaused": ccText("Components are paused in this Area.", "此领域已暂停使用组件。")
         default: ComponentActivationCopy.reason(id)
         }
@@ -75,11 +76,7 @@ struct ComponentCapabilitySummary {
             let entry = row.text("entry")
             guard current else { causes[key] = "unknown"; continue }
             guard client.areaEnabled else { causes[key] = "areaPaused"; continue }
-            if row.text("status") == "disabled" {
-                off.append(row)
-                if !["disabled", "removed"].contains(reason) { causes[key] = reason }
-                continue
-            }
+            guard !client.isPaused(item) else { causes[key] = "componentPaused"; continue }
             let binding = bindings.first { $0["id"] == row["binding"] && $0["version"] == row["version"] &&
                 $0.activationKey == key }
             if row["binding"] != nil && binding == nil { causes[key] = "unknown"; continue }
@@ -124,6 +121,23 @@ struct ComponentCapabilitySummary {
                 }
             }
 
+            // The host only checks selected operations. For a switched-off
+            // action, a blocked sign-in concerns just the explicit account
+            // dependency. Local actions on the same source remain editable.
+            if isConnector, actions?.connections.isEmpty == true, !services.canConnect(entry: entry),
+               let connector = item["connectors"]?[entry], !connector.items("connections").isEmpty {
+                let requiresAccount = Set(connector.items("operations").filter {
+                    $0["connection"]?.stringValue != nil
+                }.map(\.fieldID))
+                for option in row.items("options") where !option.flag("selected") && requiresAccount.contains(option.fieldID) {
+                    optionCauses[key, default: [:]][option.fieldID] = resolve("account", operation: option.fieldID)
+                }
+            }
+            if row.text("status") == "disabled" {
+                off.append(row)
+                if !["disabled", "removed"].contains(reason) { causes[key] = reason }
+                continue
+            }
             var reasons = [String]()
             if !reason.isEmpty, reason != "account" { reasons.append(resolve(reason)) }
             for option in row.items("options") {
@@ -142,13 +156,13 @@ struct ComponentCapabilitySummary {
             }
             // Show a real next step for a mixed connector, never a source
             // picker just because a different connector has an account.
-            if member && actions?.connect == true && reasons.contains(where: { ["connect", "tokenOnly"].contains($0) }) {
-                connectors.insert(key)
-            }
-            if canPick && reasons.contains(where: {
+            let accountStep = reasons.first { ["connect", "tokenOnly"].contains($0) }
+            let sourceStep = reasons.first {
                 ["chooseAccount", "device", "resource", "directory", "file", "authorization"].contains($0)
-            }) { selectors.insert(key) }
-            causes[key] = reasons.first
+            }
+            if member && actions?.connect == true && accountStep != nil { connectors.insert(key) }
+            if canPick && sourceStep != nil { selectors.insert(key) }
+            causes[key] = accountStep ?? sourceStep ?? reasons.first
         }
 
         // A page can be listed before its connector. Inherit a common reason

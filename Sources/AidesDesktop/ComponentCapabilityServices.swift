@@ -32,8 +32,15 @@ struct ComponentCapabilityServices: Equatable {
         if limits.count == 1, let access = limits.first, byEntry.values.allSatisfy({ $0 == access }) {
             return access.limit
         }
-        return ccText("Some services have connection limits. Check access in the Area.",
-                      "部分服务的连接受限，可在领域中查看。")
+        return limits.compactMap { access -> String? in
+            switch access {
+            case .approval: ccText("Some services await approval.", "部分服务正在等待批准。")
+            case .unavailable: ccText("Some services cannot accept new connections.", "部分服务暂不支持新建连接。")
+            case .tokenOnly: ccText("Some services require a token.", "部分服务需要使用令牌连接。")
+            case .unknown: ccText("Some services could not be verified.", "部分服务的状态无法核实。")
+            case .connect: nil
+            }
+        }.joined(separator: ccText(" ", ""))
     }
 
     @MainActor
