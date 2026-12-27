@@ -7,7 +7,7 @@ import Testing
 @testable import AidesServer
 
 struct AgentScaleTests {
-    private func package(_ n: Int, count: Int, guidance: String? = nil) -> LocalImport {
+    private func package(_ n: Int, count: Int, guidance: String? = nil, paged: Bool = false) -> LocalImport {
         let method = guidance == nil ? "" :
             #","skills":[{"id":"guide","name":"Reading guide","description":"How to read.","entry":"skills/guide/SKILL.md"}]"#
         let manifest = """
@@ -16,12 +16,13 @@ struct AgentScaleTests {
         """
         let declarations = (0..<count).map { i in
             let id = String(format: "%04d", n * count + i)
+            let input = paged ? #"{"type":"object","properties":{"limit":{"type":"integer"}},"required":["limit"]}"# : #"{"type":"object"}"#
             // Keep the timing fixture compatible with the preceding host.
             let search = count == 10
                 ? #""description":"课表\#(id) keyboard keyword\#(id)","examples":["Find schedule \#(id)"]"#
                 : #""aliases":["课表\#(id)"],"examples":["Find schedule \#(id)"],"keywords":["keyword\#(id)"]"#
             return """
-            {"id":"read\(id)","name":"Item \(id)","input":{"type":"object"},"output":{"type":"object"},
+            {"id":"read\(id)","name":"Item \(id)","input":\(input),"output":{"type":"object"},
              \(search),
              "availability":["agent"],"effects":["read"],"execution":{"adapter":"storage","collection":"rows","action":"list"}}
             """
@@ -39,13 +40,14 @@ struct AgentScaleTests {
         return LocalImport(source:"scale",files:files)
     }
 
-    private func install(_ count: Int, enabled: Int, perPackage: Int, on f: OperationFixture, guidance: String? = nil) async throws {
+    private func install(_ count: Int, enabled: Int, perPackage: Int, on f: OperationFixture,
+                         guidance: String? = nil, paged: Bool = false) async throws {
         let registry = ComponentRegistry(workspace:f.service.host.directory)
         let area = try #require(f.chat.areaID)
         try await f.service.store.update { state in
             state.contextRevision = 0
             for i in 0..<count {
-                try registry.install(package(i,count:perPackage,guidance:i == 0 ? guidance : nil),state:&state)
+                try registry.install(package(i,count:perPackage,guidance:i == 0 ? guidance : nil,paged:paged),state:&state)
                 guard i < enabled else { continue }
                 let item = try #require(state.installed?.values.first { $0.manifest.id == "synthetic\(i)" })
                 state.components.areaMembers?[area,default:[]].append(item.storageKey)
@@ -108,6 +110,38 @@ struct AgentScaleTests {
         let right = #"{"requests":[{"op":"read_operation","handle":"\#(allowed)","input":{}}]}"#
         _ = try await turn.evaluate(right, latest: fixedState(live))
         #expect(turn.reads == 1 && turn.verifiedCount == 1)
+    }
+
+    @Test(arguments: [
+        ("Correction: only inspect two rows of Catalog 0.", "Check Catalog 0 using the agreed limit.", 2),
+        ("更正，改用3行查看 Catalog 0。", "请查看 Catalog 0，按刚才约定的条数。", 3),
+        ("Only inspect four rows of Catalog 0.", "Check Catalog 0 using the agreed limit but at most 1 row.", 1)
+    ])
+    func priorUserLimit(_ choice: String, _ question: String, _ limit: Int) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(1, enabled: 1, perPackage: 1, on: f, paged: true)
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("Use six rows of Catalog 0.", answer: "Okay.")
+        try await chat.reply(choice, answer: "I suggest eight rows.")
+        let claim = try await chat.submit(question, peer: true)
+        let store = f.service.store
+        let state = await store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        let prompt = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        let handle = try #require(turn.offers.first { $0.name.contains("Catalog 0") }?.handle)
+        #expect(prompt.contains(choice) && !prompt.contains("I suggest eight"))
+        func read(_ count: Int) -> String {
+            #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":\#(count)}}]}"#
+        }
+        let live = fixedState(state)
+        await #expect(throws: LookupFailure.self) { try await turn.evaluate(read(limit + 1), latest: live) }
+        #expect(turn.reads == 0)
+        _ = try await turn.evaluate(read(limit), latest: live)
+        #expect(turn.reads == 1)
     }
 
     @Test func duplicateBindingIdentity() {
