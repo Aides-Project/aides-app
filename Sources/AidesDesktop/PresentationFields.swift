@@ -33,7 +33,8 @@ enum PageField {
         case "dateRange":
             let f = formatter()
             let start = value.text("start"), end = value.text("end")
-            return f.date(from: start) != nil && f.date(from: end) != nil && start <= end
+            return f.date(from: start).map { f.string(from:$0) == start } == true &&
+                f.date(from: end).map { f.string(from:$0) == end } == true && start <= end
         case "date","time":
             let f = formatter(time: node.text("type") == "time")
             return f.date(from: value.printable).map { f.string(from: $0) == value.printable } == true
@@ -48,6 +49,58 @@ enum PageField {
         case "toggle": return value.boolValue != nil
         default: return !node.flag("required") || !value.printable.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
         }
+    }
+
+    enum Issue: Equatable {
+        case required, dateOrder, date, time, number, integer, decimal(Int), file, selection, noChoices
+
+        var message: String {
+            switch self {
+            case .required: ccText("Complete this field.", "请填写此项。")
+            case .dateOrder: ccText("Choose an end date on or after the start date.", "结束日期不能早于开始日期。")
+            case .date: ccText("Choose a valid date.", "请选择有效日期。")
+            case .time: ccText("Choose a valid time.", "请选择有效时间。")
+            case .number: ccText("Enter a valid number.", "请输入有效数字。")
+            case .integer: ccText("Enter a whole number.", "请输入整数。")
+            case .decimal(let places):
+                ccText("Enter a number with up to \(places) decimal places.", "请输入最多含 \(places) 位小数的数字。")
+            case .file:
+                ccText("Choose an available file again. The previous version is no longer available.",
+                       "原文件版本已不可用，请重新选择文件。")
+            case .selection: ccText("Choose an available option.", "请选择可用的选项。")
+            case .noChoices: ccText("No options are available. Check the source and reload.", "暂无可选项，请检查来源后重新载入。")
+            }
+        }
+    }
+
+    static func issue(_ node: ComponentJSON, value: ComponentJSON?, choices: [String],
+                      documents: [ComponentJSON], edited: Bool) -> Issue? {
+        let type = node.text("type")
+        let blank = value == nil || value == .null || value == .object([:]) ||
+            value == .array([]) || value?.stringValue?.trimmed.isEmpty == true
+        if type == "file", !blank,
+           !documents.contains(where: { $0["id"] == value?["id"] && $0["version"] == value?["version"] }) {
+            return .file
+        }
+        guard !valid(node, value:value, choices:choices), edited || !blank else { return nil }
+        if value == .null || !blank {
+            switch type {
+            case "dateRange":
+                let start = value?.text("start") ?? "", end = value?.text("end") ?? ""
+                return !end.isEmpty && start > end ? .dateOrder : .date
+            case "date": return .date
+            case "time": return .time
+            case "number": return node.flag("integer") ? .integer : .number
+            case "decimal": return .decimal(node["scale"]?.intValue ?? 8)
+            case "slider": return .number
+            case "file": return .file
+            default: break
+            }
+        }
+        if ["picker", "multiselect", "segmented", "file"].contains(type) {
+            return choices.isEmpty ? .noChoices : .selection
+        }
+        return .required
     }
 
     static func options(_ node: ComponentJSON, page: ComponentPage, data: [String:ComponentJSON],
@@ -77,13 +130,19 @@ struct PresentationField: View {
     let documents: [ComponentJSON]
     @Binding var state: ComponentJSON
     @ViewState private var draft: String?
+    @ViewState private var edited = false
+    @ViewState private var lastEdit: ComponentJSON?
     @FocusState private var focused: Bool
     @Environment(\.locale) private var locale
     private var key: String { node.fieldID }
     private var type: String { node.text("type") }
     private var title: String { label + (node.flag("required") ? " *" : "") }
     private var value: ComponentJSON? { state[key] }
-    private func change(_ item: ComponentJSON?) { state = state.updating(key,item) }
+    private func change(_ item: ComponentJSON?) {
+        edited = true
+        lastEdit = item
+        state = state.updating(key,item)
+    }
 
     private func date(_ part: String? = nil) -> Binding<Date> {
         let f = PageField.formatter(time: type == "time")
@@ -115,10 +174,17 @@ struct PresentationField: View {
     var body: some View {
         VStack(alignment:.leading,spacing:6) {
             field
-            if !PageField.valid(node,value:value,choices:choices.map(\.0)) {
-                Text(L10n.text("Complete the required fields first.")).desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+            if let issue = PageField.issue(node, value:value, choices:choices.map(\.0),
+                                           documents:documents, edited:edited && value == lastEdit) {
+                Text(issue.message).desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                    .fixedSize(horizontal:false, vertical:true)
+                    .accessibilityIdentifier("component-field-issue-" + key)
             }
         }
+        .onChange(of:value) {
+            if value != lastEdit { draft = nil; edited = false; lastEdit = nil }
+        }
+        .onChange(of:key) { draft = nil; edited = false; lastEdit = nil }
         .accessibilityElement(children:.contain)
         .accessibilityIdentifier("component-field-"+key)
     }
