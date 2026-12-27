@@ -68,6 +68,19 @@ struct AreaMemberDirectoryTests {
         #expect(limited.canAdd)
     }
 
+    @Test func incompleteOrAmbiguousProjectionNeverEnablesAdding() async {
+        let row = member(area)
+        for rows in [[row, row], [row.updating("memberAreas", nil)],
+                     [row.updating("memberAreas", .array([.string("not-a-uuid")]))]] {
+            let snapshot = catalog(rows: rows)
+            let client = ComponentClient(area: area) { _ in snapshot }
+            await client.refresh()
+            let invalid = directory(client)
+            #expect(!client.membershipProjectionComplete)
+            #expect(!invalid.canAdd && invalid.issue != nil && invalid.members.isEmpty)
+        }
+    }
+
     @Test func neverTreatsAnotherScopeAsThisAreaOrFallsBackToNames() async {
         let first = member(area), second = member(area)
         let snapshot = catalog(rows: [first, member(UUID()), second])

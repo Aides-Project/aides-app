@@ -1,6 +1,18 @@
 import AidesCore
 import SwiftUI
 
+extension ComponentClient {
+    /// The member grid and the add session must agree on one unambiguous
+    /// directory before deriving the complement of the member list.
+    var membershipProjectionComplete: Bool {
+        guard supportsMembership, let revision, revision >= 0 else { return false }
+        var ids = Set<String>()
+        return installations.allSatisfy { item in
+            !item.fieldID.isEmpty && ids.insert(item.fieldID).inserted && AreaComponentActivation.validMembers(item)
+        }
+    }
+}
+
 /// A missing projection is never a verified empty Area. Keep actual members
 /// reachable for inspection or removal even on a restricted legacy host.
 @MainActor
@@ -15,15 +27,15 @@ struct AreaMemberDirectory {
         let matches = client.area == area && client.project == nil &&
             (workspaceID == nil || client.revision == nil || catalogID == workspaceID)
         let ready = matches && client.revision != nil
-        members = ready ? client.members : []
+        let complete = ready && client.membershipProjectionComplete
+        members = ready && (complete || !client.supportsMembership) ? client.members : []
         loading = matches && client.revision == nil && client.message == nil
-        canAdd = ready && client.supportsMembership && client.areaEnabled && !client.busy
+        canAdd = complete && client.areaEnabled && !client.busy
         if !matches {
             issue = L10n.text("Reload before saving.")
         } else if let error = client.message {
             issue = error
-        } else if ready && (!client.supportsMembership || !client.areaEnabled ||
-                            members.contains(where: { client.isPaused($0) })) {
+        } else if ready && (!complete || !client.areaEnabled || members.contains(where: { client.isPaused($0) })) {
             issue = ComponentClient.hostUpdateHint
         } else {
             issue = nil
