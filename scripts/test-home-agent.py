@@ -51,6 +51,8 @@ def exercise(server):
     print("PASS private Home reply, peer isolation, SQLite restart and no ordinary Run")
 
     model = fixtures["add_model"](a, "Ordinary", "mock", "mock-a")
+    action(b, "clear")
+    require(a.request("GET", "/home")["conversations"] == result["conversations"], "A peer deleted a private reply")
     chat = a.post("/chats", dict(title="Ordinary conversation", role="task"))["threads"][0]
     a.post(f'/chats/{chat["id"]}/messages', dict(text="An ordinary reply", modelID=model))
     fixtures["wait_for_reply"](a, chat["id"], "Test model received: An ordinary reply")

@@ -76,11 +76,23 @@ struct HomeDependencyTests {
         let work = HomeObservation(device: f.creator.id, item: candidate, model: local)
         let ready = HomeAssessment(reason: .ready, references: ["E1", "E2", "E3"], inputTokens: 224, outputTokens: 10, window: 1024)
         let before = live
+        var stale = HomeAgentAction(workspaceID: try #require(live.workspaceID), action: .read)
+        stale.itemID = candidate.id
+        stale.version = candidate.version
+        #expect(throws: (any Error).self) { try live.applyHomeAction(stale, device: f.creator.id, now: now) }
+        var insufficient = before
+        let partial = HomeAssessment(reason: .ready, references: ["E1", "E2"], inputTokens: 224, outputTokens: 8, window: 1024)
+        try work.commit(partial, in: &insufficient, now: now)
+        #expect(insufficient.app.revision == before.app.revision)
+        #expect(throws: (any Error).self) { try insufficient.applyHomeAction(stale, device: f.creator.id, now: now) }
         try work.commit(ready, in: &live, now: now)
         let accepted = try live.homeSnapshot(for: f.creator.id, now: now)
         #expect(accepted.items.contains { $0.kind == .dependency && $0.suggested && !$0.eligible })
         #expect(live.runs.count == before.runs.count && live.components.receipts == before.components.receipts)
         #expect(!work.valid(in: live, now: now))
+        try live.applyHomeAction(stale, device: f.creator.id, now: now)
+        live.homeAgent?.settings.suggestions = false
+        #expect(throws: (any Error).self) { try live.applyHomeAction(stale, device: f.creator.id, now: now) }
         for race in 0..<5 {
             var changed = before
             switch race {
