@@ -389,6 +389,15 @@ struct WidgetGallery: View {
         case .configure: present(.configure(ContextInstallation(item)))
         case .add, .resize: break
         default:
+            // AppKit can deliver both clicks before SwiftUI updates the button.
+            // Re-resolve this definition on the original session and generation.
+            // Leave pending, confirmed and receipt-error feedback to the queue.
+            if choice.action == .add || choice.action == .resize,
+               let current = placement.choices.first(where: { $0.id == choice.id }),
+               current.action == .pending || current.action == .added,
+               let card = client.widgetLayout.grid?[choice.id], !card.hidden, card.size == placement.size {
+                return
+            }
             notice = ccText("This widget changed. Check its current status and try again.",
                             "小组件已变化，请核对当前状态后重试。")
         }
