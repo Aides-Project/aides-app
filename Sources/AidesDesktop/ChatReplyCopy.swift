@@ -11,7 +11,14 @@ enum ChatReplyCopy {
             if block.kind == "citation" { return nil }
             guard block.artifact == nil else { return block.fallback }
             switch block.kind {
-            case "markdown", "code", "math", "mermaid":
+            case "code":
+                // Match the actual renderer, including its passive metadata
+                // check. Never copy hidden text from a rejected proposal.
+                return ChatCodeSnippet(block)?.source ?? block.fallback
+            case "math", "mermaid":
+                guard block.payload == nil, let value = block.text, !value.isEmpty else { return block.fallback }
+                return value
+            case "markdown":
                 guard let value = block.text, !value.isEmpty else { return block.fallback }
                 return value
             case "table":

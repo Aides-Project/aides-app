@@ -73,11 +73,15 @@ struct ChatCodeView: View {
     let streaming: Bool
     var canExport: @MainActor () -> Bool = { true }
 
-    @Environment(\.selectionContext) private var selection
     @Environment(\.desktopTypography) private var typography
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
-    @ViewState private var highlighted: AttributedString?
+    @ViewState private var highlighted: Highlight?
+    @ViewState private var measuredHeight: CGFloat?
+    private struct Highlight {
+        let request: Request
+        let value: AttributedString
+    }
     @ViewState private var panel: NSSavePanel?
     @ViewState private var failed = false
     @ViewState private var diagram = false
@@ -89,41 +93,47 @@ struct ChatCodeView: View {
         let dark: Bool
         let increased: Bool
 
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.dark == rhs.dark && lhs.increased == rhs.increased && lhs.syntax == rhs.syntax
+                && lhs.source.utf8.elementsEqual(rhs.source.utf8)
+        }
+
         @concurrent func render() async -> AttributedString {
             syntax.highlighted(source, dark: dark, contrast: increased)
         }
     }
 
     var body: some View {
-        let preview = source.last?.isNewline == true ? String(source.dropLast()) : source
-        let request = streaming ? nil : Request(source: preview, syntax: syntax,
+        let metrics = ChatReadingMetrics(typography)
+        let request = streaming ? nil : Request(source: source, syntax: syntax,
                                                 dark: scheme == .dark, increased: contrast == .increased)
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 4) {
                 Text(verbatim: syntax == .plain ? L10n.text("Plain text") : syntax.rawValue)
-                    .desktopUIFont(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .desktopUIFont(.callout).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
                 Spacer(minLength: 0)
                 if !streaming, syntax == .mermaid {
                     Button(diagram ? L10n.text("Hide diagram") : L10n.text("Show diagram")) {
                         diagram.toggle()
                     }
-                    .desktopLink().desktopUIFont(.callout)
+                    .desktopLink().desktopUIFont(.callout).lineLimit(2)
                 }
                 ChatCopyButton(value: self.source, label: L10n.text("Copy code"), canCopy: canExport)
                     .accessibilityIdentifier("chat-code-copy")
                 Button(action: save) {
-                    Label(saved ? ccText("Saved", "已保存") : ccText("Save…", "保存…"),
-                          systemImage: saved ? "checkmark" : "square.and.arrow.down")
-                        .desktopUIFont(.callout)
+                    Image(systemName: saved ? "checkmark" : "square.and.arrow.down")
+                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28).contentShape(.rect)
                 }
-                .buttonStyle(.desktopFlat)
+                .buttonStyle(DesktopIconButtonStyle())
                 .disabled(panel != nil)
-                .accessibilityLabel(L10n.text("Save code as…"))
+                .accessibilityLabel(saved ? ccText("Saved", "已保存") : L10n.text("Save code as…"))
                 .accessibilityIdentifier("chat-code-save")
                 .help(L10n.text("Save code as…"))
             }
-            .padding(.leading, 14).padding(.trailing, 6)
+            .padding(.leading, metrics.codeSize * 1.1).padding(.trailing, 6).padding(.vertical, 4)
             .disabled(streaming)
+            Rectangle().fill(palette.edge.color).frame(height: 1).accessibilityHidden(true)
             if failed {
                 Text(L10n.text("Could not save the code. Choose a new filename and try again."))
                     .desktopUIFont(.callout).foregroundStyle(.secondary).padding(.horizontal, 14)
@@ -131,34 +141,42 @@ struct ChatCodeView: View {
             if diagram, syntax == .mermaid, !streaming {
                 ChatMermaidView(source: source, canExport: canExport)
             } else {
-                // A single huge text view can exceed the lazy timeline's
-                // estimated height by tens of thousands of points. Keep the
-                // complete selectable source in its own bounded viewport.
-                let tall = preview.lazy.filter(\.isNewline).prefix(24).count == 24
-                ScrollView(tall ? [.horizontal, .vertical] : [.horizontal]) {
-                    let value = streaming ? AttributedString(preview) : highlighted ?? AttributedString(preview)
-                    Group {
-                        if selection != nil && !streaming { SelectionText(rich: value, style: .code) }
-                        else { Text(value) }
+                // Keep original tabs and terminators in the selectable storage.
+                // Wrap visually, including single long lines. Only the code
+                // region scrolls when it exceeds the bounded reading height.
+                let value = highlighted?.request == request ? highlighted?.value : nil
+                let estimate = ChatCodeViewport(source: source, metrics: metrics)
+                ScrollView(.vertical) {
+                    if streaming {
+                        Text(verbatim: source)
+                            .desktopCodeFont()
+                            .lineSpacing(ChatReadingMetrics.extraLineSpacing(
+                                font: .monospacedSystemFont(ofSize: metrics.codeSize, weight: .regular),
+                                target: metrics.codeLineHeight
+                            ))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measuredHeight = $0 }
+                    } else {
+                        SelectionText(rich: value ?? AttributedString(source), style: .code, canCopy: canExport)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measuredHeight = $0 }
                     }
-                    .desktopCodeFont()
-                    .lineSpacing(typography.codeSize * 0.24)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: true, vertical: tall)
-                    .padding(.horizontal, 14)
                 }
-                .frame(height: tall ? min(360, typography.codeSize * 20) : nil)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: estimate.height(measured: measuredHeight))
+                .padding(.horizontal, metrics.codeSize * 1.1)
+                .padding(.vertical, metrics.codeSize)
             }
         }
-        .padding(.top, 4).padding(.bottom, 12)
-        .background(palette.shade.color)
-        .clipShape(.rect(cornerRadius: 10))
+        .background(palette.shade.color.opacity(0.62))
+        .clipShape(.rect(cornerRadius: 12))
         .task(id: request) {
             highlighted = nil
             guard let request, syntax != .plain, syntax != .mermaid else { return }
             let value = await request.render()
-            if !Task.isCancelled { highlighted = value }
+            if !Task.isCancelled { highlighted = Highlight(request: request, value: value) }
         }
         .onChange(of: source) { reset() }
         .onChange(of: streaming) { reset() }
@@ -170,7 +188,6 @@ struct ChatCodeView: View {
         let picker = panel
         panel = nil
         picker?.cancel(nil)
-        highlighted = nil
         diagram = false
         failed = false
         saved = false
@@ -192,5 +209,20 @@ struct ChatCodeView: View {
             do { try ChatCodeSnippet.save(source, to: destination); saved = true }
             catch { failed = true }
         }
+    }
+}
+
+struct ChatCodeViewport {
+    let initial: CGFloat
+    let limit: CGFloat
+
+    init(source: String, metrics: ChatReadingMetrics) {
+        limit = min(360, ceil(metrics.codeLineHeight * 16))
+        let breaks = source.lazy.filter(\.isNewline).prefix(16).count
+        initial = ceil(metrics.codeLineHeight * CGFloat(breaks + 1))
+    }
+
+    func height(measured: CGFloat?) -> CGFloat {
+        min(limit, measured.flatMap { $0.isFinite && $0 > 0 ? ceil($0) : nil } ?? initial)
     }
 }
