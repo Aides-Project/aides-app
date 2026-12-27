@@ -44,12 +44,16 @@ extension ServerState {
                   item.cloudPreferenceRevision == basis.cloudPreferenceRevision else { throw invalid }
             if item.independentQuestion == true {
                 guard receipt.mode == .steer, item.cloudModel == nil else { throw invalid }
-                if let id = item.sideReplyID {
+                // A recorded dispatch without a response is an uncertain
+                // delivery. Preserve that state and never retry it as new.
+                if let id = item.sideDispatchID {
                     guard let call = context.calls[id], call.taskID == run.id, call.modelID == run.modelID,
-                          call.purpose == .reply, call.receivedAt != nil, id != request.steeredReplyID else { throw invalid }
-                }
+                          call.purpose == .reply, call.dispatchedAt != nil, id != request.steeredReplyID,
+                          item.sideReplyID == nil || (item.sideReplyID == id && call.receivedAt != nil)
+                    else { throw invalid }
+                } else if item.sideReplyID != nil { throw invalid }
                 if receipt.status == .applied && (item.sideReplyID == nil || receipt.answer == nil) { throw invalid }
-            } else if item.sideReplyID != nil { throw invalid }
+            } else if item.sideReplyID != nil || item.sideDispatchID != nil { throw invalid }
             switch receipt.mode {
             case .queue:
                 guard let child = receipt.queuedTaskID, links[child] == nil, receipt.progress == nil,
