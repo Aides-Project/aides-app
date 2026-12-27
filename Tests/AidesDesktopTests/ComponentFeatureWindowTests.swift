@@ -49,7 +49,12 @@ struct ComponentFeatureWindowTests {
         var texts = Set<String>()
         while let node = nodes.popLast(), seen.count < 800 {
             guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
+            // A shared cause now belongs to the affected switches. AppKit
+            // exposes SwiftUI's accessibilityHint as AXHelp, while titles
+            // and static text can also use AXTitle or AXValue.
             if let label = node.accessibilityLabel?() { texts.insert(label) }
+            if let title = node.accessibilityTitle?() { texts.insert(title) }
+            if let help = node.accessibilityHelp?() { texts.insert(help) }
             if let value = (node as? NSAccessibilityProtocol)?.accessibilityValue() as? String { texts.insert(value) }
             nodes += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
         }
@@ -153,6 +158,10 @@ struct ComponentFeatureWindowTests {
         }
         #expect(texts.contains(approval))
         #expect(!texts.contains(unknown))
+        #expect(texts.contains(ccText("Connectors", "连接器")))
+        #expect(texts.contains(ccText("Skills", "技能")))
+        #expect(texts.contains(ccText("Views", "视图")))
+        #expect(!texts.contains(ccText("Features", "功能")))
         #expect(!window.isVisible)
         let controls = switches(view)
         #expect(controls.count == 3)

@@ -89,7 +89,7 @@ import Testing
 
     var labels: [String] {
         nodes.flatMap { node in
-            [node.accessibilityLabel?(), node.accessibilityTitle?(),
+            [node.accessibilityLabel?(), node.accessibilityTitle?(), node.accessibilityHelp?(),
              (node as? NSAccessibilityProtocol)?.accessibilityValue() as? String].compactMap { $0 }
         }
     }
