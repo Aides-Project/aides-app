@@ -68,13 +68,60 @@ extension AccountHierarchyTests {
         let receipt = AccountActionReceipt(id: UUID(), local: .removed, cleanupPending: false,
             results: [.init(connection: a.id, provider: .unconfirmed)])
         let titles = request.receiptLabels(receipt)
-        #expect(titles[a.id]?.contains(a.id.accountTag) == true)
-        #expect(titles[a.id]?.contains(owner.name) == true)
-        #expect(titles[b.id] == nil)
+        #expect(titles.connections[a.id]?.contains(a.id.accountTag) == true)
+        #expect(titles.account?.contains(owner.name) == true)
+        #expect(titles.connections[b.id] == nil)
         let impact = AccountImpact(preview: UUID(), connections: 1, components: ["Mail"], areas: ["Work"],
             resourceSelections: 2, bindings: 2, plans: 0, drafts: 3, remoteReferences: 0, submissions: 0,
             checkpoints: 1, reviews: 5, oauth: 1, manual: 0)
         #expect(impact.cleanupCounts.map(\.count) == [3, 1, 5])
         #expect(impact.cleanupCounts.allSatisfy { !$0.title.contains(" · ") })
+    }
+}
+
+extension AccountHierarchyTests {
+    @Test func receiptNamesSurviveDoneAndCleanupOnlyWithinTheReviewedDisconnect() {
+        let workspace = UUID(), account = UUID(), connection = UUID(), installation = UUID(), preview = UUID()
+        func directory(_ status: AccountConnectionStatus, alias: String) -> WorkspaceAccountDirectory {
+            let link = AccountConnectionSummary(id: connection, installation: installation, component: "OneDrive",
+                entry: "files", declaration: "account", method: "oauth", name: "Files", scopes: ["read"],
+                owner: nil, paused: false, status: status, bindings: [])
+            let owner = WorkspaceAccountSummary(id: account, provider: "Microsoft", name: alias,
+                paused: false, category: .work, expectedExpiry: nil, reminderEnabled: false, connections: [link])
+            return .init(workspaceID: workspace, revision: status == .active ? 5 : 6, accounts: [owner])
+        }
+        let initial = directory(.active, alias: "University")
+        let request = AccountRetirementRequest(directory: initial, account: initial.accounts[0],
+                                               target: .connection(connection), remove: false)
+        let result = AccountActionReceipt.Outcome(connection: connection, provider: .unconfirmed)
+        let pending = AccountActionReceipt(id: preview, local: .disconnected, cleanupPending: true, results: [result])
+        let clean = AccountActionReceipt(id: preview, local: .disconnected, cleanupPending: false, results: [result])
+        var titles = AccountReceiptTitles()
+        #expect(titles.labels(pending, workspace: workspace).isEmpty)
+        titles.record(pending, reviewed: request)
+        titles.dismiss(pending)
+        let disconnected = directory(.disconnected, alias: "Renamed")
+        titles.reconcile([clean], directory: disconnected)
+        let names = titles.labels(clean, workspace: workspace)
+        #expect(names.account == "University (Microsoft)")
+        #expect(names.connections[connection] == "Files (OneDrive)")
+        #expect(titles.labels(clean, workspace: UUID()).isEmpty)
+        let other = AccountActionReceipt(id: UUID(), local: .disconnected, cleanupPending: false, results: [result])
+        #expect(titles.labels(other, workspace: workspace).isEmpty)
+        let changed = AccountActionReceipt(id: preview, local: .disconnected, cleanupPending: false,
+            results: [result, .init(connection: UUID(), provider: .manual)])
+        #expect(titles.labels(changed, workspace: workspace).isEmpty)
+        #expect(request.receiptLabels(changed).isEmpty)
+        titles.reconcile([clean], directory: directory(.active, alias: "Reconnected"))
+        #expect(titles.labels(clean, workspace: workspace).isEmpty)
+        titles.record(pending, reviewed: request)
+        let removal = AccountRetirementRequest(directory: disconnected, account: disconnected.accounts[0],
+                                              target: .connection(connection), remove: true)
+        let removed = AccountActionReceipt(id: UUID(), local: .removed, cleanupPending: false, results: [result])
+        titles.record(removed, reviewed: removal)
+        #expect(titles.labels(clean, workspace: workspace).isEmpty)
+        #expect(titles.labels(removed, workspace: workspace).account?.contains("Renamed") == true)
+        titles.dismiss(removed)
+        #expect(titles.labels(removed, workspace: workspace).isEmpty)
     }
 }

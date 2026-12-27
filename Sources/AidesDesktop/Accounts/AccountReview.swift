@@ -22,17 +22,18 @@ struct AccountRetirementRequest: Identifiable {
         }
     }
 
-    /// Retain only the reviewed titles for the immediate confirmation. A
-    /// historical receipt must never borrow names from a later authorization.
-    func receiptLabels(_ receipt: AccountActionReceipt) -> [UUID: String] {
+    /// Titles come from the reviewed directory, never a later authorization.
+    func receiptLabels(_ receipt: AccountActionReceipt) -> AccountReceiptLabels {
         let targets = Set(receipt.results.map(\.connection))
-        let accountName = account.managementLabel(in: directory.accounts)
-        var labels = [UUID: String]()
+        guard receipt.local == (remove ? .removed : .disconnected),
+              !targets.isEmpty, targets.count == receipt.results.count,
+              targets.isSubset(of: Set(choices.map(\.id))) else { return .init() }
+        if case .all = target, targets.count != choices.count { return .init() }
+        var connections = [UUID: String]()
         for row in choices where targets.contains(row.id) {
-            let connectionName = row.reviewLabel(in: account.connections)
-            labels[row.id] = accountName == connectionName ? accountName : accountName + "\n" + connectionName
+            connections[row.id] = row.reviewLabel(in: account.connections)
         }
-        return labels
+        return .init(account: account.managementLabel(in: directory.accounts), connections: connections)
     }
 
     func scope(selection: Set<UUID>) -> AccountActionScope? {
@@ -48,6 +49,63 @@ struct AccountRetirementRequest: Identifiable {
         }
         return AccountActionScope(workspace: directory.workspaceID, revision: directory.revision,
                                   account: account.id, connections: ids)
+    }
+}
+
+struct AccountReceiptLabels {
+    var account: String?
+    var connections = [UUID: String]()
+    var isEmpty: Bool { connections.isEmpty }
+}
+
+/// Transient presentation state for one Accounts pane. No names are persisted
+/// in a receipt. Reloads can confirm its scope but never supply a new title.
+struct AccountReceiptTitles {
+    private struct Review {
+        let workspace: UUID
+        let account: UUID
+        let local: AccountActionReceipt.Local
+        let titles: AccountReceiptLabels
+
+        func matches(_ receipt: AccountActionReceipt) -> Bool {
+            receipt.local == local && receipt.results.count == titles.connections.count &&
+                Set(receipt.results.map(\.connection)) == Set(titles.connections.keys)
+        }
+    }
+    private var reviews = [UUID: Review]()
+
+    mutating func record(_ receipt: AccountActionReceipt, reviewed request: AccountRetirementRequest) {
+        // The view calls this only after checking the server's preview ID and
+        // exact selected set. A removal erases earlier titles for these links.
+        reviews = reviews.filter { _, review in
+            review.local == .disconnected &&
+                (receipt.local != .removed || !receipt.results.contains { review.titles.connections[$0.connection] != nil })
+        }
+        let labels = request.receiptLabels(receipt)
+        guard !labels.isEmpty else { reviews[receipt.id] = nil; return }
+        reviews[receipt.id] = Review(workspace: request.directory.workspaceID, account: request.account.id,
+                                     local: receipt.local, titles: labels)
+    }
+
+    func labels(_ receipt: AccountActionReceipt, workspace: UUID) -> AccountReceiptLabels {
+        guard let review = reviews[receipt.id], review.workspace == workspace, review.matches(receipt) else { return .init() }
+        return review.titles
+    }
+
+    mutating func dismiss(_ receipt: AccountActionReceipt) {
+        if receipt.local == .removed { reviews[receipt.id] = nil }
+    }
+
+    mutating func reconcile(_ receipts: [AccountActionReceipt], directory: WorkspaceAccountDirectory) {
+        let rows = Dictionary(grouping: receipts, by: \.id)
+        reviews = reviews.filter { id, review in
+            guard review.workspace == directory.workspaceID, let matches = rows[id], matches.count == 1,
+                  let receipt = matches.first, review.matches(receipt) else { return false }
+            if review.local == .removed { return true }
+            guard let owner = directory.accounts.first(where: { $0.id == review.account }) else { return false }
+            let disconnected = Set(owner.connections.filter { $0.status == .disconnected }.map(\.id))
+            return disconnected.isSuperset(of: review.titles.connections.keys)
+        }
     }
 }
 
@@ -283,25 +341,30 @@ struct AccountImpactSummary: View {
 
 struct AccountReceiptView: View {
     let receipt: AccountActionReceipt
-    var labels: [UUID: String] = [:]
+    var labels = AccountReceiptLabels()
     let retry: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let account = labels.account {
+                Text(verbatim: account).desktopUIFont(.body, weight: .semibold)
+            }
             Text(receipt.local == .removed ? L10n.text("Removed from Aides.") : L10n.text("Disconnected on the workspace host."))
                 .desktopUIFont(.body, weight: .medium)
-            ForEach(receipt.results, id: \.connection) { result in
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: labels[result.connection] ??
-                        ccText("Connection #\(result.connection.accountTag)", "连接 #\(result.connection.accountTag)"))
-                        .desktopUIFont(.callout, weight: .medium)
-                    Text(verbatim: result.revocationLabel).desktopUIFont(.callout)
-                }.accessibilityElement(children: .combine)
-            }
             if receipt.cleanupPending {
                 Text(L10n.text("Credential cleanup is incomplete. Access is blocked.")).foregroundStyle(DesktopWarning())
                 Button(L10n.text("Retry credential cleanup"), action: retry)
                     .accessibilityIdentifier("account-retry-cleanup")
+            }
+            ForEach(receipt.results, id: \.connection) { result in
+                VStack(alignment: .leading, spacing: 3) {
+                    let title = labels.connections[result.connection] ??
+                        ccText("Connection #\(result.connection.accountTag)", "连接 #\(result.connection.accountTag)")
+                    if title != labels.account || receipt.results.count > 1 {
+                        Text(verbatim: title).desktopUIFont(.callout, weight: .medium)
+                    }
+                    Text(verbatim: result.revocationLabel).desktopUIFont(.callout)
+                }.accessibilityElement(children: .combine)
             }
         }
         .fixedSize(horizontal: false, vertical: true)

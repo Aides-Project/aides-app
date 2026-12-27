@@ -43,7 +43,7 @@ struct AccountsPane: View {
     @ViewState private var pause: ComponentConfirmation?
     @ViewState private var receipts = [AccountActionReceipt]()
     @ViewState private var latest: AccountActionReceipt?
-    @ViewState private var latestLabels = [UUID: String]()
+    @ViewState private var receiptTitles = AccountReceiptTitles()
     @ViewState private var receiptError = false
     @ViewState private var error: String?
     @ViewState private var actionFailed = false
@@ -188,8 +188,8 @@ struct AccountsPane: View {
                     if let latest {
                         receiptView(latest)
                         Button(L10n.text("Done")) {
+                            receiptTitles.dismiss(latest)
                             self.latest = nil
-                            latestLabels.removeAll()
                         }
                     }
                 }.id("account-page-start")
@@ -213,7 +213,7 @@ struct AccountsPane: View {
         .sheet(item: $retirement, onDismiss: reload) { request in
             AccountReviewSheet(request: request, client: client, devices: workspace.accountDevices) { result in
                 latest = result
-                latestLabels = request.receiptLabels(result)
+                receiptTitles.record(result, reviewed: request)
                 if result.local == .removed {
                     if case .all = request.target { returnToList = true }
                     else if case .connection = location?.destination { returnToList = true }
@@ -298,12 +298,12 @@ struct AccountsPane: View {
     }
 
     private func receiptView(_ row: AccountActionReceipt) -> some View {
-        AccountReceiptView(receipt: row, labels: row.id == latest?.id ? latestLabels : [:]) {
+        AccountReceiptView(receipt: row, labels: receiptTitles.labels(row, workspace: workspaceID)) {
             guard let revision = snapshot?.directory.revision else { return }
             Task {
                 do {
                     let result = try await client.retryCleanup(row, workspace: workspaceID, at: revision)
-                    if latest?.id != result.id { latestLabels.removeAll() }
+                    if let latest, latest.id != result.id { receiptTitles.dismiss(latest) }
                     latest = result
                 }
                 catch { actionFailed = true }
@@ -369,6 +369,7 @@ struct AccountsPane: View {
             do {
                 let rows = try await client.accountReceipts(workspace: workspaceID, at: current.directory.revision)
                 guard ticket == refresh, !Task.isCancelled else { return }
+                receiptTitles.reconcile(rows, directory: current.directory)
                 receipts = rows
                 if let latest, let newer = rows.first(where: { $0.id == latest.id }) { self.latest = newer }
                 receiptError = false
@@ -383,7 +384,7 @@ struct AccountsPane: View {
             snapshot = nil
             receipts = []
             latest = nil
-            latestLabels.removeAll()
+            receiptTitles = AccountReceiptTitles()
             pause = nil
             editingMetadata = false
             self.error = error is ComponentClient.DirectoryError

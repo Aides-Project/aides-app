@@ -139,14 +139,31 @@ import Testing
                                   filter: .constant(.all), select: { _ in })
                 }.formStyle(.desktopSettings).buttonStyle(.desktopFlat)
                 try await capture("system", system)
+                // The initiating pane knows the exact reviewed targets. A
+                // different client receives a redacted receipt only.
+                let disconnect = AccountRetirementRequest(directory: directory, account: school,
+                                                         target: .all, remove: false)
                 let receipt = AccountActionReceipt(id: UUID(), local: .disconnected, cleanupPending: true,
+                    results: school.connections.map { .init(connection: $0.id, provider: .unconfirmed) })
+                var titles = AccountReceiptTitles()
+                titles.record(receipt, reviewed: disconnect)
+                titles.dismiss(receipt)
+                let reviewed = titles.labels(receipt, workspace: workspaceID)
+                #expect(reviewed.connections.count == school.connections.count)
+                #expect(reviewed.account?.contains(school.name) == true)
+                @MainActor func report(_ receipt: AccountActionReceipt, labels: AccountReceiptLabels) -> some View {
+                    Form {
+                        Section {
+                            AccountReceiptView(receipt: receipt, labels: labels, retry: {})
+                        } header: { DesktopSectionHeader(L10n.text("Disconnects and removals")) }
+                    }.formStyle(.desktopSettings).buttonStyle(.desktopFlat)
+                }
+                try await capture("receipt", report(receipt, labels: reviewed))
+                let unknown = AccountActionReceipt(id: UUID(), local: .disconnected, cleanupPending: true,
                     results: [.init(connection: connection, provider: .unconfirmed), .init(connection: UUID(), provider: .manual)])
-                let report = Form {
-                    Section {
-                        AccountReceiptView(receipt: receipt, retry: {})
-                    } header: { DesktopSectionHeader(L10n.text("Disconnects and removals")) }
-                }.formStyle(.desktopSettings).buttonStyle(.desktopFlat)
-                try await capture("receipt", report)
+                let unverified = titles.labels(unknown, workspace: workspaceID)
+                #expect(unverified.isEmpty)
+                try await capture("receipt-unknown", report(unknown, labels: unverified))
             }
         }
     }
