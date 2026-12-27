@@ -1,0 +1,130 @@
+import AidesCore
+import SwiftUI
+
+/// Only the existing activation form can attest to its confirmed request.
+/// A catalog change (including a concurrent join) never fires this callback.
+struct AreaJoinCompletion: Sendable {
+    let verified: @MainActor @Sendable (ComponentJSON, ComponentSetupTarget) -> Void
+}
+
+extension EnvironmentValues {
+    @Entry var areaJoinCompletion: AreaJoinCompletion?
+}
+
+struct AreaJoinReview: View {
+    let workspace: Workspace
+    let area: Area
+    let client: ComponentClient
+    let item: ComponentJSON
+    let added: () -> Void
+    let close: () -> Void
+
+    @ViewState private var action: AreaComponentActivation?
+    @ViewState private var primary: ActivationFooterAction?
+    @ViewState private var dirty = false
+    @ViewState private var blocked = false
+    @ViewState private var discard: Bool?
+    @ViewState private var completed = false
+    @ViewState private var access: Access?
+
+    private struct AccessKey: Equatable {
+        let epoch: UUID
+        let activity: UUID
+        let revision: Int
+    }
+
+    private struct Access {
+        let key: AccessKey
+        let services: ComponentCapabilityServices
+        let pending: [ComponentJSON]?
+    }
+
+    init(workspace: Workspace, area: Area, client: ComponentClient, item: ComponentJSON,
+         added: @escaping () -> Void, close: @escaping () -> Void) {
+        self.workspace = workspace
+        self.area = area
+        self.client = client
+        self.item = item
+        self.added = added
+        self.close = close
+        _action = ViewState(initialValue: AreaComponentActivation(workspace: workspace, area: area,
+                                                                  client: client, item: item))
+    }
+
+    private var key: AccessKey {
+        .init(epoch: client.epoch, activity: client.activityStamp, revision: workspace.state.revision)
+    }
+
+    private var completion: AreaJoinCompletion {
+        AreaJoinCompletion { receipt, target in
+            guard !completed, action?.verified(receipt, for: target) == true else { return }
+            completed = true
+            added()
+        }
+    }
+
+    private func leave() {
+        guard !blocked, !client.busy, !completed else { return }
+        if dirty { discard = true } else { close() }
+    }
+
+    var body: some View {
+        let stamp = key
+        let access = self.access?.key == stamp ? self.access : nil
+        let candidate = action?.current
+        let eligible = candidate.map { AreaComponentActivation.canAdd(client: client, item: $0) } == true
+        let loading = client.revision == nil && client.message == nil
+        VStack(alignment: .leading, spacing: 0) {
+            PageHeading(action?.target.name ?? item.componentName,
+                        description: action?.target.subtitle(area: area.name) ?? area.name)
+                .padding(20)
+            Divider()
+            ZStack {
+                Form {
+                    // Preserve drafts during a subscription refresh, but
+                    // block stale actions until the current scope is known.
+                    if let action, eligible || loading {
+                        ComponentActivationSection(workspace: workspace, client: client, item: candidate ?? item,
+                                                   target: action.target, open: nil,
+                                                   services: access?.services ?? .init(), pending: access?.pending)
+                    } else {
+                        Text(client.message ?? ComponentActivationError.changed.localizedDescription)
+                            .foregroundStyle(DesktopWarning())
+                        Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }
+                    }
+                }
+                .formStyle(.desktopSettings)
+                .disabled(loading || client.busy || completed)
+                .opacity(loading ? 0 : 1)
+                .accessibilityHidden(loading)
+                .environment(\.componentSetupFooter, true)
+                .environment(\.areaJoinCompletion, completion)
+                if loading { ProgressView() }
+            }
+            Divider()
+            SettingsActions(alignment: .trailing) {
+                Button(L10n.text("Cancel"), action: leave)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("area-join-cancel")
+                if eligible, let primary, primary.target == action?.target, primary.area == area.id {
+                    primary.button
+                }
+            }
+            .disabled(blocked || client.busy || completed)
+            .padding(16)
+        }
+        .buttonStyle(.desktopFlat)
+        .onPreferenceChange(ActivationFooterKey.self) { primary = $0 }
+        .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $discard) { _ in close() }
+        .task(id: stamp) {
+            guard let candidate, eligible else { return }
+            let pending = try? await CenterAreaStatus.pending(client)
+            guard !Task.isCancelled, key == stamp, action?.current == candidate else { return }
+            self.access = Access(key: stamp, services: .init(), pending: pending)
+            let services = await ComponentCapabilityServices.load(item: candidate, client: client, workspace: workspace)
+            guard !Task.isCancelled, key == stamp, action?.current == candidate else { return }
+            self.access = Access(key: stamp, services: services, pending: pending)
+        }
+        .managementSheetSize()
+    }
+}
