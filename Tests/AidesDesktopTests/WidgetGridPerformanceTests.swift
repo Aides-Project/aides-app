@@ -52,6 +52,7 @@ struct WidgetGridPerformanceTests {
         var models = [String: WidgetFaceModel]()
         var requests = [String]()
         var mounted = Set<String>(), visited = Set<String>()
+        var titles = Set<String>()
         var maxMounted = 0
         var mounts = 0
 
@@ -105,7 +106,10 @@ struct WidgetGridPerformanceTests {
         var body: some View {
             if let grid = layout.grid {
                 WidgetGridViewport(layout: layout, grid: grid, geometry: .init(width: 784),
-                                   title: { session.models[$0]?.title ?? "" }) { item in
+                                   title: { id in
+                                       session.titles.insert(id)
+                                       return session.models[id]?.title ?? ""
+                                   }) { item in
                     if let model = session.models[item.id] {
                         WidgetFace(model: model)
                             .onAppear {
@@ -223,7 +227,9 @@ struct WidgetGridPerformanceTests {
         panel.orderFrontRegardless()
         defer { panel.close(); client.invalidate() }
         try await Task.sleep(for: .milliseconds(500))
-        let initialMounted = session.mounted.count
+        let initialCards = session.mounted
+        let initialMounted = initialCards.count
+        let initialMounts = session.mounts
         try #require(initialMounted > 0 && initialMounted < count && session.requests == ["catalog"])
         let driver = Driver(window: panel, rows: initial.rows)
         let notifications = NotificationCenter.default
@@ -247,18 +253,25 @@ struct WidgetGridPerformanceTests {
         driver.send(.leftMouseDragged, 492, 292)
         try await Task.sleep(for: .milliseconds(100))
         try #require(session.requests == ["catalog"])
+        // Sample before release. It is legitimate to mount real panels at
+        // the new scroll position immediately after the drag has ended.
+        let previewed = session.titles.union(initialCards).count
+        let dragMounts = session.mounts - initialMounts
+        let newPanels = session.visited.subtracting(initialCards).count
         driver.send(.leftMouseUp, 492, 292)
         let interrupted = driver.lostFocus
         try await Task.sleep(for: .milliseconds(500))
         print("WidgetGridPerformance count=\(count) rate=\(rate) screenMax=\(screen.maximumFramesPerSecond)",
               report, "focusLost=\(interrupted) initial=\(initialMounted) maxMounted=\(session.maxMounted) mounts=\(session.mounts)",
+              "previewed=\(previewed) newPanels=\(newPanels) dragMounts=\(dragMounts)",
               "visited=\(session.visited.count) duringRequests=\(during) actions=\(session.requests)")
         if interrupted {
             try #require(session.requests == ["catalog"] && layout.grid == initial)
             Issue.record("Focus loss cancelled the drag. Repeat with an uninterrupted desktop session.")
             return
         }
-        try #require(session.visited.count > initialMounted && session.maxMounted <= 20)
+        try #require(previewed > initialMounted && previewed >= count * 3 / 4)
+        try #require(dragMounts == 0 && newPanels == 0 && session.maxMounted <= 20)
         try #require(session.requests == ["catalog", "widgetLayout", "catalog"])
         try #require(!layout.busy && layout.canUndo && layout.grid != initial)
     }
