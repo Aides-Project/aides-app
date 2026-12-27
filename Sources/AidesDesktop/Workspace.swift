@@ -1287,10 +1287,18 @@ final class Workspace {
         return true
     }
 
+    /// These explicit host conflicts offer a different submission, never a
+    /// change to the current request. Other errors keep their normal review.
+    enum FollowUpAlternative: String {
+        case question = "Queue the separate question or send it when this task finishes."
+        case lastReply = "The last reply is in progress. Queue this message or send it after the task finishes."
+    }
+
     /// No fallback to /messages, and no retry on a lost acknowledgement.
     /// A subsequent explicit retry reuses the same request ID after readback.
     func sendFollowUp(_ text: String, to target: ChatFollowUpTarget, mode: ChatFollowUpMode,
-                      review: ChatFollowUpReview? = nil, retryID: UUID? = nil) async -> Bool {
+                      review: ChatFollowUpReview? = nil, retryID: UUID? = nil,
+                      offer: ((FollowUpAlternative) -> Void)? = nil) async -> Bool {
         var sent = false
         await perform {
             let session = try authenticated()
@@ -1332,6 +1340,10 @@ final class Workspace {
                 try await update(chatRoutes.path(.followUp,in:id),body)
             } catch let ServerError.response(status, message) where (400..<500).contains(status) {
                 pendingFollowUps[id] = nil
+                if status == 409, mode == .steer, let offer, let alternative = FollowUpAlternative(rawValue: message) {
+                    offer(alternative)
+                    return
+                }
                 throw ServerError.response(status:status, message:message)
             } catch {
                 try requireCurrentSession(session)

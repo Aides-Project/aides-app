@@ -19,7 +19,7 @@ struct ChatView: View {
     @ViewState private var contextRequest: ContextRequest?
     @AppStorage(ChatFollowUpMode.preferenceKey) private var followUpMode = ChatFollowUpMode.initial
     @ViewState private var sendingFollowUp = false
-    @ViewState private var unconfirmedFollowUp = false
+    @ViewState private var rejectedFollowUp: (target: ChatFollowUpTarget, offer: Workspace.FollowUpAlternative?)?
     @ViewState private var followUpReview: ChatFollowUpReview?
 
     private struct ContextRequest: Identifiable {
@@ -455,14 +455,26 @@ struct ChatView: View {
             }
             if let delivery = workspace.pendingFollowUps[chat.id], !sendingFollowUp {
                 recovery(for: delivery, target: target)
-            } else if sendingFollowUp || unconfirmedFollowUp || active != nil {
-                followUpNotice(target, mode: mode)
-            } else if pendingReply != nil {
-                Text(L10n.text("Waiting to start. Open the queue to withdraw a message."))
-                    .desktopUIFont(.caption)
-                    .foregroundStyle(DesktopSecondary())
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("chat-follow-up-waiting")
+            } else {
+                if let rejectedFollowUp {
+                    let offer = rejectedFollowUp.target == target ? rejectedFollowUp.offer : nil
+                    let label = offer.map { L10n.lookup($0.rawValue) } ?? L10n.text("Message not sent. Your draft was kept.")
+                    Text(verbatim: label)
+                        .desktopUIFont(.callout)
+                        .foregroundStyle(DesktopWarning())
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityLabel(label)
+                        .accessibilityIdentifier("chat-follow-up-rejected")
+                }
+                if sendingFollowUp || active != nil {
+                    followUpNotice(target, mode: mode)
+                } else if pendingReply != nil {
+                    Text(L10n.text("Waiting to start. Open the queue to withdraw a message."))
+                        .desktopUIFont(.caption)
+                        .foregroundStyle(DesktopSecondary())
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("chat-follow-up-waiting")
+                }
             }
             ChatComposerInput(
                 text: $draft, placeholder: target == nil ? L10n.text("Message Aides ...") : mode.placeholder,
@@ -472,7 +484,7 @@ struct ChatView: View {
                 presentSelection: { editor.save(); textRequest = $0 }
             )
                 .sheet(item: $textRequest, onDismiss: editor.restore) { SelectionSheet(request: $0) }
-                .onChange(of: draft) { textRequest = nil; unconfirmedFollowUp = false }
+                .onChange(of: draft) { textRequest = nil; rejectedFollowUp = nil }
                 .padding(.vertical, 4)
                 .padding(.horizontal, 3)
             if modelPrompt == .ready, let selectedModel, !selectedModel.kind.isLocal || !workspace.isLocalMode {
@@ -562,7 +574,7 @@ struct ChatView: View {
     }
 
     private func clearAttempt(_ delivery: ChatFollowUpDelivery) {
-        unconfirmedFollowUp = false
+        rejectedFollowUp = nil
         if delivery.matches(draft, in: chat) { draft = "" }
     }
 
@@ -570,8 +582,6 @@ struct ChatView: View {
         let message: String
         if sendingFollowUp {
             message = L10n.text("Waiting for delivery confirmation…")
-        } else if unconfirmedFollowUp {
-            message = L10n.text("Delivery unconfirmed. Check the conversation before sending again.")
         } else if ChatSession(workspace) == nil {
             message = L10n.text("Reconnect to send a follow-up.")
         } else if !workspace.state.supportsChatFollowUps || workspace.currentWorkspaceID == nil {
@@ -804,14 +814,17 @@ struct ChatView: View {
                                 review: ChatFollowUpReview? = nil, retryID: UUID? = nil) {
         let original = draft
         sendingFollowUp = true
-        unconfirmedFollowUp = false
+        rejectedFollowUp = nil
         Task {
             defer { sendingFollowUp = false }
             guard session == ChatSession(workspace), plainTextOnly else { return }
-            let accepted = await workspace.sendFollowUp(original, to: target, mode: mode, review: review, retryID: retryID)
+            var offer: Workspace.FollowUpAlternative?
+            let accepted = await workspace.sendFollowUp(original, to: target, mode: mode, review: review, retryID: retryID) {
+                offer = $0
+            }
             guard draft == original else { return }
             if accepted { draft = "" }
-            else { unconfirmedFollowUp = true }
+            else if workspace.pendingFollowUps[chat.id] == nil { rejectedFollowUp = (target, offer) }
         }
     }
 
