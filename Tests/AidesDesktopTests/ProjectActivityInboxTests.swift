@@ -164,6 +164,8 @@ struct ProjectActivityInboxTests {
             #expect(inbox.history.map { $0.text("status") } == ["ok", "failed"])
             #expect(inbox.history.map { $0["timestamp"]?.intValue } == [Int(host.requested), Int(host.requested) - 45])
             let recent = try #require(inbox.history.first)
+            #expect(recent.text("boundSource") == "Calendar")
+            #expect(recent["review"] == nil && recent["arguments"] == nil)
             #expect(inbox.historyTitle(recent.updating("operation", .string(raw))) == raw)
             host.client.invalidate()
             #expect(inbox.operationTitle(row) == nil && inbox.historyTitle(recent) == "create")

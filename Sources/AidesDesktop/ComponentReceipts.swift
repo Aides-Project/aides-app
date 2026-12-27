@@ -131,8 +131,13 @@ final class ComponentReceiptInbox {
                 guard row.text("area") == area.uuidString, ["ok", "denied", "failed", "cancelled"].contains(row.text("status")),
                       let page = bindings[row.text("binding")], page.flag("enabled"), matches(row, page),
                       ["view", "widget"].contains(page.text("kind")), let version = page["version"]?.intValue,
-                      row["version"]?.intValue == version, !client.pagePresentation(page).needsReview else { return nil }
+                      row["version"]?.intValue == version else { return nil }
+                let projection = client.pagePresentation(page)
+                guard !projection.needsReview else { return nil }
+                // The host omits other devices’ arguments and results. Only
+                // show the already authorized source for this exact binding.
                 return row.updating("source", .string(client.entryTitle(page, localized: false)))
+                    .updating("boundSource", .string(projection.sourceSummary))
             }
             automations = response.items("rules").filter { row in
                 guard project == nil, row["project"] == nil, row.text("area") == area.uuidString, let source = bindings[row.text("binding")],
@@ -591,8 +596,11 @@ struct ComponentReceipts: View {
     private func result(_ row: ComponentJSON) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: inbox?.historyTitle(row) ?? row.text("operation")).desktopUIFont(.body, weight: .medium)
-            Text(verbatim: row.text("source")).desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
             Text(verbatim: ComponentReceiptInbox.resultLabel(row))
+            Text(verbatim: row.text("source")).desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
+            if !row.text("boundSource").isEmpty, row.text("boundSource") != row.text("source") {
+                Text(verbatim: row.text("boundSource")).desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
+            }
             if let time = row["timestamp"]?.intValue {
                 requestTime(Date(timeIntervalSince1970: Double(time)))
             }
