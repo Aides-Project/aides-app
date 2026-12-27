@@ -120,13 +120,18 @@ struct ChatMessageBlocks: View {
     }
 
     @ViewBuilder private func row(_ block: MessageBlock) -> some View {
-        if block.kind == "markdown", let source = block.text, !source.isEmpty, block.artifact == nil {
-            let index = sources?.scope == ChatSourceScope(workspace, message.id) ? sources?.index : nil
-            if index?.withdrawn(block) == true {
-                Text(L10n.text("This source is no longer available.")).foregroundStyle(.secondary)
-            } else if let entry = index?[block] {
+        let index = block.hasSourcePin && sources?.scope == ChatSourceScope(workspace, message.id) ? sources?.index : nil
+        if block.hasSourcePin && index?.withdrawn(block) != false {
+            Text(index == nil ? ccText("Source not verified.", "尚未核验来源。") :
+                L10n.text("This source is no longer available.")).foregroundStyle(.secondary)
+                .accessibilityIdentifier("chat-source-withheld")
+        } else if block.kind == "markdown", let source = block.text, !source.isEmpty, block.artifact == nil {
+            if let entry = index?[block] {
                 ChatSourceButton(workspace: workspace, messageID: message.id, entry: entry, inline: true) {
-                    ChatCitedParagraph(block: block)
+                    ChatCitedParagraph(block: block) {
+                        sources?.scope == ChatSourceScope(workspace, message.id) &&
+                            sources?.index?.withdrawn(block) == false
+                    }
                 }
                 .id(ChatBlockScope(workspace, chat, message, block))
                 .chatReadingEdges(first: block.id.hasSuffix(":excerpt") ? .rich : .paragraph,
@@ -209,7 +214,7 @@ struct ChatBlockScope: Hashable {
         kind = block.kind
         artifactID = block.artifact?.id
         artifactRevision = block.artifact?.revision
-        let restricted = block.artifact != nil || ChatBlockKind(rawValue: kind)?.requiresLiveScope == true
+        let restricted = block.hasSourcePin || block.artifact != nil || ChatBlockKind(rawValue: kind)?.requiresLiveScope == true
         accessRevision = restricted ? workspace.state.revision : nil
     }
 }
@@ -222,10 +227,12 @@ struct ChatBlockContext {
     let block: MessageBlock
     let scope: ChatBlockScope
     let lifetime: ChatBlockLifetime
+    private let sources: ChatSources?
     private(set) var isExpanded = false
 
     init(workspace: Workspace, chat: Chat, message: Message, block: MessageBlock,
-         scope: ChatBlockScope, lifetime: ChatBlockLifetime) {
+         scope: ChatBlockScope, lifetime: ChatBlockLifetime, sources: ChatSources? = nil) {
+        self.sources = sources
         self.workspace = workspace
         self.chat = chat
         self.message = message
@@ -258,7 +265,12 @@ struct ChatBlockContext {
     }
 
     var fallback: some View { ChatBlockFallback(block: block) }
-    var isVisible: Bool { lifetime.visible }
+    var isVisible: Bool {
+        guard lifetime.visible else { return false }
+        guard block.hasSourcePin else { return true }
+        return sources?.scope == ChatSourceScope(workspace, message.id) &&
+            sources?.index?.withdrawn(block) == false
+    }
 
     /// A client-side stale-result guard, never a substitute for host checks.
     var isCurrent: Bool {
@@ -310,6 +322,7 @@ final class ChatBlockLifetime {
 /// A tall message may span several viewports. Keep a measured placeholder so
 /// scrolling past it can release expensive resources without collapsing the row.
 private struct ChatBlockSlot: View {
+    @Environment(\.chatSources) private var sources
     @Environment(\.desktopTypography) private var typography
     let workspace: Workspace
     let chat: Chat
@@ -327,12 +340,14 @@ private struct ChatBlockSlot: View {
         VStack(alignment: .leading, spacing: 0) {
             if let lifetime {
                 let context = ChatBlockContext(workspace: workspace, chat: chat, message: message, block: block,
-                                               scope: scope, lifetime: lifetime)
+                                               scope: scope, lifetime: lifetime, sources: sources)
                 Group {
                     if !context.isVisible || (scope.accessRevision != nil && !context.isCurrent) {
                         VStack(alignment: .leading, spacing: 4) {
-                            let pages = ChatGallerySequence.items(from: block, in: message)
-                            ForEach(pages.isEmpty ? [block] : pages) { ChatBlockFallback(block: $0) }
+                            if !block.hasSourcePin {
+                                let pages = ChatGallerySequence.items(from: block, in: message)
+                                ForEach(pages.isEmpty ? [block] : pages) { ChatBlockFallback(block: $0) }
+                            }
                             Text(scope.session == nil ? ccText("Check the workspace connection.", "请检查工作区连接。") :
                                 ccText("Content unavailable. Check access or expiry.", "内容不可用，请检查权限或有效期。"))
                                 .desktopUIFont(.caption)

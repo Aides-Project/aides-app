@@ -24,6 +24,8 @@ struct ChatCitationIndex {
 
     private(set) var entries = [Entry]()
     private var anchors = [String: String]()
+    private var authorized = [String: String]()
+    private var aliases = [String: Set<String>]()
     var count: Int { entries.count { $0.number != nil } }
 
     init(_ response: ChatCitationTrace, blocks: [MessageBlock]) {
@@ -35,12 +37,23 @@ struct ChatCitationIndex {
         }
         var ordered = [ContextCitation]()
         var paragraph = [String: ContextCitation]()
-        for block in blocks where block.kind == "markdown" && block.artifact == nil && block.payload == nil {
-            guard let key = response.anchors[block.id], block.id.hasPrefix("src1:\(key):"),
-                  block.id.hasSuffix(":excerpt") || block.id.hasSuffix(":summary"),
+        var allowed = [String: ContextCitation]()
+        for block in blocks {
+            guard let key = block.sourcePinKey,
                   let source = unique.first(where: { $0.kind == .reference && $0.id == key }) else { continue }
-            ordered.append(source)
-            paragraph[block.id] = source
+            let sentence = block.kind == "markdown" &&
+                (block.id.hasSuffix(":excerpt") || block.id.hasSuffix(":summary"))
+            // Pre-displayPins hosts verified exact anchors only. A live
+            // reference alone does not authorize any of its cached blocks.
+            if let pins = response.displayPins {
+                guard pins[block.id] == key else { continue }
+            } else if !sentence { continue }
+            if sentence {
+                guard block.artifact == nil, block.payload == nil, response.anchors[block.id] == key else { continue }
+                ordered.append(source)
+                paragraph[block.id] = source
+            }
+            allowed[block.id] = source
         }
         ordered += unique.filter { $0.kind == .reference }
         ordered += unique.filter { $0.kind != .reference }
@@ -51,9 +64,15 @@ struct ChatCitationIndex {
             indices[identity] = entries.count
             entries.append(Entry(source: source, number: source.kind == .reference ? entries.count + 1 : nil))
         }
+        for source in unique {
+            guard let index = indices[Identity(kind: source.kind, location: source.location)] else { continue }
+            aliases[entries[index].id, default: []].insert(source.id)
+        }
         for block in blocks {
-            guard let source = paragraph[block.id],
+            guard let source = allowed[block.id],
                   let index = indices[Identity(kind: source.kind, location: source.location)] else { continue }
+            authorized[block.id] = entries[index].id
+            guard paragraph[block.id] != nil else { continue }
             anchors[block.id] = entries[index].id
             if block.id.hasSuffix(":excerpt") { entries[index].excerpt = block.fallback }
         }
@@ -65,7 +84,21 @@ struct ChatCitationIndex {
     }
 
     func withdrawn(_ block: MessageBlock) -> Bool {
-        anchors[block.id] != nil && self[block] == nil
+        guard block.hasSourcePin else { return false }
+        guard let key = authorized[block.id] else { return true }
+        return !entries.contains { $0.id == key }
+    }
+
+    func keys(for entry: Entry) -> Set<String> { aliases[entry.id] ?? [entry.id] }
+
+    mutating func suppress(keys: Set<String>, pins: Set<String>) {
+        let hidden = Set(entries.filter { !self.keys(for: $0).isDisjoint(with: keys) }.map(\.id))
+        entries.removeAll { hidden.contains($0.id) }
+        for pin in pins {
+            if let key = anchors.removeValue(forKey: pin), pin.hasSuffix(":excerpt"),
+               let index = entries.firstIndex(where: { $0.id == key }) { entries[index].excerpt = nil }
+            authorized[pin] = nil
+        }
     }
 
     mutating func revoke(_ entry: Entry) {
@@ -73,14 +106,84 @@ struct ChatCitationIndex {
     }
 }
 
+extension MessageBlock {
+    var hasSourcePin: Bool { id.hasPrefix("src1:") }
+
+    var sourcePinKey: String? {
+        guard hasSourcePin else { return nil }
+        let fields = id.split(separator: ":", omittingEmptySubsequences: false)
+        guard fields.count == 4, !fields[2].isEmpty, !fields[3].isEmpty else { return nil }
+        return String(fields[1])
+    }
+}
+
+/// Negative decisions survive lazy row recycling and apply to all open
+/// windows sharing this workspace. Do not cache text or positive grants.
+@MainActor @Observable
+final class ChatSourceRevocations {
+    private struct Denied {
+        var keys = Set<String>()
+        var pins = Set<String>()
+    }
+    private var denied = [ChatSourceScope: Denied]()
+
+    func record(_ scope: ChatSourceScope, keys: Set<String> = [], pins: Set<String> = []) {
+        guard !keys.isEmpty || !pins.isEmpty else { return }
+        denied = denied.filter { $0.key.session == scope.session && $0.key.revision == scope.revision &&
+            $0.key.workspaceID == scope.workspaceID }
+        denied[scope, default: Denied()].keys.formUnion(keys)
+        denied[scope, default: Denied()].pins.formUnion(pins)
+    }
+
+    func applying(to value: ChatCitationIndex, in scope: ChatSourceScope) -> ChatCitationIndex {
+        guard let denial = denied[scope] else { return value }
+        var result = value
+        result.suppress(keys: denial.keys, pins: denial.pins)
+        return result
+    }
+}
+
 @MainActor @Observable
 final class ChatSources {
-    var scope: ChatSourceScope?
-    var index: ChatCitationIndex?
+    private(set) var scope: ChatSourceScope?
+    private var resolved: ChatCitationIndex?
+    private var revocations: ChatSourceRevocations?
+    private(set) var generation = UUID()
+
+    var index: ChatCitationIndex? {
+        guard let scope, let resolved, let revocations else { return nil }
+        return revocations.applying(to: resolved, in: scope)
+    }
+
+    func install(_ response: ChatCitationTrace, blocks: [MessageBlock], in workspace: Workspace,
+                 scope: ChatSourceScope, generation: UUID) {
+        guard self.generation == generation, scope.session != nil,
+              scope == ChatSourceScope(workspace, scope.message) else { return }
+        let index = ChatCitationIndex(response, blocks: blocks)
+        let missing = blocks.filter(index.withdrawn)
+        let live = Set(response.trace.sources.filter { $0.kind == .reference }.map(\.id))
+        workspace.sourceRevocations.record(scope, keys: Set(missing.compactMap(\.sourcePinKey)).subtracting(live),
+                                            pins: Set(missing.map(\.id)))
+        self.scope = scope
+        revocations = workspace.sourceRevocations
+        resolved = index
+    }
+
+    func contains(_ entry: ChatCitationIndex.Entry, in scope: ChatSourceScope) -> Bool {
+        self.scope == scope && index?.entries.contains { ChatCitation.matches($0.source, expected: entry.source) } == true
+    }
+
+    func allowsCopy(_ message: Message, in workspace: Workspace) -> Bool {
+        guard let blocks = message.presentation?.blocks, blocks.contains(where: \.hasSourcePin) else { return true }
+        guard scope == ChatSourceScope(workspace, message.id), let index else { return false }
+        return !blocks.contains(where: index.withdrawn)
+    }
 
     func clear() {
+        generation = UUID()
         scope = nil
-        index = nil
+        resolved = nil
+        revocations = nil
     }
 }
 

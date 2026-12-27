@@ -98,9 +98,7 @@ struct ChatSourceButton<Label: View>: View {
         .managementFocusRestore(coveredBy: opened != nil)
         .sheet(isPresented: Binding(get: { opened != nil }, set: { if !$0 { opened = nil } })) {
             if let opened {
-                ChatSourcePanel(workspace: workspace, scope: opened, entry: entry) {
-                    if sources?.scope == opened { sources?.index?.revoke(entry) }
-                }
+                ChatSourcePanel(workspace: workspace, scope: opened, entry: entry, sources: sources)
                 .managementSheetSize()
                 .environment(\.chatCitationMarker, nil)
                 .environment(\.chatMemoryEntry, nil)
@@ -114,7 +112,7 @@ struct ChatSourceButton<Label: View>: View {
 
     private func show(_ scope: ChatSourceScope) {
         guard scope.session != nil, scope == ChatSourceScope(workspace, messageID),
-              sources?.scope == scope else { return }
+              sources?.contains(entry, in: scope) == true else { return }
         opened = scope
     }
 }
@@ -123,13 +121,16 @@ private struct ChatSourcePanel: View {
     let workspace: Workspace
     let scope: ChatSourceScope
     let entry: ChatCitationIndex.Entry
-    let revoked: () -> Void
+    let sources: ChatSources?
     @Environment(\.dismiss) private var dismiss
     @ViewState private var result: (ContextCitation, ChatSourceEvidence)?
     @ViewState private var readFailed = false
     @ViewState private var retry = 0
 
-    private var current: Bool { scope.session != nil && scope == ChatSourceScope(workspace, scope.message) }
+    private var current: Bool {
+        scope.session != nil && scope == ChatSourceScope(workspace, scope.message) &&
+            sources?.contains(entry, in: scope) == true
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -220,7 +221,10 @@ private struct ChatSourcePanel: View {
 
     private func expire() {
         result = nil
-        revoked()
+        if scope == ChatSourceScope(workspace, scope.message) {
+            let keys = sources?.index?.keys(for: entry) ?? [entry.id]
+            workspace.sourceRevocations.record(scope, keys: keys)
+        }
         dismiss()
     }
 
@@ -268,6 +272,7 @@ private struct ChatSourcePanel: View {
 /// the original characters keeps links, math and other quoted markup inert.
 struct ChatCitedParagraph: View {
     let block: MessageBlock
+    var canCopy: @MainActor () -> Bool = { true }
     @Environment(\.desktopTypography) private var typography
     @Environment(\.desktopPalette) private var palette
 
@@ -277,7 +282,8 @@ struct ChatCitedParagraph: View {
         let paragraph = ChatMarkdownDocument.Block(components: [], ancestors: quoted ? [.quote] : [])
         ChatMarkdownContainer(block: paragraph, metrics: metrics) {
             SelectionText(rich: AttributedString(block.fallback), headingSize: metrics.bodySize, weight: .regular,
-                          lineHeight: metrics.bodyLineHeight, foreground: quoted ? palette.secondary.color : palette.text.color)
+                          lineHeight: metrics.bodyLineHeight, foreground: quoted ? palette.secondary.color : palette.text.color,
+                          canCopy: canCopy)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .chatReadingSection(0)

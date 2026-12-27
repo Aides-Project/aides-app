@@ -494,8 +494,7 @@ struct UsedContext: View {
     var body: some View {
         let scope = ChatSourceScope(workspace, message.id)
         let blocks = message.presentation?.blocks ?? []
-        let inline = blocks.contains { $0.kind == "markdown" && $0.id.hasPrefix("src1:") &&
-            ($0.id.hasSuffix(":summary") || $0.id.hasSuffix(":excerpt")) }
+        let inline = blocks.contains(where: \.hasSourcePin)
         let request = Request(message: message.id, session: scope.session, active: expanded || inline ? scope : nil,
                               revision: message.presentation?.revision, retryID: retryID)
         let index = sources.scope == scope ? sources.index : nil
@@ -533,26 +532,46 @@ struct UsedContext: View {
             }
         }
         .task(id: request) {
+            guard !Task.isCancelled else { return }
             trace = nil
             sources.clear()
+            let generation = sources.generation
             failed = false
-            guard !workspace.isPreview, request.session != nil else { hasContext = false; return }
-            let value: ChatCitationTrace? = try? await workspace.authenticated().get(
-                ["context", "trace", message.id.uuidString], query: [URLQueryItem(name: "display", value: "citation")])
-            guard !Task.isCancelled, request.session == ChatSession(workspace) else { return }
-            guard let value else { hasContext = false; failed = true; return }
-            let index = ChatCitationIndex(value, blocks: blocks)
+            guard request.session != nil, !workspace.isPreview || request.session?.lease != nil else {
+                hasContext = false
+                return
+            }
+            let value: ChatCitationTrace
+            do {
+                value = try await workspace.authenticated().get(
+                    ["context", "trace", message.id.uuidString], query: [URLQueryItem(name: "display", value: "citation")])
+            } catch {
+                guard !Task.isCancelled, generation == sources.generation,
+                      request.session == ChatSession(workspace) else { return }
+                if case ServerError.response(status: 404, message: _) = error,
+                   request.active == ChatSourceScope(workspace, message.id) {
+                    workspace.sourceRevocations.record(scope, keys: Set(blocks.compactMap(\.sourcePinKey)))
+                }
+                hasContext = false
+                failed = true
+                return
+            }
+            guard !Task.isCancelled, generation == sources.generation, request.session == ChatSession(workspace) else { return }
+            let index: ChatCitationIndex
+            if let active = request.active {
+                guard active == ChatSourceScope(workspace, message.id) else { return }
+                sources.install(value, blocks: blocks, in: workspace, scope: active, generation: generation)
+                guard let live = sources.index else { return }
+                index = live
+                trace = value.trace
+            } else {
+                // Ordinary collapsed rows keep only presence and count.
+                index = ChatCitationIndex(value, blocks: blocks)
+            }
             let other = !value.trace.omissions.isEmpty || value.trace.calls > 1 ||
                 value.trace.attachmentLabels?.isEmpty == false
             referenceCount = index.count
             hasContext = !index.entries.isEmpty || other
-            // Ordinary collapsed rows keep only a presence bit. Only the two
-            // host-backed paragraph types also need live inline references.
-            if request.active == ChatSourceScope(workspace, message.id) {
-                sources.scope = scope
-                sources.index = index
-                trace = value.trace
-            }
         }
         .onDisappear { trace = nil; sources.clear(); expanded = false }
     }

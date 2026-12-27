@@ -6,6 +6,7 @@ import Observation
 @Observable
 final class Workspace {
     var state = AppState()
+    let sourceRevocations = ChatSourceRevocations()
     @ObservationIgnored private var privateExpiry: Task<Void,Never>?
     private(set) var address = ServerEndpoint.localAddress
     let deviceName = Host.current().localizedName ?? "Mac"

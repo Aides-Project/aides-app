@@ -874,15 +874,14 @@ private struct ChatTranscriptMessage: View {
     @ViewState private var sources = ChatSources()
 
     private var hasWithdrawnSource: Bool {
-        guard let blocks = message.presentation?.blocks, let index = sources.index else { return false }
-        return blocks.contains(where: index.withdrawn)
+        !sources.allowsCopy(message, in: workspace)
     }
 
     private var memory: ChatMemoryEntry? {
-        guard !streaming, message.role != .system, message.privateReplyExpiry == nil,
+        guard !streaming, !hasWithdrawnSource, message.role != .system, message.privateReplyExpiry == nil,
               message.handoff == nil, target.session != nil else { return nil }
         return ChatMemoryEntry(fields: fields) { excerpt in
-            guard target.current(in: workspace, message: message) else { return }
+            guard !hasWithdrawnSource, target.current(in: workspace, message: message) else { return }
             remember(ChatMemoryReview(message: message, excerpt: excerpt))
         }
     }
@@ -905,7 +904,7 @@ private struct ChatTranscriptMessage: View {
                 Button(L10n.text("Remember…"), action: memory.reviewCurrent)
                 if canReference {
                     Button(L10n.text("Reference one message")) {
-                        guard target.current(in: workspace, message: message) else { return }
+                        guard !hasWithdrawnSource, target.current(in: workspace, message: message) else { return }
                         reference()
                     }.disabled(!canReview)
                 }
