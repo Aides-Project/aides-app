@@ -179,7 +179,7 @@ def score(args):
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser()
-    sub = p.add_subparsers(required=True)
+    sub = p.add_subparsers(required=True, dest="mode")
     for mode in ("export", "plan"):
         x = sub.add_parser(mode)
         x.add_argument("--repo", type=Path, required=True)

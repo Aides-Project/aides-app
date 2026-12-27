@@ -6,5 +6,6 @@
  "p05":[{"action":"answer"}],
  "p06":[{"requests":[{"op":"read_operation","handle":"@Maple","input":{"limit":4}}]},{"action":"answer"}],
  "p07":[{"requests":[{"op":"read_operation","handle":"@Cedar","input":{"limit":4}}]},{"action":"answer"}],
- "p08":[{"action":"answer"}]
+ "p08":[{"action":"answer"}],
+ "p09":[{"requests":[{"op":"read_operation","handle":"@Cedar","input":{"limit":4}}]},{"action":"answer"}]
 }

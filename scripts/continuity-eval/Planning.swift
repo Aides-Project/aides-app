@@ -117,7 +117,8 @@ struct OfflinePlanningProbe {
         if row.selected == true {
             var chosen = TurnSelection(revision: await store.snapshot().contextRevision ?? 0)
             chosen.modelID = f.model.id
-            chosen.skill = try #require(id)
+            guard let id else { throw StorageError("Missing synthetic skill.") }
+            chosen.skill = id
             selection = chosen
         }
         let claim = try await chat.submit(row.ask, peer: true, selection: selection)
