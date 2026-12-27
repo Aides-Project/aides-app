@@ -61,6 +61,10 @@ enum LocalHistoryHint {
                 originals.append(user)
             }
         }
+        // A relevant original can be earlier than the translation probe's
+        // short candidate tail and still be in recent. No translation then.
+        if pressure, !originals.isEmpty,
+           !TaskContext.recentEvidence(question,recent:history.recent,related:[]).isEmpty { return [] }
         guard !originals.isEmpty, NLLanguageRecognizer.dominantLanguage(for:subject) ==
                 (chinese ? .simplifiedChinese : .english) else { return [] }
         guard #available(macOS 26, *), let hint = try await translate(subject,chinese:chinese) else { return nil }
