@@ -76,7 +76,8 @@ extension ServerState {
            request.queueHistoryRevision == nil {
             // The original scope, device, grants and source versions stay
             // frozen. Only already-completed earlier chat pairs may be new.
-            context.requests[owner.taskID]?.queueHistoryRevision = app.revision
+            let revision = app.revision
+            context.requests[owner.taskID]?.queueHistoryRevision = revision
             if let turn = request.deviceTurn {
                 devices?.turns.removeAll { $0.chat == request.scope.chatID }
                 devices?.turns.append(turn)

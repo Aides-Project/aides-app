@@ -9,7 +9,7 @@ package enum ChatFollowUpStatus: String, Sendable, Codable {
 }
 
 /// The host derives both the submitting device and the public message ID.
-/// This request never carries a grant or authorizes any other source.
+/// Approval covers only this submission to the reviewed model.
 package struct ChatFollowUpRequest: Codable, Sendable, Equatable {
     package let workspaceID: UUID
     package let chatID: UUID
@@ -21,10 +21,11 @@ package struct ChatFollowUpRequest: Codable, Sendable, Equatable {
     package let text: String
     package let expectedRoute: ChatModelRoute
     package let approveCloud: Bool
+    package let cloudPreferenceRevision: Int?
 
     package init(workspaceID: UUID, chatID: UUID, taskID: UUID, originMessageID: UUID,
                  attemptID: UUID?, requestID: UUID, mode: ChatFollowUpMode, text: String,
-                 expectedRoute: ChatModelRoute, approveCloud: Bool) {
+                 expectedRoute: ChatModelRoute, approveCloud: Bool, cloudPreferenceRevision: Int? = nil) {
         self.workspaceID = workspaceID
         self.chatID = chatID
         self.taskID = taskID
@@ -35,6 +36,7 @@ package struct ChatFollowUpRequest: Codable, Sendable, Equatable {
         self.text = text
         self.expectedRoute = expectedRoute
         self.approveCloud = approveCloud
+        self.cloudPreferenceRevision = cloudPreferenceRevision
     }
 }
 
