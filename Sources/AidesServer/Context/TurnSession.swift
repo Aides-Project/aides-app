@@ -12,6 +12,7 @@ private struct ReadConditions: Sendable {
     var method = false
     var readOnly = false
     var scope: Set<UUID>?
+    var rowCeiling: Int?
 
     init(_ text: String, operations: [ComponentContextRead]) {
         func matches(_ pattern: String) -> Bool {
@@ -33,6 +34,16 @@ private struct ReadConditions: Sendable {
             (conditional && matches(#"\b(?:guide|skill|method)\b|指南|技能|方法"#))
         if method && TaskContext.recalls(text) { prior = true }
 
+        // Only the built-in storage list has this known first-page contract.
+        // No arbitrary tool parameter is inferred from a number in a prompt.
+        if text.utf8.count <= 2048, operations.contains(where: Self.pagedList) {
+            let sizes = text.lowercased().matches(of: /\b([a-z]+|[0-9]+)\s+(?:rows?|records?|samples?)\b|([0-9]+|[一二三四五六七八九十]+)\s*[行条]/)
+            rowCeiling = sizes.compactMap { match -> Int? in
+                guard let token = match.output.1 ?? match.output.2 else { return nil }
+                return Int(token) ?? Self.smallCounts[String(token)]
+            }.min()
+        }
+
         // A positive clause can narrow a veto to a separate named binding.
         // Never infer a grant or disambiguate accounts from their names.
         let veto = matches(noRead)
@@ -40,10 +51,20 @@ private struct ReadConditions: Sendable {
         let clauses = text.split(whereSeparator: { "，,。.!！？?；;\n".contains($0) })
         guard clauses.count <= 32, text.utf8.count <= 2048 else { forbidden = veto; return }
         let labels = Dictionary(grouping: operations, by: \.component)
+        // A unique short label may narrow the set, never resolve an account.
+        let heads = Dictionary(grouping: labels.keys) { $0.split(separator: " ").first?.lowercased() ?? "" }
         var allowed = Set<UUID>(), excludedIDs = Set<UUID>()
         for clause in clauses {
             let excluded = clause.range(of: noRead, options: [.regularExpression,.caseInsensitive]) != nil
-            let named = labels.filter { !$0.key.isEmpty && clause.localizedCaseInsensitiveContains($0.key) }
+            let named = labels.filter { name, _ in
+                guard !name.isEmpty else { return false }
+                if clause.localizedCaseInsensitiveContains(name) { return true }
+                guard let head = name.split(separator: " ").first?.lowercased(),
+                      head.count >= 3, heads[head]?.count == 1, head.allSatisfy({ $0.isASCII && $0.isLetter })
+                else { return false }
+                return clause.range(of: "(?<![a-z0-9_-])" + head + "(?![a-z0-9_-])",
+                                    options: [.regularExpression,.caseInsensitive]) != nil
+            }
             if excluded {
                 if named.isEmpty { forbidden = true; return }
                 excludedIDs.formUnion(named.values.joined().map { $0.binding.id })
@@ -59,6 +80,32 @@ private struct ReadConditions: Sendable {
 
     func blocks(_ action: ComponentContextRead) -> Bool {
         (readOnly && action.mutatingAction) || scope?.contains(action.binding.id) == false
+    }
+
+    private static let smallCounts: [String: Int] = {
+        var values = [String: Int]()
+        for language in ["en", "zh_Hans"] {
+            let formatter = NumberFormatter()
+            formatter.locale = Locale(identifier: language)
+            formatter.numberStyle = .spellOut
+            for n in 0...10 {
+                if let word = formatter.string(from: NSNumber(value: n)) { values[word] = n }
+            }
+        }
+        return values
+    }()
+
+    static func pagedList(_ operation: ComponentContextRead) -> Bool {
+        let descriptor = operation.descriptor
+        return descriptor["execution"]?["adapter"] == .string("storage") &&
+            descriptor["execution"]?["action"] == .string("list") &&
+            descriptor["input"]?["properties"]?["limit"]?["type"] == .string("integer")
+    }
+
+    func permitsPage(_ action: ComponentContextRead, input: CJ?) -> Bool {
+        guard let rowCeiling, Self.pagedList(action) else { return true }
+        guard let size = input?["limit"]?.intValue, size > 0, size <= rowCeiling else { return false }
+        return input?["offset"] == nil || input?["offset"] == .int(0)
     }
 
     // Once method prerequisites have been met, the same named ceiling
@@ -390,6 +437,10 @@ struct TurnSession: Sendable {
         }
         if hasSources && (recalls || asks || !base.attachments.isEmpty) { return true }
         let relevant = (available && catalog.operations.contains { rank($0.searchable) > 0 })
+            || (available && (conditions?.rowCeiling != nil || conditions?.scope != nil) &&
+                catalog.operations.contains(where: \.explicit) &&
+                question.range(of: #"\b(?:read|open|show|inspect)\b|查看|[仅只]?读"#,
+                               options: [.regularExpression,.caseInsensitive]) != nil)
             || catalog.resources.contains { rank($0.document.name) > 0 }
             || catalog.skills.contains { !$0.binding.manual && rank($0.entry.searchable) > 0 }
         return (hasSources && relevant)
@@ -562,7 +613,7 @@ struct TurnSession: Sendable {
 
     var readConstraint: String? {
         switch readBarrier {
-        case .ready: return nil
+        case .ready: return conditions?.rowCeiling.map { "For the requested list use a first page with limit at most \($0)." }
         case .denied: return "The user forbids lookup. No read is permitted. Do not claim a prerequisite was checked."
         case .missing: return "A prerequisite for this read is unavailable. Stop and ask for the missing detail. Never guess or use a default."
         case .load: return "Load the requested method first. Until that prerequisite is met, do not read data. If unavailable, stop and ask."
@@ -845,7 +896,8 @@ struct TurnSession: Sendable {
             }
         case .read_operation, .describe_operation, .invoke_operation:
             guard componentStore != nil, let action = catalog.operations.first(where:{ $0.handle + actionSuffix == handle }) else { throw invalid }
-            if op.op != .describe_operation && conditions?.blocks(action) == true { throw invalid }
+            if op.op != .describe_operation, let conditions,
+               conditions.blocks(action) || !conditions.permitsPage(action, input: op.input) { throw invalid }
             if op.op == .read_operation && action.mutatingAction { throw invalid }
             return action.location
         case .search_skills:
@@ -1071,7 +1123,8 @@ struct TurnSession: Sendable {
                                         advertisedFiles: FilePlanning = .init()) async throws -> Read {
         guard let componentStore else { throw LookupFailure.invalidResponse }
         let operation = try access.catalog.operation(target)
-        guard conditions?.blocks(operation) != true else { throw LookupFailure.invalidResponse }
+        guard conditions?.blocks(operation) != true, conditions?.permitsPage(operation, input: input) != false
+        else { throw LookupFailure.invalidResponse }
         guard operation.dependency == (try catalog.operation(target)).dependency else {
             throw StorageError("Component data changed.")
         }
