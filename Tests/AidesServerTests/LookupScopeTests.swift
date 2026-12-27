@@ -18,6 +18,15 @@ struct LookupScopeTests {
         #expect(LookupIntent("请别查阅 左侧.md。").filenames.isEmpty)
     }
 
+    @Test func alternativesAreNotAListOfRequestedFiles() {
+        #expect(LookupIntent("请用账本.md 而非 清单.md。").filenames == ["账本.md"])
+        #expect(LookupIntent("Read weekly.csv instead of yearly.csv").filenames == ["weekly.csv"])
+        #expect(LookupIntent("Check weekly.csv as well as yearly.csv").filenames == ["weekly.csv","yearly.csv"])
+        #expect(LookupIntent("Read spring.csv or summer.csv.").suspended)
+        #expect(LookupIntent("Open one.csv if it replaces two.csv").suspended)
+        #expect(RecallPolicy("你推荐哪一份？只按文件名判断。") != .selectedOnly)
+    }
+
     @Test func explicitGuideDoesNotRequestUnrelatedFilesOrOperations() {
         let guide = LookupIntent("Follow the Inventory guide to decide the unit.")
         #expect(guide.methods && !guide.documents)
