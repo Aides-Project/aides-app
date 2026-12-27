@@ -176,7 +176,12 @@ public struct OperationPlan: Codable, Equatable, Sendable {
         /// Nil means that the host has not recorded an operation for this step.
         public let status: OperationStatus?
 
-        package init(id: UUID, action: ProjectAction, status: OperationStatus?) {
+        /// Only a verified validation step can carry a process status.
+        /// Retained independently of the short-lived output excerpt.
+        package let exitCode: Int32?
+
+        package init(id: UUID, action: ProjectAction, status: OperationStatus?, exitCode: Int32? = nil) {
+            self.exitCode = action == .validate && status == .verified ? exitCode : nil
             self.id = id
             self.action = action
             self.status = status

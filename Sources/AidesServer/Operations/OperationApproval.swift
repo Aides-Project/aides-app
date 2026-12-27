@@ -79,8 +79,9 @@ extension AidesService {
             // The ledger verified that the receipts form a prefix of the sealed
             // plan. Preserve absent entries as such, including after a denial.
             let steps = plan.operations.enumerated().map { index, op in
-                OperationPlan.Step(id: op.id, action: op.action,
-                    status: book.entries.indices.contains(index) ? book.entries[index].status : nil)
+                let receipt = book.entries.indices.contains(index) ? book.entries[index] : nil
+                return OperationPlan.Step(id: op.id, action: op.action, status: receipt?.status,
+                                          exitCode: receipt?.exitCode)
             }
             func projectDetails(_ entries: [OperationDetail]) -> OperationDetails {
                 var result = OperationDetails(entries: entries, sequence: sequence)

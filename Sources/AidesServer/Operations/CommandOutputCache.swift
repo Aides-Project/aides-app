@@ -8,6 +8,7 @@ final class CommandOutputCache: Sendable {
     struct Record: Sendable {
         let task: UUID
         let fingerprint: String
+        let attemptID: UUID?
         let digest: String?
         let display: CommandDisplay
         let deadline: ContinuousClock.Instant
@@ -27,21 +28,27 @@ final class CommandOutputCache: Sendable {
 
     func record(task: UUID, operation: UUID, fingerprint: String, program: CommandDisplay.Program,
                 started: ContinuousClock.Instant, outcome: CommandDisplay.Outcome, code: Int32? = nil,
-                output: Data = Data(), standardError: Data? = nil) {
+                output: Data = Data(), standardError: Data? = nil, attemptID: UUID? = nil) {
         let now = ContinuousClock.now
         let elapsed = started.duration(to: now).components
         let milliseconds = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
         let project = program == .macCheck || program == .linuxCheck
         let complete = outcome == .exited && code != nil
-        let stdout = CommandSnippet(complete ? output : Data(), hidePath: program == .physicalLocation || program == .location)
+        let report = project && complete ? JUnitReport.captured(output, exitCode: code) { label in
+            CommandSnippet(Data(label.utf8)).text == label
+        } : nil
+        // XML may contain unrestricted labels and stack traces, even on
+        // otherwise harmless lines. Only the structured report may show it.
+        let hide = program == .physicalLocation || program == .location || (report?.status ?? .missing) != .missing
+        let stdout = CommandSnippet(complete ? output : Data(), hidePath: hide)
         let stderr = CommandSnippet(complete ? standardError ?? Data() : Data())
         let display = CommandDisplay(id: operation, program: program, outcome: outcome,
             milliseconds: max(0, milliseconds), exitCode: code, output: stdout.text,
             standardError: standardError == nil ? nil : stderr.text, truncated: stdout.truncated || stderr.truncated,
             redacted: stdout.redacted || stderr.redacted, expiresAt: Date.now.addingTimeInterval(Double(Self.lifetime)),
-            junit: project && complete ? JUnitReport.read(output, exitCode: code) : nil)
+            junit: report, captureID: UUID())
         let deadline = now + .seconds(Self.lifetime)
-        let record = Record(task: task, fingerprint: fingerprint,
+        let record = Record(task: task, fingerprint: fingerprint, attemptID: attemptID,
             digest: project && complete ? Self.digest(output, standardError: standardError) : nil, display: display, deadline: deadline)
         rows.withLock { records in
             if records.count >= Self.capacity, let oldest = records.min(by: { $0.value.deadline < $1.value.deadline }) {

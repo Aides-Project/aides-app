@@ -10,6 +10,8 @@ package struct CommandDisplay: Codable, Sendable, Identifiable {
     }
 
     package let id: UUID
+    /// Opaque lifetime of this exact capture, never an authorization.
+    package let captureID: UUID?
     package let program: Program
     package let outcome: Outcome
     package let milliseconds: Int
@@ -24,8 +26,9 @@ package struct CommandDisplay: Codable, Sendable, Identifiable {
 
     package init(id: UUID, program: Program, outcome: Outcome, milliseconds: Int, exitCode: Int32?,
                  output: String, standardError: String?, truncated: Bool, redacted: Bool,
-                 expiresAt: Date, junit: JUnitReport?) {
+                 expiresAt: Date, junit: JUnitReport?, captureID: UUID? = nil) {
         self.id = id
+        self.captureID = captureID
         self.program = program
         self.outcome = outcome
         self.milliseconds = milliseconds
@@ -40,14 +43,40 @@ package struct CommandDisplay: Codable, Sendable, Identifiable {
 }
 
 package struct CommandDisplayRequest: Codable, Sendable {
-    package enum Purpose: String, Codable, Sendable { case display, copy }
+    package enum Purpose: String, Codable, Sendable { case summary, display, copy, testCases }
     package let chatID: UUID
     package let operationID: UUID?
     package let purpose: Purpose
+    package let captureID: UUID?
+    package let context: CommandReadContext?
 
-    package init(chatID: UUID, operationID: UUID?, purpose: Purpose) {
+    package init(chatID: UUID, operationID: UUID?, purpose: Purpose, captureID: UUID? = nil,
+                 context: CommandReadContext? = nil) {
         self.chatID = chatID
         self.operationID = operationID
         self.purpose = purpose
+        self.captureID = captureID
+        self.context = context
+    }
+}
+
+/// Pin a read to the task revision the user is looking at. The operation
+/// itself may have been verified in an earlier attempt of this same run.
+package struct CommandReadContext: Codable, Equatable, Sendable {
+    package let workspaceID: UUID
+    package let origin: UUID
+    package let attemptID: UUID?
+    package let sequence: Int
+
+    package init(workspaceID: UUID, origin: UUID, attemptID: UUID?, sequence: Int) {
+        self.workspaceID = workspaceID
+        self.origin = origin
+        self.attemptID = attemptID
+        self.sequence = sequence
+    }
+
+    package func matches(_ event: TaskProgress) -> Bool {
+        workspaceID == event.workspaceID && origin == event.originMessageID &&
+            attemptID == event.attemptID && sequence > 0 && sequence == event.sequence
     }
 }

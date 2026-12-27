@@ -87,7 +87,37 @@ struct CommandOutputTests {
             sequence: pending.sequence, approve: true), device: f.peer)
         let next = try #require(try await service.store.claimQueuedReply())
         #expect(await execute(next) == .completed)
-        let row = try #require(try await service.commandDisplays(task, request: display, device: f.owner).first)
+        let summary = try await service.operationDetails(task, device: f.owner, summaryOnly: true)
+        let plan = try #require(summary.plan)
+        #expect(summary.entries.isEmpty && plan.steps.first(where: { $0.id == pending.id })?.exitCode == 2)
+        let current = CommandReadContext(workspaceID: plan.workspaceID, origin: plan.originMessageID,
+                                         attemptID: plan.attemptID, sequence: plan.sequence)
+        let readSummary = CommandDisplayRequest(chatID: f.chat.id, operationID: pending.id, purpose: .summary,
+                                                context: current)
+        let badge = try #require(try await service.commandDisplays(task, request: readSummary, device: f.peer).first)
+        #expect(badge.output.isEmpty && badge.standardError == nil && badge.exitCode == 2)
+        let capture = try #require(badge.captureID)
+        let explicit = CommandDisplayRequest(chatID: f.chat.id, operationID: pending.id, purpose: .display,
+                                             captureID: capture, context: current)
+        let row = try #require(try await service.commandDisplays(task, request: explicit, device: f.owner).first)
+        #expect(row.captureID == capture && row.id == pending.id)
+        for invalid in [
+            CommandReadContext(workspaceID: plan.workspaceID, origin: plan.originMessageID,
+                               attemptID: UUID(), sequence: plan.sequence),
+            CommandReadContext(workspaceID: plan.workspaceID, origin: plan.originMessageID,
+                               attemptID: plan.attemptID, sequence: plan.sequence - 1),
+            CommandReadContext(workspaceID: UUID(), origin: plan.originMessageID,
+                               attemptID: plan.attemptID, sequence: plan.sequence)
+        ] {
+            let stale = CommandDisplayRequest(chatID: f.chat.id, operationID: pending.id, purpose: .display,
+                                              captureID: capture, context: invalid)
+            await #expect(throws: (any Error).self) {
+                try await service.commandDisplays(task, request: stale, device: f.peer)
+            }
+        }
+        let other = CommandDisplayRequest(chatID: f.chat.id, operationID: pending.id, purpose: .copy,
+                                          captureID: UUID(), context: current)
+        await #expect(throws: (any Error).self) { try await service.commandDisplays(task, request: other, device: f.peer) }
         #expect(row.exitCode == 2 && row.redacted && row.standardError?.contains("from-stderr") == true)
         #expect(row.output.contains("clean-marker") && !row.output.contains("from-stderr"))
         #expect(!row.output.contains("sensitive") && !row.output.contains("/Users"))
@@ -109,6 +139,8 @@ struct CommandOutputTests {
         #expect(!String(decoding: try AppJSON.encoder().encode(book), as: UTF8.self).contains("clean-marker"))
         let reopened = try await AidesService(host: service.host)
         await #expect(throws: (any Error).self) { try await reopened.commandDisplays(task, request: display, device: f.owner) }
+        let reopenedDetails = try await reopened.operationDetails(task, device: f.peer, summaryOnly: true)
+        #expect(reopenedDetails.plan?.steps.first(where: { $0.id == pending.id })?.exitCode == 2)
         _ = try await service.setFolder(f.project.id, change: .init(remove: binding.id), device: f.owner)
         await #expect(throws: (any Error).self) { try await service.commandDisplays(task, request: copy, device: f.peer) }
     }

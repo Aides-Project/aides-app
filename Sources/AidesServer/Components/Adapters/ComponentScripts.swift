@@ -11,6 +11,7 @@ extension ComponentAdapterHost {
             throw ComponentAdapterError.denied
         }
         let started = ContinuousClock.now
+        var failedExit: Int32?
         do {
             let child = try withDirectory { fd in
                 try ComponentProcess(program: program, arguments: arguments, directory: fd, timeout: timeout,
@@ -24,7 +25,11 @@ extension ComponentAdapterHost {
             guard ContinuousClock.now < deadline else { throw ComponentAdapterError.limit }
             _ = try withDirectory { _ in () }
             try await recheck(actual)
-            guard code == 0, let text = String(data: bytes, encoding: .utf8) else {
+            guard code == 0 else {
+                failedExit = code
+                throw ComponentAdapterError.failed
+            }
+            guard let text = String(data: bytes, encoding: .utf8) else {
                 throw ComponentAdapterError.failed
             }
             commandCapture?.record(started, .exited, code: code, stdout: bytes, stderr: errors)
@@ -36,7 +41,11 @@ extension ComponentAdapterHost {
             case ComponentAdapterError.limit: outcome = .now >= deadline ? .timedOut : .limit
             default: outcome = .unavailable
             }
-            commandCapture?.record(started, outcome)
+            if let failedExit {
+                commandCapture?.record(started, .exited, code: failedExit)
+            } else {
+                commandCapture?.record(started, outcome)
+            }
             throw error
         }
     }

@@ -284,13 +284,14 @@ extension OperationGateway {
                 default: outcome = .unavailable
                 }
                 cache.record(task: claim.run.id, operation: op.id, fingerprint: proposal.fingerprint,
-                             program: program, started: started, outcome: outcome)
+                             program: program, started: started, outcome: outcome, attemptID: dispatched.attempt)
                 throw error
             }
             // A projection is inert until the matching receipt commits.
             cache.record(task: claim.run.id, operation: op.id, fingerprint: proposal.fingerprint,
                          program: program, started: started, outcome: .exited,
-                         code: value.exitCode, output: value.output, standardError: value.standardError)
+                         code: value.exitCode, output: value.output, standardError: value.standardError,
+                         attemptID: dispatched.attempt)
             result.exitCode = value.exitCode
             result.outputBytes = value.output.count + (value.standardError?.count ?? 0)
             result.outputDigest = CommandOutputCache.digest(value.output, standardError: value.standardError)
