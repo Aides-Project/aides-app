@@ -105,10 +105,42 @@ import AppKit
 import SwiftUI
 
 extension WidgetDaySelectionTests {
+    private final class PreviewWindow: NSPanel {
+        override func addChildWindow(_ child: NSWindow, ordered place: NSWindow.OrderingMode) {
+            child.alphaValue = 0
+            child.ignoresMouseEvents = true
+            super.addChildWindow(child, ordered: place)
+        }
+    }
+
+    private func button(in window: NSWindow, matching predicate: (AnyObject) -> Bool) async throws -> AnyObject? {
+        let root = try #require(window.contentView)
+        for _ in 0..<10 {
+            root.layoutSubtreeIfNeeded()
+            var windows: CFTypeRef?
+            _ = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows)
+            _ = root.accessibilityHitTest(window.convertPoint(toScreen: .zero))
+            try await Task.sleep(for: .milliseconds(60))
+            var pending = [root as AnyObject]
+            var seen = Set<ObjectIdentifier>()
+            while let item = pending.popLast(), seen.count < 500 {
+                guard seen.insert(ObjectIdentifier(item)).inserted else { continue }
+                if item.accessibilityRole?() == .button, item.isAccessibilityEnabled?() != false,
+                   item.accessibilityFrame?().isEmpty == false, predicate(item) { return item }
+                pending += (item.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+            }
+        }
+        return nil
+    }
+
     /// Use only the opted-in package's preview fixture. No installed workspace,
     /// global input events, network transport or notification centre is involved.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_HABITS_FIXTURE"] != nil))
     func mountedWidgetOpensFreshPage() async throws {
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
         let root = try #require(ProcessInfo.processInfo.environment["AIDES_HABITS_FIXTURE"])
         func read(_ name: String) throws -> JSON {
             try JSONDecoder().decode(JSON.self,from:Data(contentsOf:URL(fileURLWithPath:root).appending(path:name)))
@@ -124,10 +156,20 @@ extension WidgetDaySelectionTests {
         let other = (0..<47).map { index in
             today.updating("id",.string("other-\(index)")).updating("title",.string("Other \(index)"))
         }
-        let data = fixture.updating("today",fixture["today"]?.updating("items",.array(other + [today])))
+        let remaining = try #require(fixture["remaining"]?.items("items").first)
+        let run = remaining.updating("id",.string("run")).updating("dayKey",.string("run." + remaining.text("date")))
+            .updating("title",.string("Run"))
+        let details = fixture.updating("today",fixture["today"]?.updating("items",.array(other + [today])))
         let catalog = JSON.object(["revision":.number(1),"bindings":.array([connector,view,widget]),
                                    "installations":.array([package])])
-        for tag in ["en","zh-Hans"] {
+        for (tag, multiple) in [("en", false), ("zh-Hans", false), ("en", true), ("zh-Hans", true)] {
+            let defaults = UserDefaults.standard
+            let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+            defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
+            var arguments = original
+            arguments["aides.language"] = (tag == "en" ? AppLanguage.english : .simplifiedChinese).rawValue
+            defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+            let data = multiple ? details.updating("remaining",fixture["remaining"]?.updating("items",.array([run, remaining]))) : details
             var reads = [String]()
             let client = ComponentClient(area:area) { payload in
                 if payload["action"] == .string("catalog") { return catalog }
@@ -149,7 +191,8 @@ extension WidgetDaySelectionTests {
             let dark = tag != "en"
             let type = DesktopTypography(ui:dark ? 18 : 14)
             let rect = NSRect(x:0,y:0,width:390,height:480)
-            let window = NSWindow(contentRect:rect,styleMask:[.titled],backing:.buffered,defer:false)
+            let window = PreviewWindow(contentRect:rect,styleMask:[.titled,.nonactivatingPanel],backing:.buffered,defer:false)
+            window.ignoresMouseEvents = true
             window.appearance = NSAppearance(named:dark ? .darkAqua : .aqua)
             window.isReleasedWhenClosed = false
             defer { window.close() }
@@ -174,22 +217,36 @@ extension WidgetDaySelectionTests {
                     let image = try #require(hosting.bitmapImageRepForCachingDisplay(in:hosting.bounds))
                     hosting.cacheDisplay(in:hosting.bounds,to:image)
                     let png = try #require(image.representation(using:.png,properties:[:]))
-                    try png.write(to:URL(fileURLWithPath:output).appending(path:item.fieldID+"-"+tag+".png"))
+                    let name = item.fieldID + "-" + tag + (multiple ? "-multiple" : "")
+                    try png.write(to:URL(fileURLWithPath:output).appending(path:name+".png"))
                 }
             }
             try await mount(widget)
             try #require(reads == ["widget1","remaining"])
-            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                let point = NSPoint(x:66,y:rect.height - (dark ? 87 : 76))
-                let click = try #require(NSEvent.mouseEvent(with:kind,location:point,modifierFlags:[],
-                    timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,
-                    context:nil,eventNumber:0,clickCount:1,pressure:1))
-                window.sendEvent(click)
+            let found = try await button(in: window) { $0.accessibilityIdentifier?() == "widget-open-record" }
+            let trigger = try #require(found)
+            #expect(trigger.accessibilityLabel?() == (tag == "en" ? "Open record" : "打开记录"))
+            try #require(trigger.accessibilityPerformPress?() == true)
+            if multiple {
+                try await Task.sleep(for:.milliseconds(100))
+                let menu = try #require(window.childWindows?.compactMap { $0 as? DesktopActionMenuPanel }.first)
+                let option = try await button(in: menu) { $0.accessibilityLabel?()?.hasPrefix(remaining.text("title")) == true }
+                let choice = try #require(option)
+                #expect(reads == ["widget1","remaining"] && opened.isEmpty && selection == nil)
+                try #require(choice.accessibilityPerformPress?() == true)
             }
-            try await Task.sleep(for:.milliseconds(150))
+            for _ in 0..<20 where selection == nil { try await Task.sleep(for:.milliseconds(50)) }
+            #expect(window.childWindows?.contains { $0 is DesktopActionMenuPanel } != true)
+            #expect(reads == ["widget1","remaining","widget1"])
+            #expect(selection?.id == remaining.fieldID && selection?.view == view)
             try #require(opened == ["habits"] && selection?.dayKey == today.text("dayKey"))
             try await mount(view)
             #expect(selection == nil)
+            // A matching fresh read expands the requested record beyond the
+            // initial viewport. Verify its action is exposed, never invoke it.
+            let check = try #require(tables[tag]?["check"]?.stringValue)
+            let recordAction = try await button(in: window) { $0.accessibilityLabel?() == check }
+            #expect(recordAction != nil)
             #expect(reads == ["widget1","remaining","widget1","view1","today","plans","calendar","notices"])
         }
     }
