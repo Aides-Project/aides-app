@@ -90,3 +90,36 @@ struct RemoteProjectEditRunTests {
         #expect(await store.snapshot().runs.last?.status == .running)
     }
 }
+
+extension RemoteProjectEditRunTests {
+    @Test(arguments: [ProjectEditMode.ask, .direct])
+    func offerChecksRiskAndExactProjectedBytes(_ mode: ProjectEditMode) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let session = try await Session(f, mode: mode)
+        let before = "Day 1\r\nUnrelated change\n"
+        let target = ProjectToolTarget.remote(try ProjectRelativePath("daily.md"), grant: session.grant,
+                                              seal: LocalImport.digest(Data()), original: before)
+        let offer = ProjectToolOffer(nonce: "ED123456", files: [.init(reference: "F1", target: target, original: before)])
+        func batch(_ old: String) throws -> RemoteProjectToolBatch {
+            let proposal = #"{"offer":"ED123456","edits":[{"op":"modify","ref":"F1","old":"\#(old)","new":"2"}]}"#
+            let commands = try offer.commands(from: proposal, run: session.claim.run.id, intent: session.intent,
+                                              grant: session.grant, limitedTo: nil)
+            return try RemoteProjectToolBatch(commands, grant: session.grant, intent: session.intent)
+        }
+        let ordinary = try batch("1")
+        #expect(ordinary.routine == (mode == .direct))
+        #expect(try !batch("Unrelated change").routine)
+        let item = try #require(ordinary.items.first)
+        #expect(item.after == "Day 2\r\nUnrelated change\n")
+        func projected(_ digest: String?) -> ProjectEditItem {
+            .init(id: item.id, kind: item.kind, name: item.name, destination: nil, before: nil, after: nil,
+                  beforeDigest: item.beforeDigest, afterDigest: digest, beforeBytes: item.beforeBytes,
+                  afterBytes: item.afterBytes, status: .pending)
+        }
+        try ordinary.verify([projected(item.afterDigest)])
+        #expect(throws: (any Error).self) { try ordinary.verify([projected(item.beforeDigest)]) }
+        #expect(throws: (any Error).self) { try ordinary.verify([item]) }
+        #expect(throws: (any Error).self) { try ordinary.verify([]) }
+    }
+}
