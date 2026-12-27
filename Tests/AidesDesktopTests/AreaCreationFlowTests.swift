@@ -13,6 +13,7 @@ struct AreaCreationFlowTests {
         #expect(!AreaIconCatalog.hasMatch(in: .all, search: "???"))
     }
 
+    #if DEBUG
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_AREA_FOCUS"] == "1"))
     func onlyCreationStartsWithTheNameEditorOpen() async throws {
         _ = NSApplication.shared
@@ -54,4 +55,5 @@ struct AreaCreationFlowTests {
             }
         }
     }
+    #endif
 }
