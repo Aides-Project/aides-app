@@ -6,6 +6,12 @@ import MLXNN
 
 // MARK: - Concurrent weight loading
 
+/// Optional, scoped checks for callers that may yield an idle load. The
+/// reader runs on a Dispatch queue and cannot observe Swift task cancellation.
+public enum InterruptibleWeightLoading {
+    @TaskLocal public static var check: (@Sendable () throws -> Void)?
+}
+
 // MLX's safetensors loader is lazy: `loadArraysAndMetadata` reads only the header, and a
 // tensor's bytes are read when its array is evaluated. A single `eval` of everything
 // serializes that I/O and the copies into unified memory no matter how fast the disk is.
@@ -181,10 +187,12 @@ func loadModelCheckpoint(urls: [URL], isRead: @escaping @Sendable (String) -> Bo
         let names: [String]?
     }
 
-    let items: [WorkItem] = {
+    let check = InterruptibleWeightLoading.check
+    let items: [WorkItem] = try {
         var spansPerFile = [[SafetensorSpan]?]()
         var totalBytes: Int64 = 0
         for url in urls {
+            try check?()
             let spans = (try? safetensorSpansInFileOrder(url: url))?.filter { isRead($0.name) }
             spansPerFile.append(spans)
             totalBytes += spans?.reduce(0) { $0 + $1.byteCount } ?? 0
@@ -214,7 +222,7 @@ func loadModelCheckpoint(urls: [URL], isRead: @escaping @Sendable (String) -> Bo
 
     let state = ConcurrentLoadState(fileCount: urls.count)
     let progress = ModelLoadProgressScope.reporter
-    DispatchQueue.concurrentPerform(iterations: items.count) { index in
+    let read: @Sendable (Int) -> Void = { index in
         let item = items[index]
         do {
             // A caller's withError does not reach this worker thread.
@@ -243,12 +251,47 @@ func loadModelCheckpoint(urls: [URL], isRead: @escaping @Sendable (String) -> Bo
                 }
 
                 // force this range's I/O here, on this stream, in file-offset order
-                if !selected.isEmpty { eval(Array(selected.values)) }
+                if let check {
+                    // Bound each non-interruptible evaluation to a short run
+                    // of tensors. An individual tensor cannot be split here.
+                    var batch = [MLXArray]()
+                    var bytes = 0
+                    for name in item.names ?? Array(selected.keys) {
+                        guard let array = selected[name] else { continue }
+                        if !batch.isEmpty, bytes + array.nbytes > 32 * 1024 * 1024 {
+                            try check()
+                            eval(batch)
+                            batch.removeAll(keepingCapacity: true)
+                            bytes = 0
+                        }
+                        batch.append(array)
+                        bytes += array.nbytes
+                    }
+                    try check()
+                    if !batch.isEmpty { eval(batch) }
+                    try check()
+                } else if !selected.isEmpty {
+                    eval(Array(selected.values))
+                }
                 state.merge(file: item.file, weights: selected, metadata: metadata)
             }
         } catch {
             state.record(error: error)
         }
+    }
+    if let check {
+        // Keep only a few batches in flight and join every reader before
+        // unwinding, so partial weights never escape to a foreground caller.
+        let workers = min(4, items.count)
+        DispatchQueue.concurrentPerform(iterations: workers) { worker in
+            for index in stride(from: worker, to: items.count, by: workers) {
+                do { try check() } catch { state.record(error: error); return }
+                read(index)
+            }
+        }
+        try check()
+    } else {
+        DispatchQueue.concurrentPerform(iterations: items.count, execute: read)
     }
     return try state.result()
 }
@@ -439,13 +482,16 @@ public func loadWeights(
     do {
         var checkpoint = try loadModelCheckpoint(
             urls: weightURLs, excludedNamespaces: excludedNamespaces)
+        try InterruptibleWeightLoading.check?()
         checkpoint.perLayerQuantization = perLayerQuantization
         checkpoint = try model.prepareCheckpoint(checkpoint)
+        try InterruptibleWeightLoading.check?()
         try applyCheckpoint(checkpoint, to: model)
     }
 
     // Build derived inference-only state and realize the model while the loader
     // still has exclusive access. Forward passes must remain read-only.
+    try InterruptibleWeightLoading.check?()
     materializeModelForInference(model)
 }
 
@@ -478,21 +524,25 @@ public func loadWeights(
 ) async throws {
     let model = SendableBox(model)
     let progress = ModelLoadProgressScope.reporter
+    let check = InterruptibleWeightLoading.check
+    try check?()
     try await withCheckedThrowingContinuation {
         (continuation: CheckedContinuation<Void, any Error>) in
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: check == nil ? .userInitiated : .utility).async {
             // The caller's withError does not reach this thread.
             continuation.resume(
                 with: Result {
-                    try ModelLoadProgressScope.$reporter.withValue(progress) {
-                        try withLoaderThreadError {
-                            try loadWeights(
-                                modelDirectory: modelDirectory, model: model.consume(),
-                                quantization: quantization,
-                                perLayerQuantization: perLayerQuantization,
-                                weightFileSelection: weightFileSelection,
-                                excludedComponents: excludedComponents,
-                                componentLoading: componentLoading)
+                    try InterruptibleWeightLoading.$check.withValue(check) {
+                        try ModelLoadProgressScope.$reporter.withValue(progress) {
+                            try withLoaderThreadError {
+                                try loadWeights(
+                                    modelDirectory: modelDirectory, model: model.consume(),
+                                    quantization: quantization,
+                                    perLayerQuantization: perLayerQuantization,
+                                    weightFileSelection: weightFileSelection,
+                                    excludedComponents: excludedComponents,
+                                    componentLoading: componentLoading)
+                            }
                         }
                     }
                 })

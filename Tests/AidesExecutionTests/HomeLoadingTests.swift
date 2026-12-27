@@ -9,11 +9,11 @@ struct HomeLoadingTests {
         #expect(InterruptibleWeightLoading.check == nil)
         let (started, ready) = AsyncStream<Void>.makeStream()
         let loading = Task {
+            defer { ready.finish() }
             try await MLXRuntime.loadWhileIdle {
                 let check = try #require(InterruptibleWeightLoading.check)
                 try check()
                 ready.yield(())
-                ready.finish()
                 do { try await Task.sleep(for: .seconds(10)) } catch is CancellationError {}
                 // The weight loader deliberately runs on a Dispatch queue.
                 // Its Task.isCancelled is independent of the caller.

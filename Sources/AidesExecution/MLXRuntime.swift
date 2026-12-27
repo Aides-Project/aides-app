@@ -8,6 +8,7 @@ import MLX
 import MLXLLM
 import MLXLMCommon
 import MLXVLM
+import Synchronization
 import Tokenizers
 #endif
 
@@ -228,13 +229,36 @@ public actor MLXRuntime {
     }
 
     #if canImport(MLX)
+    nonisolated static func loadWhileIdle<Value: Sendable>(
+        _ load: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
+        let stopped = Mutex(false)
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await InterruptibleWeightLoading.$check.withValue({
+                if stopped.withLock({ $0 }) { throw CancellationError() }
+            }) {
+                try await load()
+            }
+        } onCancel: {
+            stopped.withLock { $0 = true }
+        }
+    }
+
     private func generateAcquired(
         _ request: ModelRequest, local: MLXModelLocation,
         beforeInference: @escaping @Sendable () async throws -> Void,
         onText: @escaping @Sendable (String) async -> Void
     ) async throws -> ModelOutput {
         try Task.checkCancellation()
-        let model = try await container(for: local, mayEvict: request.homePurpose != .observation)
+        let model: ModelContainer
+        if request.homePurpose == .observation {
+            model = try await Self.loadWhileIdle {
+                try await self.container(for: local, mayEvict: false)
+            }
+        } else {
+            model = try await container(for: local)
+        }
         return try await model.perform { context in
             try Task.checkCancellation()
             let messages = try Self.chatMessages(for: request.context)
