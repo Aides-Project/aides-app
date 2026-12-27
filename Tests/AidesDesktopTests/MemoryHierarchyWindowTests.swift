@@ -228,16 +228,22 @@ struct MemoryHierarchyWindowTests {
         let search = try #require(views(NSTextField.self, in: host).first { $0.isEditable })
         try #require(panel.makeFirstResponder(search))
         let editor = try #require(search.currentEditor() as? NSTextView)
-        editor.insertText("no-such-memory", replacementRange: editor.selectedRange())
+        let oldNote = zh ? "第 24 周的项目例会" : "Project review for week 24"
+        let firstNote = zh ? "第 1 周的项目例会" : "Project review for week 1"
+        editor.insertText("24", replacementRange: editor.selectedRange())
+        try await settle { named(oldNote) != nil && named(firstNote) == nil }
+        try capture("found")
+        editor.insertText("no-such-memory", replacementRange: NSRange(location: 0, length: 2))
         let noResults = L10n.text("No matching memories.")
         try await settle { named(noResults) != nil }
         #expect(control("memory-add-instructions") != nil)
         try capture("no-matches")
         let clear = try #require(named(L10n.text("Clear search")))
         try #require(clear.accessibilityPerformPress?() == true)
-        try await settle { search.stringValue.isEmpty && named(noResults) == nil }
+        try await settle { search.stringValue.isEmpty && named(noResults) == nil && named(firstNote) != nil }
         #expect(control("memory-search") != nil)
         #expect(panel.firstResponder === search.currentEditor())
+        try capture("cleared")
     }
 }
 #endif
