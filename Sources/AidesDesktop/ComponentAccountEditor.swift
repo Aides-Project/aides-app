@@ -520,7 +520,8 @@ struct ComponentAccountEditor: View {
                     expiration
                 } else if cloudflare {
                     CloudflareAccountForm(replacing:replacing,recovery:reauthorizeConnection != nil || browserRequired,
-                                          offered:oauthScopes,availability:access?.availability,draft:$draft,secret:$secret)
+                                          offered:oauthScopes,availability:access?.availability,draft:$draft,secret:$secret,
+                                          replacementLabel:replacementLabel)
                     if draft.method == "token" { expiration }
                 } else if let storage {
                     ComponentStorageForm(profile:storage,replacing:replacing,oauthScopes:oauthScopes,draft:$draft,secret:$secret,

@@ -8,14 +8,20 @@ struct CloudflareAccountForm: View {
     let availability: String?
     @Binding var draft: ComponentAccountDraft
     @Binding var secret: String
+    var replacementLabel: String?
 
     private var browser: Bool { draft.method == "oauth" }
-    private var advanced: [String] {
-        CloudflareConnection.permissions.dropFirst(2).filter { replacing?.strings("scopes").contains($0) ?? true }
+    var permissionOptions: [String] {
+        CloudflareConnection.permissions.filter { scope in
+            if browser { return CloudflareConnection.readOnly.contains(scope) && offered.contains(scope) }
+            return replacing?.strings("scopes").contains(scope) ?? true
+        }
     }
 
+    private var browserAvailable: Bool { CloudflareConnection.allows(offered, method: "oauth") }
+
     var methods: [DesktopOption<String>] {
-        [.init("token", "API Token"), .init("oauth", "OAuth", disabled: offered.isEmpty)]
+        [.init("token", "API Token"), .init("oauth", "OAuth", disabled: !browserAvailable)]
     }
 
     var method: Binding<String> {
@@ -28,16 +34,17 @@ struct CloudflareAccountForm: View {
 
     var body: some View {
         Section {
-            Text(verbatim:CloudflareConnection.origin).desktopUIFont(.callout).textSelection(.enabled)
             if let replacing {
-                Text(verbatim:replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
+                SettingsDetail(L10n.text("Account name"), value: replacementLabel ?? replacing.fieldName)
                 note(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
             } else {
                 if !recovery {
                     VStack(alignment: .leading, spacing: 6) {
                         DesktopPicker(L10n.text("Connection method"), selection: method, options: methods)
-                        if offered.isEmpty {
-                            note("OAuth · " + ComponentAccountAccess.Failure.unavailable(standard:false,status:availability))
+                        if !browserAvailable {
+                            Text(ccText("Browser sign-in unavailable", "暂时无法通过浏览器登录"))
+                                .desktopUIFont(.callout, weight: .medium)
+                            note(ComponentAccountAccess.Failure.unavailable(standard: false, status: availability))
                         }
                     }
                 }
@@ -49,6 +56,7 @@ struct CloudflareAccountForm: View {
                         .desktopUIFont(.caption).foregroundStyle(invalid ? AnyShapeStyle(DesktopWarning()) : AnyShapeStyle(DesktopSecondary()))
                 }
             }
+            SettingsDetail(ccText("Service", "服务"), value: CloudflareConnection.origin)
             if browser {
                 note(L10n.text("Confirm the same account in Cloudflare. Aides requests Account Settings Read to verify it, Zone Read to list zones and offline access to renew this connection."))
             } else {
@@ -66,19 +74,22 @@ struct CloudflareAccountForm: View {
             }
         }
         Section {
-            if browser { permission("account.read") }
-            ForEach(["zone.read","dns.read"].filter { scope in
-                browser ? offered.contains(scope) : replacing?.strings("scopes").contains(scope) ?? true
-            },id:\.self) { scope in permission(scope) }
-            if !browser && !advanced.isEmpty {
-                DisclosureGroup(L10n.text("Additional API token permissions")) {
-                    ForEach(advanced,id:\.self) { scope in permission(scope) }
+            note(L10n.text("Choose one resource and its allowed operations separately in each Area."))
+            ForEach(permissionOptions, id: \.self) { scope in permission(scope) }
+            if draft.scopes.isEmpty {
+                note(ccText("Select at least one permission to continue.", "请至少选择一项权限。"))
+            } else if !browser && !Set(draft.scopes).isDisjoint(with: ["dns.write", "cache.purge"]) {
+                note(L10n.text("DNS changes require Zone Read, DNS Read and DNS Write. Clearing cache requires Zone Read and Cache Purge. Each change needs separate approval."))
+            }
+            DisclosureGroup(ccText("Permission codes", "权限代码")) {
+                ForEach(permissionOptions, id: \.self) { scope in
+                    SettingsDetail(label(scope), value: scope)
                 }
-                if !Set(draft.scopes).isDisjoint(with:["dns.write","cache.purge"]) {
-                    note(L10n.text("DNS changes require Zone Read, DNS Read and DNS Write. Clearing cache requires Zone Read and Cache Purge. Each change needs separate approval."))
+                if browser {
+                    SettingsDetail(ccText("Requested from Cloudflare", "向 Cloudflare 申请"),
+                                   value: CloudflareConnection.external(draft.scopes).sorted().joined(separator: "\n"))
                 }
             }
-            note(L10n.text("Choose one resource and its allowed operations separately in each Area."))
         } header: {
             DesktopSectionHeader(L10n.text("Account permissions"))
         }
@@ -89,11 +100,14 @@ struct CloudflareAccountForm: View {
     }
 
     private func permission(_ scope: String) -> some View {
-        Toggle(label(scope),isOn:Binding(get:{ draft.scopes.contains(scope) },set:{ enabled in
+        let required = browser && CloudflareConnection.required.contains(scope)
+        let title = label(scope) + (required ? ccText(" (required)", "（必选）") : "")
+        return Toggle(title, isOn: Binding(get: { draft.scopes.contains(scope) }, set: { enabled in
             var selected = Set(draft.scopes)
             if enabled { selected.insert(scope) } else { selected.remove(scope) }
             draft.scopeText = CloudflareConnection.permissions.filter(selected.contains).joined(separator:", ")
-        })).toggleStyle(.switch).disabled(browser && CloudflareConnection.required.contains(scope)).help(scope)
+        })).toggleStyle(.switch).disabled(required).help(scope)
+            .accessibilityIdentifier("cloudflare-permission-" + scope)
     }
 
     private func label(_ scope: String) -> String {

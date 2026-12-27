@@ -53,7 +53,7 @@ enum CloudflareConnection {
         return true
     }
 
-    private static func external(_ scopes: [String]) -> Set<String> {
+    static func external(_ scopes: [String]) -> Set<String> {
         Set(scopes).subtracting(["account.read"]).union(["account-settings.read","offline_access"])
     }
 
