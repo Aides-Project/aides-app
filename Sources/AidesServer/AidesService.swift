@@ -364,7 +364,8 @@ struct AidesService: Sendable {
             if input.modelID != nil { state.app.chats[index].modelID = model.id }
             try state.enqueueMessage(message, input: input, replyID: replyID, deviceID: deviceID,
                                      scope: scope, model: model, hostInfo: host.deviceDescription,
-                                     projectWork: projectWork, submissionDigest: digest)
+                                     projectWork: projectWork, submissionDigest: digest,
+                                     editWorkspace: ChatProjection.projectEditEnabled ? host.directory : nil)
             state.revise()
             return state.chatState(for: deviceID)
         }

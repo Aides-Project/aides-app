@@ -22,7 +22,7 @@ extension ServerState {
     mutating func enqueueMessage(_ message: Message, input: NewMessage, replyID: UUID, deviceID: UUID,
                                  scope: ResolvedScope, model: ModelProfile, hostInfo: DeviceDescription,
                                  projectWork: ProjectAuthority? = nil, submissionDigest: String? = nil,
-                                 handoff: AreaHandoffRecord? = nil) throws {
+                                 handoff: AreaHandoffRecord? = nil, editWorkspace: URL? = nil) throws {
         let id = scope.chatID
         let attachments = input.attachments ?? []
         try requirePairedDevice(deviceID)
@@ -40,7 +40,6 @@ extension ServerState {
         reply.submissionDigest = submissionDigest
         reply.handoffID = handoff?.id
         reply.handoffDigest = try handoff?.digest()
-        runs.append(reply)
         if let selection = input.selection {
             try validateSelection(selection, chat: app.chats[index], model: model)
         }
@@ -71,6 +70,12 @@ extension ServerState {
            locale.wholeMatch(of:/[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*/) != nil {
             request.componentLocale = locale
         }
+        if let editWorkspace, handoff == nil {
+            try request.admitProjectEdit(input, message: message, run: reply, chat: app.chats[index],
+                                         state: self, workspace: editWorkspace)
+            reply.editSeal = try request.editIntent.map { try TaskBasis.fingerprint($0) }
+        }
+        runs.append(reply)
         var board = devices ?? DeviceBoard()
         board.turns.removeAll { $0.chat == id }
         board.turns.append(turn)

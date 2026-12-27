@@ -33,6 +33,8 @@ struct ContextRequest: Codable, Sendable {
     var basisVersion: Int?
     var basis: TaskBasis?
     var projectWork: ProjectAuthority?
+    var editIntent: ProjectEditIntent?
+    var editBlock: ProjectEditBlock?
     var deviceTurn: DeviceTurn?
     var componentTimeZone: String?
     var componentLocale: String?

@@ -21,6 +21,8 @@ struct Run: Codable, Identifiable, Sendable {
     let inputDigest: String
     let authority: Authority
     let operationSeal: String?
+    /// Independent of the existing check/report capability. Nil on old runs.
+    var editSeal: String?
     /// A remote submission ID is a retry key, never a client-chosen message or run ID.
     var submissionID: UUID?
     var submissionDigest: String?
@@ -59,9 +61,11 @@ struct Run: Codable, Identifiable, Sendable {
     func checkAuthority(_ request: ContextRequest?) throws {
         guard handoffDigest == request?.handoffDigest, (handoffID == nil) == (handoffDigest == nil),
               operationSeal == (try request?.projectWork.map { try TaskBasis.fingerprint($0) }),
+              editSeal == (try request?.editIntent.map { try TaskBasis.fingerprint($0) }),
               authority == Authority(request) else { throw StorageError("The original run authorization is missing or changed.") }
         guard let request else { return }
         try request.validateFormat()
+        try request.editIntent?.checkSource(request, run: self)
         guard request.origin == inputMessageID, request.taskID == id, request.scope.chatID == chatID,
               request.modelID == modelID else { throw StorageError("The run does not match its original request.") }
     }
@@ -87,7 +91,7 @@ extension Run {
     func summary() -> RunSummary {
         var result = RunSummary(replyID: id, chat: chatID, input: inputMessageID, model: modelID,
                    created: createdAt, updated: updatedAt, status: status)
-        result.hasOperations = hadComponentReview == true || operationSeal != nil || (status == .waiting && ["componentApproval","componentUnknown"].contains(error)) ? true : nil
+        result.hasOperations = hadComponentReview == true || operationSeal != nil || editSeal != nil || (status == .waiting && ["componentApproval","componentUnknown"].contains(error)) ? true : nil
         return result
     }
 }

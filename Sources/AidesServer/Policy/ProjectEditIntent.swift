@@ -1,0 +1,160 @@
+import AidesCore
+import Foundation
+
+enum ProjectEditBlock: String, Codable, Sendable {
+    case authorization, target, followup, scope, localModel
+
+    func message(chinese: Bool) -> String {
+        switch self {
+        case .authorization:
+            chinese ? "没有修改文件。请在项目的文件夹设置中核对编辑权限，再发送请求。" :
+                "No files changed. Check edit access in the project’s folder settings, then send a new request."
+        case .target:
+            chinese ? "没有修改文件。请核对项目文件夹所在的设备及连接。" :
+                "No files changed. Check the device that holds the project folder and its connection."
+        case .followup:
+            chinese ? "没有修改文件。请重新说明要修改的文件、版本和具体改动。" :
+                "No files changed. Specify the file, its version and the intended change."
+        case .scope:
+            chinese ? "没有修改文件。请核对项目的授权目录、排除项和允许的操作。" :
+                "No files changed. Check the authorized folder, exclusions and permitted actions."
+        case .localModel:
+            chinese ? "没有修改文件。请使用本地模型处理项目文件内容。" :
+                "No files changed. Use a local model to work with project file contents."
+        }
+    }
+}
+
+/// A private ceiling for one submitted message. Its digest is committed by
+/// the Run independently of a check or report. Never constructed by callers.
+struct ProjectEditIntent: Codable, Equatable, Sendable {
+    let version: String
+    let workspace, area, project, chat, task, origin: UUID
+    let revision, target, device, submission: UUID
+    let setting: ApprovalSetting?
+    private let submitDigest, grantDigest: String
+    private let directive: ProjectEditDirective
+
+    var paths: [String] { directive.paths }
+    var needsDiscovery: Bool { !directive.discovery.isEmpty }
+    var requiresReview: Bool {
+        directive.requiresReview || directive.changes.count + directive.discovery.count > ProjectEditBudget.directItems
+    }
+    func includes(_ path: String) -> Bool { directive.includes(path) }
+    func covers(_ paths: [String]) -> Bool { directive.covers(paths) }
+    func allows(_ kind: ProjectEditKind, path: String, destination: String? = nil) -> Bool {
+        directive.allows(kind, path: path, destination: destination)
+    }
+
+    fileprivate init(_ command: ProjectEditDirective, grant: ProjectEditGrant, request: ContextRequest,
+                     chat: Chat, submission: UUID, digest: String) throws {
+        version = ProjectEditProtocol.version
+        workspace = grant.workspace
+        area = grant.area
+        project = grant.project
+        self.chat = chat.id
+        task = request.taskID
+        origin = request.origin
+        revision = grant.binding.revision
+        target = grant.grantor
+        device = request.deviceID
+        self.submission = submission
+        setting = chat.approval
+        submitDigest = digest
+        grantDigest = try TaskBasis.fingerprint(grant)
+        directive = command
+    }
+
+    func checkSource(_ request: ContextRequest, run: Run) throws {
+        guard version == ProjectEditProtocol.version, request.basis != nil, request.editBlock == nil,
+              request.scope.workspaceID == workspace, request.scope.areaID == area, request.scope.projectID == project,
+              request.scope.chatID == chat, request.taskID == task, request.origin == origin, request.deviceID == device,
+              run.handoffID == nil, run.handoffDigest == nil, request.handoffDigest == nil, request.sensitiveReply == nil,
+              run.submissionID == submission, run.submissionDigest == submitDigest,
+              origin == ChatSubmission.messageID(device: device, chat: chat, request: submission),
+              let turn = request.deviceTurn, !turn.clarify, turn.target == nil || turn.target == target,
+              turn.host == target, turn.origin == device, request.selection?.canvasRevision == nil,
+              !run.approvedCloud || (request.selection?.lookup == true && !needsDiscovery &&
+                                     directive.changes.allSatisfy { $0.kind == .create || $0.kind == .modify })
+        else { throw ProjectIO.changed }
+    }
+
+    /// Call under the same store transaction as each tool action, in addition
+    /// to the claim/decision check. Only a live attempt or its own suspended
+    /// review can use this authority. History and cancellations cannot.
+    func validate(request: ContextRequest, run: Run, state: ServerState, workspace directory: URL) throws -> ProjectEditGrant {
+        try Task.checkCancellation()
+        guard let current = state.runs.first(where: { $0.id == task }),
+              current.status == .running || (current.status == .waiting && current.error == "projectEditApproval"),
+              run.id == current.id, run.editSeal == current.editSeal, run.inputDigest == current.inputDigest,
+              let stored = state.context.requests[task], stored.editIntent == self, request.editIntent == self,
+              request.attemptID != nil, stored.attemptID == request.attemptID, stored.needsNewApproval != true,
+              let model = state.app.models.first(where: { $0.id == stored.modelID }),
+              let conversation = state.app.chats.first(where: { $0.id == chat }), conversation.approval == setting,
+              state.context.forgotten[origin] == nil,
+              ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1" else { throw ProjectIO.changed }
+        try run.checkAuthority(request)
+        try state.validateRequest(current, model: model)
+        _ = try current.acceptedInput(in: conversation, request: stored)
+        let grant = try Policy().editGrant(project: project, device: device, state: state,
+                                           workspace: directory, revision: revision)
+        guard grant.grantor == target, grant.area == area, grant.workspace == workspace,
+              try TaskBasis.fingerprint(grant) == grantDigest else { throw ProjectIO.changed }
+        return grant
+    }
+}
+
+extension ContextRequest {
+    /// Called only for a newly accepted, authenticated user submission. Do not
+    /// inspect the project at all for ordinary conversation or preview requests.
+    mutating func admitProjectEdit(_ input: NewMessage, message: Message, run: Run, chat: Chat,
+                                   state: ServerState, workspace: URL) throws {
+        guard ChatProjection.projectEditEnabled, ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1",
+              editIntent == nil, editBlock == nil, basis == nil, run.handoffID == nil, handoffDigest == nil,
+              sensitiveReply == nil, selection?.canvasRevision == nil, run.matches(message),
+              input.text.trimmingCharacters(in: .whitespacesAndNewlines).utf8.elementsEqual(message.text.utf8),
+              let project = scope.projectID, let area = scope.areaID, chat.projectID == project, chat.areaID == area,
+              let submission = input.requestID, run.submissionID == submission, let digest = run.submissionDigest,
+              origin == ChatSubmission.messageID(device: deviceID, chat: chat.id, request: submission),
+              let command = ProjectEditDirective.parse(message.text) else { return }
+        guard !run.approvedCloud || (input.approveCloud == true && selection?.lookup == true &&
+              command.discovery.isEmpty && command.changes.allSatisfy({ $0.kind == .create || $0.kind == .modify }))
+        else { editBlock = .localModel; return }
+        guard !command.followsProposal || followsProjectProposal(command, in: chat, state: state) else {
+            editBlock = .followup
+            return
+        }
+        guard let previous = state.editFolders?[project], previous.binding.access.mode != .readOnly else {
+            editBlock = .authorization
+            return
+        }
+        guard let turn = deviceTurn, !turn.clarify, turn.host == previous.grantor,
+              turn.target == nil || turn.target == previous.grantor,
+              let grant = try? Policy().editGrant(project: project, device: deviceID, state: state, workspace: workspace),
+              grant.workspace == scope.workspaceID, grant.area == area else {
+            editBlock = .target
+            return
+        }
+        let access = grant.binding.access
+        guard command.changes.allSatisfy({ access.allows($0.kind, path: $0.name, destination: $0.destination) }),
+              command.discovery.allSatisfy({ access.operations.contains(.modify) &&
+                  ($0.directory.isEmpty || (access.recursive && access.includes($0.directory))) }) else {
+            editBlock = .scope
+            return
+        }
+        editIntent = try ProjectEditIntent(command, grant: grant, request: self, chat: chat,
+                                           submission: submission, digest: digest)
+    }
+
+    private func followsProjectProposal(_ command: ProjectEditDirective, in chat: Chat, state: ServerState) -> Bool {
+        guard chat.messages.last?.id == origin, let answer = chat.messages.dropLast().last, answer.role == .assistant,
+              let prior = state.runs.first(where: { $0.id == answer.id && $0.chatID == chat.id }),
+              prior.status == .completed, prior.handoffID == nil, prior.submissionID != nil,
+              let pin = state.context.requests[prior.id], pin.scope.path == scope.path, pin.deviceID == deviceID,
+              pin.scope.workspaceID == scope.workspaceID, pin.sensitiveReply == nil, pin.editIntent == nil,
+              state.context.forgotten[pin.origin] == nil, state.context.traces[prior.id]?.restricted != true,
+              let proposal = try? prior.acceptedInput(in: chat, request: pin),
+              proposal.index + 3 == chat.messages.count else { return false }
+        return command.matchesProposal(proposal.message.text)
+    }
+}
