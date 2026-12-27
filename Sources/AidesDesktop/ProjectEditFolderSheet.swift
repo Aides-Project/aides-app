@@ -115,18 +115,27 @@ struct ProjectEditFolderSheet: View {
     @ViewState private var closing: Bool?
     @ViewState private var confirming: ProjectEditFolderChange?
     @ViewState private var refresh = UUID()
+    @ViewState private var remoteDevices = Set<UUID>()
+    @ViewState private var discoveryError: String?
+    @ViewState private var discover = UUID()
 
     private struct ReadKey: Equatable {
         let revision: Int
         let host: UUID?
         let refresh: UUID
         let saving: Bool
+        let peers: Set<UUID>
     }
 
     private var host: UUID? { workspace.files.board.host }
+    private var target: UUID? { draft.target ?? host }
+    private var canChoose: Bool {
+        guard let host, let target else { return false }
+        return target == host || remoteDevices.contains(target)
+    }
     private var current: Bool { context.current(in: workspace) }
     private var conflict: Bool { state?.binding != draft.baseline }
-    private var key: ReadKey { ReadKey(revision: workspace.state.revision, host: host, refresh: refresh, saving: busy) }
+    private var key: ReadKey { ReadKey(revision: workspace.state.revision, host: host, refresh: refresh, saving: busy, peers: remoteDevices) }
     private var projectName: String {
         guard let project = workspace.state.projects.first(where: { $0.id == context.project }) else { return "" }
         return SidebarName.project(project, in: workspace.state.projects)
@@ -134,7 +143,7 @@ struct ProjectEditFolderSheet: View {
 
     private func change(remove: Bool = false) -> ProjectEditFolderChange? {
         guard current, let state, error == nil, !busy, !workspace.isWorking else { return nil }
-        return draft.change(in: state, host: host, requester: context.requester, remove: remove)
+        return draft.change(in: state, host: host, requester: context.requester, remove: remove, remoteDevices: remoteDevices)
     }
 
     var body: some View {
@@ -178,12 +187,21 @@ struct ProjectEditFolderSheet: View {
         .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $closing) { _ in dismiss() }
         .managementSheetSize(SourcePanel.size(width: 560, height: 650))
         .onChange(of: current, initial: true) { if !current { dismiss() } }
-        .onChange(of: host) { draft.invalidate(); confirming = nil }
+        .onChange(of: host) {
+            draft.invalidate()
+            confirming = nil
+            remoteDevices = []
+            discover = UUID()
+        }
+        .onChange(of: canChoose) {
+            if !canChoose, draft.selected != nil { draft.invalidate(); confirming = nil }
+        }
         .onChange(of: draft.selected) { old, _ in
             if current { workspace.discardResource(old) }
         }
         .onChange(of: draft.dirty) { if draft.dirty { feedback = nil } }
         .onDisappear { if current { workspace.discardResource(draft.selected) } }
+        .task(id: discover) { await discoverDevices() }
         .task(id: key) { await read() }
         .alert(ccText("Change project file access?", "更改项目文件权限？"), isPresented: Binding(
             get: { confirming != nil }, set: { if !$0 { confirming = nil } }), presenting: confirming
@@ -218,10 +236,8 @@ struct ProjectEditFolderSheet: View {
             Text(L10n.text("Folder access changed elsewhere. Review the new access and choose the folder again."))
                 .foregroundStyle(DesktopWarning())
         } else {
+            devicePicker
             ProjectEditFolderFields(draft: $draft)
-            if state.binding?.target != host || host == nil {
-                ResourceDevices(workspace: workspace, requester: context.requester)
-            }
             Text(ccText("Choose only the folder you want to share. File access doesn’t authorize scripts or cloud sharing.",
                         "只选择需要授权的文件夹。文件权限不包含运行脚本或向云端发送内容。"))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
@@ -229,19 +245,67 @@ struct ProjectEditFolderSheet: View {
                                  title: state.binding == nil ? L10n.text("Choose folder…") : ccText("Choose another folder…", "重新选择文件夹…"),
                                  scope: { draft.scope(host: $0, project: context.project, area: context.area) }) { resource in
                 guard current, !conflict, draft.choose(resource, host: host, project: context.project, area: context.area,
-                                                        requester: context.requester) else {
+                                                        requester: context.requester, remoteDevices: remoteDevices) else {
                     if current { workspace.discardResource(resource) }
                     return
                 }
             }
-            .disabled(!draft.valid || workspace.isWorking)
+            .disabled(!canChoose || !draft.valid || workspace.isWorking)
             .accessibilityIdentifier("project-edit-folder")
             if let selected = draft.selected {
                 SettingsDetail(ccText("Selected folder", "已选文件夹"), value: selected.name)
-            } else if draft.requiresSelection {
-                Text(ccText("The scope changed. Choose the folder again.", "授权范围已变化，请重新选择文件夹。"))
+            } else if canChoose, draft.valid, draft.needsPicker(host: host), state.binding != nil || draft.requiresSelection {
+                Text(ccText("Choose the folder on the selected Mac to authorize this scope.",
+                            "请在所选 Mac 上重新选择文件夹，确认此次授权范围。"))
                     .foregroundStyle(DesktopWarning())
             }
+        }
+    }
+
+    @ViewBuilder private var devicePicker: some View {
+        if let host, let target {
+            let peers = workspace.state.devices.map(\.id).filter { remoteDevices.contains($0) && $0 != host }
+            let choices = [host] + peers + (target != host && !peers.contains(target) ? [target] : [])
+            DesktopPicker(L10n.text("Resource device"),
+                          selection: Binding(get: { target }, set: { draft.target = $0 }),
+                          options: choices.map {
+                              DesktopOption($0, workspace.deviceLabel($0), disabled: $0 != host && !remoteDevices.contains($0))
+                          })
+                .accessibilityIdentifier("project-edit-device")
+            if !canChoose {
+                Text(ccText("This Mac is unavailable for a new selection. Keep the current target or explicitly choose another Mac.",
+                            "当前设备暂时无法选择文件夹。可保留原设备，或手动选择其他 Mac。"))
+                    .foregroundStyle(DesktopWarning())
+            }
+            if let discoveryError {
+                Text(discoveryError).foregroundStyle(DesktopWarning())
+                Button(L10n.text("Retry")) { discover = UUID() }
+            } else if peers.isEmpty || !canChoose {
+                Text(ccText("To use another Mac, open Aides there and turn on Allow file actions in Settings → Devices.",
+                            "要使用其他 Mac，请在该设备上打开 Aides，在设置 → 设备中开启“允许文件操作”。"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            }
+        } else {
+            Text(L10n.text("The workspace host has not registered yet. Open Aides there and retry."))
+                .foregroundStyle(DesktopWarning())
+        }
+    }
+
+    private func discoverDevices() async {
+        guard let host else { return }
+        while current, !Task.isCancelled, host == self.host {
+            do {
+                let peers = try await context.remoteDevices(in: workspace)
+                guard host == self.host, !Task.isCancelled else { return }
+                remoteDevices = peers
+                discoveryError = nil
+            } catch {
+                guard current, host == self.host, !Task.isCancelled else { return }
+                remoteDevices = []
+                discoveryError = ResourceNotice.message(error)
+                return
+            }
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
         }
     }
 
@@ -254,6 +318,10 @@ struct ProjectEditFolderSheet: View {
             lines.append(folder)
         }
         if let access = request.access {
+            if let prior = state?.binding, request.ticket != nil {
+                let previous = workspace.deviceLabel(prior.target) + " / " + prior.folder
+                lines.append(ccText("Replaces access to \(previous).", "将替换对 \(previous) 的授权。"))
+            }
             lines.append(access.mode.title)
             lines.append(access.recursive ? ccText("Include subfolders", "包含子文件夹") : ccText("This folder only", "仅此文件夹"))
             if !access.exclusions.isEmpty { lines.append(ccText("Excluded paths", "排除路径") + " (\(access.exclusions.count))") }

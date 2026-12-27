@@ -18,10 +18,11 @@ enum ResourceNotice {
         }
     }
 
-    static func prompts(_ reply: ComponentJSON, host: UUID) throws -> [ResourcePrompt] {
+    static func prompts(_ reply: ComponentJSON, host: UUID, peer: Bool = false) throws -> [ResourcePrompt] {
         guard let items = reply["items"]?.arrayValue else { throw ServerError.invalidResponse }
         let prompts = items.compactMap { ResourcePrompt($0, host: host) }
-        guard items.count == prompts.count, Set(prompts.map(\.id)).count == items.count
+        guard !peer || prompts.allSatisfy({ $0.row.text("purpose") == "projectEditFolder" }),
+              items.count == prompts.count, Set(prompts.map(\.id)).count == items.count
         else { throw ServerError.invalidResponse }
         return prompts
     }
@@ -63,10 +64,11 @@ enum ResourceNotice {
 struct ResourceDevices: View {
     let workspace: Workspace
     let requester: UUID?
+    var resourceDevice: UUID? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             SettingsDetail(L10n.text("Requested by"), value: workspace.deviceLabel(requester))
-            if let target = workspace.files.board.host {
+            if let target = resourceDevice ?? workspace.files.board.host {
                 SettingsDetail(L10n.text("Resource device"), value: workspace.deviceLabel(target))
             } else {
                 Text(L10n.text("The workspace host has not registered yet. Open Aides there and retry."))
@@ -146,20 +148,23 @@ struct ResourceChoiceButton: View {
     let scope: (UUID) -> ResourceScope
     let selected: (ReadyResource) -> Void
     private struct Request: Identifiable {
-        let id: ChatSession
+        let id = UUID()
+        let session: ChatSession
+        let host: UUID
         let scope: ResourceScope
     }
     @ViewState private var request: Request?
     @ViewState private var local: Request?
     @ViewState private var failure: String?
     @ViewState private var owner = WorkspacePresentation()
+    private var currentScope: ResourceScope? { workspace.files.board.host.map(scope) }
 
     var body: some View {
         Button(title) {
             guard let session = ChatSession(workspace), let host = workspace.files.board.host else { return }
-            let next = Request(id: session, scope: scope(host))
+            let next = Request(session: session, host: host, scope: scope(host))
             failure = nil
-            if next.scope.purpose == "projectEditFolder", workspace.isLocalMode, session.device == host {
+            if next.scope.purpose == "projectEditFolder", session.device == next.scope.target {
                 local = next
             } else {
                 request = next
@@ -170,37 +175,38 @@ struct ResourceChoiceButton: View {
         .disabled(workspace.files.board.host == nil || ChatSession(workspace) == nil || local != nil)
         .preference(key: SettingsBusyKey.self, value: request != nil || local != nil)
         .onChange(of: ChatSession(workspace)) { local = nil; failure = nil }
-        .onChange(of: local.map { scope($0.scope.target) }) {
-            if let local, local.scope != scope(local.scope.target) { self.local = nil }
+        .onChange(of: currentScope) {
+            if let local, local.scope != currentScope { self.local = nil }
+            failure = nil
         }
         .task(id: local?.id) {
             guard let local else { return }
             defer { if self.local?.id == local.id { self.local = nil } }
             do { try await chooseEditFolder(local) }
             catch {
-                guard local.id == ChatSession(workspace), !Task.isCancelled else { return }
+                guard local.session == ChatSession(workspace), !Task.isCancelled else { return }
                 failure = ResourceNotice.message(error)
             }
         }
         .sheet(item: $request) { item in
-            ResourceChoiceSheet(workspace: workspace, session: item.id, scope: item.scope, selected: selected)
-                .onChange(of: scope(item.scope.target), initial: true) {
-                    if scope(item.scope.target) != item.scope { request = nil }
+            ResourceChoiceSheet(workspace: workspace, session: item.session, host: item.host, scope: item.scope, selected: selected)
+                .onChange(of: currentScope, initial: true) {
+                    if currentScope != item.scope { request = nil }
                 }
         }
         if let failure { Text(failure).desktopUIFont(.callout).foregroundStyle(DesktopWarning()) }
     }
 
-    /// The host should not have to switch to Devices to answer its own request.
+    /// A resource Mac can answer its own request without switching to Devices.
     /// Still require the same server-issued request and native pin.
     private func chooseEditFolder(_ item: Request) async throws {
-        let session = item.id, target = item.scope.target
+        let session = item.session, target = item.scope.target
         func current() -> Bool {
-            !Task.isCancelled && session == ChatSession(workspace) && workspace.isLocalMode &&
-                local?.scope == item.scope && session.device == target && workspace.files.board.host == target
+            !Task.isCancelled && session == ChatSession(workspace) && workspace.canChooseEditFolderHere &&
+                local?.id == item.id && session.device == target && workspace.files.board.host == item.host
         }
         guard current(), let parent = owner.window, parent === NSApp.keyWindow else { throw CancellationError() }
-        let root = try await workspace.componentHandoff().appending(path: "Context")
+        let root = workspace.isLocalMode ? try await workspace.componentHandoff().appending(path: "Context") : nil
         guard current() else { throw CancellationError() }
         let reply = try await workspace.resourceChoice(item.scope.request("start"), session: session, target: target)
         let id = try item.scope.check(reply, requester: target)
@@ -216,11 +222,19 @@ struct ResourceChoiceButton: View {
         panel.message = try ProjectEditAccess.selection(reply["access"]).selectionSummary
         guard await SourcePanel.choose(panel), let url = panel.url else { return }
         guard current(), owner.window === parent else { throw CancellationError() }
-        let token = UUID()
-        let staged = try prompt.stage(url, ticket: token, root: root)
-        defer { try? FileManager.default.removeItem(at: staged) }
-        let body = ComponentJSON.object(["op": .string("select"), "id": .string(id.uuidString),
-                                         "ticket": .string(token.uuidString)])
+        var staged: URL?
+        defer { if let staged { try? FileManager.default.removeItem(at: staged) } }
+        let body: ComponentJSON
+        if let root {
+            let token = UUID()
+            staged = try prompt.stage(url, ticket: token, root: root)
+            body = .object(["op": .string("select"), "id": .string(id.uuidString),
+                            "ticket": .string(token.uuidString)])
+        } else {
+            body = try await prompt.savePeerChoice(url, workspace: workspace, session: session) {
+                current() && owner.window === parent
+            }
+        }
         let response = try await workspace.resourceChoice(body, session: session, target: target)
         guard current(), owner.window === parent else { throw CancellationError() }
         let ready = try ReadyResource(response, scope: item.scope, requester: target, expected: id)
@@ -232,6 +246,7 @@ struct ResourceChoiceButton: View {
 private struct ResourceChoiceSheet: View {
     let workspace: Workspace
     let session: ChatSession
+    let host: UUID
     let scope: ResourceScope
     let selected: (ReadyResource) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -247,13 +262,13 @@ private struct ResourceChoiceSheet: View {
             DesktopSectionHeader(scope.folder ? L10n.text("Choose folder…") : L10n.text("Choose file"))
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    ResourceDevices(workspace: workspace, requester: session.device)
+                    ResourceDevices(workspace: workspace, requester: session.device, resourceDevice: scope.target)
                     ResourceSummary(workspace: workspace, row: scope.fields)
                     if let failure {
                         Text(failure).foregroundStyle(DesktopWarning())
                         Button(L10n.text("Retry")) { retry = UUID() }
                     } else if pending != nil {
-                        ProgressView(L10n.text("Waiting for the host selection…")).controlSize(.small)
+                        ProgressView(ccText("Waiting for the resource Mac…", "正在等待资源所在的 Mac 选择…")).controlSize(.small)
                         Text(L10n.text("On the resource Mac, open Aides → Settings → Devices. Select the item in the system dialog and allow access if macOS asks. Return here to review and save."))
                     } else if busy {
                         ProgressView().controlSize(.small)
@@ -322,7 +337,8 @@ private struct ResourceChoiceSheet: View {
     }
 
     private var current: Bool {
-        session == ChatSession(workspace) && workspace.files.board.host == scope.target
+        session == ChatSession(workspace) && workspace.files.board.host == host &&
+            (scope.target == host || scope.purpose == "projectEditFolder")
     }
 
     private struct Poll: Equatable { let id: UUID?; let retry: UUID }
@@ -384,7 +400,7 @@ extension Workspace {
     }
 }
 
-/// Only visible while the user is looking at Devices on the hosting Mac.
+/// Only visible while the user is looking at Devices on the resource Mac.
 /// Unsolicited requests never pop up a panel over the user's work.
 struct HostResourceRequests: View {
     let workspace: Workspace
@@ -395,7 +411,7 @@ struct HostResourceRequests: View {
     @ViewState private var failure: String?
     @ViewState private var refresh = UUID()
     private var session: ChatSession? {
-        guard workspace.isLocalMode, !workspace.isPreview, workspace.deviceID == workspace.files.board.host
+        guard !workspace.isPreview, workspace.canChooseEditFolderHere
         else { return nil }
         return ChatSession(workspace)
     }
@@ -415,7 +431,7 @@ struct HostResourceRequests: View {
                 }
                 ForEach(prompts.filter { $0.target == host }) { prompt in
                     VStack(alignment:.leading,spacing:10) {
-                        ResourceDevices(workspace:workspace,requester:prompt.requester)
+                        ResourceDevices(workspace:workspace,requester:prompt.requester,resourceDevice:prompt.target)
                         ResourceSummary(workspace:workspace,row:prompt.row)
                         Text(L10n.text("Select the requested item on this Mac. The requesting device will review and save the selection."))
                             .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
@@ -439,7 +455,7 @@ struct HostResourceRequests: View {
                         let reply = try await workspace.resourceChoice(.object(["op":.string("list")]),session:session,target:host)
                         try Task.checkCancellation()
                         guard self.session == session else { return }
-                        prompts = try ResourceNotice.prompts(reply, host: host)
+                        prompts = try ResourceNotice.prompts(reply, host: host, peer: !workspace.isLocalMode)
                         checked = true
                         if let busy, !prompts.contains(where: { $0.id == busy }) { operation?.cancel() }
                     } catch {
@@ -508,15 +524,21 @@ struct HostResourceRequests: View {
                     panel.canChooseFiles = !prompt.folder
                     panel.canChooseDirectories = prompt.folder
                     if prompt.metric, let type = UTType(filenameExtension:"xlsx") { panel.allowedContentTypes = [type] }
-                    let root = try await workspace.componentHandoff().appending(path:"Context")
+                    let root = workspace.isLocalMode ? try await workspace.componentHandoff().appending(path:"Context") : nil
                     guard self.session == session, busy == prompt.id, NSApp.keyWindow === parent else { throw CancellationError() }
                     guard await SourcePanel.choose(panel), let url = panel.url else { return }
                     try Task.checkCancellation()
                     guard self.session == session, busy == prompt.id else { throw CancellationError() }
-                    let token = UUID()
-                    staged = try prompt.stage(url,ticket:token,root:root)
-                    try await check(prompt, session: session)
-                    body = body.updating("op",.string("select")).updating("ticket",.string(token.uuidString))
+                    if let root {
+                        let token = UUID()
+                        staged = try prompt.stage(url,ticket:token,root:root)
+                        try await check(prompt, session: session)
+                        body = body.updating("op",.string("select")).updating("ticket",.string(token.uuidString))
+                    } else {
+                        body = try await prompt.savePeerChoice(url, workspace: workspace, session: session) {
+                            self.session == session && busy == prompt.id && prompts.contains { $0.row == prompt.row }
+                        }
+                    }
                 }
                 _ = try await workspace.resourceChoice(body,session:session,target:prompt.target)
                 if !Task.isCancelled { prompts.removeAll { $0.id == prompt.id } }
@@ -528,6 +550,27 @@ struct HostResourceRequests: View {
 }
 
 extension ResourcePrompt {
+    /// Resolve a new paired selection only on the device that just showed
+    /// the native picker. No host handoff, path or pin crosses the network.
+    @MainActor func savePeerChoice(_ url: URL, workspace: Workspace, session: ChatSession,
+                                   current: () -> Bool) async throws -> ComponentJSON {
+        func validate() throws {
+            guard !Task.isCancelled, current(), session == ChatSession(workspace),
+                  !workspace.isLocalMode, workspace.canChooseEditFolderHere,
+                  session.device == target, row.text("purpose") == "projectEditFolder"
+            else { throw CancellationError() }
+        }
+        try validate()
+        let pin = try ComponentFilePin.choose(url, directory: true)
+        let list = try await workspace.resourceChoice(.object(["op": .string("list")]), session: session, target: target)
+        try validate()
+        guard isPending(in: list) else { throw ServerError.response(status: 409, message: "") }
+        let name = try await workspace.files.saveRemoteEditFolder(url, for: self, expected: pin)
+        try validate()
+        guard name.utf8.elementsEqual(url.lastPathComponent.utf8) else { throw ServerError.invalidResponse }
+        return try remoteChoice(name: name)
+    }
+
     /// A new snapshot must contain the same pending request, not merely a
     /// matching display label or the most recent request from the same Mac.
     func isPending(in list: ComponentJSON) -> Bool {
@@ -553,6 +596,22 @@ private extension ProjectEditAccess {
         let scope = recursive ? ccText("Include subfolders", "包含子文件夹") : ccText("This folder only", "仅此文件夹")
         let note = ccText("After saving, all paired devices can request access for this project. This does not authorize running scripts.",
                           "保存后，所有已配对设备都能在本项目中请求访问。此授权不允许运行脚本。")
-        return [modeLabel, scope, note].joined(separator: "\n")
+        var lines = [modeLabel, scope]
+        if mode != .readOnly {
+            lines.append(operations.map { operation in
+                switch operation {
+                case .create: ccText("Create", "新建")
+                case .modify: ccText("Edit", "修改")
+                case .move: ccText("Move", "移动")
+                case .delete: ccText("Delete", "删除")
+                }
+            }.joined(separator: ccText(", ", "、")))
+            if mode == .direct {
+                lines.append(ccText("Moves, deletions and risky changes still require review or are blocked.",
+                                    "移动、删除和高风险改动仍需复核或会被阻止。"))
+            }
+        }
+        lines.append(note)
+        return lines.joined(separator: "\n")
     }
 }
