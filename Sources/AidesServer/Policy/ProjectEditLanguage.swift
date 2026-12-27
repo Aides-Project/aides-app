@@ -5,6 +5,15 @@ import Foundation
 /// draft, previous turn or tool result. This intentionally accepts a subset of
 /// natural language: if an action cannot be bound to its object, do not guess.
 extension ProjectEditDirective {
+    // A separately authorized check may be followed by a correction of
+    // the very same files. Match only a complete, final imperative. This
+    // cannot contribute a path or grant authority to execute a check.
+    private static let repairClause = #"(?:^|[。;；!！，]|\.\s+)\s*(?:please\s+|请)?(?:run (?:the )?(?:authorized )?(?:project )?(?:check\.sh|checks?|tests?)\s+and\s+(?:fix|correct|repair)\s+(?:(?:any|the)\s+)?(?:(?:test|check)\s+)?failures?|运行(?:已授权的)?\s*(?:项目检查|check\.sh|测试)\s*并(?:纠正|修复)(?:检查|测试)?失败(?:项|问题)?)\s*[。.!！]?\s*$"#
+
+    static func requestsRepair(_ raw: String) -> Bool {
+        raw.hasEditPattern(repairClause)
+    }
+
     static func parse(_ raw: String) -> Self? {
         guard raw.utf8.count <= 16_384, !ProjectEditDrafts.requested(in: raw),
               !raw.unicodeScalars.contains(where: { $0.properties.isBidiControl || $0.properties.isDefaultIgnorableCodePoint }),
@@ -43,7 +52,7 @@ extension ProjectEditDirective {
 
         var scope = Self()
         scope.requiresReview = text.hasEditPattern(#"询问|先问|问我|确认|复核|批准|审核|审批|批量|重构|全部|所有|\b(?:ask|confirm|confirmation|approval|approve|review|all|every|bulk|refactor)\b"#)
-        let separated = text.editReplacing(#"\.(?=\s|$)|[。;；!！，]|,\s*(?=[把将])|,\s*(?=(?:please |then |only |directly )?(?:edit|modify|update|change|create|delete|move|rename|add|remove|fix|write|replace)\b)|\s+(?:and then|and|then)\s+(?=(?:please |only |directly )?(?:edit|modify|update|change|create|delete|move|rename|add|remove|fix|write|replace)\b)|(?:并且|并|然后|再)(?=(?:请|直接)?(?:修改|编辑|创建|新建|删除|移动|更新|调整|修复))"#, "。")
+        let separated = text.editReplacing(Self.repairClause, "").editReplacing(#"\.(?=\s|$)|[。;；!！，]|,\s*(?=[把将])|,\s*(?=(?:please |then |only |directly )?(?:edit|modify|update|change|create|delete|move|rename|add|remove|fix|write|replace)\b)|\s+(?:and then|and|then)\s+(?=(?:please |only |directly )?(?:edit|modify|update|change|create|delete|move|rename|add|remove|fix|write|replace)\b)|(?:并且|并|然后|再)(?=(?:请|直接)?(?:修改|编辑|创建|新建|删除|移动|更新|调整|修复))"#, "。")
         var reserved: [String] = []
         var imperatives = 0
         var hasReplacement = false

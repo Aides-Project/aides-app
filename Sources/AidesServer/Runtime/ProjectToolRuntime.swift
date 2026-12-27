@@ -47,7 +47,8 @@ extension TurnPreparation {
         }
         let loop = AgentLoop()
         let spent = await gateway.store.snapshot().consumedLookups(for: pin.taskID)
-        guard case .lookup = loop.next(eligible: true, consumed: spent, reads: 0, now: clock.now(), deadline: deadline) else {
+        guard LookupLimits.permitsProjectLookup(after: spent, for: pin),
+              case .lookup = loop.next(eligible: true, consumed: spent, reads: 0, now: clock.now(), deadline: deadline) else {
             throw StorageError(ProjectEditPlanningIssue.limit.rawValue)
         }
         let offer: ProjectToolOffer
@@ -80,7 +81,8 @@ extension TurnPreparation {
                 try Task.checkCancellation()
                 let current = await gateway.store.snapshot()
                 let consumed = current.consumedLookups(for: pin.taskID)
-                guard case .lookup(let until) = loop.next(eligible: true, consumed: consumed, reads: reads,
+                guard LookupLimits.permitsProjectLookup(after: consumed, for: pin),
+                      case .lookup(let until) = loop.next(eligible: true, consumed: consumed, reads: reads,
                                                           now: clock.now(), deadline: deadline) else {
                     throw StorageError(ProjectEditPlanningIssue.limit.rawValue)
                 }
