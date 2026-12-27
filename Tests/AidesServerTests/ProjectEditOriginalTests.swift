@@ -39,22 +39,7 @@ extension ProjectEditOriginalTests {
         let item = try #require(batch.plan.items.first)
         let run = tool.claim.run.id
         let workspace = f.service.host.directory
-        let slot = try ProjectEditJournal.access(directory: workspace, workspace: grant.workspace, create: false) { journal in
-            try batch.authorize(.init(id: batch.plan.id, fingerprint: batch.plan.fingerprint,
-                                      sequence: 1, selected: [item.id]), device: f.owner)
-            try journal.saveBatch(&batch)
-            let witness = try ProjectEditWitness(batch: batch, index: 0, workspace: workspace)
-            let dispatch = try witness.prepare(operation: batch.plan.id, order: journal.nextEditOrder())
-            batch.setStatus(0, .dispatched, receipt: dispatch)
-            try journal.saveBatch(&batch)
-            try dispatch.storage.withParent(recovery: true) { storage in
-                try witness.source.withParent(grant: grant) { parent, name in
-                    try ProjectEditExchange.commit(from: storage, old: witness.slot, to: parent, new: name, swap: true)
-                }
-            }
-            return dispatch.storage.root.appending(path: witness.slot)
-        }
-        let saved = try #require(slot)
+        let saved = try interruptSwap(batch: &batch, workspace: workspace, itemID: item.id)
         try manual.write(to: path, options: .atomic)
         let store = f.service.store
         let result = try await store.editResult(run, device: peer.deviceID).summary
@@ -113,5 +98,82 @@ extension ProjectEditOriginalTests {
             throw error
         }
         try await app.asyncShutdown()
+    }
+    private func interruptSwap(batch: inout ProjectEditBatch, workspace: URL, itemID: UUID) throws -> URL {
+        let grant = batch.grant
+        let slot = try ProjectEditJournal.access(directory: workspace, workspace: grant.workspace, create: false) { journal in
+            try batch.authorize(.init(id: batch.plan.id, fingerprint: batch.plan.fingerprint,
+                                      sequence: 1, selected: [itemID]), device: grant.grantor)
+            try journal.saveBatch(&batch)
+            let witness = try ProjectEditWitness(batch: batch, index: 0, workspace: workspace)
+            let dispatch = try witness.prepare(operation: batch.plan.id, order: journal.nextEditOrder())
+            batch.setStatus(0, .dispatched, receipt: dispatch)
+            try journal.saveBatch(&batch)
+            try dispatch.storage.withParent(recovery: true) { storage in
+                try witness.source.withParent(grant: grant) { parent, name in
+                    try ProjectEditExchange.commit(from: storage, old: witness.slot, to: parent, new: name, swap: true)
+                }
+            }
+            return dispatch.storage.root.appending(path: witness.slot)
+        }
+        return try #require(slot)
+    }
+
+    @Test func isolatedResourceProcessReadsOnlyTheMatchingSelectionWithoutPermits() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let file = f.folder.appending(path: "daily.txt")
+        let before = Data("original".utf8)
+        let manual = Data("newer manual edit".utf8)
+        try before.write(to: file)
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Edit daily.txt", mode: .ask)
+        let state = await f.service.store.snapshot()
+        let intent = try #require(state.context.requests[tool.claim.run.id]?.editIntent)
+        let grant = tool.grant
+        let selection = UUID()
+        let directory = f.root.appending(path: grant.workspace.uuidString).appending(path: grant.grantor.uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                               attributes: [.posixPermissions: 0o700])
+        func query<T: Decodable>(_ command: RemoteDiskCommand, using chosen: UUID) async throws -> T {
+            let job = RemoteEditJob(id: UUID(), workspace: grant.workspace, area: grant.area,
+                                    project: grant.project, requester: intent.device, selection: chosen,
+                                    binding: grant.binding, payload: try AppJSON.encoder().encode(command))
+            let request = RemoteEditDiskRequest(job: job, directory: directory, workspace: grant.workspace,
+                                                area: grant.area, project: grant.project, target: grant.grantor,
+                                                selection: chosen, root: grant.root, access: grant.binding.access)
+            let response = try await RemoteEditDiskProcess.exchange(request) { _, _, _ in
+                Issue.record("Original recovery requested a write permit")
+                return .idle
+            }
+            #expect(!String(decoding: response, as: UTF8.self).contains(".aides-edit-recovery"))
+            return try AppJSON.decoder().decode(T.self, from: response)
+        }
+        let baseline: RemoteDiskFile = try await query(.read(intent, "daily.txt", false), using: selection)
+        let edit = RemoteDiskEdit(input: .init(kind: .modify, name: "daily.txt", text: "changed"),
+                                  source: baseline.seal, destination: nil)
+        let prepared: RemoteDiskPlan = try await query(.prepare(intent, [edit]), using: selection)
+        let id = try #require(prepared.plan?.items.first?.id)
+        let batch = try ProjectEditJournal.access(directory: directory, workspace: grant.workspace, create: false) {
+            try #require(try $0.batches().first)
+        }
+        var pending = try #require(batch)
+        let slot = try interruptSwap(batch: &pending, workspace: directory, itemID: id)
+        try manual.write(to: file, options: .atomic)
+        let scope = ProjectEditHistoryScope(run: intent.task, chat: intent.chat, origin: intent.origin,
+                                            editable: true, setting: intent.setting, waiting: false)
+        func history(_ action: RemoteDiskHistory.Action) -> RemoteDiskCommand {
+            .history(.init(scope: scope, members: [RemoteDiskHistory.member(intent.device, run: intent.task)],
+                           action: action))
+        }
+        let receipt: RemoteHistoryReply = try await query(history(.summary), using: selection)
+        try #require(receipt.summary.files.first?.status == .unknown)
+        let request = ProjectEditOriginalRequest(revision: receipt.summary.revision, file: id,
+                                                 binding: grant.binding.revision, target: grant.grantor)
+        let original: ProjectEditOriginal = try await query(history(.original(request)), using: selection)
+        #expect(original.matches(request, run: intent.task) && original.bytes == before)
+        await #expect(throws: (any Error).self) {
+            let _: ProjectEditOriginal = try await query(history(.original(request)), using: UUID())
+        }
+        #expect(try Data(contentsOf: file) == manual && Data(contentsOf: slot) == before)
     }
 }
