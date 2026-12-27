@@ -88,6 +88,8 @@ private final class LeaseServer {
     var changes: LeaseTransport?
     var previewCount = 0
     var artworkIndex: ComponentJSON?
+    var home: HomeAgentSnapshot?
+    var homeReads = 0
     private var pending: SyncBootstrap?
 
     func baseline(_ revision: Int, generation: UUID? = nil, workspace: UUID? = nil) -> SyncBootstrap {
@@ -95,7 +97,7 @@ private final class LeaseServer {
         state.revision = revision
         let cursor = SyncCursor(workspaceID: workspace ?? self.workspace, generation: generation ?? self.generation,
                                 position: Int64(revision))
-        return SyncBootstrap(state: state, cursor: cursor, progress: [])
+        return SyncBootstrap(state: state, cursor: cursor, progress: [], homeAgentVersion: home == nil ? nil : 1)
     }
 
     func reset(to next: SyncBootstrap) throws {
@@ -114,6 +116,25 @@ private final class LeaseServer {
         case "/api/v1/sync/bootstrap":
             try connection.respond(try #require(pending))
             pending = nil
+        case "/api/v1/home":
+            #expect(connection.request.httpMethod == "GET")
+            homeReads += 1
+            try connection.respond(try #require(home))
+        case "/api/v1/home/action":
+            #expect(connection.request.httpMethod == "POST")
+            let action = try AppJSON.decoder().decode(HomeAgentAction.self, from: connection.body())
+            let current = try #require(home)
+            try #require(action.workspaceID == workspace && action.action == .ask)
+            try #require(action.itemID == current.items.first?.id && action.version == current.items.first?.version)
+            var response = HomeAgentSnapshot(workspaceID: workspace, revision: current.revision + 1)
+            response.items = current.items
+            var conversation = HomeAgentConversation(id: try #require(action.conversationID))
+            conversation.itemID = action.itemID
+            conversation.itemVersion = action.version
+            conversation.turns = [.init(question: try #require(action.question), answer: "Synthetic local answer")]
+            response.conversations = [conversation]
+            home = response
+            try connection.respond(response)
         case "/api/v1/components/manage":
             let payload = try JSONDecoder().decode(ComponentJSON.self, from: connection.body())
             try #require(payload.text("action") == "center" && payload.text("kind") == "index")
@@ -204,6 +225,50 @@ struct WorkspaceDeviceLeaseTests {
         await media.bind(client: client, catalog: catalog, locale: "en", preloadDiscovery: false)
         await media.refresh()
         return try #require(media.listingIcons(scale: 1).first)
+    }
+
+    @Test func homeAgentUsesThePairedLeaseBeforeAnyViewOpensAndDropsRevokedSources() async throws {
+        let peer = LeaseServer()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LeaseTransport.self]
+        let transport = URLSession(configuration: config)
+        LeaseTransport.peers[peer.device] = peer
+        let workspace = Workspace()
+        workspace.testingAppleRegistry = peer.registry
+        defer {
+            workspace.stopTestPeer()
+            peer.delayed?.resume()
+            LeaseTransport.peers[peer.device] = nil
+            transport.invalidateAndCancel()
+        }
+        let item = HomeAgentItem(id: "source", version: "v1", kind: .waiting)
+        peer.home = HomeAgentSnapshot(workspaceID: peer.workspace, revision: 5)
+        peer.home?.items = [item]
+        try await ServerClient.$testSession.withValue(transport) {
+            try workspace.activateTestPeer(peer.baseline(5), device: peer.device)
+            try await waitFor { workspace.home.snapshot?.items == [item] && peer.changes != nil && peer.delayed != nil }
+            #expect(peer.homeReads == 1 && workspace.home.supported)
+            var ask = HomeAgentAction(workspaceID: peer.workspace, action: .ask, item: item)
+            ask.conversationID = UUID()
+            ask.question = "Why now?"
+            ask.language = "en"
+            let result = try await workspace.home.perform(ask)
+            #expect(result.conversations.first?.turns.first?.answer == "Synthetic local answer")
+            #expect(workspace.state.chats.isEmpty && workspace.state.tasks.isEmpty)
+            #expect(workspace.state.revision == 5)
+            // An unrelated active window receives the next baseline while
+            // Home itself remains closed. No old conversation should survive.
+            peer.home = HomeAgentSnapshot(workspaceID: peer.workspace, revision: 7)
+            try peer.reset(to: peer.baseline(7))
+            try await waitFor { workspace.home.snapshot?.revision == 7 && peer.changes != nil }
+            #expect(workspace.home.snapshot?.items.isEmpty == true)
+            #expect(workspace.home.snapshot?.conversations.isEmpty == true)
+            #expect(peer.homeReads == 2)
+            let poll = try #require(peer.changes)
+            try poll.respond(["reason": "revoked"], status: 401)
+            try await waitFor { !workspace.isConnected }
+            #expect(workspace.home.snapshot == nil && !workspace.home.supported)
+        }
     }
 
     enum Change: CaseIterable { case rollback, rebuilt, differentWorkspace }

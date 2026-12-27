@@ -48,6 +48,7 @@ private final class HomePeer {
             #expect(request.itemID == self.state.items.first?.id)
             #expect(request.version == self.state.items.first?.version)
             self.state.items[0].eligible = false
+            self.state.items[0].notificationClaimedHere = self.grant
             self.onClaim?()
             return HomeAgentClaim(granted: self.grant)
         })
@@ -94,7 +95,7 @@ struct HomeAgentClientTests {
         #expect(!identifier.contains(peer.state.workspaceID.uuidString))
         #expect(peer.delivered == ["record.unrelated", identifier])
         for _ in 0..<100 { home.observe(peer.state.revision) }
-        #expect(peer.reads == 1 && peer.claims == 1)
+        #expect(peer.reads == 2 && peer.claims == 1)
         peer.state.items = []
         peer.advance()
         home.observe(peer.state.revision)
@@ -113,7 +114,7 @@ struct HomeAgentClientTests {
         peer.state.items = [HomeAgentItem(id: old.id, version: "revised", kind: old.kind)]
         peer.advance()
         #expect(await home.resolveNotification(identifier) == nil)
-        #expect(peer.actions == [.delivered] && peer.reads == 2)
+        #expect(peer.actions == [.delivered] && peer.reads == 3)
     }
 
     @Test func currentTapOpensOnlyTheClaimedItemAndAcknowledgesIt() async throws {
@@ -211,6 +212,65 @@ struct HomeAgentClientTests {
         defer { home.disconnect() }
         try await waitFor { peer.actions == [.failed] }
         #expect(peer.claims == 1 && peer.posts.isEmpty)
+    }
+
+    @Test func immediatelyResolvedClaimIsRecheckedBeforePosting() async throws {
+        let home = HomeAgentClient(), peer = HomePeer()
+        peer.onClaim = { [weak peer] in
+            peer?.state.items = []
+            peer?.advance()
+        }
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { home.snapshot?.items.isEmpty == true }
+        #expect(peer.reads == 2 && peer.claims == 1 && peer.posts.isEmpty)
+    }
+
+    @Test func clearingTheDeliveryLedgerInvalidatesAnOtherwiseIdenticalTap() async throws {
+        let home = HomeAgentClient(), peer = HomePeer()
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { peer.actions == [.delivered] }
+        let identifier = try #require(peer.posts.first)
+        peer.state.items[0].notificationClaimedHere = false
+        peer.advance()
+        #expect(await home.resolveNotification(identifier) == nil)
+        try await waitFor { peer.delivered.isEmpty }
+        #expect(peer.actions == [.delivered])
+    }
+
+    @Test func expiredEvidenceAndBoundConversationDisappearTogether() async throws {
+        let home = HomeAgentClient(), peer = HomePeer()
+        peer.state.items[0].expiresAt = .distantPast
+        var privateTurn = HomeAgentConversation()
+        privateTurn.itemID = peer.state.items[0].id
+        privateTurn.itemVersion = peer.state.items[0].version
+        privateTurn.turns = [.init(question: "Why?", answer: "Private response")]
+        peer.state.conversations = [privateTurn]
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { home.snapshot != nil }
+        #expect(home.snapshot?.items.isEmpty == true && home.snapshot?.conversations.isEmpty == true)
+        #expect(peer.claims == 0)
+    }
+
+    @Test func malformedWorkspaceIsRejectedAndLoadCanRecover() async throws {
+        let home = HomeAgentClient(), peer = HomePeer()
+        let valid = peer.state
+        peer.hold = true
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { peer.delayed != nil }
+        #expect(!home.loadFailed && home.snapshot == nil)
+        peer.delayed?.resume(returning: HomeAgentSnapshot(workspaceID: UUID(), revision: 2))
+        peer.delayed = nil
+        try await waitFor { home.loadFailed }
+        #expect(home.snapshot == nil)
+        peer.hold = false
+        peer.state = valid
+        peer.state.settings.notifications = false
+        await home.refresh()
+        #expect(!home.loadFailed && home.snapshot == peer.state)
     }
 
     @Test func disconnectDuringPostWithdrawsTheLateBanner() async throws {
