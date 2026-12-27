@@ -75,11 +75,32 @@ private struct MessageIndex {
 }
 
 extension ServerState: WorkspaceMigration {
-    private struct Header: Decodable { let schemaVersion: Int? }
+    private struct Header: Decodable {
+        let schemaVersion: Int?
+        let editRevisions: [UUID: UUID]?
+        let editFolders: [UUID: ProjectEditGrant]?
+    }
 
     static func migrate(_ payload: Data, rows: [String: Data]) throws -> Data? {
         let old: Data
-        let version = try AppJSON.decoder().decode(Header.self, from: payload).schemaVersion
+        let header = try AppJSON.decoder().decode(Header.self, from: payload)
+        let version = header.schemaVersion
+        if version == Self.editSchema {
+            guard let revisions = header.editRevisions, !revisions.isEmpty else {
+                throw StorageError("Missing project access revisions.")
+            }
+            for (project, grant) in header.editFolders ?? [:] {
+                guard grant.project == project, grant.binding.revision == revisions[project],
+                      grant.binding.version == ProjectEditBinding.currentVersion else {
+                    throw StorageError("Inconsistent project access revision.")
+                }
+                try grant.binding.access.validate()
+            }
+            return nil
+        }
+        guard header.editFolders == nil, header.editRevisions == nil else {
+            throw StorageError("Unexpected project edit authority in a legacy workspace.")
+        }
         if let version {
             if version == Self.currentSchema { return nil }
             guard (2...5).contains(version) else {

@@ -9,7 +9,10 @@ struct PendingChatAttachments: Codable, Sendable {
 }
 
 struct ServerState: Codable, Sendable {
+    // Keep the baseline schema writable by pre-edit hosts until an owner
+    // explicitly configures access. Even a later unbind requires tombstones.
     static let currentSchema = 6
+    static let editSchema = 7
     var schemaVersion = Self.currentSchema
     var accounts = WorkspaceAccounts()
     var accountRetirements: [UUID:CJ]?

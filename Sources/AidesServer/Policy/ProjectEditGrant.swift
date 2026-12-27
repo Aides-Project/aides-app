@@ -64,6 +64,9 @@ extension ServerState {
             guard root == nil, old?.grantor == target else { throw ProjectIO.changed }
             replacement = nil
         }
+        // The first grant and its minimum reader version land in one commit.
+        // An old server would otherwise silently drop restrictions on save.
+        schemaVersion = Self.editSchema
         if editFolders == nil { editFolders = [:] }
         if editRevisions == nil { editRevisions = [:] }
         editFolders?[project] = replacement
