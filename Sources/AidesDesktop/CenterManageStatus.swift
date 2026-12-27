@@ -31,13 +31,22 @@ enum CenterAreaStatus: Equatable {
             throw ServerError.invalidResponse
         }
         let stamp = client.activityStamp
-        let response = try await client.request("activity", ["area": .string(area.uuidString)])
+        var fields: ComponentClient.Payload = ["area": .string(area.uuidString)]
+        if let project = client.project {
+            guard client.catalog?.flag("projectActivity") == true else { throw ServerError.invalidResponse }
+            fields["project"] = .string(project.uuidString)
+        }
+        let response = try await client.request("activity", fields)
         guard stamp == client.activityStamp, let items = response["items"]?.arrayValue else {
             throw ServerError.invalidResponse
         }
         // Never retain the operation payload or approval text in the center.
-        return items.map { row in
-            .object((row.objectValue ?? [:]).filter { ["area","binding","version","status","expires"].contains($0.key) })
+        return try items.map { row in
+            guard row.text("area") == area.uuidString, row["project"] == fields["project"],
+                  UUID(uuidString: row.text("binding")) != nil, row["version"]?.intValue != nil,
+                  ["waiting", "unknown"].contains(row.text("status")) else { throw ServerError.invalidResponse }
+            let keys: Set<String> = ["area", "binding", "version", "status", "expires", "modelRunning"]
+            return .object((row.objectValue ?? [:]).filter { keys.contains($0.key) })
         }
     }
 
@@ -147,7 +156,7 @@ enum CenterAreaStatus: Equatable {
         if receipts.contains(where: {
             $0.text("status") == "waiting" && Double($0["expires"]?.intValue ?? Int.max) > Date.now.timeIntervalSince1970
         }) { return .pending }
-        if receipts.contains(where: { $0.text("status") == "unknown" }) { return .review }
+        if receipts.contains(where: { $0.text("status") == "unknown" && !$0.flag("modelRunning") }) { return .review }
         return .available
     }
 

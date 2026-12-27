@@ -62,6 +62,7 @@ struct CenterHierarchyTests {
     let device = UUID(), workspace = UUID(), area = UUID(), installation = UUID(), binding = UUID()
     var installed = true
     var activitySupported = true
+    var activity = [ComponentJSON]()
     var rejectActivity = false
     var paused = false
     var ungrantedPage = false
@@ -106,7 +107,7 @@ struct CenterHierarchyTests {
                 fields["catalogRevision"] = .number(2)
             case "activity":
                 if rejectActivity { throw URLError(.timedOut) }
-                fields["items"] = .array([])
+                fields["items"] = .array(activity)
             default:
                 Issue.record("Unexpected request")
                 throw ServerError.invalidResponse
@@ -153,6 +154,24 @@ struct CenterHierarchyTests {
         await client.refresh(force: true)
         #expect(CenterAreaStatus.verified(host.package, client: client, pending: []) == .componentPaused)
         #expect(CenterAreaStatus.verified(host.package, client: client, pending: nil) == .componentPaused)
+    }
+
+    @Test func activeModelWorkDoesNotRequestReviewAndForeignRowsFailClosed() async throws {
+        let host = CenterHierarchyHost(), client = host.client(scoped: true)
+        await client.refresh()
+        let running = ComponentJSON.object([
+            "area": .string(host.area.uuidString), "binding": .string(host.binding.uuidString),
+            "status": .string("unknown"), "modelRunning": .bool(true), "version": .number(4)
+        ])
+        host.activity = [running]
+        let progress = try await CenterAreaStatus.pending(client)
+        #expect(CenterAreaStatus.verified(host.package, client: client, pending: progress) == .available)
+        host.activity = [running.updating("modelRunning", .bool(false))]
+        let uncertain = try await CenterAreaStatus.pending(client)
+        #expect(CenterAreaStatus.verified(host.package, client: client, pending: uncertain) == .review)
+        host.activity = [running.updating("project", .string(UUID().uuidString))]
+        let mismatch = try? await CenterAreaStatus.pending(client)
+        #expect(mismatch == nil)
     }
 
     @Test func unavailableActivityIsDifferentFromVerifiedNoPendingApproval() async throws {
