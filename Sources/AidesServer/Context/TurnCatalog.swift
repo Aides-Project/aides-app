@@ -354,7 +354,7 @@ extension ServerState {
             let history = ChatHistory(self, chat: chat, before: index, work: work, local: local)
             if let links = context.traces[task]?.localHistory {
                 guard ChatHistory.LocalPair.links(Set(links.keys), to: task, in: history.localPairs,
-                                                  cutoff: pin.cutoff) == links else { throw invalid }
+                                                  cutoff: pin.historyEnd) == links else { throw invalid }
             }
             if location.position == "task" || location.position.hasPrefix("task/") {
                 guard let checked = history.taskSource(location) else { throw invalid }

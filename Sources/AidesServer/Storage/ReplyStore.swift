@@ -53,11 +53,35 @@ extension ServerState {
         return legacyAttempts?[task] ?? runs.first(where: { $0.id == task })?.weeklySave?.attempt
     }
 
+    /// A queued follow-up cannot bypass a waiting predecessor in its chat.
+    /// An unrelated chat remains eligible, using the same serial worker.
+    var claimableReply: Int? {
+        guard workspaceID != nil, let next = runs.firstIndex(where: { $0.status == .queued }),
+              !runs.contains(where: { $0.status == .running }) else { return nil }
+        if context.requests[runs[next].id]?.queuedAfter == nil { return next }
+        var active = Set<UUID>()
+        for index in runs.indices where !runs[index].status.isTerminal {
+            let run = runs[index]
+            let first = active.insert(run.chatID).inserted
+            if run.status == .queued && (first || context.requests[run.id]?.queuedAfter == nil) { return index }
+        }
+        return nil
+    }
+
     mutating func claimReply() throws -> ClaimedReply? {
-        guard let workspaceID, !runs.contains(where: { $0.status == .running }),
-              let index = runs.firstIndex(where: { $0.status == .queued }) else { return nil }
+        guard let workspaceID, let index = claimableReply else { return nil }
         try runs[index].checkAuthority(context.requests[runs[index].id])
         let owner = AttemptToken(workspaceID: workspaceID, taskID: runs[index].id, attemptID: UUID())
+        if let request = context.requests[owner.taskID], request.queuedAfter != nil,
+           request.queueHistoryRevision == nil {
+            // The original scope, device, grants and source versions stay
+            // frozen. Only already-completed earlier chat pairs may be new.
+            context.requests[owner.taskID]?.queueHistoryRevision = app.revision
+            if let turn = request.deviceTurn {
+                devices?.turns.removeAll { $0.chat == request.scope.chatID }
+                devices?.turns.append(turn)
+            }
+        }
         if context.requests[owner.taskID] != nil {
             context.requests[owner.taskID]?.attemptID = owner.attemptID
         } else {
@@ -293,7 +317,7 @@ extension ServerState {
 extension StateStore where State == ServerState {
     func claimQueuedReply() throws -> ClaimedReply? {
         let current = snapshot()
-        guard current.runs.contains(where: { $0.status == .queued }) else { return nil }
+        guard current.claimableReply != nil else { return nil }
         return try update { try $0.claimReply() }
     }
 }

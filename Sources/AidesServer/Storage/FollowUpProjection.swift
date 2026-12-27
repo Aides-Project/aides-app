@@ -1,6 +1,12 @@
 import AidesCore
 import Foundation
 
+extension ContextRequest {
+    /// ChatHistory still bounds the scan at this request's own original
+    /// message. This clock is only for the completion of earlier replies.
+    var historyEnd: Int { queuedAfter == nil ? cutoff : queueHistoryRevision ?? cutoff }
+}
+
 extension ServerState {
     /// The sequence is scoped to the original run, across attempts and
     /// submitting devices. Queued work does not consume steering messages.

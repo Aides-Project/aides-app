@@ -168,7 +168,7 @@ struct PlanDependencies: Sendable {
         if let replayParents {
             guard let history = access.history,
                   ChatHistory.LocalPair.links(Set(replayParents.keys), to: request.taskID,
-                                              in: history.localPairs, cutoff: request.cutoff) == replayParents else {
+                                              in: history.localPairs, cutoff: request.historyEnd) == replayParents else {
                 throw StorageError("A previous exchange changed. Review the message and send it again.")
             }
         }

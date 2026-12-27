@@ -167,7 +167,7 @@ struct ChatHistory {
                 }
                 if turns.count == before, localRequest != nil || !local, let next, next.role == .assistant,
                    let trace = state.context.traces[next.id], trace.restricted || !included,
-                   let end = trace.completedAtRevision, end <= (request?.cutoff ?? -1) {
+                   let end = trace.completedAtRevision, end <= (request?.historyEnd ?? -1) {
                     lastGap = turns.count
                 }
             }
@@ -234,7 +234,7 @@ struct ChatHistory {
            let trace = state.context.traces[last.id],
            trace.restricted || (messages.count >= 2 &&
              !state.includesOriginal(messages[messages.count - 2].id, through: request.cutoff)),
-           let end = trace.completedAtRevision, end <= request.cutoff {
+           let end = trace.completedAtRevision, end <= request.historyEnd {
             previousUnavailable = turns.last?.last?.id != last.id
         } else {
             previousUnavailable = false
@@ -338,7 +338,7 @@ extension ServerState {
         if let prior {
             guard prior.scope.workspaceID == request.scope.workspaceID,
                   prior.scope.path == request.scope.path, prior.origin == task.inputMessageID,
-                  let end = trace?.completedAtRevision, end <= request.cutoff else { return false }
+                  let end = trace?.completedAtRevision, end <= request.historyEnd else { return false }
         } else if let end = trace?.completedAtRevision, end > request.cutoff {
             return false
         }
@@ -362,7 +362,7 @@ extension ServerState {
         if let links = trace.localHistory {
             guard candidate?.reply == task.id, trace.localReplayRevision == nil,
                   ChatHistory.LocalPair.links(Set(links.keys), to: task.id, in: parents,
-                                              cutoff: prior.cutoff) == links else { return false }
+                                              cutoff: prior.historyEnd) == links else { return false }
         } else {
             guard trace.localReplayRevision == prior.scope.revision else { return false }
         }
