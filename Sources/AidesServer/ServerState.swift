@@ -120,7 +120,19 @@ struct ServerState: Codable, Sendable {
             result.checkBinding = checkFolders?[project.id]?.binding
             return result
         }
-        chat.tasks = runs.map { $0.summary() }
+        chat.supportsChatFollowUps = deviceID.map { id in app.devices.contains { $0.id == id } } == true
+        chat.chatFollowUps = []
+        let supported = chat.supportsChatFollowUps
+        chat.tasks = runs.map { run in
+            var summary = run.summary()
+            if supported, let pin = context.requests[run.id] {
+                if !run.status.isTerminal { summary.followUpAttemptID = pin.attemptID }
+                if let additions = pin.followUps {
+                    chat.chatFollowUps.append(contentsOf: additions.map(\.display))
+                }
+            }
+            return summary
+        }
         let displays = handoffDisplays(for: deviceID)
         for i in chat.chats.indices {
             let chatID = chat.chats[i].id
@@ -218,6 +230,7 @@ struct ServerState: Codable, Sendable {
         guard runs[index].status != status else { return }
         if status == .cancelled, runs[index].handoffID != nil { cancelHandoff(runs[index]) }
         runs[index].status = status
+        reflectFollowUpTransition(runs[index])
         if status.isTerminal {
             let task = runs[index].id
             context.pendingChatCards[task] = nil

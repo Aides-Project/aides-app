@@ -67,6 +67,9 @@ package struct ChatFollowUp: Codable, Equatable, Identifiable, Sendable {
     package let sequence: Int
     package var status: ChatFollowUpStatus
     package let queuedTaskID: UUID?
+    package var progress: TaskProgress?
+    package var answer: String?
+    package var continued: Bool?
 
     package init(id: UUID, chatID: UUID, taskID: UUID, originMessageID: UUID, attemptID: UUID?,
                  mode: ChatFollowUpMode, text: String, sequence: Int,

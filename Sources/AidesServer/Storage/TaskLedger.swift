@@ -173,7 +173,10 @@ struct TaskLedger {
             return
         }
         var entry = JournalEntry(position: base.position + 1, previousRevision: base.revision, revision: revision)
-        entry.invalidate = state.context.replyRevision != revision
+        // A follow-up may be accepted without any phase change. Re-read
+        // the authorized snapshot instead of journaling conversation text
+        // or inventing a progress event just to push a UI update.
+        entry.invalidate = state.context.replyRevision != revision || state.context.followUpRevision == revision
         // A reply patch cannot replace the earlier receipt in the other chat.
         // Preserve journal sequencing, and re-bootstrap both recipient views.
         if !entry.invalidate, state.handoffs != nil || previous.handoffs != nil {

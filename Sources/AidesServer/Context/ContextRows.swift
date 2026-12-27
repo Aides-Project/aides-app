@@ -56,6 +56,7 @@ struct ContextRows: Sendable {
     var resourceHandoffFloor = Date.now
     var connectionHandoffFloors = [UUID:Date]()
     var replyRevision: Int?
+    var followUpRevision: Int?
     var transitions: (revision: Int, indices: Set<Int>)?
     var titleChange: (revision: Int, chatID: UUID, origin: UUID)?
     var requests: [UUID: ContextRequest] = [:]
