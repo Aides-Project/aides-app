@@ -73,27 +73,14 @@ extension ComponentClient {
         guard !busy, installations.contains(package), !joined || package.canJoinArea,
               UUID(uuidString: package.fieldID) != nil else { throw ServerError.invalidResponse }
         guard joined != isMember(package) else { return }
-        var fields: Payload = ["installation": .string(package.fieldID)]
+        guard supportsMembership, let area, let id = catalog?["workspaceID"] else { throw ServerError.invalidResponse }
+        var fields: Payload = ["installation": .string(package.fieldID), "workspaceID": id, "area": .string(area.uuidString)]
         if package["generation"]?.stringValue != nil { fields["generation"] = package["generation"] }
-        try await changeArea(joined ? "join" : "leave", fields, at: revision)
+        try await change(joined ? "join" : "leave", fields, at: revision)
+        guard catalog?["workspaceID"] == id, supportsMembership else { throw ServerError.invalidResponse }
         guard let current = installations.first(where: { $0.fieldID == package.fieldID }),
               current["generation"] == package["generation"], isMember(current) == joined
         else { throw ServerError.response(status: 409, message: "Reload before saving.") }
-    }
-
-    func setAreaEnabled(_ enabled: Bool, at revision: Int) async throws {
-        guard enabled != areaEnabled else { return }
-        try await changeArea("areaEnabled", ["enabled": .bool(enabled)], at: revision)
-        guard areaEnabled == enabled else { throw ServerError.response(status: 409, message: "Reload before saving.") }
-    }
-
-    private func changeArea(_ action: String, _ fields: Payload, at revision: Int) async throws {
-        guard supportsMembership, let area, let id = catalog?["workspaceID"] else { throw ServerError.invalidResponse }
-        var body = fields
-        body["workspaceID"] = id
-        body["area"] = .string(area.uuidString)
-        try await change(action, body, at: revision)
-        guard catalog?["workspaceID"] == id, supportsMembership else { throw ServerError.invalidResponse }
     }
 }
 
