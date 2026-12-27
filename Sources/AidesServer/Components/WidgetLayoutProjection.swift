@@ -53,16 +53,23 @@ extension ServerState {
     func widgetLayoutMembers(area: UUID) throws -> [WidgetLayoutMember] {
         try requireArea(area)
         var members = [WidgetLayoutMember]()
-        var ids = Set<UUID>()
+        // IDs key both layout and source settings globally. Detect even a
+        // cross-Area collision before looking up either record by ID.
+        var byID = [UUID:ComponentBinding]()
+        var ambiguous = Set<UUID>()
+        for binding in bindings ?? [] {
+            if byID.updateValue(binding, forKey: binding.id) != nil { ambiguous.insert(binding.id) }
+        }
         for widget in bindings ?? [] where widget.area == area && widget.kind == .widget && widget.projects.isEmpty {
-            guard ids.insert(widget.id).inserted else { throw Abort(.conflict) }
+            guard !ambiguous.contains(widget.id) else { throw Abort(.conflict) }
             guard widget.enabled, widget.version > 0, widget.generation != nil,
-                  let package = installed?[widget.component], package.storageKey == widget.component,
+                  let package = installed?[widget.component], package.installation?.uuidString == widget.component,
                   let generation = package.generation, let definition = package.definition(widget) else { continue }
             let settings = components.settings[widget.id]
+            let connector = settings?["connector"]?.uuid
+            if let connector, ambiguous.contains(connector) { throw Abort(.conflict) }
             let placeholder: Bool
-            if let connector = settings?["connector"]?.uuid,
-               let source = bindings?.first(where: { $0.id == connector }),
+            if let connector, let source = byID[connector],
                unavailablePage(widget, connector: source) {
                 placeholder = true
             } else {

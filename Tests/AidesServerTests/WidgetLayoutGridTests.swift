@@ -97,6 +97,7 @@ extension WidgetLayoutGridTests {
     private func request(_ state: ServerState, area: UUID, hidden: Bool = false) throws -> CJ {
         let grid = try #require(state.widgetGridCatalog(area: area))
         let rows = try #require(grid["items"]?.arrayValue)
+        try #require(rows.count == 3)
         let items = rows.enumerated().map { offset, row -> CJ in
             var new = row.objectValue ?? [:]
             new["order"] = nil
@@ -230,6 +231,16 @@ extension WidgetLayoutGridTests {
         #expect(state.components.widgetRevision == f.state.components.widgetRevision)
         #expect(state.components.widgetLayout == nil && state.components.widgetLayoutReceipts == nil)
         #expect(state.app.revision == f.state.app.revision)
+        var collided = state
+        let original = try #require(state.bindings?.first { $0.id == f.cards[0] })
+        var ambiguous = try #require(CJ.encoding(original).objectValue)
+        ambiguous["area"] = .id(f.other.id)
+        let duplicate = try JSONDecoder().decode(ComponentBinding.self, from: JSONEncoder().encode(CJ.object(ambiguous)))
+        collided.bindings?.append(duplicate)
+        #expect(collided.widgetGridCatalog(area: f.first.id) == nil)
+        #expect(collided.widgetGridCatalog(area: f.other.id) == nil)
+        #expect(throws: (any Error).self) { try collided.saveWidgetLayout(payload, device: f.local.id) }
+        #expect(collided.components.widgetLayout == nil)
         let index = try #require(state.bindings?.firstIndex { $0.id == f.cards[0] })
         for reason in ["disabled", "project", "member", "expired", "connector", "generation"] {
             var copy = state
