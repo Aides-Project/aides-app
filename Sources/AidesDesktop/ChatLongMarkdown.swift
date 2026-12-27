@@ -10,6 +10,12 @@ struct ChatMarkdownSnapshot {
     let prefixBytes: Int
     let prefixSections: Int
 
+    /// A still-growing stream can paint its last complete frame. Never make
+    /// an older, possibly unfinished fence selectable as a completed reply.
+    func canRender(for next: String, streaming: Bool) -> Bool {
+        streaming ? next.utf8.starts(with: source.utf8) : next.utf8.elementsEqual(source.utf8)
+    }
+
     @concurrent
     static func parse(_ source: String, streaming: Bool, previous: Self?) async -> Self? {
         if streaming { return parseShort(source, previous: previous) }
@@ -83,6 +89,7 @@ struct ChatLongMarkdown<BodyView: View>: View {
     private struct Measurement: Equatable {
         let width, scale, body, code: CGFloat
         let locale: String
+        let version: Int
         let height: CGFloat
     }
 
@@ -96,16 +103,18 @@ struct ChatLongMarkdown<BodyView: View>: View {
 
     var body: some View {
         let request = Request(source: source, streaming: streaming)
-        let sameSize = height?.width == width && height?.scale == scale
+        let version = source.hashValue
+        let sameSize = height?.version == version && height?.width == width && height?.scale == scale
             && height?.body == typography.contentSize && height?.code == typography.codeSize
             && height?.locale == locale.identifier
         Group {
-            if let result, source.utf8.starts(with: result.source.utf8) {
+            if let result, result.canRender(for: source, streaming: streaming) {
                 render(result.document)
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { measured in
                         guard measured.height > 0, measured.height.isFinite else { return }
                         height = Measurement(width: measured.width, scale: scale, body: typography.contentSize,
-                                             code: typography.codeSize, locale: locale.identifier, height: measured.height)
+                                             code: typography.codeSize, locale: locale.identifier,
+                                             version: result.source.hashValue, height: measured.height)
                     }
             } else {
                 Color.clear.frame(height: sameSize ? height?.height : 280)

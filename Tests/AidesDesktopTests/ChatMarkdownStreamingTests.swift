@@ -32,6 +32,16 @@ struct ChatMarkdownStreamingTests {
         #expect(completed.map { content($0.document) } == content(final.document))
     }
 
+    @Test func incompleteCodeNeverBecomesActionableDuringFinalReplacement() throws {
+        let original = "```swift\nlet x = 1"
+        let frame = try #require(ChatMarkdownSnapshot.parseShort(original, previous: nil))
+        let final = original + "2\n```"
+        #expect(frame.canRender(for: final, streaming: true))
+        #expect(!frame.canRender(for: final, streaming: false))
+        #expect(!frame.canRender(for: "Other message", streaming: true))
+        #expect(frame.canRender(for: original, streaming: false))
+    }
+
     @Test func replacementDoesNotReuseAnOlderPrefixOfEqualLength() async throws {
         let first = await ChatMarkdownSnapshot.parse("Old\n\nText", streaming: true, previous: nil)
         let second = await ChatMarkdownSnapshot.parse("New\n\nText", streaming: true, previous: first)
