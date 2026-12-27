@@ -6,13 +6,57 @@ import UniformTypeIdentifiers
 struct ChatTableBlock: View {
     let context: ChatBlockContext
 
+    @ViewState private var source: ChatSourceTable?
+    @ViewState private var failed = false
+    @ViewState private var attempt = 0
+
     var body: some View {
-        if context.block.artifact == nil, context.block.text == nil,
+        if context.block.artifact != nil {
+            sourceView
+                .task(id: attempt) {
+                    guard context.isCurrent else { return }
+                    failed = false
+                    do {
+                        let download = try await context.artifact(for: .display)
+                        let value = try await Self.decode(context.block, download)
+                        try Task.checkCancellation()
+                        guard context.isCurrent else { return }
+                        source = value
+                    } catch {
+                        if !Task.isCancelled { source = nil; failed = true }
+                    }
+                }
+                .onDisappear { source = nil }
+                .privacySensitive()
+        } else if context.block.text == nil, !context.block.id.hasPrefix("src1:"),
            let payload = context.block.payload, let table = ChatTable(payload) {
             ChatDataTable(table: table, context: context)
         } else {
             context.fallback
         }
+    }
+
+    @ViewBuilder private var sourceView: some View {
+        if let source, context.isCurrent {
+            ChatDataTable(table: source.table, context: context, source: source)
+        } else if failed, context.isCurrent {
+            let chinese = DesktopLocalization.shared.language.resolved == .simplifiedChinese
+            SettingsActions {
+                Text(chinese ? "无法读取明细。" : "Source data unavailable.")
+                Button(L10n.text("Retry loading")) { attempt += 1 }
+            }
+        } else if !context.isCurrent {
+            context.fallback
+        } else {
+            ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 144)
+        }
+    }
+
+    @concurrent private static func decode(_ block: MessageBlock, _ download: ArtifactDownload) async throws -> ChatSourceTable {
+        guard download.format == .csv, block.artifact == download.access.reference,
+              let source = ChatSourceTable(block: block, csv: download.data), source.digest == download.sha256
+        else { throw CancellationError() }
+        return source
     }
 }
 
@@ -25,6 +69,7 @@ struct ChatDataTable: View {
     // sorting and filtering. Multi-row selections stay local to the table.
     var chartSelection: Binding<Int?>? = nil
     var chartDigest: String? = nil
+    var source: ChatSourceTable? = nil
     @Environment(\.desktopTypography) private var typography
     @Environment(\.selectionContext) private var selection
     @ViewState private var selected: Set<Int> = []
@@ -41,23 +86,28 @@ struct ChatDataTable: View {
     private struct Query: Equatable, Sendable {
         var filters: [Int: String] = [:]
         var sort: [ChatTable.Sort] = []
+        var group = ChatTableGroup.all
+        var filtered: Bool { group != .all || !filters.isEmpty }
     }
 
     private struct Request: Equatable {
         let table: ChatTable
         let query: Query
+        let source: ChatSourceTable?
     }
 
     private struct Projection {
         let request: Request
-        let rows: [ChatTable.Row]
+        let result: ChatTableProjection
 
-        @concurrent static func compute(_ table: ChatTable, query: Query) async throws -> Self {
+        @concurrent static func compute(_ request: Request) async throws -> Self {
+            let query = request.query
             if !query.filters.isEmpty { try await Task.sleep(for: .milliseconds(120)) }
             try Task.checkCancellation()
-            let rows = table.project(filters: query.filters, sort: query.sort)
+            let result = ChatTableProjection(table: request.table, source: request.source,
+                                             filters: query.filters, sort: query.sort, group: query.group)
             try Task.checkCancellation()
-            return Projection(request: Request(table: table, query: query), rows: rows)
+            return Projection(request: request, result: result)
         }
     }
 
@@ -67,10 +117,10 @@ struct ChatDataTable: View {
         chinese ? chineseLabel : english
     }
 
-    private var request: Request { Request(table: table, query: query) }
+    private var request: Request { Request(table: table, query: query, source: source) }
     private var rows: [ChatTable.Row] {
         guard let projection, projection.request.table == table else { return [] }
-        return projection.rows
+        return projection.result.rows
     }
     private var updating: Bool { projection?.request != request }
     private var busy: Bool { pending != nil || panel != nil || updating }
@@ -79,11 +129,22 @@ struct ChatDataTable: View {
 
     private var count: String {
         ChatTableCount.label(shown: rows.count, loaded: table.rows.count, total: table.totalRows,
-                             filtered: !query.filters.isEmpty, chinese: chinese)
+                             filtered: query.filtered, chinese: chinese)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let source {
+                SettingsPairLayout {
+                    Text(source.week == nil ? label("Source data", "数据明细") : label("Daily reading log", "每日阅读记录"))
+                        .desktopContentFont().fontWeight(.semibold)
+                    if let groups = projection?.result.groups, !groups.isEmpty {
+                        groupPicker(groups, weekly: source.week != nil)
+                    }
+                }
+            } else if chartDigest == nil {
+                Text(label("Generated table", "模型生成的表格")).desktopUIFont(.callout).foregroundStyle(.secondary)
+            }
             if projection?.request.table == table {
                 if let chartSelection {
                     data
@@ -106,9 +167,12 @@ struct ChatDataTable: View {
             if updating {
                 ProgressView().controlSize(.small)
             } else {
-                Text(verbatim: count).foregroundStyle(.secondary)
+                let totals = projection?.result.totals.map { $0.label(chinese: chinese) } ?? []
+                Text(verbatim: ([count] + totals).joined(separator: chinese ? "，" : "  "))
+                    .foregroundStyle(.secondary)
                     .desktopUIFont(.callout, monospacedDigit: true)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("table-result-summary")
             }
             SettingsActions { controls }
             if let failure {
@@ -130,9 +194,9 @@ struct ChatDataTable: View {
         }
         .task(id: request) {
             do {
-                let value = try await Projection.compute(table, query: query)
+                let value = try await Projection.compute(request)
                 try Task.checkCancellation()
-                selected.formIntersection(value.rows.map(\.id))
+                selected.formIntersection(value.result.rows.map(\.id))
                 projection = value
             } catch { /* A superseded projection is never displayed. */ }
         }
@@ -140,14 +204,47 @@ struct ChatDataTable: View {
         .accessibilityIdentifier("chat-data-table")
     }
 
+    @ViewBuilder private func groupPicker(_ groups: [ChatTableGroup], weekly: Bool) -> some View {
+        if weekly {
+            Picker(label("Filter records", "筛选记录"), selection: $query.group) {
+                Text(label("All", "全部")).tag(ChatTableGroup.all)
+                Text(label("Weekdays", "工作日")).tag(ChatTableGroup.weekdays)
+                Text(label("Weekend", "周末")).tag(ChatTableGroup.weekend)
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            .accessibilityIdentifier("table-week-group")
+        } else {
+            DesktopPicker(label("Group", "分组"), selection: $query.group, options: groups.map { group in
+                if case .category(_, let value) = group { return DesktopOption(group, value) }
+                return DesktopOption(group, label("All groups", "全部分组"))
+            })
+            .accessibilityIdentifier("table-category-group")
+        }
+    }
+
     private var tableHeight: CGFloat {
-        let count = CGFloat(max(2, min(context.isExpanded ? 16 : 7, table.rows.count)))
-        let metrics = ChatReadingMetrics(typography)
-        return count * ceil(metrics.tableBodySize * 2.8) + ceil(metrics.tableHeaderSize * 2.8)
+        let shown = source == nil || projection == nil ? table.rows.count : rows.count
+        return ChatTableLayout.viewportHeight(rows: shown, metrics: ChatReadingMetrics(typography),
+                                              expanded: context.isExpanded)
+    }
+
+    // Localize recognized weekly headers only. Clipboard, draft attachments
+    // and CSV always use the original column names and original row offsets.
+    private var displayTable: ChatTable {
+        guard source?.week != nil else { return table }
+        let names = table.columns.map { name in
+            switch name.trimmingCharacters(in: .whitespaces).lowercased() {
+            case "day", "date", "日期": label("Date", "日期")
+            case "activity", "活动": label("Reading", "阅读内容")
+            case "minutes", "分钟": label("Minutes", "分钟")
+            default: name
+            }
+        }
+        return ChatTable(columns: names, rows: table.rows) ?? table
     }
 
     private var data: some View {
-        ChatNativeTable(table: table, rows: rows, selected: $selected, sort: $query.sort,
+        ChatNativeTable(table: displayTable, rows: rows, selected: $selected, sort: $query.sort,
                         missing: label("No value", "空值"),
                         copyRows: { if !busy, !selected.isEmpty { copy(chosen) } },
                         menu: { NSHostingMenu(rootView: selectionActions($0)) }) { id in
@@ -217,7 +314,7 @@ struct ChatDataTable: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(label("Filter columns", "按列筛选")).desktopUIFont(.headline)
             ForEach(table.columns.indices, id: \.self) { column in
-                Text(verbatim: table.columns[column]).desktopUIFont(.callout)
+                Text(verbatim: displayTable.columns[column]).desktopUIFont(.callout)
                 let filter = Binding<String>(
                     get: { query.filters[column] ?? "" },
                     set: { query.filters[column] = $0.isEmpty ? nil : String($0.prefix(256)) }
@@ -226,7 +323,7 @@ struct ChatDataTable: View {
                     Image(systemName: "magnifyingglass").accessibilityHidden(true)
                     TextField(label("Contains", "包含"), text: filter)
                         .focused($filtering, equals: column)
-                        .accessibilityLabel(Text(verbatim: table.columns[column]))
+                        .accessibilityLabel(Text(verbatim: displayTable.columns[column]))
                     DesktopClearSearch(text: filter) { filtering = column }
                 }
                 .desktopInput(.search)
@@ -246,7 +343,7 @@ struct ChatDataTable: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(table.columns.indices, id: \.self) { column in
                     let value = table.rows[row][column]
-                    Text(verbatim: table.columns[column]).desktopUIFont(.headline)
+                    Text(verbatim: displayTable.columns[column]).desktopUIFont(.headline)
                     Text(verbatim: value == .null ? label("No value", "空值") : ChatTable.text(value))
                         .desktopContentFont().fixedSize(horizontal: false, vertical: true)
                 }
@@ -275,7 +372,7 @@ struct ChatDataTable: View {
 
     private func perform(_ purpose: ArtifactPurpose, indices: [Int],
                          action: @escaping @MainActor (String) throws -> Void) {
-        guard pending == nil else { return }
+        guard !busy, context.isCurrent, !indices.isEmpty, indices.allSatisfy(table.rows.indices.contains) else { return }
         failure = nil
         success = nil
         pending = Task {
@@ -285,8 +382,12 @@ struct ChatDataTable: View {
                 try Task.checkCancellation()
                 if context.block.artifact != nil {
                     let checked = try await context.artifact(for: purpose)
-                    if let chartDigest, checked.format != .chart || checked.sha256 != chartDigest {
-                        throw CancellationError()
+                    if let source {
+                        guard checked.format == .csv, checked.sha256 == source.digest, source.table == table
+                        else { throw CancellationError() }
+                    } else {
+                        guard let chartDigest, checked.format == .chart, checked.sha256 == chartDigest
+                        else { throw CancellationError() }
                     }
                 }
                 try Task.checkCancellation()
