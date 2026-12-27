@@ -369,7 +369,9 @@ struct HomeLinksTests {
                 case "rebound":
                     let index = try #require(state.bindings?.firstIndex { $0.id == f.binding })
                     state.bindings?[index].generation = UUID()
-                case "disabled": state.components.pausedAreas = [try #require(f.selected.source.area)]
+                case "disabled":
+                    let index = try #require(state.bindings?.firstIndex { $0.id == f.binding })
+                    state.bindings?[index].enabled = false
                 case "readRevoked": state.components.settings[f.binding] = nil
                 default:
                     state.components.datasets[f.dataset]?.records["events"]?[1] = Fixture.event("pinned", time: "11:00")
