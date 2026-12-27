@@ -23,8 +23,32 @@ actor JobRunner {
     func start(maintenance: (@Sendable (ModelGateway) async throws -> Void)? = nil) async {
         guard !started else { return }
         started = true
+        // Subscribe before the first claim. Notifications carry no authority;
+        // every wake still arbitrates the committed queue through the store.
+        await store.observingWrites { writes in
+            await self.run(writes, maintenance: maintenance)
+        }
+        running?.handle.cancel()
+        await running?.handle.value
+        await followUp.stop()
+        started = false
+    }
+
+    private func run(_ writes: AsyncStream<Void>, maintenance: (@Sendable (ModelGateway) async throws -> Void)?) async {
+        let (events, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let observer = Task {
+            for await _ in writes where running == nil { wake.yield(()) }
+        }
+        let timer = Task {
+            while !Task.isCancelled {
+                try await Task.sleep(for: .milliseconds(300))
+                if running == nil { wake.yield(()) }
+            }
+        }
         var nextMaintenance = ContinuousClock.now
-        while !Task.isCancelled {
+        wake.yield(())
+        for await _ in events {
+            if Task.isCancelled { break }
             do {
                 if running == nil, let claim = try await store.claimQueuedReply() {
                     await followUp.interruptIdle()
@@ -32,13 +56,17 @@ actor JobRunner {
                     running = (claim.owner, Task {
                         let outcome = await attempt.run()
                         if outcome == .completed, !Task.isCancelled { await followUp.schedule(claim) }
-                        if running?.owner == claim.owner { running = nil }
+                        // The final commit can precede release of the serial slot.
+                        if running?.owner == claim.owner {
+                            running = nil
+                            wake.yield(())
+                        }
                     })
                 } else if running == nil, let maintenance, ContinuousClock.now >= nextMaintenance {
-                    nextMaintenance = ContinuousClock.now + .seconds(1)
                     try await maintenance(gateway)
+                    // Maintenance itself can write to the observed store.
+                    nextMaintenance = ContinuousClock.now + .seconds(1)
                 }
-                try await Task.sleep(for: .milliseconds(300))
             } catch is CancellationError {
                 break
             } catch {
@@ -46,10 +74,11 @@ actor JobRunner {
                 try? await Task.sleep(for: .seconds(3))
             }
         }
-        running?.handle.cancel()
-        await running?.handle.value
-        await followUp.stop()
-        started = false
+        wake.finish()
+        timer.cancel()
+        observer.cancel()
+        await observer.value
+        _ = await timer.result
     }
 
     func cancel(_ id: UUID) async {
