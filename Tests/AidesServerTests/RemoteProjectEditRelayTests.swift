@@ -7,7 +7,7 @@ import Vapor
 struct RemoteProjectEditRelayTests {
     private let access = ProjectEditAccess(mode: .direct, recursive: true, exclusions: ["private"])
 
-    private func enable(_ f: OperationFixture) async throws -> WorkspaceSession {
+    func enable(_ f: OperationFixture) async throws -> WorkspaceSession {
         try await f.registerResourceHost()
         return try await f.service.store.update { state in
             guard let workspace = state.workspaceID,
@@ -21,7 +21,7 @@ struct RemoteProjectEditRelayTests {
         }
     }
 
-    private func bind(_ f: OperationFixture, _ peer: WorkspaceSession) async throws -> ProjectEditGrant {
+    func bind(_ f: OperationFixture, _ peer: WorkspaceSession) async throws -> ProjectEditGrant {
         let store = f.service.store
         let area = try #require(f.project.areaID)
         let request: [String: CJ] = [
@@ -139,7 +139,8 @@ struct RemoteProjectEditRelayTests {
         let store = f.service.store
         let gateway = OperationGateway(registry: ComponentRegistry(workspace: f.service.host.directory))
         _ = try await store.deviceEditCall(.inventory(peer.workspace, [selection], []), caller: peer)
-        #expect(try await !f.service.projectEditFolder(f.project.id, device: f.owner).available)
+        let unavailable = try await f.service.projectEditFolder(f.project.id, device: f.owner)
+        #expect(!unavailable.available)
         await #expect(throws: (any Error).self) {
             try await gateway.sendRemoteEdit(grant: grant, device: f.owner, store: store, payload: Data()) { _, _, _ in }
         }
