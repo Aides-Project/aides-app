@@ -74,7 +74,7 @@ struct CalendarHandoff: Sendable {
     var preview: String {
         let start = [original["date"], original["time"]].compactMap { $0?.stringValue }.joined(separator: " ")
         let end = [schedule["date"], schedule["time"], schedule["timeZone"]].compactMap { $0?.stringValue }.joined(separator: " ")
-        if original == .null { return "＋ Travel · " + end }
+        if original == .null { return "＋ Travel\n" + end }
         return start + " → " + end
     }
 }

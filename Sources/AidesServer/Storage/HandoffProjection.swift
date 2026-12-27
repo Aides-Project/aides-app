@@ -189,6 +189,10 @@ extension ServerState {
 }
 
 extension ServerState.HandoffDisplay {
+    static func text(_ detail: String, chinese: Bool) -> String {
+        (chinese ? "Aides 转交" : "Aides handoff") + "\n" + detail
+    }
+
     /// Older clients render just the ordinary text field. Keep its original
     /// language, and avoid leaving "Awaiting action" after a terminal receipt.
     /// This projection is never copied back to the durable transcript.
@@ -207,7 +211,7 @@ extension ServerState.HandoffDisplay {
         case .failed: chinese ? "处理失败" : "Failed"
         case .unknown: chinese ? "结果未知，请先核对原件" : "Outcome unknown. Check the original first."
         }
-        return Message((chinese ? "Aides 转交 · " : "Aides handoff · ") + status,
+        return Message(Self.text(status, chinese: chinese),
                        role: message.role, now: message.createdAt, id: message.id)
     }
 }

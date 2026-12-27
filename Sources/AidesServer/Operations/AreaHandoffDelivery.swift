@@ -40,8 +40,8 @@ extension OperationGateway {
                 input.message.text.unicodeScalars.contains { (0x4e00...0x9fff).contains($0.value) }
             let target = try state.handoffDestination(area: proposal.targetAreaID, project: proposal.projectID,
                                                       preferred: proposal.targetChatID, chinese: chinese)
-            let message = Message(chinese ? "Aides 转交 · 来自其他领域的修改请求" : "Aides handoff · Change requested from another Area",
-                                  role: .user)
+            let detail = chinese ? "来自其他领域的修改请求" : "Change requested from another Area"
+            let message = Message(ServerState.HandoffDisplay.text(detail, chinese: chinese), role: .user)
             let receipt = Message(chinese ? "已将请求送达归属领域，等待处理。" : "Request delivered to the owning Area. Awaiting action.",
                                   role: .assistant, id: claim.run.id)
             let now = Date()
