@@ -91,7 +91,7 @@ public struct TurnSelection: Codable, Sendable {
     /// Display a widget in this answer. This binding is *not* a model source.
     public var analysisConnector: UUID?
     /// Ordered document IDs also bind the one-turn delegation to the exact
-    /// selection. Changing either reference requires a new explicit choice.
+    /// selection. Changing any reference requires a new explicit choice.
     public var analysisDocuments: [UUID]?
     public var documents: [UUID] = []
     public var approved: [UUID] = []
@@ -120,7 +120,8 @@ extension TurnSelection {
     }
 
     public func permitsAnalysis(local: Bool) -> Bool {
-        acceptsReport(local: local) && documents.count == 2 && Set(documents).count == 2 && approved.count == 2 &&
+        acceptsReport(local: local) && AnalysisWorkerProgress.supportedCounts.contains(documents.count) &&
+            Set(documents).count == documents.count && approved.count == documents.count &&
             Set(approved) == Set(documents) && (local || lookup) &&
             canvasRevision == nil && canvasSummary == nil && reference == nil && workspaceSources == nil && handoffChatID == nil &&
             skill == nil && record == nil && approveRecord != true
@@ -224,13 +225,17 @@ public struct ContextOptions: Codable, Sendable {
     public let items: [TurnOption]
     public let unavailableAccounts: [AccountAccessIssue]?
     public let supportsDocumentAnalysis: Bool?
+    /// A missing limit on a supporting host means the original fixed pair.
+    public let analysisWorkerLimit: Int?
     public let supportsWorkspaceSearch: Bool?
     public let supportsReportCanvas: Bool?
     /// Distinct from agent tools, even if one connector supports both uses.
     public let analysisWidgets: [TurnOption]?
     public init(revision: Int, items: [TurnOption], unavailableAccounts: [AccountAccessIssue]? = nil,
                 supportsDocumentAnalysis: Bool? = nil, supportsWorkspaceSearch: Bool? = nil,
-                supportsReportCanvas: Bool? = nil, analysisWidgets: [TurnOption]? = nil) {
+                supportsReportCanvas: Bool? = nil, analysisWidgets: [TurnOption]? = nil,
+                analysisWorkerLimit: Int? = nil) {
+        self.analysisWorkerLimit = analysisWorkerLimit
         self.supportsReportCanvas = supportsReportCanvas
         self.analysisWidgets = analysisWidgets
         self.supportsWorkspaceSearch = supportsWorkspaceSearch
@@ -238,6 +243,11 @@ public struct ContextOptions: Codable, Sendable {
         self.unavailableAccounts = unavailableAccounts
         self.revision = revision
         self.items = items
+    }
+
+    package func supportsAnalysis(count: Int) -> Bool {
+        guard supportsDocumentAnalysis == true, AnalysisWorkerProgress.supportedCounts.contains(count) else { return false }
+        return analysisWorkerLimit.map { count <= $0 } ?? (count == 2)
     }
 }
 

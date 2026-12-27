@@ -69,7 +69,7 @@ struct ChatTurnTarget: Equatable {
         guard selection.acceptsCanvas(in: allowed),
               selection.acceptsReport(in: options, local: route.kind.isLocal),
               WorkspaceLookup.accepts(selection, in: options, workspace: workspaceID, local: route.kind.isLocal),
-              selection.analysisDocuments == nil || options.supportsDocumentAnalysis == true,
+              selection.analysisDocuments == nil || options.supportsAnalysis(count: selection.documents.count),
               selection.acceptsAnalysis(local: route.kind.isLocal),
               selection.revision == options.revision, selection.modelID == route.modelID,
               selection.connectionID == route.connectionID, selection.credentialRevision == route.credentialRevision,
@@ -115,10 +115,11 @@ extension TurnSelection {
         if !approved.contains(item.id) { approved.append(item.id) }
     }
 
-    /// Number the two visible chips in assignment order, independent of
+    /// Number the visible chips in assignment order, independent of
     /// catalog sorting. The task journal retains ordinals, never file names.
     func chips(in items: [TurnOption]) -> [TurnOption] {
-        guard let analysisDocuments, analysisDocuments.count == 2 else {
+        guard let analysisDocuments, analysisDocuments == documents,
+              AnalysisWorkerProgress.supportedCounts.contains(analysisDocuments.count) else {
             return items.filter { approved.contains($0.id) }
         }
         return analysisDocuments.compactMap { id in items.first { $0.id == id && $0.kind == .reference } }
@@ -362,8 +363,8 @@ struct ChatTurnBar: View {
                     let prefix = selection.analysisDocuments?.firstIndex(of: item.id).map { "\($0 + 1). " } ?? ""
                     chip(prefix + item.displayTitle, icon: item.kind == .skill ? "sparkles" : "doc.text", id: item.id)
                 }
-                if selection.analysisDocuments != nil {
-                    Button(L10n.text("Analyze with two agents")) { review(nil) }
+                if let assigned = selection.analysisDocuments {
+                    Button(ChatAgentProgress.choice(assigned.count)) { review(nil) }
                 }
                 if let consent = selection.canvasSummary {
                     Button(ChatCanvasConsent.label(export: consent.allowExport)) {

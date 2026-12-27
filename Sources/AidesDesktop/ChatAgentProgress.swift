@@ -14,17 +14,52 @@ struct ChatAgentProgress: View {
     let event: TaskProgress?
     @ViewState private var disclosed: Bool?
 
-    static func summary(_ succeeded: Int) -> String {
-        ccText("\(succeeded) of 2 document analyses completed", "已完成 \(succeeded) / 2 项文档分析")
+    static func choice(_ count: Int) -> String {
+        switch count {
+        case 1: ccText("Analyze with one agent", "使用一位助手分析")
+        case 2: L10n.text("Analyze with two agents")
+        default: ccText("Analyze with \(count) agents", "使用 \(count) 位助手分别分析")
+        }
+    }
+
+    static func summary(_ succeeded: Int, total: Int = 2) -> String {
+        let unit = total == 1 ? "document analysis" : "document analyses"
+        return ccText("\(succeeded) of \(total) \(unit) completed", "已完成 \(succeeded) / \(total) 项文档分析")
+    }
+
+    static func summary(of workers: [AnalysisWorkerProgress]) -> String {
+        let count = workers.filter { $0.stage == .completed }.count
+        var status = [summary(count, total: workers.count)]
+        for stage in [AnalysisWorkerProgress.Stage.failed, .timedOut, .cancelled] {
+            let affected = workers.filter { $0.stage == stage }.count
+            guard affected > 0 else { continue }
+            switch stage {
+            case .failed: status.append(ccText("\(affected) failed", "\(affected) 项失败"))
+            case .timedOut: status.append(ccText("\(affected) timed out", "\(affected) 项超时"))
+            case .cancelled: status.append(ccText("\(affected) cancelled", "\(affected) 项已取消"))
+            default: break
+            }
+        }
+        return status.joined(separator: ccText(", ", "，"))
+    }
+
+    static func title(_ worker: AnalysisWorkerProgress) -> String {
+        let n = worker.ordinal
+        switch worker.assignment {
+        case .tableReview: return ccText("Document \(n) — Data review", "文档 \(n)　数据复核")
+        case .textReview: return ccText("Document \(n) — Passage review", "文档 \(n)　段落核对")
+        case .documentReview, nil: return ccText("Document \(n) — Evidence review", "文档 \(n)　资料核对")
+        }
     }
 
     var body: some View {
         if let event, event.workspaceID == workspace.currentWorkspaceID,
            event.taskID == task.id, event.status == task.status,
            task.isReply(in: event.chatID, to: event.originMessageID),
-           let workers = event.workers, workers.map(\.ordinal) == [1, 2], workers[0].id != workers[1].id {
-            let succeeded = workers.filter { $0.stage == .completed }.count
-            let show = Binding(get: { disclosed ?? (succeeded != 2) }, set: { disclosed = $0 })
+           event.sequence > 0, event.attemptID != nil,
+           let workers = event.workers, AnalysisWorkerProgress.valid(workers, status: task.status) {
+            let show = Binding(get: { disclosed ?? workers.contains { $0.stage != .completed } },
+                               set: { disclosed = $0 })
             DisclosureGroup(isExpanded: show) {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(workers) { worker in
@@ -33,17 +68,12 @@ struct ChatAgentProgress: View {
                 }
                 .padding(.vertical, 3)
             } label: {
-                Label(Self.summary(succeeded), systemImage: "person.2")
+                Label(Self.summary(of: workers), systemImage: "person.2")
                     .fixedSize(horizontal: false, vertical: true)
             }
             .desktopUIFont(.callout)
+            .accessibilityIdentifier("reply-document-workers")
             .onChange(of: event.attemptID) { _, _ in disclosed = nil }
-            .onChange(of: workers.map(\.stage)) { _, _ in
-                if succeeded == 2 { disclosed = false }
-                else if workers.contains(where: { $0.stage == .failed || $0.stage == .timedOut }) {
-                    disclosed = true
-                }
-            }
         }
     }
 }
@@ -51,23 +81,24 @@ struct ChatAgentProgress: View {
 private struct AgentAnalysisRow: View {
     let worker: AnalysisWorkerProgress
 
-    private var status: LocalizedText {
+    private var status: String {
         switch worker.stage {
-        case .queued: "Queued"
-        case .analyzing: "Analyzing one document"
-        case .completed: "Analysis ready"
-        case .failed: "Analysis unavailable"
-        case .timedOut: "Analysis timed out"
-        case .cancelled: "Analysis stopped"
+        case .queued: L10n.text("Queued")
+        case .analyzing: L10n.text("Analyzing one document")
+        case .completed: L10n.text("Analysis ready")
+        case .failed: ccText("Analysis failed", "分析失败")
+        case .timedOut: L10n.text("Analysis timed out")
+        case .cancelled: ccText("Analysis cancelled", "分析已取消")
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(ccText("Agent \(worker.ordinal) for document \(worker.ordinal)", "文档 \(worker.ordinal) 的助手 \(worker.ordinal)"))
+            Text(verbatim: ChatAgentProgress.title(worker))
                 .desktopUIFont(.callout, weight: .medium)
             HStack(alignment: .firstTextBaseline) {
-                Text(L10n.text(status)).fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: status)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let began = worker.started {
                     if let end = worker.ended {
                         duration(began, end)

@@ -226,11 +226,19 @@ extension OperationGateway {
     }
 }
 
+private func analysisWorkerLimit(project: UUID?) -> Int {
+    // In project chats reserve a lookup for the project edit proposal.
+    // Never start an edit with an impossible delegation budget.
+    min(AnalysisWorkerProgress.supportedCounts.upperBound, LookupLimits.readsPerAttempt,
+        LookupLimits.callsPerRun - (project == nil ? 0 : 1))
+}
+
 extension ServerState {
     func validateSelection(_ selection: TurnSelection, chat: Chat, model: ModelProfile) throws {
         let connection = app.cloudConnection(for: model)
         guard selection.revision == contextRevision, selection.documents.count <= 8,
               selection.acceptsAnalysis(local: model.kind.isLocal),
+              (selection.analysisDocuments?.count ?? 0) <= analysisWorkerLimit(project: chat.projectID),
               selection.acceptsReport(local: model.kind.isLocal),
               selection.reportCanvas == nil || hasReportCanvasSelection(selection, chat: chat, model: model),
               selection.canvasSummary == nil || hasCanvasSelection(selection, chat: chat, model: model),
@@ -370,7 +378,8 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
                                        supportsDocumentAnalysis: true,
                                        supportsWorkspaceSearch: state.workspaceSourceKey?.count == 32,
                                        supportsReportCanvas: ChatProjection.available,
-                                       analysisWidgets: widgets))
+                                       analysisWidgets: widgets,
+                                       analysisWorkerLimit: analysisWorkerLimit(project: catalog.scope.projectID)))
     }
     api.post("context", "preview", ":id", ":revision") { request in
         let device = try await service.authenticatedDevice(request)

@@ -164,21 +164,24 @@ struct ChatContextPicker: View {
                             ChatReplyWidgetPicker(selection: $selection, options: options)
                         }
                     }
-                    if options.supportsDocumentAnalysis == true && selection.documents.count == 2 {
+                    if options.supportsAnalysis(count: selection.documents.count) {
                         Section {
                             VStack(alignment: .leading, spacing: 6) {
-                                Toggle(L10n.text("Analyze with two agents"), isOn: Binding(
+                                Toggle(ChatAgentProgress.choice(selection.documents.count), isOn: Binding(
                                     get: { selection.analysisDocuments != nil },
                                     set: { selection.analysisDocuments = $0 ? selection.documents : nil }
                                 ))
                                 .toggleStyle(.switch)
                                 .disabled(!selection.permitsAnalysis(local: model.kind.isLocal))
                                 .accessibilityIdentifier("analyze-with-agents")
-                                Text(L10n.text("Choose only two full documents. Each agent sends your question and one document to this model, in turn. The final reply uses both documents and their analyses."))
+                                Text(ccText(
+                                    "Select only full documents. Each agent sends your question and one document to this model, in turn. The final reply uses the documents and available analyses.",
+                                    "请只选择完整文档。每位助手会依次将你的问题和一份文档发送给此模型，最终回复会使用文档和已完成的分析。"))
                                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                                     .fixedSize(horizontal: false, vertical: true)
                                 if !model.kind.isLocal && !selection.lookup {
-                                    Text(L10n.text("Allow lookup requests above to use two additional model requests."))
+                                    Text(ccText("Allow lookup requests above for one extra request per document.",
+                                                "请在上方允许查询请求，每份文档会额外请求一次模型。"))
                                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                                 }
                             }

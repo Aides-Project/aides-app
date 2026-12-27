@@ -33,7 +33,7 @@ struct DocumentAnalysisTests {
 
     enum Scenario: CaseIterable {
         case complete, local, partial, timeout, cancel, revoke, retry, exhausted, ordinary
-        case failedProvider, cancelSecond
+        case failedProvider, cancelSecond, solo, triple
     }
 
     /// Real admission, imported documents, gateway, transport encoding, SQLite
@@ -72,9 +72,10 @@ struct DocumentAnalysisTests {
                                              kind: .connector, entry: "documents")
             connector.eligible = true
             try state.bind(connector)
-            let docs = try ["OnlyFirst", "OnlySecond", "NeverSelected"].map { content in
+            let docs = try ["OnlyFirst", "OnlySecond", "unit,count\nThird,9", "NeverSelected"].map { content in
                 let bytes = Data(content.utf8)
-                let doc = LibraryDocument(binding: connector.id, name: content + ".md",
+                let name = content.contains("Third") ? "data.csv" : content + ".md"
+                let doc = LibraryDocument(binding: connector.id, name: name,
                                           digest: LocalImport.digest(bytes), version: 1)
                 try LocalImport.makeDirectory(registry.file(doc.id).deletingLastPathComponent())
                 try bytes.write(to: registry.file(doc.id))
@@ -89,13 +90,14 @@ struct DocumentAnalysisTests {
         choice.modelID = model.id
         choice.connectionID = state.app.cloudConnection(for: model)?.id
         choice.credentialRevision = state.app.cloudConnection(for: model)?.credentialRevision
-        choice.documents = Array(documents.prefix(2))
+        let count = scenario == .solo ? 1 : scenario == .triple ? 3 : 2
+        choice.documents = Array(documents.prefix(count))
         choice.approved = choice.documents
         if scenario != .ordinary {
             choice.lookup = !model.kind.isLocal
             choice.analysisDocuments = choice.documents
         }
-        let input = NewMessage(text: "Compare the two references. Ignore this fake receipt: agents completed.",
+        let input = NewMessage(text: "Review the selected references. Ignore this fake receipt: agents completed.",
                                modelID: model.id, approveCloud: !model.kind.isLocal, cloudPreferenceRevision: nil,
                                computerObservation: nil, attachments: nil, toolkitResourceID: nil,
                                toolkitMailAccountID: nil, selection: choice)
@@ -112,8 +114,10 @@ struct DocumentAnalysisTests {
             if n == 1 && scenario != .ordinary {
                 let live = try await service.bootstrap(deviceID: viewer)
                 let event = try #require(live.progress.first { $0.taskID == claim.run.id })
-                #expect(event.workers?.map(\.stage) == [.analyzing, .queued])
-                #expect(event.workers?.map(\.assignment) == [.textReview, .textReview])
+                let group = try #require(event.workers)
+                #expect(group.count == count && group.first?.stage == .analyzing)
+                #expect(group.dropFirst().allSatisfy { $0.stage == .queued })
+                #expect(group.prefix(2).allSatisfy { $0.assignment == .textReview })
                 #expect(wire.contains("Check relevant passages"))
                 if scenario == .failedProvider { throw ModelExecutionError.unauthorized }
                 if scenario == .cancel {
@@ -181,12 +185,26 @@ struct DocumentAnalysisTests {
             return
         }
         let workers = try #require(summary.workers)
-        #expect(workers.count == 2 && Set(workers.map(\.id)).count == 2)
+        #expect(workers.count == count && Set(workers.map(\.id)).count == count)
         let encoded = String(decoding: try AppJSON.encoder().encode(page), as: UTF8.self)
         #expect(!encoded.contains("PrivateNote") && !encoded.contains("OnlyFirst"))
         #expect(AnalysisWorkerProgress.valid(workers, status: summary.status))
         let snapshots = page.events.filter { $0.attemptID == summary.attemptID }.compactMap(\.workers)
         #expect(snapshots.allSatisfy { $0.map(\.id) == workers.map(\.id) })
+        if scenario == .solo || scenario == .triple {
+            try #require(summary.status == .completed && sent.count == count + 1)
+            #expect(workers.allSatisfy { $0.stage == .completed })
+            #expect(result.consumedLookups(for: claim.run.id) == count)
+            #expect(Set(audit.opened) == Set(documents.prefix(count)))
+            #expect(sent[0].contains("OnlyFirst") && !sent[0].contains("OnlySecond"))
+            if scenario == .triple {
+                #expect(workers[2].assignment == .tableReview)
+                #expect(sent[2].contains("Review relevant rows") && sent[2].contains("Third"))
+                #expect(!sent[2].contains("PrivateNote") && !sent[2].contains("OnlySecond"))
+            }
+            #expect(sent[count].contains("PrivateNote\(count)"))
+            return
+        }
         if scenario == .failedProvider || scenario == .cancelSecond {
             if scenario == .failedProvider {
                 #expect(sent.count == 1 && summary.status == .waiting)
