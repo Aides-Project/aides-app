@@ -92,6 +92,7 @@ private struct ChatProjectEditSheet: View {
     @ViewState private var dirty = false
     @ViewState private var blocked = false
     @ViewState private var pending: Departure?
+    @ViewState private var awaitingReceipt: Set<UUID> = []
 
     private enum Departure: Equatable {
         case close, select(UUID?)
@@ -122,7 +123,8 @@ private struct ChatProjectEditSheet: View {
 
     var body: some View {
         let context = ProjectEditContext(
-            scope: workspace.state.projects.first { $0.id == scope.project }.map { $0.name + " · " + workspace.workspaceHostLabel },
+            scope: workspace.state.projects.first { $0.id == scope.project }?.name,
+            host: workspace.workspaceHostLabel,
             warning: warning, chains: chains)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -132,6 +134,7 @@ private struct ChatProjectEditSheet: View {
                 Button { submit(.refresh) } label: {
                     Label(L10n.text("Refresh"), systemImage: "arrow.clockwise").labelStyle(.iconOnly)
                 }
+                .buttonStyle(DesktopIconButtonStyle())
                 .disabled(busy).keyboardShortcut("r", modifiers: .command)
                 .help(L10n.text("Refresh")).accessibilityIdentifier("project-edits-reload")
                 Button(L10n.text("Close")) { leave(.close) }.keyboardShortcut(.cancelAction)
@@ -142,13 +145,19 @@ private struct ChatProjectEditSheet: View {
                 if !plans.isEmpty {
                     let new = DesktopOption<UUID?>(nil, L10n.text("New proposal"))
                     DesktopPicker(L10n.text("Review"), selection: Binding(get: { selected }, set: { leave(.select($0)) }),
-                                  options: [new] + plans.reversed().map { DesktopOption(Optional($0.id), $0.reviewTitle) })
+                                  options: [new] + plans.reversed().map { plan in
+                                      let repeated = plans.contains { $0.id != plan.id && $0.reviewTitle == plan.reviewTitle &&
+                                          $0.reviewState == plan.reviewState }
+                                      let detail = repeated ? "\(plan.reviewState) (\(plan.id.uuidString.prefix(8)))" : plan.reviewState
+                                      return DesktopOption(Optional(plan.id), plan.reviewTitle, detail: detail)
+                                  })
                         .disabled(busy)
                 }
                 if let plan = plans.first(where: { $0.id == selected }) {
                     ChatProjectEditReview(plan: plan, device: workspace.deviceLabel(plan.device),
                         undoable: canUndo(plan), decide: { submit(.decision($0)) },
-                        reverse: { submit(.reverse(plan.id)) }, context: context)
+                        reverse: { submit(.reverse(plan.id)) }, context: context,
+                        awaitingReceipt: awaitingReceipt.contains(plan.id))
                         .id(generation.description + plan.id.uuidString)
                         .disabled(busy)
                 } else {
@@ -248,7 +257,8 @@ private struct ChatProjectEditSheet: View {
 
     private func request(_ action: Action) async {
         defer { busy = false }
-        guard current, let client = try? workspace.authenticated() else { clear(); return }
+        guard current else { clear(); return }
+        guard let client = try? workspace.authenticated() else { invalidateReceipts(); return }
         var target = selected
         do {
             switch action {
@@ -269,10 +279,11 @@ private struct ChatProjectEditSheet: View {
                       client.credential?.deviceID == scope.device else { throw ServerError.invalidAddress }
                 target = try await client.submitProjectEdits(scope.run, submission: proposal).id
             case .decision(let decision):
-                guard selected == decision.id, plans.contains(where: {
+                guard selected == decision.id, !awaitingReceipt.contains(decision.id), plans.contains(where: {
                     $0.id == decision.id && $0.fingerprint == decision.fingerprint &&
                         $0.sequence == decision.sequence && $0.live(at: .now)
                 }) else { throw ServerError.invalidResponse }
+                awaitingReceipt.insert(decision.id)
                 target = try await client.decideProjectEdits(scope.run, decision: decision).id
             case .reverse(let id):
                 guard selected == id, plans.contains(where: { $0.id == id && canUndo($0) && $0.live(at: .now) })
@@ -311,6 +322,9 @@ private struct ChatProjectEditSheet: View {
         let previous = plans.first { $0.id == selected }
         plans = history.plans.filter { $0.run == scope.run && $0.project == scope.project && $0.live(at: now) }
         let visible = Set(plans.map(\.id))
+        let received = Set(plans.filter { $0.sequence == 2 }.map(\.id))
+        if let target, awaitingReceipt.contains(target), received.contains(target) { warning = nil }
+        awaitingReceipt.subtract(received)
         chains = groups.filter { $0.steps.allSatisfy { visible.contains($0.planID) } }
         // A receipt arriving on another client must not replace a draft.
         let focus = prior == nil ? target : selected
@@ -324,14 +338,20 @@ private struct ChatProjectEditSheet: View {
 
 struct ProjectEditContext: View {
     let scope: String?
+    let host: String
     let warning: String?
     let chains: [ProjectEditChain]
 
+    @ViewBuilder var target: some View {
+        if let scope { Text(verbatim: scope).desktopUIFont(.headline) }
+        Text(verbatim: host).desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
+    }
+
     var body: some View {
-        if let scope { Text(verbatim: scope).foregroundStyle(ReviewSecondary()) }
+        target
         if let warning { Text(warning).foregroundStyle(DesktopWarning()) }
         if !chains.isEmpty {
-            DisclosureGroup(L10n.text("Verified file histories · \(chains.count)")) {
+            DisclosureGroup(ccText("Verified file histories (\(chains.count))", "已核验的文件历史（\(chains.count)）")) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L10n.text("Only verified consecutive changes are combined. Unproven links appear separately."))
                         .foregroundStyle(ReviewSecondary())
@@ -351,15 +371,26 @@ struct ProjectEditContext: View {
     }
 }
 
-private extension ProjectEditPlan {
-    func live(at now: Date) -> Bool {
+extension ProjectEditPlan {
+    fileprivate func live(at now: Date) -> Bool {
         recoveryExpires > now && (sequence == 2 || (sequence == 1 && expires > now))
     }
 
+    var reviewState: String {
+        if sequence == 1 {
+            return undoOf == nil ? L10n.text("Preview") : ccText("Undo preview", "撤销预览")
+        }
+        if hasUnknownOutcome { return L10n.text("Unknown result") }
+        return undoOf == nil ? L10n.text("Receipt") : ccText("Undo receipt", "撤销回执")
+    }
+
     var reviewTitle: String {
-        let key = String(id.uuidString.prefix(8))
-        let kind = undoOf == nil ? L10n.text("File changes") : L10n.text("Undo changes")
-        let status = sequence == 1 ? L10n.text("Preview") : L10n.text("Receipt")
-        return [kind, key, status].joined(separator: " · ")
+        guard let name = items.first?.name else { return L10n.text("File changes") }
+        let file = ProjectLineDiff.visible(name)
+        return items.count == 1 ? file : "\(file) +\(items.count - 1)"
+    }
+
+    var hasUnknownOutcome: Bool {
+        items.contains { $0.status == .unknown || $0.status == .dispatched }
     }
 }

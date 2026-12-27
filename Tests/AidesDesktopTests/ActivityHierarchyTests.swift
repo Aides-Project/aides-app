@@ -111,3 +111,28 @@ extension ActivityHierarchyTests {
         #expect(details.control(at: now) == .stop)
     }
 }
+
+extension ActivityHierarchyTests {
+    @Test func projectReviewIdentifiesTheFileAndFlagsPartialDeliveryWithoutChangingSelection() {
+        let item = ProjectEditItem(id: UUID(), kind: .modify, name: "A · B.md", destination: nil,
+            before: "Before", after: "After", beforeDigest: nil, afterDigest: nil, beforeBytes: 6,
+            afterBytes: 5, status: .pending)
+        var plan = ProjectEditPlan(id: UUID(), run: UUID(), project: UUID(), device: UUID(), undoOf: nil,
+            expires: .now.addingTimeInterval(100), recoveryExpires: .now.addingTimeInterval(3600),
+            sequence: 1, fingerprint: String(repeating: "b", count: 64), items: [item])
+        #expect(plan.reviewTitle.contains("A · B.md"))
+        #expect(!plan.hasUnknownOutcome)
+        var choice = ProjectEditSelection()
+        choice.set(item, accepted: true)
+        #expect(choice.decision(for: plan, at: .now)?.selected == [item.id])
+        plan.sequence = 2
+        for status in [ProjectEditStatus.dispatched, .unknown] {
+            plan.items[0].status = status
+            #expect(plan.hasUnknownOutcome)
+            #expect(plan.reviewState == L10n.text("Unknown result"))
+            #expect(choice.decision(for: plan, at: .now) == nil)
+        }
+        plan.items[0].status = .verified
+        #expect(!plan.hasUnknownOutcome)
+    }
+}

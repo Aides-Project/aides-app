@@ -47,6 +47,8 @@ struct ChatProjectEditProposal: View {
     @ViewState private var folder: URL?
     @ViewState private var files: [ProposedFile] = []
     @ViewState private var invalidFolder = false
+    @ViewState private var replacementFolder: URL?
+    @ViewState private var choosing = false
 
     private var host: UUID? { workspace.files.board.host }
     private var nativePicker: Bool {
@@ -93,10 +95,13 @@ struct ChatProjectEditProposal: View {
                     .foregroundStyle(DesktopSecondary())
             }
             if drafts.isEmpty {
-                Text(L10n.text("For model drafts, start a new message with “Suggest file changes: ” and describe the complete files in order. Omit attachments, references and skills. You can also enter text here."))
-                    .foregroundStyle(DesktopSecondary())
+                DisclosureGroup(ccText("How to use model drafts", "如何使用模型草稿")) {
+                    Text(L10n.text("For model drafts, start a new message with “Suggest file changes: ” and describe the complete files in order. Omit attachments, references and skills. You can also enter text here."))
+                        .foregroundStyle(DesktopSecondary())
+                }
             } else {
-                Text(L10n.text("Available drafts · \(drafts.count). Assign all in order or enter your own text."))
+                Text(ccText("Assign all \(drafts.count) drafts in order or enter your own text.",
+                            "按顺序分配全部 \(drafts.count) 份草稿，也可以自行填写内容。"))
             }
             if nativePicker {
                 Button(L10n.text("Choose project folder…")) { Task { await choose(directory: true) } }
@@ -130,7 +135,10 @@ struct ChatProjectEditProposal: View {
                 Text(L10n.text("Select files directly inside this folder.")).foregroundStyle(DesktopWarning())
             }
             if !files.isEmpty {
-                if !validInputs {
+                if files.contains(where: { $0.name.isEmpty || ($0.kind == .move && $0.destination.isEmpty) }) {
+                    Text(ccText("Enter a name for each file to preview the changes.", "填写每个文件的名称后即可预览变更。"))
+                        .foregroundStyle(DesktopSecondary())
+                } else if !validInputs {
                     Text(L10n.text("Check names, sizes and draft assignments. Use unique names, keep the extension when renaming and exclude check.sh."))
                         .foregroundStyle(DesktopWarning())
                 }
@@ -144,6 +152,19 @@ struct ChatProjectEditProposal: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+        .disabled(choosing)
+        .alert(ccText("Change project folder?", "更换项目文件夹？"), isPresented: Binding(
+            get: { replacementFolder != nil }, set: { if !$0 { replacementFolder = nil } }
+        ), presenting: replacementFolder) { target in
+            Button(L10n.text("Cancel"), role: .cancel) {}
+            Button(ccText("Change folder", "更换文件夹"), role: .destructive) {
+                files.removeAll { $0.kind != .create }
+                folder = target
+            }
+        } message: { target in
+            Text(verbatim: ccText("This removes existing files and their edits from this proposal only. Files on disk stay unchanged.",
+                                  "这会从本次提案中移除已选的现有文件及其编辑内容，磁盘文件保持不变。") + "\n" + target.path)
+        }
         .preference(key: SettingsDraftKey.self, value: !files.isEmpty)
         .onDisappear {
             workspace.discardResource(creation)
@@ -177,24 +198,27 @@ struct ChatProjectEditProposal: View {
 
     @ViewBuilder private func editor(_ file: Binding<ProposedFile>) -> some View {
         let value = file.wrappedValue
+        if value.kind != .create {
+            Text(verbatim: ProjectLineDiff.visible(value.name)).desktopCodeFont()
+        }
         HStack {
             if value.kind == .create {
                 TextField(L10n.text("New file name"), text: file.name).desktopInput()
             } else {
-                Text(verbatim: ProjectLineDiff.visible(value.name)).desktopCodeFont()
-                Spacer()
                 let operations = ProjectEditKind.allCases.filter { $0 != .create }
                 DesktopPicker(L10n.text("File operation"), selection: file.kind, options: operations.map {
                     DesktopOption($0, $0.reviewTitle)
                 }, showsLabel: false)
                 .layoutPriority(1)
+                Spacer(minLength: 0)
             }
             Button {
                 workspace.discardResource(value.resource)
                 files.removeAll { $0.id == value.id }
             } label: {
                 Image(systemName: "xmark.circle")
-            }.accessibilityLabel(L10n.text("Remove from proposal"))
+            }.buttonStyle(DesktopIconButtonStyle()).accessibilityLabel(L10n.text("Remove from proposal"))
+                .help(L10n.text("Remove from proposal"))
         }
         if value.kind == .move {
             TextField(L10n.text("Destination file name"), text: file.destination).desktopInput()
@@ -210,7 +234,13 @@ struct ChatProjectEditProposal: View {
                         .desktopCodeFont().lineLimit(3)
                 }
             } else {
-                Text(L10n.text("Complete contents · leaving this blank creates an empty file.")).foregroundStyle(DesktopSecondary())
+                Text(L10n.text("Complete proposed text"))
+                if value.text.isEmpty {
+                    Text(value.kind == .modify
+                        ? ccText("Applying blank text will empty this file.", "应用空白内容将清空该文件。")
+                        : ccText("Leaving this blank creates an empty file.", "留空会创建空文件。"))
+                    .foregroundStyle(DesktopWarning())
+                }
                 TextEditor(text: file.text).desktopCodeFont().scrollContentBackground(.hidden)
                     .frame(height: 106).desktopInput(.multiline)
                     .accessibilityLabel(L10n.text("Complete proposed text"))
@@ -219,6 +249,9 @@ struct ChatProjectEditProposal: View {
     }
 
     private func choose(directory: Bool) async {
+        guard !choosing else { return }
+        choosing = true
+        defer { choosing = false }
         let panel = NSOpenPanel()
         panel.message = L10n.text("Select for preview only. Writing requires a separate decision.")
         panel.canChooseDirectories = directory
@@ -233,8 +266,11 @@ struct ChatProjectEditProposal: View {
         guard response == .OK, let first = panel.url else { return }
         invalidFolder = false
         if directory {
-            if folder != first { files.removeAll { $0.kind != .create } }
-            folder = first
+            if folder != first, files.contains(where: { $0.kind != .create }) {
+                replacementFolder = first
+            } else {
+                folder = first
+            }
         } else {
             guard let folder, panel.urls.count <= 16 - files.count,
                   panel.urls.allSatisfy({ $0.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path })

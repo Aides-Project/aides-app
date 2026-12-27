@@ -9,6 +9,7 @@ struct ChatProjectEditReview: View {
     let decide: (ProjectEditDecision) -> Void
     let reverse: () -> Void
     var context: ProjectEditContext? = nil
+    var awaitingReceipt = false
     @ViewState private var presenter = WorkspacePresentation()
     @ViewState private var selection = ProjectEditSelection()
     @ViewState private var confirming: ProjectEditDecision?
@@ -16,13 +17,14 @@ struct ChatProjectEditReview: View {
     @ViewState private var diffs: [UUID: ProjectLineDiff] = [:]
 
     private var pending: [ProjectEditItem] { plan.items.filter { $0.status == .pending } }
-    private var reviewing: Bool { plan.sequence == 1 && !pending.isEmpty }
+    private var reviewing: Bool { plan.sequence == 1 && !pending.isEmpty && !awaitingReceipt }
     private var total: String {
         let items = plan.items.filter { $0.status == (plan.sequence == 1 ? .pending : .verified) }
         let added = items.reduce(0) { $0 + (diffs[$1.id]?.added ?? 0) }
         let removed = items.reduce(0) { $0 + (diffs[$1.id]?.removed ?? 0) }
-        let title = plan.sequence == 1 ? L10n.text("Proposed files · \(items.count)") :
-            L10n.text("Verified files · \(items.count)")
+        let title = plan.sequence == 1
+            ? ccText("Proposed files (\(items.count))", "提议变更的文件（\(items.count)）")
+            : ccText("Verified files (\(items.count))", "已核验的文件（\(items.count)）")
         return "\(title)   +\(added)  −\(removed)"
     }
 
@@ -32,7 +34,13 @@ struct ChatProjectEditReview: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     context
-                    Text(L10n.text("Execution device · \(device)")).fontWeight(.medium)
+                    ReviewField(title: ccText("Execution device", "执行设备"), value: device)
+                    if awaitingReceipt || plan.hasUnknownOutcome {
+                        Label(ccText("Check the receipt and files on the execution device. The decision will not be sent again.",
+                                     "请核对回执和执行设备上的文件。不会重复提交本次决定。"),
+                              systemImage: "questionmark.circle")
+                            .foregroundStyle(DesktopWarning())
+                    }
                     if let original = plan.undoOf {
                         Text(L10n.text("Undo of \(original.uuidString.prefix(8)). Only verified changes are considered."))
                     }
@@ -67,6 +75,7 @@ struct ChatProjectEditReview: View {
                     .accessibilityIdentifier("project-edits-undo")
             }
         }
+        .buttonStyle(.desktopFlat)
         .task(id: plan.id) {
             let items = plan.items
             let computed = await Task.detached(priority: .userInitiated) {
@@ -81,7 +90,7 @@ struct ChatProjectEditReview: View {
         .background { WorkspaceWindowAnchor(owner: presenter).allowsHitTesting(false).accessibilityHidden(true) }
         .sheet(item: $expanded) { item in
             if let diff = diffs[item.id] {
-                ProjectEditDifference(item: item, diff: diff)
+                ProjectEditDifference(item: item, diff: diff, device: device)
                     .background(palette.surface.color)
                     .managementSheetSize(ManagementLayout.preferred(presenter.window))
             }
@@ -105,9 +114,11 @@ struct ChatProjectEditReview: View {
     }
 
     private var reviewButton: some View {
-        Button(selection.ids.isEmpty ? L10n.text("Reject all…") : L10n.text("Review selected · \(selection.ids.count)…")) {
+        Button(selection.ids.isEmpty ? L10n.text("Reject all…") :
+            ccText("Review selected (\(selection.ids.count))…", "复核所选文件（\(selection.ids.count)）…")) {
             confirming = selection.decision(for: plan, at: .now)
-        }.accessibilityIdentifier("project-edits-review-selection")
+        }.buttonStyle(DesktopButtonStyle(prominent: !selection.ids.isEmpty))
+            .accessibilityIdentifier("project-edits-review-selection")
     }
 
     @ViewBuilder private func row(_ item: ProjectEditItem) -> some View {
@@ -130,10 +141,8 @@ struct ChatProjectEditReview: View {
             Text(reason).foregroundStyle(DesktopWarning())
         }
         if let diff = diffs[item.id] {
-            HStack {
-                Text(verbatim: "\(item.beforeBytes) → \(item.afterBytes) B    +\(diff.added)  −\(diff.removed)")
-                    .desktopCodeFont()
-                Spacer()
+            SettingsActions {
+                Text(verbatim: "+\(diff.added)  −\(diff.removed)").desktopCodeFont()
                 Button(L10n.text("View diff…")) { expanded = item }
                     .accessibilityIdentifier("project-edits-diff-" + item.id.uuidString)
                     .accessibilityLabel(L10n.text("View diff for \(item.name)"))
@@ -156,8 +165,9 @@ struct ChatProjectEditReview: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    if let scope = context?.scope { Text(verbatim: scope).foregroundStyle(ReviewSecondary()) }
-                    Text(L10n.text("Execution device · \(device)"))
+                    context?.target
+                    ReviewField(title: ccText("Execution device", "执行设备"), value: device)
+                    ActivityExpiry(date: min(plan.expires, plan.recoveryExpires))
                     if !bound.selected.isEmpty {
                         Text(L10n.text("Files are applied one at a time. A failure can leave earlier changes in place. Deletions go to protected recovery."))
                             .foregroundStyle(DesktopWarning())
@@ -165,8 +175,12 @@ struct ChatProjectEditReview: View {
                     Divider()
                     ForEach(pending) { item in
                         let accepted = bound.selected.contains(item.id)
-                        Label((accepted ? L10n.text("Apply") : L10n.text("Reject")) + " · " + item.operation,
-                              systemImage: accepted ? "checkmark.circle" : "xmark.circle")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label(accepted ? L10n.text("Apply") : L10n.text("Reject"),
+                                  systemImage: accepted ? "checkmark.circle" : "xmark.circle")
+                                .desktopUIFont(.callout, weight: .medium)
+                            Text(verbatim: item.operation).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -190,7 +204,7 @@ struct ChatProjectEditReview: View {
 
 private extension ProjectEditItem {
     var operation: String {
-        kind.reviewTitle + " · " + ProjectLineDiff.visible(name) +
+        kind.reviewTitle + "\n" + ProjectLineDiff.visible(name) +
             (destination.map { " → " + ProjectLineDiff.visible($0) } ?? "")
     }
 
@@ -228,8 +242,8 @@ private struct ProjectEditLine: View {
     let line: ProjectLineDiff.Row
 
     var body: some View {
-        let old = line.old.map(String.init) ?? "·"
-        let new = line.new.map(String.init) ?? "·"
+        let old = line.old.map(String.init) ?? "–"
+        let new = line.new.map(String.init) ?? "–"
         let ending = line.ending.isEmpty ? L10n.text("No final newline") : line.ending
         let kind = line.old == nil ? L10n.text("Added line") :
             line.new == nil ? L10n.text("Removed line") : L10n.text("Context line")
@@ -242,13 +256,16 @@ private struct ProjectEditLine: View {
         .desktopCodeFont().padding(3)
         .background(line.changed ? (line.old == nil ? Color.green : Color.red).opacity(0.11) : Color.clear)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(L10n.text("\(kind) · old \(old) · new \(new) · \(line.text) · \(ending)"))
+        .accessibilityLabel(Text(verbatim: ccText(
+            "\(kind), old \(old), new \(new), \(line.text), \(ending)",
+            "\(kind)，原行号 \(old)，新行号 \(new)，\(line.text)，\(ending)")))
     }
 }
 
 private struct ProjectEditDifference: View {
     let item: ProjectEditItem
     let diff: ProjectLineDiff
+    let device: String
     @Environment(\.dismiss) private var dismiss
     @ViewState private var complete = false
     @ViewState private var context: [Int] = []
@@ -269,10 +286,8 @@ private struct ProjectEditDifference: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(verbatim: item.operation).desktopUIFont(.headline)
-                    DisclosureGroup(L10n.text("Content digests · SHA-256")) {
-                        Text(verbatim: (item.beforeDigest ?? "—") + " → " + (item.afterDigest ?? "—"))
-                            .desktopCodeFont().textSelection(.enabled)
-                    }
+                    ReviewField(title: ccText("Execution device", "执行设备"), value: device)
+                    Text(verbatim: "\(item.beforeBytes) → \(item.afterBytes) B").desktopCodeFont()
                     SettingsActions {
                         Toggle(L10n.text("Show all lines"), isOn: $complete).toggleStyle(.checkbox)
                             .onChange(of: complete) { page = 0 }
@@ -283,7 +298,8 @@ private struct ProjectEditDifference: View {
                             NSPasteboard.general.setString(text, forType: .string)
                         }
                     }
-                    Text(L10n.text("Old · New · Change · Text · Line ending")).foregroundStyle(ReviewSecondary())
+                    Text(ccText("Original and new line numbers, change, text and line ending",
+                                "原行号、新行号、变更、文本和行尾")).foregroundStyle(ReviewSecondary())
                     ScrollView(.horizontal) {
                         VStack(alignment: .leading, spacing: 1) {
                             if diff.rows.isEmpty {
@@ -303,6 +319,10 @@ private struct ProjectEditDifference: View {
                                 }
                             }
                         }
+                    }
+                    DisclosureGroup(ccText("Content digests (SHA-256)", "内容摘要（SHA-256）")) {
+                        Text(verbatim: (item.beforeDigest ?? "—") + " → " + (item.afterDigest ?? "—"))
+                            .desktopCodeFont().textSelection(.enabled)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.id(page * 2 + (complete ? 1 : 0))
