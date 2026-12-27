@@ -1,0 +1,76 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesDesktop
+
+struct AreaCollectionTests {
+    @Test func nameAppearsOnlyOnRequestAndClearsOnlyOnCancelOrMatchingSave() {
+        var draft = AreaCollectionDraft()
+        #expect(!draft.isEditing && draft.title == nil)
+        draft.begin()
+        #expect(draft.isEditing && draft.title == nil)
+        draft.name = "  \n"
+        #expect(draft.title == nil)
+        draft.name = String(repeating: "文", count: 121)
+        #expect(draft.tooLong && draft.title == nil)
+        draft.name = String(repeating: "👩‍💻", count: 60)
+        #expect(draft.tooLong && draft.title == nil)
+        draft.name = "  中文  "
+        #expect(draft.title == "中文")
+        draft.created("Older response")
+        #expect(draft.name == "  中文  " && draft.isEditing)
+        draft.created("中文")
+        #expect(!draft.isEditing && draft.name.isEmpty)
+        draft.begin()
+        draft.name = "New draft"
+        draft.cancel()
+        #expect(!draft.isEditing && draft.name.isEmpty)
+    }
+
+    @MainActor @Test func listDisambiguatesNamesAndScopesCopiesAndMissingManagers() async throws {
+        let area = UUID()
+        let docs = ComponentJSON.object(["id": .string("11111111-1"), "area": .string(area.uuidString),
+                                         "documents": .bool(true), "name": .string("Calendar")])
+        let paused = docs.updating("id", .string("11111111-2")).updating("quarantined", .bool(true))
+        let other = docs.updating("area", .string(UUID().uuidString)).updating("id", .string("other"))
+        let records = docs.updating("id", .string("33333333-1")).updating("name", .string("Notes"))
+            .updating("documents", .bool(false)).updating("manager", .string("missing"))
+        let copies: [ComponentJSON] = [docs, paused, other, records].map {
+            .object(["id": .string(UUID().uuidString), "binding": $0["id"] ?? .null])
+        }
+        let catalog = ComponentJSON.object(["revision": .number(1), "installations": .array([]),
+            "datasets": .array([other, records, paused, docs]), "copies": .array(copies)])
+        let client = ComponentClient(area: area) { _ in catalog }
+        await client.refresh()
+        let rows = AreaCollection.list(client)
+        #expect(rows.map(\.title) == ["Calendar (11111111-1)", "Calendar (11111111-2)", "Notes"])
+        #expect(rows.flatMap(\.copies) == [copies[0]])
+        #expect(rows.last?.manager == nil)
+        let hidden = try #require(rows.first(where: \.paused))
+        #expect(hidden.managers(in: [docs]).isEmpty)
+        let project = ComponentClient(area: area, project: UUID()) { _ in catalog }
+        await project.refresh()
+        #expect(AreaCollection.list(project).isEmpty)
+    }
+
+    @Test func changeManagerKeepsCompatibleTargetsAndAdjacentMigrations() {
+        let source = ComponentJSON.object(["id": .string("events"), "version": .number(1)])
+        let next = source.updating("version", .number(2)).updating("migration",
+            .object(["from": .number(1), "changes": .array([.object([:])])]))
+        let set = ComponentJSON.object(["definition": source, "manager": .string("current")])
+        let row = AreaCollection(dataset: set, title: "Events", manager: nil, copies: [])
+        func package(_ name: String, _ schema: ComponentJSON) -> ComponentJSON {
+            .object(["id": .string(name), "manifest": .object(["name": .string(name)]),
+                     "connectors": .object(["entry": .object(["datasets": .array([schema])])])])
+        }
+        let options = [package("current", source), package("same", source), package("upgrade", next),
+                       package("wrong", next.updating("id", .string("other"))),
+                       package("invalid", source).updating("invalid", .bool(true))]
+        #expect(row.managers(in: options).map(\.fieldID) == ["same", "upgrade"])
+        let documents = AreaCollection(dataset: set.updating("documents", .bool(true)),
+                                       title: "Copies", manager: nil, copies: [])
+        let library = ComponentJSON.object(["id": .string("library"), "connectors": .object([
+            "entry": .object(["resources": .array([.object(["type": .string("documents")])])])])])
+        #expect(documents.managers(in: options + [library]) == [library])
+    }
+}
