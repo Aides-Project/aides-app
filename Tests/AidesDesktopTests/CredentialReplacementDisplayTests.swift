@@ -30,9 +30,10 @@ struct CredentialReplacementDisplayTests {
                 #expect(command["action"] == .string("catalog"))
                 let peer = duplicate ? other : other.updating("installation", .string("b"))
                 return .object(["workspaceID": .string(identity.uuidString), "revision": .number(1),
-                                "connections": .array([row, peer])])
+                                "installations": .array([]), "connections": .array([row, peer])])
             }
             await client.refresh()
+            #expect(client.connections.count == 2)
             let editor = ReplaceComponentHTTPToken(workspace: workspace, client: client, review: review)
             #expect(editor.accountTitle == (duplicate ? title + " (" + String(row.fieldID.prefix(8)) + ")" : title))
         }
