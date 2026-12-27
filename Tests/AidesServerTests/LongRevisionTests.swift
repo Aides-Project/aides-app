@@ -61,7 +61,7 @@ struct LongRevisionTests {
             for _ in 0..<count { try await append("雨声练习 \(state.runs.count)", background: true) }
         }
 
-        func probe(_ question: String, requiring required: [String]) async throws {
+        func probe(_ question: String, requiring required: [String], excluding: [String] = []) async throws {
             var copy = state
             let claim = try submit(question, to: &copy, device: f.peer)
             var plan = try await prepare(claim, in: copy)
@@ -72,6 +72,7 @@ struct LongRevisionTests {
                     try #require(try plan.trimOptional())
                 }
                 let wire = try plan.input.reviewableText()
+                for omitted in excluding { #expect(!wire.contains(omitted)) }
                 let blocks = plan.input.blocks.filter { $0.kind == .history }.map(\.text)
                 let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: registry)
                 try policy.validate(copy)
@@ -104,13 +105,15 @@ struct LongRevisionTests {
         // Once its turn leaves taskTurns, resolve only its own source.
         let pristine = state
         let custodian = "Contact Amos for the pottery festival."
+        let otherQuestion = "Why are clay pots sometimes fired twice?"
         let reminder = "请给校园陶艺节联系人写一句提醒，用姓名开头。"
+        try await append(otherQuestion, reply: "校园陶艺节联系人说，第一次素烧，第二次釉烧。")
         try await append("校园陶艺节联系人是桂言。")
         try await append(custodian, reply: "好，校园陶艺节联系人已经更新。")
         try await advance(128)
-        try await probe(reminder, requiring: [custodian])
+        try await probe(reminder, requiring: [custodian], excluding: [otherQuestion])
         try await advance(1)
-        try await probe(reminder, requiring: [custodian])
+        try await probe(reminder, requiring: [custodian], excluding: [otherQuestion])
         let last = try #require(state.app.chats[0].messages.last { $0.role == .user })
         try state.editMemory(.init(state.contextRevision ?? 0, .exclude(last.id, true)), device: f.peer)
         var afterGap = state
