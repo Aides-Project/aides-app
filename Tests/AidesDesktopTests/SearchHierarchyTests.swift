@@ -30,3 +30,32 @@ struct SearchHierarchyTests {
         #expect(context[first]?.hasPrefix(one.name) == true)
     }
 }
+
+extension SearchHierarchyTests {
+    @Test func searchCaptionOmitsOnlyActiveFiltersAndPreservesLocalLimit() {
+        let area = Area(name: "Work", icon: .book, sortOrder: 0)
+        let project = Project(name: "研发 · 记录", areaID: area.id)
+        let source = WorkspaceSource(workspace: UUID(), area: area.id, project: project.id, kind: .document,
+                                     id: UUID(), version: 1, fingerprint: "test", localOnly: true)
+        var state = AppState()
+        state.areas = [area]
+        state.projects = [project]
+        let result = WorkspaceSourceDetails(source, in: state, areaFilter: area.id, kindFilter: .document)
+        #expect(result.kind == nil)
+        #expect(result.location == project.name)
+        #expect(result.localOnly)
+        let preview = WorkspaceSourceDetails(source, in: state)
+        #expect(preview.location == "Work › 研发 · 记录")
+        #expect(preview.kind == WorkspaceSourceKind.document.lookupTitle)
+        #expect(preview.kind != WorkspaceSourceKind.file.lookupTitle)
+        #expect(source.lookupLabel(in: state).contains(L10n.text("Local only")))
+    }
+
+    @Test func duplicateDestinationNamesRemainRecognizableAfterAttaching() {
+        let one = Chat(title: "Meeting notes", role: .task)
+        let two = Chat(title: "Meeting notes", role: .task)
+        let targets = [one, two]
+        #expect(WorkspaceLookup.destinationTitle(one, in: [one]) == one.title)
+        #expect(WorkspaceLookup.destinationTitle(one, in: targets) != WorkspaceLookup.destinationTitle(two, in: targets))
+    }
+}

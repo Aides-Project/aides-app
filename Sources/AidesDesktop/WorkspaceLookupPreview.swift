@@ -9,19 +9,57 @@ extension WorkspaceSourceKind {
         case .record: L10n.text("Record")
         case .rule: L10n.text("Rule")
         case .run: L10n.text("Run")
-        case .document: L10n.text("Document")
-        case .file: L10n.text("File")
+        case .document: ccText("Imported copy", "导入副本")
+        case .file: ccText("Original file", "原始文件")
         case .external: L10n.text("Connected service")
         }
     }
 }
 
+/// Show the source's location once. The active filter is already visible
+/// above the results, but the preview and composer must stand on their own.
+struct WorkspaceSourceDetails {
+    let location: String?
+    let kind: String?
+    let localOnly: Bool
+
+    init(_ source: WorkspaceSource, in state: AppState, areaFilter: UUID? = nil,
+         kindFilter: WorkspaceSourceKind? = nil) {
+        let owner = source.area == nil ? L10n.text("Home") : state.areas.first { $0.id == source.area }?.name
+        let project = state.projects.first { $0.id == source.project && $0.areaID == source.area }?.name
+        let path = [areaFilter == nil ? owner : nil, project].compactMap { $0 }
+        location = path.isEmpty ? nil : path.joined(separator: " › ")
+        kind = source.kind == kindFilter ? nil : source.kind.lookupTitle
+        localOnly = source.localOnly
+    }
+}
+
 extension WorkspaceSource {
     func lookupLabel(in state: AppState) -> String {
-        let owner = area == nil ? L10n.text("Home") : state.areas.first { $0.id == area }?.name
-        let projectName = state.projects.first { $0.id == project }?.name
-        return [owner, projectName, kind.lookupTitle, L10n.text("Read-only"), localOnly ? L10n.text("Local only") : nil]
-            .compactMap { $0 }.joined(separator: " · ")
+        let location = WorkspaceSourceDetails(self, in: state).location
+        let title = localOnly ? "\(L10n.text("Local only"))  \(kind.lookupTitle)" : kind.lookupTitle
+        return location.map { "\(title) (\($0))" } ?? title
+    }
+}
+
+struct WorkspaceSourceCaption: View {
+    let details: WorkspaceSourceDetails
+    var readOnly = false
+
+    var body: some View {
+        if details.kind != nil || details.location != nil || details.localOnly || readOnly {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { fields }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 3) { fields }
+            }.desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+        }
+    }
+
+    @ViewBuilder private var fields: some View {
+        if let location = details.location { Text(verbatim: location) }
+        if let kind = details.kind { Text(verbatim: kind) }
+        if readOnly { Text(L10n.text("Read-only")) }
+        if details.localOnly { Label(L10n.text("Local only"), systemImage: "lock") }
     }
 }
 
@@ -57,10 +95,9 @@ struct WorkspaceLookupPreview<Actions: View>: View {
                 Text(L10n.text("This source is unavailable or has changed. Search again."))
                 if stamp != nil { Button(L10n.text("Retry")) { retry += 1 } }
             } else if stamp == loaded, let text {
+                actions()
                 Text(verbatim: text).desktopContentFont().textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Divider()
-                actions()
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -89,18 +126,39 @@ struct WorkspaceLookupReference: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: source.lookupLabel(in: workspace.state))
-            if let targetID, let destination = workspace.state.chats.first(where: { $0.id == targetID }) {
-                Label(chatTitle(destination), systemImage: "arrow.right")
+            WorkspaceSourceCaption(details: .init(source, in: workspace.state), readOnly: true)
+            if let targetID {
+                let targets = WorkspaceLookup.destinations(for: source, from: chat.areaID, in: workspace.state)
+                if let destination = targets.first(where: { $0.id == targetID }) {
+                    Label(WorkspaceLookup.destinationTitle(destination, in: targets), systemImage: "arrow.right")
+                } else {
+                    Text(ccText("The selected chat is unavailable.", "所选对话已不可用。"))
+                        .foregroundStyle(DesktopWarning())
+                }
             }
-            HStack {
-                Button(L10n.text(expanded ? "Hide content" : "Review content")) { expanded.toggle() }
-                Button(L10n.text("Remove workspace reference"), action: remove)
+            ViewThatFits(in: .horizontal) {
+                HStack { referenceActions }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading) { referenceActions }
             }
             if expanded {
                 WorkspaceLookupPreview(workspace: workspace, source: source, chat: chat) { EmptyView() }
             }
-        }
+        }.buttonStyle(.desktopFlat)
+    }
+
+    @ViewBuilder private var referenceActions: some View {
+        Button(L10n.text(expanded ? "Hide content" : "Review content")) { expanded.toggle() }
+        Button(L10n.text("Remove workspace reference"), action: remove)
+    }
+}
+
+extension WorkspaceLookup {
+    static func destinationTitle(_ item: Chat, in chats: [Chat]) -> String {
+        let title = chatTitle(item)
+        guard chats.contains(where: {
+            $0.id != item.id && chatTitle($0).caseInsensitiveCompare(title) == .orderedSame
+        }) else { return title }
+        return "\(title) (\(item.id.uuidString.prefix(8)))"
     }
 }
 
@@ -142,8 +200,10 @@ struct WorkspaceLookupActions: View {
                WorkspaceLocation.searchDestination(chat: owner, in: workspace.state) != nil {
                 Button(L10n.text("Open source chat")) {
                     guard current(), WorkspaceLookup.owns(source, in: workspace.state) else { return }
-                    if source.kind == .message, let messageNavigation {
-                        messageNavigation.open(.init(chat: owner, message: source.id))
+                    let link = HandoffNotice.Destination(chat: owner, message: source.id)
+                    if source.kind == .message, let messageNavigation,
+                       ChatMessageNavigation.resolve(link, in: workspace.state) != nil {
+                        messageNavigation.open(link)
                     } else {
                         openChat(owner)
                     }
@@ -157,8 +217,15 @@ struct WorkspaceLookupActions: View {
                 } else if choice == nil {
                     Text(L10n.text("Clear this workspace reference and search again."))
                 } else {
-                    Text(verbatim: chatTitle(draft) + " · " + model.name)
-                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(draft.title.trimmed.isEmpty ? L10n.text("New Chat") : chatTitle(draft),
+                              systemImage: "bubble.left")
+                        Label(model.name, systemImage: target.route.kind.isLocal ? "desktopcomputer" : "cloud")
+                        if !target.route.kind.isLocal {
+                            Text(ccText("Sending may share this reference with the cloud model.",
+                                        "发送消息时，云端模型可能收到此引用的内容。"))
+                        }
+                    }.desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     if requesting {
                         requestControls(target)
                     } else {
@@ -174,16 +241,14 @@ struct WorkspaceLookupActions: View {
             } else {
                 Text(L10n.text("Choose a model before sending"))
             }
-        }.disabled(workspace.isWorking)
+            Divider()
+        }.buttonStyle(.desktopFlat).disabled(workspace.isWorking)
     }
 
     private func requestControls(_ target: ChatTurnTarget) -> some View {
         let chats = WorkspaceLookup.destinations(for: source, from: target.area, in: workspace.state)
         let targets = chats.map { item in
-            let title = chatTitle(item)
-            let duplicate = chats.contains { $0.id != item.id && chatTitle($0) == title }
-            let label = duplicate ? title + " · " + item.id.uuidString.prefix(8) : title
-            return DesktopOption<UUID?>(item.id, label)
+            DesktopOption<UUID?>(item.id, WorkspaceLookup.destinationTitle(item, in: chats))
         }
         return VStack(alignment: .leading, spacing: 8) {
             DesktopPicker(L10n.text("Destination chat"), selection: $destination,
@@ -191,11 +256,16 @@ struct WorkspaceLookupActions: View {
                 .accessibilityIdentifier("workspace-request-target")
             Text(L10n.text("Describe the change in your message. The owning Area handles the request and any approvals."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-            HStack {
-                Button(L10n.text("Cancel")) { destination = nil; requesting = false }
-                Button(L10n.text("Continue in chat")) { attach() }.buttonStyle(.desktopFlatProminent)
+            ViewThatFits(in: .horizontal) {
+                HStack { requestActions }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading) { requestActions }
             }
         }
+    }
+
+    @ViewBuilder private var requestActions: some View {
+        Button(L10n.text("Cancel")) { destination = nil; requesting = false }
+        Button(L10n.text("Continue in chat")) { attach() }.buttonStyle(.desktopFlatProminent)
     }
 
     private func attach() {
