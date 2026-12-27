@@ -120,7 +120,7 @@ struct ServiceLinkButton: View {
                 Label(label, systemImage: opened ? "checkmark.circle" : "arrow.up.right.square")
                     .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
             }
-            .buttonStyle(.link)
+            .desktopLink()
             .disabled(opened || opening != nil || !context.active())
             .accessibilityIdentifier("component-service-link")
             if failed {
