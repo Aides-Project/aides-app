@@ -24,6 +24,7 @@ struct ComponentRenderer: View {
     @Environment(\.desktopTypography) private var typography
     @Environment(\.selectionContext) private var selectionContext
     @Environment(\.desktopPalette) private var palette
+    @Environment(\.componentNavigation) private var navigationRoute
     let page: ComponentPage
     let data: [String: ComponentJSON]
     @Binding var state: ComponentJSON
@@ -259,7 +260,13 @@ struct ComponentRenderer: View {
                           scope: [ComponentJSON]? = nil) -> some View {
         ForEach(nodes.indices, id: \.self) { index in
             let node = nodes[index]
-            if visible(node, row: row) {
+            if !preview, let navigationRoute,
+               let group = ComponentNavigationRoute.group(nodes, at: index, visible: { visible($0, row: row) }) {
+                if !group.isEmpty {
+                    ComponentPageNavigation(nodes: group.filter { visible($0, row: row) }, page: page,
+                                            route: navigationRoute, navigate: navigate)
+                }
+            } else if visible(node, row: row) {
                 let view = control(node, row: row, inForm: inForm, scope: scope ?? nodes)
                 if let label = node["accessibility"]?.stringValue {
                     if Self.groupedAccessibilityTypes.contains(node.text("type")) ||
@@ -539,6 +546,10 @@ struct ComponentRenderer: View {
                 .disabled(!buttonEnabled(action, row: row))
                 .accessibilityIdentifier("component-action-"+action))
         case "navigation":
+            if !preview, let navigationRoute {
+                return AnyView(ComponentPageNavigation(nodes: [node], page: page, route: navigationRoute, navigate: navigate))
+            }
+            guard preview else { return AnyView(Text(verbatim: title).foregroundStyle(DesktopSecondary())) }
             return AnyView(Button { navigate(node.text("target")) } label: {
                 Label(title,systemImage:"arrow.right")
             }.desktopLink())

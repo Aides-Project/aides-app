@@ -358,6 +358,11 @@ struct BoundComponentPanel: View {
     @Binding var daySelection: WidgetDaySelection?
     let show: (WorkspacePage) -> Void
 
+    private func route(_ target: String) -> ComponentNavigationRoute {
+        .resolve(target, from: item, client: client, online: workspace.isConnected &&
+            workspace.connectionError == nil && !workspace.hasPendingTransition)
+    }
+
     var body: some View {
         let title = client.destinations(item.text("kind")).first { $0.id == item.fieldID }?.name ?? item.fieldName
         let navigate: (String) -> Bool = { target in
@@ -435,6 +440,7 @@ struct BoundComponentPanel: View {
                 .id(client.epoch.uuidString + item.fieldID)
         } else if client.systemConnector(for: item) != nil {
             ComponentSystemMonitor(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
+                .environment(\.componentNavigation, route)
                 .environment(\.selectionSource,item)
                 .id(client.epoch.uuidString + item.fieldID)
         } else if HubSpotTileFocus.applies(item,client:client) {
@@ -445,6 +451,7 @@ struct BoundComponentPanel: View {
                 .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
         } else if client.serviceWidgetKind(item) != nil {
             ServiceWidgetPanel(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
+                .environment(\.componentNavigation, route)
                 .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
         } else {
             let lease = client.isArtWidget(item) ? String(workspace.connectionRevision) : ""
@@ -736,9 +743,14 @@ struct ComponentPanel: View {
         message = L10n.text("This cell is no longer available. Check the workbook and access, then reload.")
     }
 
+    private func route(_ target: String) -> ComponentNavigationRoute {
+        .resolve(target, from: binding, client: client, online: online,
+                 allowsDirect: requestedDay == nil && continuedMail == nil && !isStripeView)
+    }
+
     private var destination: String? {
         guard isWidget, let target = page?.content["target"]?.stringValue,
-              client.pageDestination(target, from:binding) != nil else { return nil }
+              case .direct = route(target) else { return nil }
         return target
     }
 
@@ -1122,6 +1134,7 @@ struct ComponentPanel: View {
             .managementSheetSize()
         }
         .environment(\.selectionSource,binding)
+        .environment(\.componentNavigation, route)
         .environment(\.plotExportLease, PlotExportLease(workspace:workspace,client:client,binding:binding))
     }
 
@@ -1390,6 +1403,9 @@ struct ComponentPanel: View {
     }
 
     private func open(_ target: String) {
+        // The route may have changed since the user saw the link. Never carry
+        // selections, staged documents or mail context to a replacement.
+        guard !uncertain, waiting == nil, !busy, case .direct = route(target) else { return }
         if ProjectWidgetFocus.applies(binding,client:client) {
             guard online, let projectFocus, let page, page.content.text("target") == target,
                   projectFocus.stage(binding,page:page,client:client,device:workspace.deviceID),
@@ -1406,7 +1422,9 @@ struct ComponentPanel: View {
                     return
                 }
             }
-        } else if !navigate(target) { message = L10n.text("Choose a compatible view in Area Settings.") }
+        } else if !navigate(target) {
+            message = ccText("This page changed. Reload to check access.", "页面已变化，请重新加载以核实访问权限。")
+        }
     }
 
     private var dayAction: ((ComponentJSON) -> Void)? {
