@@ -121,7 +121,8 @@ private struct MemorySettingsPage: View {
                         navigate(destination, discarding: true)
                     }
                     .managementSheetSize(messageSize)
-                    .modalBackdropDismiss(disabled: saving || deletion != nil || blocked || editor.pending != nil) {
+                    .modalBackdropDismiss(lease: WorkspaceRouteLease(workspace),
+                                          disabled: saving || deletion != nil || blocked || editor.pending != nil) {
                         navigate(.cancel)
                     }
             }
