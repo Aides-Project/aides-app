@@ -11,6 +11,10 @@ import Testing
 struct ChatCitationLeaseWindowTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_CHAT_TIMELINE_NATIVE"] == "1"))
     func panelNotFoundAndExpiredEvidenceCloseWithoutRemountingTheCachedPassage() async throws {
+        try await withChatSheetRunLoop { try await runScenario() }
+    }
+
+    private func runScenario() async throws {
         let workspace = Workspace(preview: true)
         workspace.state = AppState()
         let configuration = URLSessionConfiguration.ephemeral
