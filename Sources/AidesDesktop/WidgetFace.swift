@@ -11,7 +11,7 @@ struct WidgetFace: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: model.title)
                 .desktopUIFont(.headline)
-                .lineLimit(1).truncationMode(.middle)
+                .lineLimit(model.size == .large ? 2 : 1).truncationMode(.tail)
                 // Keep the same heading width whether a control is visible or not.
                 .padding(.trailing, 28)
                 .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
@@ -30,6 +30,8 @@ struct WidgetFace: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: model.accessibilityLabel))
+        .accessibilityAddTraits(.isStaticText)
+        .accessibilityValue(Text(verbatim: ""))
     }
 }
 
@@ -52,7 +54,16 @@ struct WidgetFaceContent: View {
             if let first = model.rows.first {
                 ViewThatFits(in: .vertical) {
                     if !model.trend.isEmpty {
-                        summary(first, chart: true)
+                        if model.size == .medium {
+                            // Give the series its own column, so a larger text
+                            // preference never squeezes the chart under a label.
+                            HStack(spacing: 16) {
+                                listing(detailed: false)
+                                trend.frame(maxWidth: 100)
+                            }
+                        } else {
+                            summary(first, chart: true)
+                        }
                     }
                     if model.rows.count > 1 {
                         if model.size == .large { listing(detailed: true) }
@@ -68,6 +79,8 @@ struct WidgetFaceContent: View {
         .clipped()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: model.accessibilityLabel))
+        .accessibilityAddTraits(.isStaticText)
+        .accessibilityValue(Text(verbatim: ""))
     }
 
     private var statusIcon: String {
@@ -101,15 +114,19 @@ struct WidgetFaceContent: View {
                     .foregroundStyle(DesktopSecondary()).lineLimit(model.size == .large ? 3 : 1)
             }
             if chart {
-                WidgetFaceTrend(values: model.trend)
-                    .stroke(palette.focus, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-                    .frame(height: model.size == .large ? 72 : 25)
-                    .padding(.horizontal, 2)
-                    .accessibilityHidden(true)
+                trend
                 if model.size == .large { supportingRows(detailed: false) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var trend: some View {
+        WidgetFaceTrend(values: model.trend)
+            .stroke(palette.focus, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+            .frame(height: model.size == .large ? 72 : 42)
+            .padding(.horizontal, 2)
+            .accessibilityHidden(true)
     }
 
     /// Pick a readable type role for the actual width. Long figures wrap
