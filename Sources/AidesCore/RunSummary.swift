@@ -18,6 +18,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
     public var projectEditAccessNeeded: Bool?
     /// A prior task in this chat, never a file name, result or capability.
     package var projectEditHistory: UUID?
+    package var followUpAttemptID: UUID?
     public var status: WorkStatus
     public var error: String?
     public let createdAt: Date
@@ -40,6 +41,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
     enum Keys: String, CodingKey {
         case id, title, chatID = "threadID", inputMessageID, modelID, hasOperations, status, error, createdAt, updatedAt, kind
         case projectEditAccessNeeded, projectEditReview, hasOperationDetails, projectEditHistory
+        case followUpAttemptID
         case parentID, scheduledAt, scheduleID, computerObservationID, toolkitGrant, toolkitMailGrant, toolkitReceipt
         case toolkitLocalSelection, toolkitMailSuggestion, toolkitSuggestion, toolkitSuggestionMessageID
         case toolkitLocalDeviceID, sharedMemories
@@ -52,6 +54,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
         chatID = try box.decodeIfPresent(UUID.self, forKey: .chatID)
         inputMessageID = try box.decodeIfPresent(UUID.self, forKey: .inputMessageID)
         projectEditHistory = try box.decodeIfPresent(UUID.self, forKey: .projectEditHistory)
+        followUpAttemptID = try box.decodeIfPresent(UUID.self, forKey: .followUpAttemptID)
         projectEditReview = try box.decodeIfPresent(Bool.self, forKey: .projectEditReview)
         projectEditAccessNeeded = try box.decodeIfPresent(Bool.self, forKey: .projectEditAccessNeeded)
         hasOperations = try box.decodeIfPresent(Bool.self, forKey: .hasOperations)
@@ -81,6 +84,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
         try box.encodeIfPresent(chatID, forKey: .chatID)
         try box.encodeIfPresent(inputMessageID, forKey: .inputMessageID)
         try box.encodeIfPresent(projectEditHistory, forKey: .projectEditHistory)
+        try box.encodeIfPresent(followUpAttemptID, forKey: .followUpAttemptID)
         try box.encodeIfPresent(projectEditReview, forKey: .projectEditReview)
         try box.encodeIfPresent(projectEditAccessNeeded, forKey: .projectEditAccessNeeded)
         try box.encodeIfPresent(hasOperations, forKey: .hasOperations)

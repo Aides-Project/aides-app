@@ -14,6 +14,14 @@ struct ResolvedScope: Codable, Equatable, Sendable {
     }
 }
 
+/// Per-run additions are independent of the immutable authority and input.
+struct RunFollowUp: Codable, Sendable {
+    let deviceID: UUID
+    let requestID: UUID
+    let digest: String
+    var display: ChatFollowUp
+}
+
 struct ContextRequest: Codable, Sendable {
     let scope: ResolvedScope
     let deviceID: UUID
@@ -44,6 +52,9 @@ struct ContextRequest: Codable, Sendable {
     var componentLocale: String?
     var sensitiveReply: SensitiveReplyConsent?
     var handoffDigest: String?
+    var followUps: [RunFollowUp]?
+    var queuedAfter: UUID?
+    var queueHistoryRevision: Int?
 
     func accepts(_ current: ResolvedScope) -> Bool {
         if basis == nil { return basisVersion == nil && scope == current }

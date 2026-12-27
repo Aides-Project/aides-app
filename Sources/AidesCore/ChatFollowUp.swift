@@ -1,0 +1,85 @@
+import Foundation
+
+package enum ChatFollowUpMode: String, Sendable, Codable, CaseIterable {
+    case queue, steer
+}
+
+package enum ChatFollowUpStatus: String, Sendable, Codable {
+    case queued, received, applied, unapplied, withdrawn, started
+}
+
+/// The host derives both the submitting device and the public message ID.
+/// This request never carries a grant or authorizes any other source.
+package struct ChatFollowUpRequest: Codable, Sendable, Equatable {
+    package let workspaceID: UUID
+    package let chatID: UUID
+    package let taskID: UUID
+    package let originMessageID: UUID
+    package let attemptID: UUID?
+    package let requestID: UUID
+    package let mode: ChatFollowUpMode
+    package let text: String
+    package let expectedRoute: ChatModelRoute
+    package let approveCloud: Bool
+
+    package init(workspaceID: UUID, chatID: UUID, taskID: UUID, originMessageID: UUID,
+                 attemptID: UUID?, requestID: UUID, mode: ChatFollowUpMode, text: String,
+                 expectedRoute: ChatModelRoute, approveCloud: Bool) {
+        self.workspaceID = workspaceID
+        self.chatID = chatID
+        self.taskID = taskID
+        self.originMessageID = originMessageID
+        self.attemptID = attemptID
+        self.requestID = requestID
+        self.mode = mode
+        self.text = text
+        self.expectedRoute = expectedRoute
+        self.approveCloud = approveCloud
+    }
+}
+
+package struct ChatFollowUpWithdrawal: Codable, Sendable, Equatable {
+    package let workspaceID: UUID
+    package let chatID: UUID
+    package let taskID: UUID
+    package let id: UUID
+    package let queuedTaskID: UUID
+
+    package init(workspaceID: UUID, chatID: UUID, taskID: UUID, id: UUID, queuedTaskID: UUID) {
+        self.workspaceID = workspaceID
+        self.chatID = chatID
+        self.taskID = taskID
+        self.id = id
+        self.queuedTaskID = queuedTaskID
+    }
+}
+
+/// Client display only. Bodies are included on the authorized chat snapshot,
+/// never in task summaries, progress events, or the synchronization journal.
+package struct ChatFollowUp: Codable, Equatable, Identifiable, Sendable {
+    package let id: UUID
+    package let chatID: UUID
+    package let taskID: UUID
+    package let originMessageID: UUID
+    package let attemptID: UUID?
+    package let mode: ChatFollowUpMode
+    package let text: String
+    package let sequence: Int
+    package var status: ChatFollowUpStatus
+    package let queuedTaskID: UUID?
+
+    package init(id: UUID, chatID: UUID, taskID: UUID, originMessageID: UUID, attemptID: UUID?,
+                 mode: ChatFollowUpMode, text: String, sequence: Int,
+                 status: ChatFollowUpStatus, queuedTaskID: UUID?) {
+        self.id = id
+        self.chatID = chatID
+        self.taskID = taskID
+        self.originMessageID = originMessageID
+        self.attemptID = attemptID
+        self.mode = mode
+        self.text = text
+        self.sequence = sequence
+        self.status = status
+        self.queuedTaskID = queuedTaskID
+    }
+}
