@@ -159,6 +159,16 @@ extension ServerState {
         if homeAgent != nil || !ledger.entries.isEmpty || wake != nil { homeAgent = ledger }
     }
 
+    /// Candidates can exist before a recommendation is supported. Never
+    /// allow a guessed or previously visible version to bypass that gate.
+    func permitsHomeAction(_ item: HomeCandidate) -> Bool {
+        guard item.kind == .dependency else { return true }
+        guard let ledger = homeAgent, ledger.settings.suggestions,
+              let model = HomeInference.profile(ledger.settings.modelID, in: app),
+              let entry = ledger.entries[item.version] else { return false }
+        return entry.assessedBy == model.id && entry.suggested
+    }
+
     func homeSnapshot(for device: UUID, now: Date) throws -> HomeAgentSnapshot {
         try requirePairedDevice(device)
         guard let workspaceID else { throw Abort(.conflict) }
@@ -170,11 +180,7 @@ extension ServerState {
         guard ledger.settings.enabled else { return result }
         let candidates = homeCandidates(for: device, now: now)
         let projected = candidates.filter {
-            guard ledger.visibleKind($0, now: now) else { return false }
-            guard $0.kind == .dependency else { return true }
-            let entry = ledger.entries[$0.version]
-            return result.modelAvailable && ledger.settings.suggestions &&
-                entry?.assessedBy == ledger.settings.modelID && entry?.suggested == true
+            ledger.visibleKind($0, now: now) && permitsHomeAction($0)
         }.map { source in
             var item = HomeAgentItem(id: source.id, version: source.version, kind: source.kind)
             item.chatID = source.chatID

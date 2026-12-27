@@ -30,7 +30,7 @@ extension ServerState {
     func homeSource(_ action: HomeAgentAction, device: UUID, now: Date) throws -> HomeCandidate {
         guard let item = homeCandidates(for: device, now: now).first(where: {
             $0.id == action.itemID && $0.version == action.version
-        }) else { throw Abort(.conflict, reason: "This item has changed. Check Home again.") }
+        }), permitsHomeAction(item) else { throw Abort(.conflict, reason: "This item has changed. Check Home again.") }
         return item
     }
 
@@ -47,7 +47,7 @@ extension ServerState {
             settings.version += 1
             ledger.settings = settings
         case .clear:
-            ledger.conversations.removeAll()
+            ledger.conversations.removeAll { $0.owner == device }
             ledger.following.removeAll()
             // Clearing an explanation must not redispatch an old interruption.
             ledger.entries = ledger.entries.mapValues {
