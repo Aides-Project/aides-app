@@ -270,6 +270,85 @@ struct HomeInferenceTests {
         }
     }
 
+    @Test func longWindowsRequireOptInAndARequiredSource() async throws {
+        let small = HomeInference.observationWindows(requiredEvidence: [1, 2], allowExtendedWindow: false)
+        #expect(small == [1_024, 2_048])
+        #expect(HomeInference.observationWindows(requiredEvidence: [], allowExtendedWindow: true) == small)
+        let windows = HomeInference.observationWindows(requiredEvidence: [2], allowExtendedWindow: true)
+        #expect(windows == [1_024, 2_048, 4_096, 8_192])
+        let fits = Mutex([Int]())
+        let result = try await HomeInference.fit(windows: windows, capacity: 8_192, validate: {}) { window, dispatch in
+            fits.withLock { $0.append(window) }
+            if window < 4_096 { throw MLXRuntimeError.contextExceeded }
+            try await dispatch()
+            return ModelOutput(text: "READY E2", inputTokens: 2_300, outputTokens: 4)
+        }
+        #expect(result.window == 4_096)
+        #expect(fits.withLock { $0 } == [1_024, 2_048, 4_096])
+        await #expect(throws: MLXRuntimeError.self) {
+            try await HomeInference.fit(windows: windows, capacity: 3_072, validate: {}) { window, _ in
+                fits.withLock { $0.append(window) }
+                throw MLXRuntimeError.contextExceeded
+            }
+        }
+        #expect(fits.withLock { Array($0.suffix(3)) } == [1_024, 2_048, 3_072])
+    }
+
+    @Test func onlyOneFitMayAuthorizeGenerationAndRevocationStopsFurtherFits() async throws {
+        let windows = [1_024, 2_048, 4_096, 8_192]
+        await #expect(throws: ModelExecutionError.unexpectedResponse) {
+            try await HomeInference.fit(windows: windows, capacity: 8_192, validate: {}) { _, dispatch in
+                try await dispatch()
+                try await dispatch()
+                return ModelOutput(text: "QUIET", inputTokens: 103, outputTokens: 2)
+            }
+        }
+        let active = Mutex(true)
+        let attempts = Mutex([Int]())
+        await #expect(throws: CancellationError.self) {
+            try await HomeInference.fit(windows: windows, capacity: 8_192, validate: {
+                if !active.withLock({ $0 }) { throw CancellationError() }
+            }) { window, _ in
+                attempts.withLock { $0.append(window) }
+                active.withLock { $0 = false }
+                throw MLXRuntimeError.contextExceeded
+            }
+        }
+        #expect(attempts.withLock { $0 } == [1_024])
+    }
+
+    @Test func preserveLongRequiredFactsWithoutLettingOptionalNoiseRaiseTheirCap() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let test = try await Fixture(root: root)
+        let local = test.inference()
+        let long = String(repeating: "中文", count: 1_500) + "仍未确认。"
+        let evidence = [Self.facts[0], long]
+        await #expect(throws: HomeInferenceError.insufficientEvidence) {
+            try await local.assess(model: test.model, evidence: evidence, requiredEvidence: [2]) {}
+        }
+        await #expect(throws: HomeInferenceError.insufficientEvidence) {
+            try await local.assess(model: test.model, evidence: evidence, requiredEvidence: [1], allowExtendedWindow: true) {}
+        }
+        await #expect(throws: HomeInferenceError.insufficientEvidence) {
+            try await local.assess(model: test.model, evidence: ["x", String(repeating: "a", count: 32_769)],
+                                   requiredEvidence: [2], allowExtendedWindow: true) {}
+        }
+        #expect(test.calls.withLock { $0.isEmpty })
+        // The fake client checks admission and preservation, not tokenization.
+        // Its successful first fit must never trigger an additional inference.
+        _ = try await local.assess(model: test.model, evidence: evidence, requiredEvidence: [2], allowExtendedWindow: true) {}
+        #expect(test.calls.withLock { $0.count } == 1)
+        #expect(test.calls.withLock { $0.first?.context.blocks.last?.text } == long)
+        #if DEBUG
+        for window in [512, 1_024, 2_048, 4_096, 8_192] {
+            let result = try await local.benchmark(model: test.model, evidence: evidence, window: window)
+            #expect(result.window == window)
+        }
+        #expect(test.calls.withLock { $0.allSatisfy { $0.context.blocks.last?.text == long } })
+        #endif
+    }
+
     @Test func noLateAnswerCanWinTheDeadlineRace() async throws {
         await #expect(throws: HomeInferenceError.timeout) {
             try await HomeInference.beforeDeadline(.now + .milliseconds(10)) {
