@@ -34,33 +34,83 @@ struct ServiceWidgetLease: Equatable {
     private let workspace, installationGeneration, binding, connector, account, definition: ComponentJSON
     private let expires: Date?
 
+    enum Blocker: Error, Equatable {
+        case hidden, offline, device, verification, area, paused, expired, denied
+        case account(ExternalServiceState)
+
+        var message: String {
+            switch self {
+            case .hidden: ""
+            case .offline: ExternalServiceState.offline.message
+            case .device: ccText("This Mac is not ready. Check Devices in Settings.", "这台 Mac 尚未就绪，请在设置中检查设备。")
+            case .verification: ccText("Could not verify access. Review this widget in Area Settings.",
+                                       "无法核实访问权限，请在领域设置中检查此小组件。")
+            case .area: ccText("Components are paused in this Area.", "此领域的组件已暂停。")
+            case .paused: ccText("Resume this component in Area Settings.", "请在领域设置中恢复此组件。")
+            case .expired: ccText("Widget access expired. Review the source in Area Settings.",
+                                  "小组件访问授权已到期，请在领域设置中检查来源。")
+            case .denied: ccText("This source does not allow display. Review permissions in Area Settings.",
+                                 "此来源未允许展示，请在领域设置中检查权限。")
+            case .account(let issue): issue.message
+            }
+        }
+    }
+
     @MainActor
     init?(_ client: ComponentClient, binding: ComponentJSON, online: Bool, active: Bool, visible: Bool,
           device: UUID?, connection: Int, now: Date = .now) {
-        guard online, active, visible, let device, client.areaEnabled,
-              client.project == nil, client.chatProject == nil, let kind = client.serviceWidgetKind(binding),
-              kind != .botStatus || client.canShowBotWidget(binding,online:online,visible:visible),
+        guard let lease = try? Self(validating:client,binding:binding,online:online,active:active,visible:visible,
+                                    device:device,connection:connection,now:now) else { return nil }
+        self = lease
+    }
+
+    @MainActor
+    init(validating client: ComponentClient, binding: ComponentJSON, online: Bool, active: Bool, visible: Bool,
+         device: UUID?, connection: Int, now: Date = .now) throws(Blocker) {
+        guard active, visible else { throw .hidden }
+        guard online else { throw .offline }
+        guard let device else { throw .device }
+        guard client.areaEnabled else { throw .area }
+        guard client.project == nil, client.chatProject == nil, let kind = client.serviceWidgetKind(binding),
               let workspace = client.catalog?["workspaceID"], workspace.stringValue?.isEmpty == false,
-              let current = try? client.visibleWidget(matching:binding),
-              let package = client.members.first(where: { $0["id"] == current["installation"] }), package.canJoinArea,
+              let package = client.members.first(where: { $0["id"] == binding["installation"] }), package.canJoinArea,
               let generation = package["generation"], generation.stringValue?.isEmpty == false,
-              let source = client.bindings.first(where: { $0["id"] == current["connector"] }),
+              let source = client.bindings.first(where: { $0["id"] == binding["connector"] }),
+              source["installation"] == binding["installation"], source["area"] == binding["area"],
+              source["version"] == binding["connectorVersion"],
               let id = source["connection"]?.stringValue,
+              let access = client.catalog?["accountAccess"]?[id],
+              AccountConnectionStatus(rawValue:access.text("status")) != nil else { throw .verification }
+        guard !client.isPaused(package) else { throw .paused }
+        switch client.accountStatus(id) {
+        case .paused: throw .account(.paused)
+        case .disconnected: throw .account(.disconnected)
+        case .reauthorizationRequired:
+            switch client.credentialIssue(id) {
+            case .expired: throw .account(.expired)
+            case .notConfigured: throw .account(.notConfigured)
+            case .credentialUnavailable: throw .account(.credentialUnavailable)
+            case nil: throw .account(.signInRequired)
+            }
+        case .active: break
+        }
+        guard let current = try? client.visibleWidget(matching:binding),
               let account = client.connections.first(where: { $0.fieldID == id }),
-              client.catalog?["accountAccess"]?[id] != nil, client.accountStatus(id) == .active,
               account["serviceOperations"]?.arrayValue != nil,
               let definition = package["connectors"]?[source.text("entry")],
-              definition["purposeUses"]?.objectValue != nil,
-              source["dataPurposes"] == nil || source.strings("dataPurposes").contains("display")
-        else { return nil }
+              definition["purposeUses"]?.objectValue != nil else { throw .verification }
+        guard source["dataPurposes"] == nil || source.strings("dataPurposes").contains("display")
+        else { throw .denied }
+        guard kind != .botStatus || client.canShowBotWidget(binding,online:online,visible:visible)
+        else { throw .verification }
         var dates = [Date]()
-        for value in [current["expires"], source["expires"], client.catalog?["accountAccess"]?[id]?["expiresAt"]] {
+        for value in [current["expires"], source["expires"], access["expiresAt"]] {
             guard let value else { continue }
-            guard let seconds = value.intValue else { return nil }
+            guard let seconds = value.intValue else { throw .verification }
             dates.append(Date(timeIntervalSince1970:Double(seconds)))
         }
         expires = dates.min()
-        guard expires.map({ $0 > now }) != false else { return nil }
+        guard expires.map({ $0 > now }) != false else { throw .expired }
         self.kind = kind
         epoch = client.epoch
         self.device = device
@@ -189,10 +239,14 @@ final class ServiceWidgetSession {
             var fields = page.content["state"] ?? .object([:])
             for (key,value) in binding["configuration"]?.objectValue ?? [:] { fields = fields.updating(key,value) }
             var revoked = false
+            var refusal: ExternalServiceState?
+            var displayDenied = false
             func invoke(_ source: ComponentJSON) async throws -> ComponentJSON {
                 try check()
                 let input = try ComponentPage.parameters(source,state:fields,row:.null)
-                guard !revoked, grant.permits(source.text("operation"),input:input) else {
+                guard !revoked else { throw ServerError.response(status:403,message:"") }
+                guard grant.permits(source.text("operation"),input:input) else {
+                    displayDenied = true
                     throw ServerError.response(status:403,message:"")
                 }
                 let response = try await client.pageRequest("invoke",binding:binding,fields:[
@@ -247,22 +301,31 @@ final class ServiceWidgetSession {
                 return
             }
             let batch = try await PageReadBatch.load(page,fields:fields,accountBound:true,invoke:invoke,accept:{ response in
-                guard ["ok","success","empty"].contains(response.text("status")) else {
-                    throw ExternalServiceState.notice(response) ?? .unavailable
-                }
-                if let value = response["data"], let issue = ExternalServiceState.notice(value),
-                   [.signInRequired,.insufficientPermissions,.expired,.disconnected,.credentialUnavailable].contains(issue) {
+                let envelope = ExternalServiceState.notice(response)
+                let content = response["data"].flatMap(ExternalServiceState.notice)
+                if let issue = [envelope,content].compactMap({ $0 }).first(where: {
+                    [.signInRequired,.insufficientPermissions,.expired,.disconnected,.credentialUnavailable,.paused].contains($0)
+                }) {
+                    refusal = refusal ?? issue
                     throw ServerError.response(status:403,message:"")
                 }
+                guard ["ok","success","empty"].contains(response.text("status")) else {
+                    throw envelope ?? .unavailable
+                }
+                if let content, content != .partial { throw content }
+                guard response.text("status") == "empty" || (response["data"] ?? .null) != .null
+                else { throw ExternalServiceState.unavailable }
                 return true
             },purge:{ _ in revoked = true })
             try check()
+            if let refusal { throw refusal }
+            if displayDenied { throw ServiceWidgetLease.Blocker.denied }
             guard !revoked else { throw ExternalServiceState.insufficientPermissions }
             snapshot = Snapshot(page:page,fields:fields,data:batch.data,failures:batch.failures)
         } catch {
             guard read == id else { return }
             if Task.isCancelled || error is CancellationError || !current(scope()) { clear(); return }
-            failure = ExternalServiceState.operationError(error)
+            failure = (error as? ServiceWidgetLease.Blocker)?.message ?? ExternalServiceState.operationError(error)
         }
     }
 }

@@ -21,12 +21,16 @@ struct ServiceWidgetPanel: View {
             !workspace.isConnectionBusy && !workspace.isPreview
     }
 
-    private var scope: ServiceWidgetLease? {
+    private var access: Result<ServiceWidgetLease,ServiceWidgetLease.Blocker> {
         if let workspaceID = workspace.currentWorkspaceID,
-           client.catalog?["workspaceID"] != .string(workspaceID.uuidString) { return nil }
-        return ServiceWidgetLease(client,binding:binding,online:online,active:phase == .active,visible:visible,
-                                  device:workspace.deviceID,connection:workspace.connectionRevision)
+           client.catalog?["workspaceID"] != .string(workspaceID.uuidString) { return .failure(.verification) }
+        do {
+            return .success(try ServiceWidgetLease(validating:client,binding:binding,online:online,
+                active:phase == .active,visible:visible,device:workspace.deviceID,connection:workspace.connectionRevision))
+        } catch { return .failure(error) }
     }
+
+    private var scope: ServiceWidgetLease? { try? access.get() }
 
     private struct Request: Equatable {
         let lease: ServiceWidgetLease?
@@ -47,7 +51,8 @@ struct ServiceWidgetPanel: View {
     }
 
     var body: some View {
-        let request = Request(lease:scope,reload:reload)
+        let decision = access
+        let request = Request(lease:try? decision.get(),reload:reload)
         let current = session.current(request.lease)
         let snapshot = current ? session.snapshot : nil
         let deadline = session.deadline
@@ -57,7 +62,9 @@ struct ServiceWidgetPanel: View {
                     .fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading)
                 if let target = snapshot?.page.content["target"]?.stringValue,
                    client.pageDestination(target,from:binding) != nil {
-                    Button { open(target) } label: { heading }.help(L10n.text("Open view"))
+                    Button { open(target) } label: {
+                        HStack { heading; Image(systemName:"chevron.right").desktopUIFont(.caption).accessibilityHidden(true) }
+                    }.help(L10n.text("Open view")).accessibilityHint(L10n.text("Open view"))
                 } else { heading }
                 if current && session.busy { ProgressView().controlSize(.small) }
                 ComponentSourceButton(workspace:workspace,client:client,binding:binding)
@@ -68,10 +75,12 @@ struct ServiceWidgetPanel: View {
             if unavailable && current {
                 Text(L10n.text("Choose a compatible view in Area Settings.")).foregroundStyle(DesktopWarning())
             }
-            if !online {
-                Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
-            } else if visible && phase == .active && request.lease == nil {
-                Label(L10n.text("Permission denied."),systemImage:"lock").foregroundStyle(DesktopSecondary())
+            if workspace.isConnectionBusy || workspace.hasPendingTransition {
+                ProgressView(ccText("Connecting…", "正在连接…")).controlSize(.small)
+            } else if case .failure(let reason) = decision {
+                if reason != .hidden {
+                    Text(reason.message).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
+                }
             } else if let snapshot {
                 if request.lease?.kind == .botStatus {
                     // The local receiver state is not a provider error. Only
@@ -117,8 +126,7 @@ struct ServiceWidgetPanel: View {
         let issues = Set(snapshot.data.values.compactMap(ExternalServiceState.notice))
         if !snapshot.failures.isEmpty {
             Text(snapshot.failures.joined(separator:"\n")).foregroundStyle(DesktopWarning())
-        } else if issues.isEmpty && !snapshot.page.sources.isEmpty &&
-                    snapshot.data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
+        } else if issues.isEmpty && snapshot.page.primaryListEmpty(data:snapshot.data,fields:snapshot.fields) {
             Text(snapshot.page.emptyMessage ?? L10n.text("No results")).foregroundStyle(DesktopSecondary())
         }
         ForEach(ExternalServiceState.allCases.filter(issues.contains),id:\.self) { issue in

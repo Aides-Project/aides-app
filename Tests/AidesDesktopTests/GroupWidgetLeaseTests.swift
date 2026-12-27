@@ -115,6 +115,45 @@ struct GroupWidgetLeaseTests {
         }
     }
 
+    @Test func leaseReportsVerifiedReasonsWithoutStartingReads() async {
+        let host = Host()
+        func blocker(device: UUID? = UUID()) -> ServiceWidgetLease.Blocker? {
+            do {
+                _ = try ServiceWidgetLease(validating:host.client,binding:host.widget,online:host.online,
+                    active:host.active,visible:host.visible,device:device,connection:host.connection)
+                return nil
+            } catch { return error }
+        }
+        #expect(blocker() == .verification)
+        await host.client.refresh(force:true)
+        #expect(blocker() == nil)
+        #expect(blocker(device:nil) == .device)
+        host.online = false
+        #expect(blocker() == .offline)
+        host.online = true
+        host.expires = Int(Date.now.timeIntervalSince1970) - 5
+        await host.client.refresh(force:true)
+        #expect(blocker() == .expired)
+        host.expires = nil
+        host.status = "paused"
+        await host.client.refresh(force:true)
+        #expect(blocker() == .account(.paused))
+        host.status = "futureStatus"
+        await host.client.refresh(force:true)
+        #expect(blocker() == .verification)
+        #expect(host.actions.isEmpty)
+    }
+
+    @Test func accountRefusalPurgesContentAndDoesNotBecomeEmpty() async {
+        for state in [ExternalServiceState.expired, .paused, .disconnected, .signInRequired] {
+            let host = Host(), session = ServiceWidgetSession()
+            host.reply = .object(["status":.string(state.rawValue), "items":.array([])])
+            await host.load(session)
+            #expect(session.snapshot == nil)
+            #expect(session.failure == state.message)
+        }
+    }
+
     @Test(arguments:["offline","background","hidden","scrolled","account","reconnect","device","epoch",
                      "package","paused","operation","purpose","resource","version","resize"])
     func rechecksBetweenRequestAndRender(_ change: String) async {
