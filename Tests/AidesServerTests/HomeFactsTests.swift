@@ -37,6 +37,8 @@ struct HomeFactsTests {
         #expect(fact.evidence.isEmpty && fact.expiresAt == nil && fact.receiptID == nil)
         #expect(!String(describing: fact).contains("Urgent"))
         #expect(state.homeFacts(for: UUID(), now: .now).isEmpty)
+        let run = try #require(state.runs.first)
+        #expect(state.homeTask(run, for: UUID(), now: .now) == nil)
         state.app.models = []
         #expect(state.homeFacts(for: device, now: .now) == facts)
         state.contextVisibility = [claim.origin: 0]
@@ -177,6 +179,16 @@ struct HomeFactsTests {
             "requestID": .id(UUID())]), device: f.owner.id, now: .now)
         let claim = try #require(try state.claimAutomation(id, now: .now))
         let event = try #require(claim.current)
+        var uncertain = state
+        var interrupted = claim
+        interrupted.syncIssue = .unknown
+        uncertain.components.rules[id] = try .encoding(interrupted)
+        try uncertain.finishAutomation(id, event: event, result: nil)
+        let attention = try #require(uncertain.homeFacts(for: f.owner.id, now: .now).first)
+        #expect(attention.kind == .automation && attention.areaID == f.area.id)
+        #expect(attention.evidence.isEmpty && attention.expiresAt == nil)
+        uncertain.components.pausedAreas = [f.area.id]
+        #expect(uncertain.homeFacts(for: f.owner.id, now: .now).isEmpty)
         try state.finishAutomation(id, event: event, result: nil)
         #expect(state.homeFacts(for: f.remote.id, now: .now).isEmpty)
         #expect(state.homeFacts(for: f.remote.id, now: expiry).first?.connectionID == connection.id)
