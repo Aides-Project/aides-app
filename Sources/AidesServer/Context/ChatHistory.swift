@@ -360,9 +360,24 @@ extension ServerState {
                   facts == Set(trace.sources.compactMap { $0.kind == .memory ? $0.location.id : nil }) else { return false }
         } else if trace.sources.contains(where: { $0.kind == .memory }) { return false }
         if let links = trace.localHistory {
-            guard candidate?.reply == task.id, trace.localReplayRevision == nil,
-                  ChatHistory.LocalPair.links(Set(links.keys), to: task.id, in: parents,
-                                              cutoff: prior.historyEnd) == links else { return false }
+            guard candidate?.reply == task.id, trace.localReplayRevision == nil else { return false }
+            if links.isEmpty {
+                // Only the explicitly queued local successor can see this
+                // otherwise plain result. No new planning or search grant.
+                guard request.queuedAfter == task.id, request.queueHistoryRevision != nil,
+                      trace.sources.isEmpty, trace.localMemory == nil,
+                      let items = prior.followUps, items.contains(where: {
+                          $0.display.queuedTaskID == request.taskID && $0.display.status == .started &&
+                          $0.display.id == request.origin && $0.deviceID == request.deviceID
+                      }), items.contains(where: { $0.display.mode == .steer }),
+                      items.allSatisfy({ item in
+                          item.display.mode != .steer || (item.display.status == .applied && item.cloudModel == nil &&
+                          app.devices.contains(where: { $0.id == item.deviceID }))
+                      }) else { return false }
+            } else {
+                guard ChatHistory.LocalPair.links(Set(links.keys), to: task.id, in: parents,
+                                                  cutoff: prior.historyEnd) == links else { return false }
+            }
         } else {
             guard trace.localReplayRevision == prior.scope.revision else { return false }
         }

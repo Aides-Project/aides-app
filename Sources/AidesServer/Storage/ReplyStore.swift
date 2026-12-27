@@ -56,14 +56,17 @@ extension ServerState {
     /// A queued follow-up cannot bypass a waiting predecessor in its chat.
     /// An unrelated chat remains eligible, using the same serial worker.
     var claimableReply: Int? {
-        guard workspaceID != nil, let next = runs.firstIndex(where: { $0.status == .queued }),
+        guard workspaceID != nil, runs.contains(where: { $0.status == .queued }),
               !runs.contains(where: { $0.status == .running }) else { return nil }
-        if context.requests[runs[next].id]?.queuedAfter == nil { return next }
         var active = Set<UUID>()
+        var blocked = Set<UUID>()
         for index in runs.indices where !runs[index].status.isTerminal {
             let run = runs[index]
             let first = active.insert(run.chatID).inserted
-            if run.status == .queued && (first || context.requests[run.id]?.queuedAfter == nil) { return index }
+            // Keep legacy independent sends compatible, but never let a
+            // later ordinary send overtake a waiting or blocked queue item.
+            if context.requests[run.id]?.queuedAfter != nil { blocked.insert(run.chatID) }
+            if run.status == .queued && (first || !blocked.contains(run.chatID)) { return index }
         }
         return nil
     }

@@ -2,6 +2,11 @@ import AidesCore
 import Foundation
 import Vapor
 
+struct FollowUpKey: Hashable, Sendable {
+    let device: UUID
+    let request: UUID
+}
+
 private enum FollowUpError {
     static var changed: Abort { Abort(.conflict, reason: "Review the active task and send again.") }
     static var reused: Abort {
@@ -32,10 +37,11 @@ private extension StateStore where State == ServerState {
         try state.requirePairedDevice(device)
         guard input.workspaceID == state.workspaceID else { throw FollowUpError.changed }
         let digest = try TaskBasis.fingerprint(input)
-        if let prior = state.context.requests.values.lazy.compactMap({ pin in
-            pin.followUps?.first { $0.deviceID == device && $0.requestID == input.requestID }
-        }).first {
-            guard prior.digest == digest else { throw FollowUpError.reused }
+        let key = FollowUpKey(device: device, request: input.requestID)
+        if let owner = state.context.followUpOwners[key] {
+            guard owner == input.taskID, state.context.requests[owner]?.followUps?.contains(where: {
+                $0.deviceID == device && $0.requestID == input.requestID && $0.digest == digest
+            }) == true else { throw FollowUpError.reused }
             return state.chatState(for: device)
         }
         let progress = try inspect { _, tx in try TaskLedger(tx).summary(input.taskID)?.display }
@@ -83,6 +89,7 @@ private extension ServerState {
               progress.attemptID == input.attemptID, progress.status == runs[index].status,
               let chat = app.chats.firstIndex(where: { $0.id == input.chatID && $0.archivedAt == nil }),
               let model = app.models.first(where: { $0.id == input.expectedRoute.modelID }),
+              (app.chats[chat].modelID ?? app.settings.defaultModelID) == model.id,
               input.expectedRoute.available(in:app), pin.modelID == model.id,
               let basis = pin.basis, basis.target == TaskBasis.Model(model),
               pin.needsNewApproval != true, runs[index].error != "componentUnknown",
@@ -166,6 +173,7 @@ private extension ServerState {
             RunFollowUp(deviceID:device, requestID:input.requestID, digest:digest, display:receipt,
                         cloudModel:input.approveCloud ? basis.target : nil, cloudPreferenceRevision:input.cloudPreferenceRevision)
         ]
+        context.followUpOwners[FollowUpKey(device: device, request: input.requestID)] = task
         context.followUpRevision = app.revision + 1
         if input.mode == .steer { try reviewSteering(at:index) }
     }

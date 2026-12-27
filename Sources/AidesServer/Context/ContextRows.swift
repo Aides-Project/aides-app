@@ -57,6 +57,9 @@ struct ContextRows: Sendable {
     var connectionHandoffFloors = [UUID:Date]()
     var replyRevision: Int?
     var followUpRevision: Int?
+    // Rebuilt from the private request rows. Ordinary sends can reject a
+    // reused follow-up key without rescanning every conversation.
+    var followUpOwners = [FollowUpKey: UUID]()
     var transitions: (revision: Int, indices: Set<Int>)?
     var titleChange: (revision: Int, chatID: UUID, origin: UUID)?
     var requests: [UUID: ContextRequest] = [:]
@@ -159,6 +162,12 @@ extension ServerState: WorkspaceRows {
                 let request = try decoder.decode(ContextRequest.self, from: data)
                 guard request.taskID == id else { throw StorageError("Mismatched context request identity.") }
                 try request.validateFormat()
+                for item in request.followUps ?? [] {
+                    let key = FollowUpKey(device: item.deviceID, request: item.requestID)
+                    guard context.followUpOwners.updateValue(id, forKey: key) == nil else {
+                        throw StorageError("Duplicate follow-up identity.")
+                    }
+                }
                 context.requests[id] = request
             case "call":
                 let call = try decoder.decode(ModelCallRecord.self, from: data)

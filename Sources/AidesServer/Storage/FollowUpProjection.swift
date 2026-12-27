@@ -8,6 +8,54 @@ extension ContextRequest {
 }
 
 extension ServerState {
+    /// Rebuild the links in append order at startup. A missing predecessor,
+    /// reassigned child or changed queue position cannot broaden replay.
+    func validateFollowUps(for run: Run, request: ContextRequest?, original: Message,
+                           links: inout [UUID: RunFollowUp]) throws {
+        let invalid = StorageError("Invalid follow-up receipt or queue association.")
+        guard let request, let basis = request.basis else { throw invalid }
+        if let item = links.removeValue(forKey: run.id) {
+            let receipt = item.display
+            guard request.queuedAfter == receipt.taskID, run.chatID == receipt.chatID, original.id == receipt.id,
+                  original.text == receipt.text, request.deviceID == item.deviceID, run.submissionID == item.requestID,
+                  run.submissionDigest == item.digest, item.cloudModel == (basis.approvedCloud ? basis.target : nil),
+                  item.cloudPreferenceRevision == basis.cloudPreferenceRevision else { throw invalid }
+            switch receipt.status {
+            case .queued:
+                guard run.status == .queued, request.queueHistoryRevision == nil else { throw invalid }
+            case .withdrawn:
+                guard run.status.isTerminal, request.queueHistoryRevision == nil else { throw invalid }
+            case .started:
+                guard let end = request.queueHistoryRevision, end >= request.cutoff, end <= app.revision else { throw invalid }
+            default: throw invalid
+            }
+        } else if request.queuedAfter != nil || request.queueHistoryRevision != nil { throw invalid }
+        guard let items = request.followUps else { return }
+        guard items.count <= 24, items.reduce(0, { $0 + $1.display.text.utf8.count }) <= 32768 else { throw invalid }
+        var ids = Set<UUID>()
+        for (index, item) in items.enumerated() {
+            let receipt = item.display
+            guard receipt.sequence == index + 1, receipt.taskID == run.id, receipt.chatID == run.chatID,
+                  receipt.originMessageID == original.id, ids.insert(receipt.id).inserted,
+                  receipt.id == ChatSubmission.messageID(device: item.deviceID, chat: run.chatID, request: item.requestID),
+                  !receipt.text.isEmpty, receipt.text.count <= 4000, item.digest.utf8.count == 64,
+                  item.cloudModel == (basis.approvedCloud ? basis.target : nil),
+                  item.cloudPreferenceRevision == basis.cloudPreferenceRevision else { throw invalid }
+            switch receipt.mode {
+            case .queue:
+                guard let child = receipt.queuedTaskID, links[child] == nil, receipt.progress == nil,
+                      receipt.answer == nil, receipt.continued == nil else { throw invalid }
+                links[child] = item
+            case .steer:
+                guard receipt.queuedTaskID == nil, let event = receipt.progress,
+                      event.workspaceID == workspaceID, event.chatID == run.chatID, event.taskID == run.id,
+                      event.originMessageID == original.id, event.attemptID == receipt.attemptID,
+                      receipt.status == .applied || receipt.status == .unapplied ||
+                          (!run.status.isTerminal && receipt.status == .received) else { throw invalid }
+            }
+        }
+    }
+
     /// The sequence is scoped to the original run, across attempts and
     /// submitting devices. Queued work does not consume steering messages.
     mutating func markSteering(_ id: UUID, through sequence: Int, as status: ChatFollowUpStatus) throws {
