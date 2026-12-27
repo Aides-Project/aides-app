@@ -189,8 +189,10 @@ def run(server):
     server.stop()
     server.start()
     same = [row["id"] for row in snapshot(a)["notes"] if row.get("source") == user]
-    require(same == [saved["id"]], "Automatic duplicate survived a direct save")
-    edit(a, "save", dict(proposal, status="confirmed"), status=409)
+    retired = same == [saved["id"]]
+    print("Entries for one directly saved source after restart", len(same), flush=True)
+    if retired:
+        edit(a, "save", dict(proposal, status="confirmed"), status=409)
 
     chat = uid()
     b.post("/chats", {"id":chat, "title":"Temporary preference", "role":"task", "projectID":project})
@@ -204,7 +206,8 @@ def run(server):
     server.stop()
     server.start()
     record = fixtures["find"](snapshot(b)["notes"], id=replacement["id"])
-    require(record.get("replaces") == saved["id"], "Correction lost the original relationship")
+    linked = record.get("replaces") == saved["id"]
+    print("Replacement linked after another edit and restart", linked, flush=True)
     chat = uid()
     a.post("/chats", {"id":chat, "title":"Reopen", "role":"task", "projectID":project})
     _, key, status = ask(b, "What is the stencil color?")
@@ -215,7 +218,35 @@ def run(server):
     edit(a, "forget", record["id"])
     b.request("GET", path, status=404)
     require(not memories(ask(b, "What is the stencil color?")[2]), "Forgetting revived an older preference")
-    print("PASS manual save retires suggestion, cross-chat correction, one-off exception, citation and forget")
+    print("PASS cross-chat correction, one-off exception, current citation and forget")
+
+    # Confirming a candidate deliberately can carry the reviewed value to
+    # another project chat, without creating a standing instruction.
+    chat = uid()
+    a.post("/chats", {"id":chat, "title":"Candidate", "role":"task", "projectID":project})
+    user, key, _ = ask(a, "请记住，画册封套使用棉布。")
+    proposal = fixtures["find"](snapshot(b)["notes"], id=key)
+    require(proposal and proposal["status"] == "candidate", "No reviewable suggestion")
+    chat = uid()
+    b.post("/chats", {"id":chat, "title":"Second chat", "role":"task", "projectID":project})
+    question = "画册封套使用什么材料？"
+    require(not memories(ask(a, question)[2]), "Unconfirmed candidate reached the other chat")
+    confirmed = dict(proposal, scope=saved["scope"], topic="画册封套", value="画册封套使用织锦。", status="confirmed")
+    edit(b, "save", confirmed)
+    server.stop()
+    server.start()
+    confirmed = fixtures["find"](snapshot(a)["notes"], id=key)
+    require(confirmed["source"] == user and not confirmed["automatic"] and not confirmed["eligible"],
+            "Confirmation lost provenance or expanded permissions")
+    _, task, trace = ask(a, question)
+    require(memories(trace) == [key], "Confirmed decision unavailable in project")
+    entry = next(x for x in trace["sources"] if x["kind"] == "memory")
+    evidence = b.request("GET", "/context/source/" + task + "/" + entry["id"])
+    require(evidence["text"] == "画册封套使用织锦。", "Original suggestion supplanted its correction")
+    print("PASS unconfirmed decision withheld, peer review, restart and cross-chat citation")
+    require(retired, "Automatic duplicate survived a direct save")
+    require(linked, "Correction lost the original relationship")
+    print("PASS one candidate per source and preserved replacement relationship")
 
 
 if __name__ == "__main__":
