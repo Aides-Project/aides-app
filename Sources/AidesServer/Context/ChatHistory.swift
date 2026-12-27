@@ -31,9 +31,15 @@ struct ChatHistory {
               pair.revision == location.version,
               let index = taskTurns.firstIndex(where: { $0.last?.id == pair.reply }),
               let original = taskTurns[index].first(where: { $0.id == location.id }) else { return nil }
+        if location.position == "task/pair" {
+            guard original.role == .assistant, !pair.derived, !restrictedIDs.contains(original.id),
+                  original.text.utf8.count <= 768, taskTurns[index][0].text.utf8.count <= 1024 else { return nil }
+            return (original, taskTurns[index][0].id)
+        }
         if location.position == "task/menu" {
             guard original.role == .assistant, !pair.derived, index + 1 < taskTurns.endIndex,
-                  TaskContext.adjacentList(original, reply: taskTurns[index + 1][0]) else { return nil }
+                  TaskContext.adjacentResponse(original, reply: taskTurns[index + 1][0]),
+                  original.text.split(whereSeparator: { $0.isNewline || "，,；;。".contains($0) }).count >= 3 else { return nil }
             return (original, taskTurns[index + 1][0].id)
         }
         if location.position != "task" {

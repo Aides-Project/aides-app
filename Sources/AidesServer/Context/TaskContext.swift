@@ -231,19 +231,18 @@ extension TaskContext {
         return ids
     }
 
-    static func adjacentList(_ answer: Message, reply: Message) -> Bool {
+    static func adjacentResponse(_ answer: Message, reply: Message) -> Bool {
         let interval = reply.createdAt.timeIntervalSince(answer.createdAt)
         guard answer.role == .assistant, reply.role == .user, (0...86400).contains(interval),
               answer.text.utf8.count <= 768, reply.text.utf8.count <= 240,
               !endsScope(reply.text), !reply.text.contains("?"), !reply.text.contains("？"),
               !lines(reply.text).contains(where: { if case .boundary = $0.0 { true } else { false } })
         else { return false }
-        return answer.text.split(whereSeparator: { $0.isNewline || "，,；;。".contains($0) }).count >= 3
+        return true
     }
 
-    /// The general search catalog excludes derived turns. For a specific
-    /// same-chat question, inspect only checked *user* originals in the
-    /// contiguous local suffix. This produces no handle or capability.
+    /// Supplement at most two ordinary hits from the uninterrupted local
+    /// suffix. No directory, search result, or planner gains these neighbours.
     mutating func recoverLocalHit(_ question: String, in history: ChatHistory, recent: Set<UUID>,
                                   ranked: [UUID]) {
         guard quotes.isEmpty, suppressed.isEmpty, !clarify, question.utf8.count <= 1024,
@@ -251,46 +250,75 @@ extension TaskContext {
               !Self.endsScope(question), !Self.hasChoice(question) else { return }
         let match = HistoryQuery(question)
         let window = history.taskTurns.suffix(24)
-        // Only link a short response to a compact list in the immediately
-        // preceding, ordinary, matched exchange. This is not an acceptance.
-        var subject = [String]()
-        if let first = ranked.first, let i = window.firstIndex(where: { $0[0].id == first }),
-           window[i][0].text.utf8.count <= 1024,
-           !window[(i + 1)...].contains(where: { Self.endsScope($0[0].text) }) {
-            _ = match.score(window[i][0].text, matches: &subject)
-            if i + 1 < window.endIndex {
-                let menu = window[i][1], reply = window[i + 1][0]
-                if history.localPairs[menu.id]?.derived == false, Self.adjacentList(menu, reply: reply),
-                   !ranked.contains(menu.id), !recent.contains(menu.id) {
-                    quotes.append(Quote(original: menu, text: menu.text, score: 8, position: "task/menu"))
-                    if recent.contains(reply.id) { retained.insert(reply.id) }
-                    else if !ranked.contains(reply.id) { quotes.append(Quote(original: reply, text: reply.text, score: 8)) }
-                    return
-                }
+        var bytes = 24_000
+        var candidates = [Int]()
+        var headings = [String: [Int]]()
+        for i in window.indices.reversed() {
+            let user = window[i][0]
+            bytes -= user.text.utf8.count
+            guard bytes >= 0, !Self.endsScope(user.text) else { break }
+            candidates.append(i)
+            if !ranked.isEmpty, user.text.utf8.count <= 128 {
+                let title = user.text.lowercased().trimmingCharacters(in: .decimalDigits.union(.whitespacesAndNewlines))
+                if !title.isEmpty { headings[title, default: []].append(i) }
             }
         }
-        var selected = [(message: Message, score: Int)]()
-        var bytes = 24_000
-        for pair in window.reversed() {
-            let user = pair[0]
-            if Self.endsScope(user.text) { break }
-            guard !recent.contains(user.id), history.localPairs[user.id]?.derived == true else { continue }
-            bytes -= user.text.utf8.count
-            guard bytes >= 0 else { break }
-            var common = [String]()
-            let score = match.score(user.text, matches: &common)
-            let overlap = common.filter(subject.contains)
-            if score > 5 || (user.text.utf8.count <= 512 && score > 0 &&
-                (overlap.count >= 2 || overlap.contains(where: { $0.count >= 3 }))) {
-                selected.append((user, score))
+        // Keep exact title queries. Repeated weak partial matches otherwise
+        // waste the evidence share and cannot serve as an adjacency anchor.
+        var noise = Set<Int>()
+        for (title, indices) in headings where indices.count >= 3 && !question.lowercased().contains(title) {
+            for i in indices where match.score(window[i][0].text) < 6 {
+                noise.insert(i)
+                if ranked.contains(window[i][0].id) { suppressed.insert(window[i][0].id) }
             }
+        }
+        var anchors = [Int]()
+        for id in ranked where anchors.count < 2 && !suppressed.contains(id) {
+            guard let i = candidates.first(where: { window[$0].contains { $0.id == id } }),
+                  !anchors.contains(i), history.localPairs[id]?.derived == false,
+                  !history.restrictedIDs.contains(id), window[i][0].text.utf8.count <= 1024 else { continue }
+            anchors.append(i)
         }
         var space = Self.budget
-        for (user, _) in selected.sorted(by: { $0.score > $1.score }).prefix(subject.isEmpty ? 1 : 3) {
+        func keep(_ message: Message, position: String = "task", excerpt: String? = nil) {
+            if recent.contains(message.id) { retained.insert(message.id); return }
+            guard !ranked.contains(message.id), !quotes.contains(where: { $0.original.id == message.id }),
+                  quotes.count < 6 else { return }
+            let text = excerpt ?? message.text
+            guard text.utf8.count <= space else { return }
+            space -= text.utf8.count
+            quotes.append(Quote(original: message, text: text, score: 8, position: position))
+        }
+        for i in anchors {
+            let user = window[i][0], answer = window[i][1]
+            guard answer.text.utf8.count <= 768, answer.text != user.text else { continue }
+            keep(user)
+            keep(answer, position: "task/pair")
+            if i + 1 < window.endIndex, !noise.contains(i + 1) {
+                let next = window[i + 1][0]
+                if history.order[answer.id].map({ $0 + 1 }) == history.order[next.id],
+                   Self.adjacentResponse(answer, reply: next) { keep(next) }
+            }
+        }
+        // A later user message may have depended directly on this exchange
+        // even if the new query paraphrases it. Verify BOTH that stored edge
+        // and overlap of the two originals. Never expand a derived answer.
+        let subjects = anchors.map { (window[$0][1].id, HistoryQuery(window[$0][0].text)) }
+        var selected = [(message: Message, score: Int)]()
+        for i in candidates where !noise.contains(i) {
+            let user = window[i][0]
+            guard !recent.contains(user.id), let parents = history.localPairs[user.id]?.parents else { continue }
+            let score = match.score(user.text)
+            let linked = user.text.utf8.count <= 512 && subjects.contains { id, subject in
+                guard parents[id] != nil else { return false }
+                let shared = subject.score(user.text)
+                return shared >= 4 || (shared > 0 && parents.count == 1)
+            }
+            if score > 5 || linked { selected.append((user, score + (linked ? 8 : 0))) }
+        }
+        for (user, _) in selected.sorted(by: { $0.score > $1.score }).prefix(subjects.isEmpty ? 1 : 3) {
             let hit = HistoryExcerpt(user, version: history.version(of: user), query: match)
-            guard hit.text.utf8.count <= space else { break }
-            space -= hit.text.utf8.count
-            quotes.append(Quote(original: user, text: hit.text, score: 8, position: "task/" + hit.location.position))
+            keep(user, position: "task/" + hit.location.position, excerpt: hit.text)
         }
     }
 }
