@@ -37,8 +37,8 @@ extension ServerState {
         let ids = Set(visible.filter { componentsAllowed($0) && configured.contains($0.id) }.map(\.id))
         let active = visible.filter { $0.enabled && ids.contains($0.id) }
         let localized = query["localeCapability"]?.intValue == NativePresentation.localizedVersion
-        let gallery = localized && project == nil && query["languagesOnly"] != .bool(true)
-            && WidgetPresentation.negotiated(with: query["hostCapabilities"])
+        let negotiatedTemplates = WidgetPresentation.negotiated(with: query["hostCapabilities"])
+        let gallery = localized && project == nil && query["languagesOnly"] != .bool(true) && negotiatedTemplates
         let packages = try (installed ?? [:]).values.sorted { $0.storageKey < $1.storageKey }.map { package -> CJ in
             var metadata = [String:CJ](), pages = [String:CJ]()
             // The legacy pages map has no kind discriminator. Only project
@@ -179,7 +179,7 @@ extension ServerState {
             }
             extra["bindingCount"] = .int(counts[package.storageKey] ?? 0)
             let incompatible = package.manifest.minAidesVersion.map { (try? PackageContract.supports($0)) != true } ?? false
-            let requirements = package.hostRequirements
+            let requirements = package.catalogRequirements(widgetPresentation: negotiatedTemplates)
             let upgrade = !HostCapability.accepts(requirements, advertised:query["hostCapabilities"])
             if requirements.objectValue?.isEmpty == false {
                 extra["hostRequirements"] = requirements
@@ -400,9 +400,6 @@ extension ServerState {
                   choice.invocation.origin == device else { throw Abort(.forbidden) }
             b = choice.proposal
         }
-        if kind == .widget, let size = raw["size"], size.stringValue.flatMap(WidgetGridSize.init(rawValue:)) == nil {
-            throw Abort(.badRequest)
-        }
         b.enabled = raw["enabled"]?.boolValue ?? true
         b.manual = raw["manual"]?.boolValue ?? false
         b.eligible = raw["eligible"]?.boolValue ?? false
@@ -422,6 +419,11 @@ extension ServerState {
         b.projects = projects.compactMap(\.uuid)
         guard b.projects.count == projects.count else { throw Abort(.badRequest) }
         var fields = (raw.objectValue ?? [:]).filter { ["name","operations","connection","resources","dataset","configuration","connector","size","order","expires"].contains($0.key) }
+        if kind == .widget, let size = fields["size"], size.stringValue.flatMap(WidgetGridSize.init(rawValue:)) == nil {
+            // A legacy invalid preference must not block disabling the entry.
+            guard raw["id"] != nil, components.settings[b.id]?["size"] == size else { throw Abort(.badRequest) }
+            fields["size"] = nil
+        }
         if let expiry = raw["expires"] {
             guard let seconds = expiry.intValue, seconds < 253_402_300_800,
                   !b.enabled || Double(seconds) > Date.now.timeIntervalSince1970 else { throw Abort(.badRequest) }

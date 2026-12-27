@@ -51,9 +51,17 @@ struct WidgetTemplateTests {
         }
         let old = try await catalog(HostCapability.capabilities(for: "0.8.5"))
         #expect(old["widgetTemplates"] == nil)
+        #expect(old["hostRequirements"]?["widgetPresentation"] == nil)
         #expect(old["locales"]?["en"]?["sample.title"] == nil)
         let current = try await catalog(HostCapability.advertisement, stamp: old["localeStamp"])
         #expect(current["localeStamp"] != old["localeStamp"])
+        #expect(current["hostRequirements"]?["widgetPresentation"] == .int(1))
+        #expect(current["upgradeClient"] == .bool(false))
+        let cli = try await gateway.manage(.object(["action": .string("catalog"),
+            "hostCapabilities": HostCapability.advertisement]), device: laptop.id, service: service)
+        let cliItem = try #require(cli["installations"]?.list.first)
+        #expect(cliItem["hostRequirements"] == current["hostRequirements"])
+        #expect(cliItem["widgetTemplates"] == nil)
         #expect(current["locales"]?["en"]?["private.label"] == nil)
         #expect(current["locales"]?["zh-Hans"]?["sample.title"] == .string("项目例会"))
         let template = try #require(current["widgetTemplates"]?["week"])

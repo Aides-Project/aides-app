@@ -1,6 +1,18 @@
 import AidesCore
 
 extension InstalledComponent {
+    /// Report the negotiated presentation ABI to clients checking the ZIP
+    /// against its catalog row. Keep older clients on the live-page projection
+    /// without blocking unrelated connectors, views, or permission changes.
+    func catalogRequirements(widgetPresentation: Bool) -> CJ {
+        let requirements = hostRequirements
+        guard widgetPresentation, var fields = requirements.objectValue,
+              manifest.widgets?.contains(where: { definitions?[$0.entry]?["widgetPresentation"] != nil }) == true
+        else { return requirements }
+        fields[HostCapability.widgetPresentation] = .int(1)
+        return .object(fields)
+    }
+
     /// Explicit allowlist for the catalog. No page layout, actions, references,
     /// account settings, source data, or user-defined aliases enter a sample.
     func widgetTemplate(_ body: CJ) -> CJ? {
