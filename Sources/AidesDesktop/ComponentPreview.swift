@@ -6,10 +6,36 @@ import SwiftUI
 struct ComponentPreview: View {
     static let requested = CommandLine.arguments.contains("--component-preview")
 
+    /// A developer preview uses the same pure projection and exact outer frame
+    /// as the gallery. A supplied fixture is an alternative input, never merged
+    /// with the sample, even when it is empty or the projection fails.
+    struct Widget {
+        let component: String
+        let entry: String
+        let page: ComponentPage
+
+        func sample(size: WidgetGridSize, state: WidgetFaceState) -> WidgetFaceModel {
+            let message = state == .empty ? page.emptyMessage : state == .error ? page.errorMessage : nil
+            return .sample(title: page.title, size: size, component: component, entry: entry,
+                           template: page.content, copy: page.copy, state: state, message: message)
+        }
+    }
+
+    struct Card: View {
+        let model: WidgetFaceModel
+        @Environment(\.displayScale) private var scale
+
+        var body: some View {
+            let frame = WidgetGridGeometry(width: 384, scale: scale).size(for: model.size)
+            WidgetFace(model: model).frame(width: frame.width, height: frame.height)
+        }
+    }
+
     struct Fixture {
         let page: ComponentPage
         let data: [String: ComponentJSON]
         let mode: String
+        private(set) var widget: WidgetFaceModel?
         private let systemMetrics: Bool
         private(set) var driveLabels: DriveSourceLabels?
         private(set) var webDAVOperations: Set<String> = []
@@ -30,23 +56,46 @@ struct ComponentPreview: View {
             }
             guard let path = option("--component-preview") else { throw ComponentPage.Invalid.unsupported }
             mode = option("--state") ?? "normal"
-            guard ["normal", "empty", "error", "denied"].contains(mode) else { throw ComponentPage.Invalid.unsupported }
+            guard ["normal", "empty", "error", "denied"].contains(mode),
+                  let state = WidgetFaceState(rawValue: mode) else { throw ComponentPage.Invalid.unsupported }
+            let source = URL(fileURLWithPath: path).standardizedFileURL
+            var root = source.deletingLastPathComponent()
+            for _ in 0..<7 {
+                if ["views", "widgets"].contains(root.lastPathComponent) { break }
+                root.deleteLastPathComponent()
+            }
+            let isWidget = root.lastPathComponent == "widgets"
+            let override = option("--widget-size").flatMap(WidgetGridSize.init(rawValue:))
+            if arguments.contains("--widget-size") {
+                guard isWidget, override != nil, arguments.filter({ $0 == "--widget-size" }).count == 1
+                else { throw ComponentPage.Invalid.unsupported }
+            }
             let content = try read(path)
+            var component = ""
+            var widgetID = source.deletingPathExtension().lastPathComponent
             if mode == "normal", let fixture = option("--fixture") {
                 data = try read(fixture).objectValue ?? [:]
             } else { data = [:] }
             var tables = [String:ComponentJSON]()
             var metrics = false
             if NativePresentation.localized(content) {
-                var root = URL(fileURLWithPath: path).deletingLastPathComponent()
-                for _ in 0..<7 {
-                    if ["views","widgets"].contains(root.lastPathComponent) { break }
-                    root.deleteLastPathComponent()
-                }
                 guard ["views","widgets"].contains(root.lastPathComponent) else { throw ComponentPage.Invalid.unsupported }
                 let folder = root.deletingLastPathComponent()
                 let files = try LocalImport(at: folder).files
-                let entry = URL(fileURLWithPath: path).pathComponents.dropFirst(folder.pathComponents.count).joined(separator: "/")
+                let entry = source.pathComponents.dropFirst(folder.pathComponents.count).joined(separator: "/")
+                if isWidget || content["widgetPresentation"] != nil {
+                    // Only use samples from the declared page that passed package
+                    // preflight, including its host version and locale checks.
+                    guard isWidget, let bytes = files["component.json"], let checked = files[entry],
+                          try ComponentJSONDocument.decode(checked, path: entry) == content else {
+                        throw ComponentPage.Invalid.unsupported
+                    }
+                    let manifest = try ComponentJSONDocument.decode(bytes, path: "component.json")
+                    let matches = manifest.items("widgets").filter { $0.text("entry") == entry }
+                    guard matches.count == 1 else { throw ComponentPage.Invalid.unsupported }
+                    component = manifest.fieldID
+                    widgetID = matches[0].fieldID
+                }
                 metrics = SystemMetricDisplay.preview(content, entry: entry, files: files)
                 if let connector = StoragePreviewConnector(entry:entry,files:files) {
                     driveLabels = DriveSourceLabels(id:connector.id,definition:connector.definition,caller:connector.caller)
@@ -63,6 +112,17 @@ struct ComponentPreview: View {
                 page = try ComponentPage(content, preferences: option("--component-language").map { [$0] })
             }
             systemMetrics = metrics
+            if isWidget {
+                let size = override ?? WidgetGridSize(rawValue: content.text("size")) ?? .medium
+                if state == .normal, option("--fixture") != nil {
+                    let projection = WidgetLiveProjection(page: page, data: displayData,
+                        fields: content["state"] ?? .object([:]), driveLabels: driveLabels,
+                        webDAVOperations: webDAVOperations, cloudflareOperations: cloudflareOperations)
+                    widget = projection.model(title: page.title, size: size, presentation: try WidgetPresentation.parse(content))
+                } else {
+                    widget = Widget(component: component, entry: widgetID, page: page).sample(size: size, state: state)
+                }
+            }
         }
     }
 
@@ -84,7 +144,10 @@ struct ComponentPreview: View {
             VStack(alignment: .leading, spacing: 16) {
                 Label(ccText("Offline component preview", "离线组件预览"), systemImage: "rectangle.on.rectangle")
                     .foregroundStyle(DesktopSecondary())
-                if let fixture {
+                if let fixture, let model = fixture.widget {
+                    Card(model: model)
+                        .environment(\.layoutDirection, fixture.page.copy.direction)
+                } else if let fixture {
                     Text(fixture.page.title).desktopUIFont(.title2, weight: .semibold)
                     switch fixture.mode {
                     case "denied": Text(L10n.text("Access denied."))
