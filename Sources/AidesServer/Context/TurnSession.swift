@@ -463,9 +463,10 @@ struct TurnSession: Sendable {
         }
         if hasSources && (recalls || asks || !base.attachments.isEmpty) { return true }
         let relevant = (available && catalog.operations.contains { rank($0.searchable) > 0 })
-            || (available && (conditions?.rowCeiling != nil || conditions?.scope != nil) &&
+            || (available && (conditions?.rowCeiling != nil || conditions?.scope != nil ||
+                question.range(of:#"所选|选中|\bselected\b"#,options:[.caseInsensitive,.regularExpression]) != nil) &&
                 catalog.operations.contains(where: \.explicit) &&
-                question.range(of: #"\b(?:read|open|show|inspect)\b|查看|[仅只]?读"#,
+                question.range(of: #"\b(?:read|open|show|inspect)\b|查看|查(?=所选|选中)|[仅只]?读"#,
                                options: [.regularExpression,.caseInsensitive]) != nil)
             || catalog.resources.contains { rank($0.document.name) > 0 }
             || catalog.skills.contains { !$0.binding.manual && rank($0.entry.searchable) > 0 }
