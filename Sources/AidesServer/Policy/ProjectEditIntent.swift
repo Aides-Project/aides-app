@@ -146,6 +146,7 @@ extension ContextRequest {
               origin == ChatSubmission.messageID(device: deviceID, chat: chat.id, request: submission) else { return }
         guard let command = ProjectEditDirective.parse(message.text) else {
             if !run.approvedCloud, let path = ProjectEditDirective.proposalPath(message.text),
+               ProjectEditRiskPolicy.target(path) != .blocked,
                let grant = state.editFolders?[project], grant.binding.access.allows(.modify, path: path),
                deviceTurn?.clarify == false, deviceTurn?.target == nil || deviceTurn?.target == grant.grantor {
                 editPreviewRevision = grant.binding.revision
@@ -174,9 +175,11 @@ extension ContextRequest {
         }
         let access = grant.binding.access
         guard command.directoryPath == nil || access.recursive,
+              command.paths.allSatisfy({ ProjectEditRiskPolicy.target($0) != .blocked }),
               command.changes.allSatisfy({ access.allows($0.kind, path: $0.name, destination: $0.destination) }),
               command.discovery.allSatisfy({ access.operations.contains(.modify) &&
-                  ($0.directory.isEmpty || (access.recursive && access.includes($0.directory))) }) else {
+                  ($0.directory.isEmpty || (access.recursive && access.includes($0.directory) &&
+                      ProjectEditRiskPolicy.target($0.directory) != .blocked)) }) else {
             editBlock = .scope
             return
         }

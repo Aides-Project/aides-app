@@ -9,8 +9,7 @@ extension ProjectEditDirective {
         guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let range = Range(match.range(at: 1), in: text),
-              let path = try? ProjectRelativePath(String(text[range])),
-              ProjectEditRiskPolicy.target(path.value) != .blocked else { return nil }
+              let path = try? ProjectRelativePath(String(text[range])) else { return nil }
         var directive = Self()
         directive.directoryPath = path.value
         directive.changes = [.init(kind: .create, name: path.value)]

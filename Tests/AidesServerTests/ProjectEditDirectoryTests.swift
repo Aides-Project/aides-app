@@ -270,3 +270,23 @@ extension ProjectEditDirectoryTests {
         }
     }
 }
+
+extension ProjectEditDirectoryTests {
+    @Test func blockedPathCannotBecomeAnAuthorizedDirectoryOrMoveDestination() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create directory reports")
+        for prompt in ["Create directory password.txt/weekly", "Move weekly.txt to password.txt"] {
+            let input = NewMessage(text: prompt, modelID: f.model.id, approveCloud: false,
+                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+                toolkitMailAccountID: nil, requestID: UUID())
+            _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
+                try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
+            }
+            let state = await f.service.store.snapshot()
+            let run = try #require(state.runs.last { $0.submissionID == input.requestID })
+            let pin = try #require(state.context.requests[run.id])
+            #expect(pin.editIntent == nil && pin.editBlock == .scope)
+        }
+    }
+}
