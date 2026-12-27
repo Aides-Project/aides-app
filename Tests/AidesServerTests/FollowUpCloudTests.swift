@@ -8,7 +8,7 @@ import Testing
 /// Only the transport is replaced. Exercise the regular consent, dispatch,
 /// invalidation and completion paths, including a change during the first call.
 struct FollowUpCloudTests {
-    @Test(arguments: [ChatFollowUpMode.queue, .steer], ["approved", "revoked", "rotated"])
+    @Test(arguments: [ChatFollowUpMode.queue, .steer], ["approved", "revoked", "rotated", "changed", "legacy"])
     func recheckEachDelivery(_ mode: ChatFollowUpMode, _ change: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -19,6 +19,8 @@ struct FollowUpCloudTests {
         try await store.update { state in
             state.app.cloudConnections = [connection]
             state.app.models = [model]
+            state.app.settings.preference = "A private style choice PT83"
+            state.app.settings.preferenceRevision = 19
             state.revise()
         }
         let start = await store.snapshot()
@@ -28,7 +30,12 @@ struct FollowUpCloudTests {
         let preference = start.app.settings.preferenceRevision
         let question = "Draft a short welcome for our guests."
         let text = "Mention our new garden HL32."
-        let source = NewMessage(text:question,modelID:model.id,approveCloud:true,cloudPreferenceRevision:preference,
+        // Workspace.send omits preference approval for a plain cloud message.
+        // Keep an older client's explicit preference grant as a separate control.
+        let permitsPreference = change == "legacy"
+        let succeeds = change == "approved" || permitsPreference
+        let source = NewMessage(text:question,modelID:model.id,approveCloud:true,
+            cloudPreferenceRevision:permitsPreference ? preference : nil,
             computerObservation:nil,attachments:nil,toolkitResourceID:nil,toolkitMailAccountID:nil,
             expectedRoute:route,requestID:UUID())
         _ = try await f.service.message(in:f.chat.id,input:source,deviceID:f.owner)
@@ -52,13 +59,15 @@ struct FollowUpCloudTests {
             let body = String(decoding:try #require(outbound.httpBody),as:UTF8.self)
             let step = bodies.withLock { $0.append(body); return $0.count }
             for forbidden in [secret,"fixture-only","DY23","NG83","FX29"] { #expect(!body.contains(forbidden)) }
+            #expect(body.contains("PT83") == (permitsPreference && (step == 1 || mode == .steer)))
             if step == 1 {
                 try #require(body.contains(question) && !body.contains(text))
                 let state = try await submit(text,allow:true,revision:preference)
                 try #require(state.chatFollowUps.first?.mode == mode)
-                if change != "approved" {
+                if !succeeds {
                     try await store.update { live in
                         if change == "revoked" { live.app.cloudConnections?[0].isEnabled = false }
+                        else if change == "changed" { live.app.settings.preferenceRevision += 1 }
                         else { live.app.cloudConnections?[0].credentialRevision = 2 }
                         live.revise()
                     }
@@ -67,7 +76,7 @@ struct FollowUpCloudTests {
                     }
                 }
             } else {
-                #expect(change == "approved" && step == 2)
+                #expect(succeeds && step == 2)
                 #expect(body.contains(text))
                 if mode == .steer { #expect(body.contains(question) && !body.contains("Welcome NK48")) }
                 else { #expect(body.contains("Welcome NK48")) }
@@ -89,18 +98,22 @@ struct FollowUpCloudTests {
         if mode == .queue, let next = try await store.claimQueuedReply() {
             try #require(next.run.id == update.queuedTaskID)
             let status = await execute(next)
-            if change == "approved" { #expect(status == .completed) }
+            if succeeds { #expect(status == .completed) }
         }
         let final = await store.snapshot()
         let messages = try #require(final.app.chats.first?.messages)
-        if change == "approved" {
+        if succeeds {
             #expect(result == .completed)
             #expect(update.status == (mode == .queue ? .queued : .applied))
             #expect(messages.last?.text == "Welcome to our garden HL32")
             #expect(messages.contains { $0.text == "Welcome NK48" } == (mode == .queue))
+            let reopened = try await AidesService(host:f.service.host)
+            let restored = await reopened.store.snapshot()
+            #expect(restored.runs.map(\.id) == final.runs.map(\.id))
+            #expect(restored.chatState(for:f.peer).chatFollowUps == final.chatState(for:f.peer).chatFollowUps)
         } else {
             #expect(!messages.contains { $0.text == "Welcome to our garden HL32" })
         }
-        #expect(bodies.withLock { $0.count } == (change == "approved" ? 2 : 1))
+        #expect(bodies.withLock { $0.count } == (succeeds ? 2 : 1))
     }
 }
