@@ -82,8 +82,14 @@ def exercise(server, release):
         change(action, area=area, workspaceID=workspace, installation=installation,
                generation=receipt["generation"], status=status)
 
-    def toggle(active):
-        change("areaEnabled", area=a, workspaceID=workspace, enabled=active)
+    def toggle_view(row, enabled, client):
+        payload = {key: row[key] for key in ("area", "entry", "kind", "installation", "id", "version", "connector")}
+        change("bind", client=client, hostCapabilities=capabilities, binding=dict(payload, enabled=enabled))
+        after = call("catalog", area=a)
+        result = next(item for item in after["bindings"] if item["id"] == row["id"])
+        require(result["version"] == row["version"] + 1 and
+                result["configuredEnabled"] == result["enabled"] == enabled, "Feature transition was not saved")
+        return result
 
     def configure(area, kind, entry, status=200, **fields):
         change("bind", status=status, hostCapabilities=capabilities,
@@ -127,24 +133,38 @@ def exercise(server, release):
     first = propose("saved")
     call("approve", **page(pages[a]), approval=first, allow=True)
     pending = propose("pending")
-    toggle(False)
+    before = call("catalog", area=a)
+    require(before["componentsAlwaysOn"] == 1 and before["areaEnabled"] and "componentPause" not in before,
+            "Host still advertises old switches")
+    for action in ("componentEnabled", "areaEnabled"):
+        fields = dict(area=a, workspaceID=workspace)
+        if action == "componentEnabled":
+            fields.update(installation=installation, generation=receipt["generation"])
+        for client in (owner, peer):
+            for enabled in (False, True):
+                result = call(action, client=client, revision=before["revision"], status=409, **fields, enabled=enabled)
+                require("update" in result["reason"].lower(), "Missing retirement guidance")
+    after = call("catalog", client=peer, area=a)
+    require(all(before[key] == after[key] for key in ("revision", "bindings", "widgetRevision", "datasets")),
+            "Rejected writes changed the Area")
+    print("PASS 8 retired requests returned 409 without invalidating revision", before["revision"])
+    old = pages[a]
+    disabled = toggle_view(old, False, peer)
     server.stop()
     server.start()
-    paused = call("catalog", client=peer, area=a)
-    require(not paused["areaEnabled"] and len(paused["bindings"]) == 3 and
-            all(not row["enabled"] for row in paused["bindings"]), "Pause lost after restart")
-    call("page", status=403, **page(pages[a]))
-    call("approve", status=403, **page(pages[a]), approval=pending, allow=True)
+    current = call("catalog", client=peer, area=a)
+    require(current["areaEnabled"] and len(current["bindings"]) == 3 and
+            [row["kind"] for row in current["bindings"] if row["enabled"]] == ["connector"],
+            "Restart lost a feature choice or changed an independent grant")
+    call("page", status=403, **page(disabled))
+    call("approve", status=403, **page(old), approval=pending, allow=True)
     require(read(pages[b])["total"] == 0, "Other Area changed")
-    configure(a, "connector", "calendar", status=403)
-    toggle(True)
-    old = pages[a]
+    pages[a] = toggle_view(disabled, True, owner)
     call("page", status=403, **page(old))
-    rows = call("catalog", area=a)["bindings"]
-    pages[a] = next(row for row in rows if row["kind"] == "view")
     call("approve", status=409, **page(pages[a]), approval=pending, allow=True)
+    rows = call("catalog", area=a)["bindings"]
     require(read(pages[a])["total"] == 1 and not next(row for row in rows if row["kind"] == "skill")["enabled"],
-            "Resume changed data or resurrected a grant")
+            "Reopening one view changed data or resurrected a grant")
     membership(a, "leave")
     membership(a)
     result = call("catalog", area=a)
@@ -153,7 +173,7 @@ def exercise(server, release):
     retained = call("export", dataset=result["datasets"][0]["id"])["data"]["records"]["events"]
     require(len(retained) == 1 and retained[0]["id"] == "saved" and
             all(retained[0][key] == value for key, value in proposal.items()), "Event changed after removal")
-    print("PASS approval revocation, stale page, restart, resume, independent Area, removal and retained event")
+    print("PASS approval revocation, stale page, restart, view off/on, independent Area, removal and retained event")
 
 
 if __name__ == "__main__":
