@@ -53,7 +53,7 @@ struct ServiceSuiteIntegrationTests {
         let owner = PairedDevice(name:"Host"), remote = PairedDevice(name:"Remote")
         let first = Area(name:"Work",icon:.book,sortOrder:0), second = Area(name:"Other",icon:.book,sortOrder:1)
         let registry = ComponentRegistry(workspace:host.directory)
-        let packages = try await service.store.update { state -> [String:UUID] in
+        try await service.store.update { state in
             state.app.devices += [owner,remote]
             var profile = DeviceProfile(owner.id,alias:"Host",enabled:false)
             profile.verifiedHost = true
@@ -61,10 +61,16 @@ struct ServiceSuiteIntegrationTests {
             state.devices?.host = owner.id
             state.devices?.profiles = [profile]
             state.app.areas += [first,second]
+            state.contextRevision = state.contextRevision ?? 0
+        }
+        let names = ["cloudflare","email","notion","onedrive","webdav"]
+        for name in names {
+            let bytes = try Data(contentsOf:folder.appending(path:name+".zip"))
+            try await service.installFixtureArchive(ComponentArchive.unpack(bytes), as: owner.id)
+        }
+        let packages = try await service.store.update { state -> [String:UUID] in
             var packages = [String:UUID]()
-            for name in ["cloudflare","email","notion","onedrive","webdav"] {
-                let bytes = try Data(contentsOf:folder.appending(path:name+".zip"))
-                try registry.install(ComponentArchive.unpack(bytes),state:&state)
+            for name in names {
                 let package = try #require(state.installed?.values.first { $0.manifest.id == name })
                 try registry.verifyContents(package)
                 packages[name] = package.installation

@@ -7,20 +7,6 @@ import struct Vapor.Abort
 @testable import AidesServer
 
 struct WebDAVTests {
-    /// Upgraded archives negotiate every declared host capability at install,
-    /// even though this regression only exercises the original manual account.
-    static func install(_ archive: LocalImport, service: AidesService, device: UUID) async throws -> UUID {
-        let token = UUID()
-        try archive.stage(in: service.host.directory, id: token)
-        let registry = ComponentRegistry(workspace: service.host.directory, testImports: true)
-        let before = await service.store.snapshot()
-        let result = try await OperationGateway(registry: registry).manage(.object([
-            "action": .string("install"), "token": .id(token), "revision": .int(before.contextRevision ?? 0),
-            "hostCapabilities": HostCapability.advertisement
-        ]), device: device, service: service)
-        return try result.identifier("installation")
-    }
-
     /// Exercise every manual surface in the supplied package. Also try its
     /// independent Nextcloud entries against the same manual binding.
     static func manualPages(_ entries: [ComponentEntry], source: ComponentBinding, kind: String,
@@ -154,7 +140,7 @@ struct WebDAVTests {
             if state.workspaceID == nil { state.workspaceID = UUID() }
             state.contextRevision = state.contextRevision ?? 0
         }
-        let installation = try await Self.install(archive, service: service, device: owner.id)
+        let installation = try await service.installFixtureArchive(archive, as: owner.id)
         try await service.store.update { state in
             state.components.areaMembers = [area.id:[installation.uuidString],second.id:[installation.uuidString]]
         }

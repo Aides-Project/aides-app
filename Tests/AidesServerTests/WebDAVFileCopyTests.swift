@@ -15,7 +15,7 @@ extension WebDAVTests {
         try await service.store.update { state in
             state.devices?.profiles[0].verifiedHost = true
         }
-        let installation = try await Self.install(archive, service: service, device: f.first)
+        let installation = try await service.installFixtureArchive(archive, as: f.first)
         try await service.store.update { state in
             state.components.areaMembers = [area:[f.page.component,installation.uuidString]]
         }

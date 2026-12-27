@@ -29,7 +29,7 @@ struct FileLocationJointTests {
                     let registry = client.gateway.registry
                     // WebDAV now also declares Nextcloud. The legacy fixture
                     // installer cannot negotiate its service-group ABI.
-                    let davID = try await WebDAVTests.install(archive("webdav"), service: f.service, device: f.owner.id)
+                    let davID = try await f.service.installFixtureArchive(archive("webdav"), as: f.owner.id)
                     let packages = try ["files","pdf"].map(archive)
                     let drive = try archive("onedrive")
                     let keys = try await f.service.store.update { state in
