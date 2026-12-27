@@ -33,9 +33,28 @@ struct NoteSelectionTests {
         let service = fixture.service
         let registry = ComponentRegistry(workspace: service.host.directory, testImports: true)
         let area = try #require(fixture.chat.areaID)
+        // Use the paired debug installer that negotiates host capabilities.
+        // The legacy ComponentEdit import has no capability advertisement.
         let archive = try ComponentArchive.unpack(bytes)
+        let (manifest, definitions) = try PackageContract(files: archive.files).validate()
+        let requirements = InstalledComponent.hostRequirements(manifest, definitions: definitions)
+        let gateway = OperationGateway(registry: registry)
+        let revision = try await service.store.update { state -> Int in
+            state.contextRevision = state.contextRevision ?? 0
+            return state.contextRevision ?? 0
+        }
+        func install(_ capabilities: CJ) async throws {
+            _ = try await gateway.manage(.object(["action": .string("install"), "revision": .int(revision),
+                "zip": .string(bytes.base64EncodedString()), "hostCapabilities": capabilities]),
+                device: fixture.owner, service: service)
+        }
+        let legacy = HostCapability.capabilities(for: "0.8.2")
+        if requirements[HostCapability.ecosystemServices] != nil && !HostCapability.accepts(requirements, advertised: legacy) {
+            await #expect(throws: StorageError.self) { try await install(legacy) }
+            #expect(await service.store.snapshot().installed?.isEmpty != false)
+        }
+        try await install(HostCapability.advertisement)
         let (workspace, generation, source, target) = try await service.store.update { state in
-            try registry.install(archive, state: &state)
             let package = try #require(state.installed?.values.first(where: { $0.manifest.id == "notes" }))
             try registry.verifyContents(package)
             let key = package.storageKey
