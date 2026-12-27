@@ -125,4 +125,66 @@ struct ChatMarkdownTests {
         #expect(String(content[2].text.characters) == "echo $x_1$\n")
         #expect(content[2].text.runs.allSatisfy { $0[ChatMathSpan.self] == nil })
     }
+
+    @Test func listWidthsAccountForFutureSiblingsAndContinuationBlocks() throws {
+        let content = blocks("""
+        99. 中文
+
+            > 注意
+
+            - [ ] next
+            - plain
+        100. 最后
+        """)
+        try #require(content.count == 5)
+        #expect(content.first?.listMarker == "99.")
+        #expect(content.last?.listMarker == "100.")
+        #expect(content.allSatisfy { $0.ancestors.first == .ordered(digits: 3) })
+        #expect(content[1].ancestors == [.ordered(digits: 3), .quote])
+        #expect(content[1].listMarker == nil)
+        #expect(content[2].ancestors == [.ordered(digits: 3), .tasks])
+        #expect(content[2].ancestors == content[3].ancestors)
+    }
+
+    @Test func tableColumnDeclarationsAreDistinctFromImplicitLeftAlignment() throws {
+        let document = ChatMarkdownDocument("""
+        Prefix
+
+        | 中文 | B | C | D |
+        | --- | :--- | :---: | ---: |
+        | 10 | 2 | 3 | 4 |
+        """)
+        guard case .table(let table) = document.sections.last else {
+            Issue.record("missing table")
+            return
+        }
+        #expect(table.columnsWasAligned == [1, 2, 3])
+    }
+
+    @Test func footnotesStayInTheDocumentAndReturnToTheTappedParagraph() throws {
+        let source = #"""
+        first[^注]
+
+        second[^注] and [^none] and \[^注] and `[^注]`
+        [spoof](aides-footnote://read/x) [`code`](https://example.org)
+
+        [^注]: single
+
+        ```
+        [^注]: fenced
+        ```
+        """#
+        let document = ChatMarkdownDocument(source)
+        let index = ChatMarkdownNoteIndex(document.sections)
+        let body = blocks(source)
+        try #require(body.count == 4)
+        let links = body.flatMap { $0.text.runs.compactMap(\.link) }
+        #expect(links.compactMap { $0.host } == ["read", "read", "back"])
+        let read = try #require(links.first)
+        let back = try #require(links.last)
+        #expect(index.target(for: read, returningTo: [:]) == 2)
+        #expect(index.target(for: back, returningTo: ["注": 1]) == 1)
+        #expect(String(body[2].text.characters) == "[^注]: single")
+        #expect(String(body[3].text.characters) == "[^注]: fenced\n")
+    }
 }
