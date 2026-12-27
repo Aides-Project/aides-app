@@ -46,9 +46,27 @@ struct ArtifactFileDestination: Sendable {
     /// Same-directory private staging, exclusive publication and byte
     /// readback. A cancelled or expired operation cannot publish a file.
     func write(_ bytes: Data, expiresAt: Date?) throws {
+        guard format.accepts(bytes) else { throw Failure.invalid }
+        try publish(bytes, expiresAt: expiresAt)
+    }
+
+    /// A verified empty project file is a valid original. It is not a
+    /// displayable artifact. Keep the two validators separate.
+    func writeOriginal(_ original: ProjectEditOriginal, request: ProjectEditOriginalRequest, run: UUID) throws {
+        guard format == .text, original.matches(request, run: run) else { throw Failure.invalid }
+        try ChatAttachmentFiles.validate(name: name)
+        try ChatAttachmentFiles.withDirectory(in: URL(filePath: parent)) { fd in
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_dev == device, info.st_ino == inode else {
+                throw Failure.destination
+            }
+        }
+        try publish(original.bytes, expiresAt: original.expires)
+    }
+
+    private func publish(_ bytes: Data, expiresAt: Date?) throws {
         func authorized() -> Bool { !Task.isCancelled && (expiresAt.map { $0 > .now } ?? true) }
         guard authorized() else { throw Failure.restricted }
-        guard format.accepts(bytes) else { throw Failure.invalid }
         let dir = open(parent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
         guard dir >= 0 else { throw Failure.destination }
         defer { close(dir) }
