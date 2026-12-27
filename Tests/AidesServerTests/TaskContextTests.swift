@@ -86,12 +86,18 @@ struct TaskContextTests {
         let chat = ContinuityConversation(fixture: f)
         try await chat.reply("给两个方案", answer: "第一项 A，第二项 B。")
         try await chat.reply("用资料重新列", file: .init(name: "once.txt", text: "one turn only"), answer: "第一项 C，第二项 D。")
-        let follow = try await chat.reply("按第二项。")
+        try await chat.reply("再换一组", file: .init(name: "other.txt", text: "only once"), answer: "E and F")
+        let follow = try await chat.reply("能否告诉我，上次答复中的选项哪一个是第二项？", answer: "请重新给出选项")
         #expect(follow.plan.input.history.isEmpty)
-        #expect(follow.plan.input.blocks.contains { $0.kind == .progress && $0.text.contains("unavailable") })
+        #expect(follow.plan.input.applicationInstructions.contains("preceding exchange is unavailable"))
         #expect(follow.plan.trace.localHistory == nil)
+        let again = try await chat.reply("继续。", answer: "还需要选项")
+        #expect(again.plan.input.history.first?.sourceMessageID == follow.claim.origin)
+        #expect(!again.plan.input.history.contains { $0.text.contains("第二项 B") })
         let fresh = try await chat.reply("介绍一下喜马拉雅山。")
-        #expect(!fresh.plan.input.blocks.contains { $0.text.contains("unavailable") })
+        #expect(!fresh.plan.input.applicationInstructions.contains("preceding exchange is unavailable"))
+        let original = try await chat.reply("回看最初的两个方案")
+        #expect(original.plan.input.history.contains { $0.text.contains("第二项 B") })
     }
 
     @Test func meaningfulGoalAndManualMemory() async throws {
@@ -195,8 +201,55 @@ extension TaskContextTests {
         for query in ["刚才呢？", "继续。", "按第二项", "Continue", "Use the last one"] {
             #expect(TaskContext.select(query, turns: [], recent: [], hits: [], gap: true).clarify)
         }
-        for query in ["介绍第一宇宙速度。", "Who was the first president?", "Explain how to start a business"] {
-            #expect(!TaskContext.select(query, turns: [], recent: [], hits: [], gap: true).clarify)
+        for query in ["麻烦再看一下刚才的建议", "Can you repeat what the previous reply offered?", "前一轮的备选有哪些？"] {
+            #expect(TaskContext.select(query, turns: [], recent: [], hits: [], gap: true).clarify)
         }
+        #expect(!TaskContext.select("回看最初的两个方案", turns: [], recent: [], hits: [], gap: true).clarify)
+    }
+}
+
+extension TaskContextTests {
+    @Test func adjacentDefinitionRequiresTheOriginalSelectionAndItsParents() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let opening = try await chat.reply("讨论台灯底座", answer: "请给出要求")
+        try await roll(chat, from: 0)
+        let menu = try await chat.reply("给两款台灯底座", answer: "甲为陶土，乙为玻璃")
+        #expect(menu.plan.trace.localHistory?[opening.claim.run.id] != nil)
+        let choice = try await chat.reply("决定：取乙。\n数量：11 件\n颜色：冷灰", answer: "明白")
+        try await roll(chat, from: 10)
+        try await chat.reply("更正：数量换成 22 件，其他不变。", answer: "已读")
+        try await roll(chat, from: 20)
+        let claim = try await chat.submit("继续", peer: true)
+        let plan = try await chat.plan(claim)
+        let blocks = plan.input.blocks.filter { $0.kind == .history }
+        #expect(blocks.contains { $0.text == "甲为陶土，乙为玻璃" && $0.label.contains("assistant") })
+        let selected = blocks.map(\.text).joined()
+        #expect(selected.contains("取乙") && selected.contains("冷灰") && selected.contains("22 件"))
+        #expect(!selected.contains("11 件"))
+        let snapshot = await chat.service.store.snapshot()
+        let history = ChatHistory(snapshot, chat: snapshot.app.chats[0], before: snapshot.app.chats[0].messages.count - 1,
+                                  work: claim.run, local: true)
+        #expect(!history.earlier.contains { $0.id == menu.claim.run.id })
+        #expect(history.search("玻璃").isEmpty)
+        #expect(!MemoryWorkspaceAdapter.canReference(menu.claim.run.id, in: snapshot))
+        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+        for root in [opening, menu, choice] {
+            var revoked = snapshot
+            revoked.context.traces[root.claim.run.id] = nil
+            #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
+        }
+        try await chat.complete(claim, plan)
+        let committed = await chat.service.store.snapshot()
+        let cite = try #require(plan.trace.sources.first { $0.location.id == menu.claim.run.id })
+        guard case let .text(value) = try committed.citation(claim.run.id, key: cite.id) else {
+            Issue.record("Missing original option definition")
+            return
+        }
+        #expect(value == "甲为陶土，乙为玻璃")
+        var revoked = committed
+        revoked.context.traces[choice.claim.run.id] = nil
+        #expect(throws: StorageError.self) { try revoked.citation(claim.run.id, key: cite.id) }
     }
 }

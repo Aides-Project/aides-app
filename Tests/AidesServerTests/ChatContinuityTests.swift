@@ -184,7 +184,7 @@ struct ChatContinuityTests {
         let plan = try await chat.plan(claim)
         try await chat.complete(claim, plan)
         #expect(plan.input.history.isEmpty)
-        #expect(plan.input.blocks.contains { $0.kind == .progress && $0.text.contains("unavailable") })
+        #expect(plan.input.applicationInstructions.contains("preceding exchange is unavailable"))
         #expect(once.plan.trace.restricted && file.plan.trace.restricted)
         #expect(plan.input.attachments.isEmpty)
         #expect(!plan.trace.omissions.isEmpty, "Show how to supply the missing material again")
