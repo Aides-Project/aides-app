@@ -60,13 +60,21 @@ struct FollowUpInteractionTests {
             for child in node.subviews { if let field = editor(in:child) { return field } }
             return nil
         }
-        func choose(_ chat:Chat) async throws {
-            try await wait {
+        // Request this process's accessibility tree explicitly, even when this
+        // test runs in isolation before any other native timeline fixture.
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
+        func choose(_ chat:Chat, at location:Testing.SourceLocation = #_sourceLocation) async throws {
+            try await wait({
+                _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
                 _ = host.accessibilityHitTest(shell.convertPoint(toScreen:.init(x:20,y:20)))
                 return element(in:host) {
-                    $0.accessibilityLabel?() == chat.title && $0.accessibilityPerformPress?() == true
+                    labels($0).contains(chat.title) && $0.accessibilityPerformPress?() == true
                 }
-            }
+            }, at:location)
         }
         try await wait { editor(in:host) != nil }
         let field = try #require(editor(in:host))
