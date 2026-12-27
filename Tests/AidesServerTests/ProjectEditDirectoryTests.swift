@@ -287,3 +287,25 @@ extension ProjectEditDirectoryTests {
         }
     }
 }
+
+extension ProjectEditDirectoryTests {
+    @Test func projectFolderAndGenericDeviceActionCannotBothClaimARequest() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "请新建文件夹 docs")
+        let state = await f.service.store.snapshot()
+        let pin = try #require(state.context.requests[tool.claim.run.id])
+        #expect(pin.deviceTurn?.target == f.owner)
+        #expect(pin.deviceTurn?.action == nil)
+        #expect(pin.editIntent?.directoryPath == "docs")
+        func resolve(enabled: Bool, selected: UUID?) throws -> DeviceTurn {
+            try ChatProjection.$projectEditEnabled.withValue(enabled) {
+                try Policy().resolveTurn(pin, text: "Create folder docs", selected: selected, cloud: false, in: state)
+            }
+        }
+        let conflict = try resolve(enabled: true, selected: f.peer)
+        #expect(conflict.clarify && conflict.target == nil && conflict.action == nil)
+        let legacy = try resolve(enabled: false, selected: f.peer)
+        #expect(!legacy.clarify && legacy.target == f.peer && legacy.action == .folder)
+    }
+}

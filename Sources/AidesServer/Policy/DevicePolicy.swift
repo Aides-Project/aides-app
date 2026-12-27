@@ -116,11 +116,28 @@ extension Policy {
             let owner = selected.count == 1 && selected.first?.kind == .file ? selected.first?.area : intent.area
             ownerLookup = owner != nil && owner != request.scope.areaID
         }
+        // "Create folder" also names a general device action. An exact,
+        // standalone project-directory directive uses its existing binding
+        // instead. Add that target to the candidates (never replace a user
+        // choice or an ambiguous alias), and do not offer a second writer.
+        let projectDirectory: Bool
+        if action == .folder, ChatProjection.projectEditEnabled,
+           request.handoffDigest == nil, request.sensitiveReply == nil,
+           request.selection?.canvasRevision == nil, request.projectWork == nil,
+           let project = request.scope.projectID, let grant = state.editFolders?[project],
+           grant.project == project, grant.workspace == request.scope.workspaceID, grant.area == request.scope.areaID,
+           ProjectEditDirective.parse(text)?.directoryPath != nil {
+            matches.insert(grant.grantor)
+            projectDirectory = true
+        } else {
+            projectDirectory = false
+        }
         // A bound project can run on the server without a registered desktop.
         let clarify = matches.count > 1 || (host && hostID == nil && (!bound || !matches.isEmpty)) ||
             (action != nil && !bound && matches.isEmpty && !ownerLookup)
         var turn = DeviceTurn(id:request.taskID,chat:request.scope.chatID,origin:request.deviceID,host:hostID,
-                              target:clarify ? nil : matches.first,action:action,clarify:clarify,cloud:cloud)
+                              target:clarify ? nil : matches.first,action:projectDirectory ? nil : action,
+                              clarify:clarify,cloud:cloud)
         turn.initiatorInfo = local ? hostInfo : sender ?? initiator?.description
         turn.hostInfo = hostInfo
         if let profile = board.profiles.first(where: { $0.id == turn.target }) {
