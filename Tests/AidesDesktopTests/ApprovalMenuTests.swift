@@ -161,7 +161,7 @@ struct ApprovalMenuTests {
 
 #if DEBUG
 extension ApprovalMenuTests {
-    enum Scenario: CaseIterable, Sendable { case existing, draft, draftConflict }
+    enum Scenario: CaseIterable, Sendable { case existing, draft, draftConflict, changedBeforeSend }
 
     @Test(.timeLimit(.minutes(1)), arguments: Scenario.allCases)
     func reviewIsSavedBeforeTheFirstMessage(_ scenario: Scenario) async throws {
@@ -190,22 +190,31 @@ extension ApprovalMenuTests {
             workspace.files.stop()
             #expect(workspace.approvalChoice(for: chat) == .project)
             await workspace.chooseApprovalChoice(.mode(.ask), for: chat)
+            let seen = workspace.submissionApproval(for: chat)
             if scenario != .existing {
                 #expect(peer.posts.isEmpty)
                 workspace.state.chats = [chat] // Creation response before first submit.
+                if scenario == .changedBeforeSend {
+                    workspace.state.chats[0].approval = ApprovalSetting(.ask, followsProjectAccess: true)
+                }
             } else {
                 #expect(peer.posts == ["approval"])
             }
             workspace.chatRoutesSeen[chat.id] = ChatModelRoute(model, in: state)
             let sent = await workspace.send("Edit daily.md", in: chat.id, modelID: model.id,
-                                            approveCloud: false, draftID: scenario == .existing ? nil : chat.id)
-            if scenario == .draftConflict {
+                                            approveCloud: false, draftID: scenario == .existing ? nil : chat.id,
+                                            approval: seen)
+            if scenario == .changedBeforeSend {
+                #expect(!sent && workspace.error != nil && peer.posts.isEmpty)
+                #expect(workspace.draftApprovals[chat.id] == .ask)
+            } else if scenario == .draftConflict {
                 #expect(!sent && workspace.error != nil)
                 #expect(peer.posts == ["approval"])
                 #expect(workspace.draftApprovals[chat.id] == .ask)
             } else {
                 #expect(sent && peer.posts == ["approval", "messages"])
                 #expect(workspace.state.chats.first?.approval?.mode == .ask)
+                #expect(peer.expectedApproval != nil && peer.expectedApproval == peer.state.chats[0].approval?.version)
                 #expect(workspace.draftApprovals[chat.id] == nil)
             }
         }
@@ -215,6 +224,7 @@ extension ApprovalMenuTests {
 @MainActor
 private final class ApprovalPeer {
     var state: AppState
+    var expectedApproval: UUID?
     let reject: Bool
     var posts = [String]()
     init(state: AppState, reject: Bool) { self.state = state; self.reject = reject }
@@ -249,6 +259,9 @@ private final class ApprovalTransport: URLProtocol, @unchecked Sendable {
                 guard change.mode == .ask, change.previous == nil, change.followsProjectAccess == nil,
                       !change.confirmed else { throw ServerError.invalidResponse }
                 peer.state.chats[0].approval = ApprovalSetting(change.mode)
+            } else if url.lastPathComponent == "messages" {
+                struct Submission: Decodable { let expectedApproval: UUID? }
+                peer.expectedApproval = try JSONDecoder().decode(Submission.self, from: body()).expectedApproval
             }
             peer.state.revision += 1
             let encoder = JSONEncoder()

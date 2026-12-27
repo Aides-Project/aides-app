@@ -325,6 +325,33 @@ def dropped_submission(clients, proxy, folder, chat, model):
     print("PASS dropped chat acknowledgement, durable run, duplicate ID, changed intent refused and read-only recap.")
 
 
+def policy_race(clients, project_id, folder, model):
+    a, b, c = clients
+    chat = uid()
+    a("/chats", dict(id=chat, projectID=project_id, title="Approval revisions", role="task"))
+    policy, messages = f"/chats/{chat}/approval", f"/chats/{chat}/messages"
+    file = folder / "docs/policy.md"
+    prior = b"Heading\r\nbefore\r\nUnrelated text\r\n"
+    file.write_bytes(prior)
+    initial = stamp(file)
+    prompt = "Please replace before in docs/policy.md with after."
+
+    def version(state):
+        return next(row for row in state["threads"] if row["id"] == chat)["approval"]["version"]
+
+    seen = version(a(policy, dict(mode="ask", confirmed=False)))
+    current = version(b(policy, dict(mode="ask", previous=seen, confirmed=True, followsProjectAccess=True)))
+    assert current != seen
+    tasks = len(c("/state")["tasks"])
+    for fields in [dict(expectedApproval=seen), {}]:
+        a(messages, dict(text=prompt, modelID=model, requestID=uid(), **fields), 409)
+        assert stamp(file) == initial and len(c("/state")["tasks"]) == tasks
+    path = send(a, c, chat, model, prompt, expectedApproval=current)
+    verify(clients, path, b(path))
+    assert file.read_bytes() == prior.replace(b"before", b"after")
+    print("PASS stale explicit review and missing policy refused without enqueue. Fresh project default wrote once.")
+
+
 def approval(clients, proxy, folder, chat, model):
     a, b, c = clients
     file = folder / "docs/A.md"
@@ -449,6 +476,7 @@ def exercise(binary):
         batch(clients, folder, chat, model)
         dropped_submission(clients, proxy, folder, chat, model)
         approval(clients, proxy, folder, chat, model)
+        policy_race(clients, project_id, folder, model)
         revoke(root, server, proxy, clients, endpoint, area, revision, history, redone, chat, model, folder)
 
 
