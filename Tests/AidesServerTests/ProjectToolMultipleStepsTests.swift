@@ -305,7 +305,7 @@ extension ProjectToolMultipleStepsTests {
             try #require(status == .completed, "\(state.runs.first?.error ?? "nil")")
         }
         let operations = try await f.service.operationDetails(turn.task, device: f.owner)
-        #expect(operations.entries.filter { $0.action == .validate }.compactMap(\.exitCode) == [code])
+        #expect(operations.entries.filter { $0.action == .validate }.compactMap(\.exitCode) == [Int32(code)])
         #expect(state.consumedLookups(for: turn.task) == (repair ? 2 : 1))
         let fixed = repair && scenario != "revoked"
         #expect(try Data(contentsOf: turn.file) == Self.bytes(fixed ? "1 2 three" : "1 two three"))
