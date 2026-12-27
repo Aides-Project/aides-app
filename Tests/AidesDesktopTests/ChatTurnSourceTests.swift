@@ -23,6 +23,33 @@ struct ChatTurnSourceTests {
         #expect(mention("找 @", typed: "@")?.kind == .reference)
     }
 
+    @Test func exclusiveMaterialIsOneTurnAndRequiresHostSupport() throws {
+        let workspace = Workspace(preview:true)
+        let chat = Chat(title:"Draft",role:.task,areaID:UUID())
+        let model = try #require(workspace.state.chatModels.first { $0.kind.isLocal })
+        let target = try #require(ChatTurnTarget(workspace,chat:chat,model:model))
+        let file = TurnOption(UUID(),.reference,"Plan.md","",eligible:false)
+        let legacy = ContextOptions(revision:8,items:[file])
+        let current = ContextOptions(revision:8,items:[file],supportsSelectedOnly:true)
+        var selection = target.initialSelection(8)
+        let initial = ChatReviewBaseline(selection)
+        selection.selectedOnly = true
+        #expect(selection.hasChoices && !initial.matches(selection))
+        #expect(!selection.hasSelectedMaterial(attachments:false))
+        #expect(selection.hasSelectedMaterial(attachments:true))
+        #expect(!target.accepts(selection,in:legacy))
+        selection.includeLocal(file)
+        #expect(selection.hasSelectedMaterial(attachments:false) && target.accepts(selection,in:current))
+        let submitted = try AppJSON.decoder().decode(TurnSelection.self,from:AppJSON.encoder().encode(selection))
+        #expect(submitted.selectedOnly == true)
+        let reviewed = ChatReviewBaseline(selection)
+        selection.remove(file.id)
+        #expect(!reviewed.matches(selection) && !selection.hasSelectedMaterial(attachments:false))
+        selection.reference = UUID()
+        #expect(!target.accepts(selection,in:current))
+        #expect(target.initialSelection(8).selectedOnly == nil)
+    }
+
     @Test func draftRequiresExactDocumentVersionAndCurrentScope() throws {
         let workspace = Workspace(preview: true)
         let chat = Chat(title: "Draft", role: .task, areaID: UUID())

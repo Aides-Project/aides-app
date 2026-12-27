@@ -25,6 +25,7 @@ struct ChatContextPicker: View {
     var reference: Message?
     var requested: TurnReview?
     let consume: (ComposerMention) -> Void
+    var attached = false
     var origin: String? = nil
     var sourceIsCurrent: () -> Bool = { true }
     @Environment(\.dismiss) private var dismiss
@@ -51,9 +52,34 @@ struct ChatContextPicker: View {
 
     private var canUse: Bool {
         guard live, !workspace.isWorking, let options else { return false }
-        return ChatTurnSources.availableReference(selection.reference, in: workspace.state) &&
+        return (selection.selectedOnly != true || selection.hasSelectedMaterial(attachments:attached)) &&
+            ChatTurnSources.availableReference(selection.reference, in: workspace.state) &&
             target.accepts(selection, in: options) &&
             WorkspaceLookup.available(selection, from: target.area, in: workspace.state)
+    }
+
+    private func selectedMaterialSection(_ options: ContextOptions) -> some View {
+        Section {
+            if options.supportsSelectedOnly == true {
+                Toggle(L10n.text("Use only selected material"), isOn: Binding(
+                    get: { selection.selectedOnly == true },
+                    set: { on in
+                        selection.selectedOnly = on ? true : nil
+                        if on { selection.lookup = false; selection.approvePreference = nil }
+                    }))
+                    .accessibilityIdentifier("chat-selected-only")
+                if !selection.hasSelectedMaterial(attachments:attached) {
+                    Text(L10n.text("Select a document or attach the material to use for this message."))
+                } else if !selection.compatibleWithSelectedOnly {
+                    Text(L10n.text("Review the selected material separately from other sources and actions."))
+                } else {
+                    Text(L10n.text("For this reply, use only attached files and selected documents. Skip history, saved preferences and additional lookups. A selected skill may guide formatting."))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                }
+            } else {
+                Text(L10n.text("This host cannot guarantee a reply limited to selected material."))
+            }
+        }
     }
 
     private func commit(_ next: TurnSelection?) {
@@ -112,6 +138,9 @@ struct ChatContextPicker: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
+                    if selection.selectedOnly == true || selection.hasSelectedMaterial(attachments:attached) {
+                        selectedMaterialSection(options)
+                    }
                     if let sources = selection.workspaceSources {
                         Section {
                             ForEach(sources, id: \.self) { source in
@@ -129,11 +158,12 @@ struct ChatContextPicker: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(L10n.text("Only selected sources may be sent with this message. Expand a source to review it."))
                                 Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: $selection.lookup)
-                                    .disabled(selection.canvasSummary != nil)
+                                    .disabled(selection.canvasSummary != nil || selection.selectedOnly == true)
                             }
                             if !preference.isEmpty {
                                 Toggle(preference, isOn: Binding(get: { selection.approvePreference == true },
                                                                  set: { selection.approvePreference = $0 }))
+                                    .disabled(selection.selectedOnly == true)
                             }
                         } header: {
                             DesktopSectionHeader(L10n.text("Cloud approval"))

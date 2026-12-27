@@ -66,7 +66,9 @@ struct ChatTurnTarget: Equatable {
         let approved = Set(selection.approved)
         let allowed = options.items.filter { route.kind.isLocal || $0.eligible }
         let documents = Set(allowed.filter { $0.kind == .reference }.map(\.id))
-        guard selection.acceptsCanvas(in: allowed),
+        guard selection.selectedOnly != true || (options.supportsSelectedOnly == true &&
+              selection.compatibleWithSelectedOnly),
+              selection.acceptsCanvas(in: allowed),
               selection.acceptsReport(in: options, local: route.kind.isLocal),
               WorkspaceLookup.accepts(selection, in: options, workspace: workspaceID, local: route.kind.isLocal),
               selection.analysisDocuments == nil || options.supportsAnalysis(count: selection.documents.count),
@@ -126,7 +128,7 @@ extension TurnSelection {
     }
 
     var hasChoices: Bool {
-        hasReportChoices || workspaceSources != nil || handoffChatID != nil || !approved.isEmpty || !documents.isEmpty ||
+        selectedOnly == true || hasReportChoices || workspaceSources != nil || handoffChatID != nil || !approved.isEmpty || !documents.isEmpty ||
             skill != nil || reference != nil || record != nil || lookup || approvePreference == true
     }
 }
@@ -341,6 +343,10 @@ struct ChatTurnBar: View {
     private func chips(_ selection: TurnSelection, items: [TurnOption]) -> some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
+                if selection.selectedOnly == true {
+                    Button(L10n.text("Use only selected material")) { review(nil) }
+                        .accessibilityIdentifier("chat-selected-only-review")
+                }
                 ForEach(selection.workspaceSources ?? [], id: \.self) { source in
                     Button { review(nil) } label: {
                         Label(source.lookupLabel(in: workspace.state), systemImage: "quote.bubble")

@@ -25,6 +25,7 @@ enum ChatRoutes: String {
     enum Action: String {
         case model, messages, archive
         case attachments = "attachment-messages"
+        case selected = "selected-messages"
     }
 
     func path(_ action: Action, in id: UUID) -> [String] {

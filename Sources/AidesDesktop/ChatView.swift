@@ -44,6 +44,8 @@ struct ChatView: View {
 
     private var contextReady: Bool {
         documentRequest.wrappedValue?.chatID != chat.id &&
+            (workspace.turnSelections[chat.id]?.selectedOnly != true ||
+             workspace.turnSelections[chat.id]?.hasSelectedMaterial(attachments:!draftAttachments.isEmpty) == true) &&
             sources.checked(workspace.turnSelections[chat.id], for: turnTarget, in: workspace.state)
     }
 
@@ -147,7 +149,8 @@ struct ChatView: View {
         .sheet(item: $contextRequest, onDismiss: editor.restore) { request in
             if let selectedModel, request.target == turnTarget, chat.archivedAt == nil {
                 ChatContextPicker(workspace: workspace, chat: chat, model: selectedModel, target: request.target,
-                                  reference: request.reference, requested: request.review, consume: editor.consume)
+                                  reference: request.reference, requested: request.review, consume: editor.consume,
+                                  attached: !draftAttachments.isEmpty)
             } else {
                 VStack(spacing: 12) {
                     Text(L10n.text("Review sources after a model or permission change."))

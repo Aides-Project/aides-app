@@ -1233,7 +1233,9 @@ final class Workspace {
         body.requestID = attempt.requestID
         pendingSends[id] = attempt
         do {
-            try await update(chatRoutes.path(labels.isEmpty ? .messages : .attachments, in: id), body)
+            let action: ChatRoutes.Action = input.selection?.selectedOnly == true
+                ? .selected : (labels.isEmpty ? .messages : .attachments)
+            try await update(chatRoutes.path(action, in: id), body)
             pendingSends[id] = nil
         } catch let ServerError.response(status, message) where (400..<500).contains(status) {
             pendingSends[id] = nil
@@ -1269,18 +1271,24 @@ final class Workspace {
             }
             let seen = approval ?? ChatSubmissionApproval(
                 version: state.chats.first { $0.id == chatID }?.approval?.version, draft: draftApprovals[source])
+            let selection = turnSelections[source]
+            let baseline = ChatReviewBaseline(selection)
+            if let selection, selection.selectedOnly == true {
+                guard selection.hasSelectedMaterial(attachments:!attachments.isEmpty), selection.compatibleWithSelectedOnly
+                else { throw ServerError.response(status:400,message:L10n.text("Review the selected materials before sending.")) }
+            }
             let consent = try SensitiveMessageReview.confirm(message, chatID: chatID, route: route,
                                                              selected: turnSelections[source] != nil)
             try await files.prepareMessage()
             let (operation, version) = try await prepareOperation(chatID: chatID, draftID: source, modelID: modelID,
                                                                   approveCloud: approveCloud, approval: seen)
-            guard route.available(in: state) else { throw ChatModelProblem.changed }
+            guard route.available(in: state), baseline.matches(turnSelections[source]) else { throw ChatModelProblem.changed }
             try await submitMessage(in: chatID,
                 MessageRequest(
                     // A legacy server ignores sensitiveReply. It must see no
                     // general cloud permission, even after a native confirmation.
                     text: message, modelID: modelID, approveCloud: approveCloud && consent == nil,
-                    selection: turnSelections[source],
+                    selection: selection,
                     cloudPreferenceRevision: approveCloud && turnSelections[source]?.approvePreference == true
                         ? turnSelections[source]?.preferenceRevision : nil,
                     attachments: attachments.isEmpty ? nil : attachments, operation: operation, expectedRoute: route, targetDevice:files.targets[source],
@@ -1299,7 +1307,7 @@ final class Workspace {
             }
             files.targets[source] = nil
             projectSelections[source] = nil
-            turnSelections[source] = nil
+            if baseline.matches(turnSelections[source]) { turnSelections[source] = nil }
             if source != chatID { chatRoutesSeen[source] = nil }
             sent = true
         }
