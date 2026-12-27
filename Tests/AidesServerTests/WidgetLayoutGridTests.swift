@@ -5,7 +5,7 @@ import Testing
 
 struct WidgetLayoutGridTests {
     struct Fixture {
-        let host: Host
+        let host: AidesServer.Host
         let service: AidesService
         let gateway: OperationGateway
         let first = Area(name: "A", icon: .book, sortOrder: 0)
