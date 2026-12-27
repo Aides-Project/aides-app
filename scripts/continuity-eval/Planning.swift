@@ -41,6 +41,16 @@ private struct MLXExperiment {
         return true
     }
 
+    // Foundation may shorten /private/var to /var even after resolving
+    // symlinks. Canonicalize directories only, never the pinned leaf.
+    private static func physicalDirectory(_ directory: URL) throws -> String {
+        guard let path = realpath(directory.path, nil) else {
+            throw StorageError("Cannot resolve the MLX snapshot directory.")
+        }
+        defer { free(path) }
+        return String(cString: path)
+    }
+
     init(options: Options, root: URL) throws {
         let source = URL(fileURLWithPath: options.directory, isDirectory: true)
         let matching = LocalModelCatalog.artifacts.values.filter { $0.revision == options.revision }
@@ -60,11 +70,13 @@ private struct MLXExperiment {
         catalog = root.appending(path: "catalog", directoryHint: .isDirectory)
         let destination = catalog.appending(path: item.variant.id, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        let origin = try Self.physicalDirectory(source)
+        let target = try Self.physicalDirectory(destination)
         for name in item.files.map(\.name) + [".aides-ready"] {
-            let from = source.appending(path: name).path
-            let to = destination.appending(path: name).path
+            let from = origin + "/" + name
+            let to = target + "/" + name
             guard clonefile(from, to, UInt32(CLONE_NOFOLLOW_ANY)) == 0 else {
-                throw StorageError("A same-volume APFS clone is required. No copy fallback.")
+                throw StorageError("A same-volume APFS clone is required (errno \(errno)). No copy fallback.")
             }
         }
         guard LocalModelDownload.isComplete(item, in: destination) else {
