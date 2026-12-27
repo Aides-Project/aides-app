@@ -195,4 +195,34 @@ struct HomeOverviewTests {
         #expect(running.answer.contains("running"))
         #expect(completed.answer.contains("回复") && completed.answer.contains("24"))
     }
+
+    @Test func crossItemFollowUpsUseTheLastDisplayedListAndKeepFactsInHostOrder() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        for title in ["Birch", "Cedar", "Spruce", "Maple"] {
+            _ = try await enqueue(title, f, sender: f.owner)
+        }
+        let id = UUID()
+        let list = try await ask("Which tasks are queued?", f, id: id)
+        let original = try #require(list.tasks)
+        try #require(original.count == 4)
+        let selected = try await ask("第二项呢？", f, language: "zh", id: id)
+        #expect(selected.tasks == [original[1]])
+        let fourth = try await ask("What about the fourth one?", f, id: id)
+        #expect(fourth.tasks == [original[3]])
+        let compared = try await ask("比较第二项和第四项，为什么还在等？", f, language: "zh", id: id)
+        #expect(compared.tasks == [original[1], original[3]])
+        let snapshot = try await f.service.homeSnapshot(f.owner)
+        let state = await f.service.store.snapshot()
+        let conversation = try #require(snapshot.conversations.first { $0.id == id })
+        let page = state.homeOverviewPage(question: "Compare them", snapshot: snapshot, conversation: conversation,
+                                           device: f.owner, now: .now)
+        #expect(page.rows.compactMap { $0.task?.reference } == compared.tasks)
+        #expect(!page.canAskModel(for: "Which tasks are queued?"))
+        #expect(page.canAskModel(for: "Compare them"))
+        let lines = page.lines(chinese: false, forModel: false)
+        let answer = page.answer(chinese: false, interpretation: "Local explanation")
+        #expect(answer.hasPrefix(lines.joined(separator: "\n")) && answer.hasSuffix("Local explanation"))
+        #expect(page.lines(chinese: false, forModel: true).count == 2)
+    }
 }
