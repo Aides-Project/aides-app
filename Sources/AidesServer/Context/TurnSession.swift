@@ -4,6 +4,41 @@ import Foundation
 
 enum LookupFailure: Error { case invalidResponse }
 
+/// User constraints can only narrow an existing grant. Derive them from
+/// this request, never from a search result, method description or reply.
+private struct ReadConditions: Sendable {
+    var forbidden = false
+    var prior = false
+    var method = false
+
+    init(_ text: String) {
+        func matches(_ pattern: String) -> Bool {
+            text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+        }
+        forbidden = matches(#"\b(?:do not|don['’]t|never|without)\s+(?:(?:use|call|invoke|using|calling)\s+(?:(?:any|the)\s+)?tools?\b|(?:open|read|check|access|fetch|inspect)(?:ing)?\b)|\bno tools?\b|(?:不要|禁止|请勿|别|不得|不准)(?:再|去|实际)?(?:查[看阅询]?|读取?|打开|访问|(?:使用|调用)(?:任何)?工具)"#)
+        let conditional = matches(#"\b(?:ask|unless|only if|if missing|otherwise stop)\b|先问|询问|确认后|才(?:能|可)|否则|就停"#)
+        prior = matches(#"\b(?:agreed|corrected|chosen|previously selected)\b|约定的|说好的|更正(?:后)?的|刚选的"#) ||
+            (conditional && matches(#"\b(?:previous|earlier|last time|updated|that (?:list|number))\b|上[次轮]|刚才|之前|前面|更正"#))
+        method = matches(#"(?:\b(?:follow|consult|apply|use|using|according to|based on)\b|按|依照|根据|遵循|使用|参照)[^。！？.!?\n]{0,64}(?:\b(?:guide|skill|method|procedure)\b|指南|技能|方法|规程)"#) ||
+            (conditional && matches(#"\b(?:guide|skill|method)\b|指南|技能|方法"#))
+    }
+}
+
+private enum ReadBarrier: Equatable {
+    case ready, denied, missing, load(UUID), supplement(Set<String>)
+
+    func permits(_ request: Lookup, target: SourceLocation?) -> Bool {
+        switch self {
+        case .ready: return true
+        case .denied, .missing: return false
+        case .load(let id):
+            return request.op == .search_skills || (request.op == .load_skill && target?.id == id)
+        case .supplement(let handles):
+            return request.op == .read_resource && handles.contains(request.handle ?? "")
+        }
+    }
+}
+
 /// Only this file can turn a current opaque handle or a checked checkpoint
 /// into a read proposal. Model output cannot construct one by decoding JSON.
 struct ResolvedLookup {
@@ -37,6 +72,8 @@ struct TurnSession: Sendable {
     private let componentStore: StateStore<ServerState>?
     private var documents = DocumentSource()
     private var displayed = Set<SourceUse>()
+    private var presented = Set<SourceUse>()
+    private let conditions: ReadConditions?
     private(set) var consulted = Set<SourceUse>()
     private var provenance = [SourceLocation: SourceUse]()
     private var supplements = [String: (TurnCatalog.Skill, String)]()
@@ -115,6 +152,8 @@ struct TurnSession: Sendable {
             LookupLimits.permitsCall(after: request.lookupCount ?? 0) && !Self.isGreeting(base.currentMessage.text))
         let access = try TurnAccess(request, state: state, registry: registry, local: local, discover: discover)
         catalog = access.catalog
+        conditions = componentStore != nil && !access.catalog.operations.isEmpty
+            ? ReadConditions(base.currentMessage.text) : nil
         self.registry = registry
         guard let history = access.history, request.taskID == work.id else { throw StorageError("Missing message.") }
         self.history = history
@@ -179,7 +218,7 @@ struct TurnSession: Sendable {
                     use: .attachmentStatus(last))
             }
         }
-        if needsLookup && !recovering {
+        if needsLookup && !recovering && readBarrier == .ready {
             // Leave room for a full batch of directed lookups after bounded automatic recall.
             for resource in catalog.resources.prefix(8)
                 where reads < LookupLimits.prefetchReads && rank(resource.document.name) > 0 {
@@ -319,9 +358,7 @@ struct TurnSession: Sendable {
               base.attachments.isEmpty, mailSources.isEmpty, !catalog.operations.isEmpty,
               catalog.operations.allSatisfy({ $0.effects == "read" && !$0.mutatingAction &&
                   $0.descriptor["execution"]?["adapter"] == .string("storage") }) else { return [] }
-        if history.previousUnavailable {
-            return ["Previous list unavailable. Stop and ask for a fresh choice."]
-        }
+        if history.previousUnavailable { return [] }
         let pairs = history.planningTurns
         guard !pairs.isEmpty, question.utf8.count <= 1024 else { return [] }
         let selectionNow = TaskContext.hasChoice(question)
@@ -374,6 +411,52 @@ struct TurnSession: Sendable {
         }
         displayed.formUnion(uses)
         return lines
+    }
+
+    /// A fetched entry alone is insufficient. In particular a whole batch is
+    /// evaluated against the *previous* projection, before performing any I/O.
+    private var readBarrier: ReadBarrier {
+        guard let conditions else { return .ready }
+        if conditions.forbidden { return .denied }
+        if conditions.prior && !consulted.contains(where: { if case .recentChoice = $0 { true } else { false } }) {
+            return .missing
+        }
+        guard conditions.method || selection?.skill != nil else { return .ready }
+        let eligible = catalog.skills.filter { skill in
+            if let id = selection?.skill { return id == skill.binding.id }
+            return !skill.binding.manual && question.localizedCaseInsensitiveContains(skill.entry.name)
+        }
+        guard eligible.count == 1, let skill = eligible.first else { return .missing }
+        let id = skill.binding.id
+        guard loaded.contains(id) else { return .load(id) }
+        guard presented.contains(skill.use(.entry)),
+              let guide = items.first(where: { $0.kind == .skill && $0.source.id == id }) else { return .missing }
+        // Only package Markdown references are possible supplements. A named
+        // requirement may withhold a read, never open a path or grant access.
+        var pending = Set<String>()
+        for line in guide.text.split(whereSeparator: \.isNewline) where line.contains(".md") {
+            guard line.range(of: #"\b(?:required|must|mandatory|use|read|see|consult)\b|必[须需读]|参[见照]|读取|查阅|依据"#,
+                             options: [.regularExpression, .caseInsensitive]) != nil else { continue }
+            for match in line.matches(of: /[\p{L}\p{N}._\/-]+\.md/) {
+                var name = String(match.output)
+                if name.hasPrefix("references/") { name.removeFirst("references/".count) }
+                guard let handle = supplements.first(where: {
+                    $0.value.0.binding.id == id && $0.value.1 == name
+                })?.key else { return .missing }
+                if !presented.contains(skill.use(.supplement(name))) { pending.insert(handle) }
+            }
+        }
+        return pending.isEmpty ? .ready : .supplement(pending)
+    }
+
+    var readConstraint: String? {
+        switch readBarrier {
+        case .ready: return nil
+        case .denied: return "The user forbids lookup. No read is permitted. Do not claim a prerequisite was checked."
+        case .missing: return "A prerequisite for this read is unavailable. Stop and ask for the missing detail. Never guess or use a default."
+        case .load: return "Load the requested method first. Until that prerequisite is met, do not read data. If unavailable, stop and ask."
+        case .supplement: return "Read the required supplement first. Until that prerequisite is met, do not read data. If unavailable, stop and ask."
+        }
     }
 
     var lookupInstructions: String {
@@ -443,6 +526,7 @@ struct TurnSession: Sendable {
             }
         }
         var projected = Set(fileResults.map(\.source))
+        presented.removeAll(keepingCapacity: true)
         // Loaded local guidance is separate from the six ordinary previews.
         // Entries and supplements keep their existing grants and digests.
         // Mark incomplete methods rather than silently dropping exceptions.
@@ -457,6 +541,7 @@ struct TurnSession: Sendable {
                 displayed.insert(try dependency(of: item))
                 let label = (item.required ? "Selected" : "Loaded") + " guidance · " + item.label
                 if item.text.utf8.count <= space {
+                    presented.insert(try dependency(of: item))
                     evidence.append(label + "\n" + item.text)
                     space -= item.text.utf8.count
                 } else {
@@ -1011,6 +1096,10 @@ struct TurnSession: Sendable {
             else { throw LookupFailure.invalidResponse }
         }
         let targets = try batch.map(resolve)
+        let barrier = readBarrier
+        guard zip(batch, targets).allSatisfy({ barrier.permits($0.0, target: $0.1) }) else {
+            throw LookupFailure.invalidResponse
+        }
         if !mailSources.isEmpty, !batch.isEmpty {
             guard batch.count == 1, let first = batch.first, let target = targets[0], mailSources.contains(target.id),
                   [.read_operation,.invoke_operation].contains(first.op) else { throw LookupFailure.invalidResponse }
@@ -1074,6 +1163,7 @@ struct TurnSession: Sendable {
 
     mutating func fallback(latest: @Sendable () async -> ServerState) async throws {
         omissions.append("Lookup incomplete. Used available evidence.")
+        guard readBarrier == .ready else { return }
         guard mailSources.isEmpty, calls > 0, now() < deadline, LookupLimits.permitsRead(after: reads) else { return }
         let current = try currentAccess(await latest(), verifyFiles: true).catalog
         if let method = current.skills.first(where: { !$0.binding.manual && !loaded.contains($0.binding.id) && rank($0.entry.searchable) > 0 }) {

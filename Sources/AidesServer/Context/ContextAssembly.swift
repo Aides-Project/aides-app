@@ -168,6 +168,7 @@ extension TurnSession {
             }
         }
         var instructions = lookup ? lookupInstructions : base.applicationInstructions
+        if let constraint = readConstraint { instructions += "\n" + constraint }
         if plainLocal && !favored.isEmpty {
             instructions += "\nEarlier excerpts are chronological and precede the recent dialogue. They can omit intervening changes. If the requested version is unclear, ask."
         }
