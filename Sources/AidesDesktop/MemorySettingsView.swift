@@ -444,6 +444,7 @@ private struct MemorySettingsPage: View {
             if draft.type != .instruction {
                 if draft.version == 0 && message == nil {
                     TextField(L10n.text("Topic"), text: $editor.noteField(\.topic, for: draft))
+                        .frame(idealWidth: typography.uiSize * 24, maxWidth: .infinity)
                         .desktopInput(.regular, label: ccText("Topic (optional)", "主题（可选）"))
                         .accessibilityIdentifier("memory-topic")
                 } else {

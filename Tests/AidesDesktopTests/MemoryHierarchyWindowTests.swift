@@ -191,6 +191,11 @@ struct MemoryHierarchyWindowTests {
             let start = try #require(control("memory-add"))
             try #require(start.accessibilityPerformPress?() == true)
             try await settle { control("memory-save") != nil }
+            // An unspecified proposal in the shared settings row can otherwise
+            // collapse the editor to the width of the placeholder.
+            let topic = try #require(views(NSTextField.self, in: host).first { $0.isEditable })
+            #expect(topic.bounds.width >= 220)
+            #expect(host.bounds.contains(host.convert(topic.bounds, from: topic)))
             let content = try #require(views(NSTextView.self, in: host).first { $0.isEditable && !$0.isFieldEditor })
             let draft = zh ? "只保留在草稿中" : "Draft only"
             content.insertText(draft, replacementRange: content.selectedRange())
