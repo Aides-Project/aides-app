@@ -61,13 +61,16 @@ struct AreaBackdropTests {
     }
 
     private func click(_ window: NSWindow, at point: NSPoint = NSPoint(x: 6, y: 6)) async throws {
-        for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            let event = try #require(NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-            NSApp.sendEvent(event)
-        }
+        try send(.leftMouseDown, window, point)
+        try send(.leftMouseUp, window, point)
         try await settle()
+    }
+
+    private func send(_ kind: NSEvent.EventType, _ window: NSWindow, _ point: NSPoint) throws {
+        let event = try #require(NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        NSApp.sendEvent(event)
     }
 
     private func descendants(_ view: NSView) -> [NSView] {
@@ -181,6 +184,41 @@ struct AreaBackdropTests {
         #expect(model.page == .installed && model.uninstallIssue == "Pending cleanup")
         try await click(window)
         #expect(fixture.closed == 1 && fixture.actions == 0 && !fixture.shown)
+    }
+
+    private struct ScopedEditor: View {
+        let workspace: Workspace
+        @SwiftUI.State private var draft = ""
+
+        var body: some View {
+            TextField("Draft", text: $draft)
+                .frame(width: 340, height: 180)
+                .modalBackdropDismiss(lease: WorkspaceRouteLease(workspace))
+        }
+    }
+
+    @Test func replacementLeaseRetiresThePressWithoutRemountingTheEditor() async throws {
+        let workspace = workspace()
+        let fixture = Fixture()
+        let window = try await present(fixture) { _ in ScopedEditor(workspace: workspace) }
+        defer { window.close() }
+        let sheet = try #require(window.attachedSheet)
+        let content = try #require(sheet.contentView)
+        let field = try #require(descendants(content).compactMap { $0 as? NSTextField }.first { $0.isEditable })
+        try #require(sheet.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.insertText("草稿", replacementRange: NSRange(location: 0, length: 0))
+        try await settle()
+        let point = NSPoint(x: 6, y: 6)
+        try send(.leftMouseDown, window, point)
+        workspace.deviceID = UUID()
+        try await settle()
+        try send(.leftMouseUp, window, point)
+        try await settle()
+        #expect(window.attachedSheet === sheet && fixture.shown && fixture.closed == 0)
+        #expect(field.window === sheet && field.currentEditor() === editor && editor.string == "草稿")
+        try await click(window)
+        #expect(!fixture.shown && fixture.closed == 1 && fixture.actions == 0)
     }
 
     @Test func centerSettingsFollowTheCurrentBusyState() async throws {

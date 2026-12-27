@@ -11,6 +11,18 @@ extension View {
         }
     }
 
+    /// Replace only the gesture registration when the owning session changes.
+    /// The editor and its draft remain mounted, but a press that started on
+    /// the previous lease cannot dismiss the replacement on mouse-up.
+    func modalBackdropDismiss(lease: WorkspaceRouteLease, disabled: Bool = false,
+                              perform: (@MainActor () -> Void)? = nil) -> some View {
+        background {
+            ModalBackdropAnchor(level: nil, disabled: disabled, action: perform)
+                .id(lease)
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+
     /// Attach to the entire card (including padding), not to the dimming color.
     func modalBackdropCard(level: Int, disabled: Bool = false, perform: @escaping @MainActor () -> Void) -> some View {
         background {
