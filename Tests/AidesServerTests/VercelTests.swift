@@ -119,10 +119,12 @@ struct VercelTests {
             }
             #expect(try fixture.calls().isEmpty)
             let project = try await first.call("project")
+            #expect(project["source"] == .string("Vercel · project"))
             #expect(project["resource"] == .string(selection))
             #expect(project["project"] == .string("sample"))
             #expect(project["summary"]?.list.count == 1)
             let domains = try await first.call("domains")
+            #expect(domains["source"] == .string("Vercel · domains"))
             #expect(domains["items"]?.list.first?["name"] == .string("alpha.test"))
             #expect(domains["next"] == .string("100"))
             #expect(try await first.call("domains", ["cursor": .string("100")])["status"] == .string("empty"))
@@ -157,6 +159,8 @@ struct VercelTests {
         try await fixture { fixture in
             let page = try await fixture.install()
             let week = try await page.call("deployments")
+            #expect(week["source"] == .string("Vercel · deployments"))
+            #expect(week["summary"]?.list.first?["source"] == week["source"])
             #expect(week["timezone"] == .string("UTC"))
             let rows = try #require(week["items"]?.arrayValue)
             #expect(rows.map { $0["state"]?.text } == ["ERROR", "CANCELED", "READY"])
@@ -200,6 +204,7 @@ struct VercelTests {
             }
             #expect(try fixture.calls().allSatisfy { !$0.hasSuffix("/events") })
             let data = try await page.call("events", ["id": .string("dpl_Error")])
+            #expect(data["source"] == .string("Vercel · events"))
             #expect(data["items"]?.list.map { $0["category"]?.text } ==
                     ["missing dependency", "build step", "withheld", "fatal error", "process exit"])
             #expect(try await page.call("events", ["id": .string("dpl_Gone")])["status"] == .string("unavailable"))
@@ -235,6 +240,7 @@ struct VercelTests {
             try await tick()
             let saved = try await service.store.snapshot().components.checkpoint(rule)
             let snapshot = try #require(saved?.committed?.rows["recent"])
+            #expect(snapshot["source"] == .string("Vercel · refresh"))
             #expect(snapshot["items"]?.list.count == 3)
             try fixture.mode("rate")
             try await tick()

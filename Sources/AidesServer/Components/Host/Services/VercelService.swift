@@ -140,7 +140,8 @@ struct VercelAPI: Sendable {
 
     func result(_ rows: [CJ], project: String, status: String? = nil, fields: [String: CJ] = [:]) -> CJ {
         var output = fields
-        output["source"] = .string(ServiceRowText.qualified("Vercel", by: session.route.operation))
+        // Both the result and the view summary use this exact package schema enum.
+        output["source"] = .string("Vercel · " + session.route.operation)
         output["resource"] = .string(resource)
         output["project"] = .string(project)
         output["asOf"] = .string(now.ISO8601Format())
