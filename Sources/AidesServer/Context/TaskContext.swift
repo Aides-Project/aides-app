@@ -78,27 +78,42 @@ struct TaskContext {
         lines(text).contains { if case .choice = $0.0 { true } else { false } }
     }
 
-    // Only a named part of the last structured request can be withdrawn
-    // without crossing a task boundary. Keep the actual withdrawal, and
-    // never remove a field on the strength of a substring or an example.
-    private static func withdrawnField(_ text: String, in prior: ArraySlice<[Message]>) -> String? {
+    // Omit uncertain old fields from the excerpt. Only the user's original
+    // words describe what was cancelled, including previously unstated parts.
+    private static func partialWithdrawal(_ text: String, in prior: ArraySlice<[Message]>) -> Set<String>? {
         guard text.utf8.count <= 320, RecallPolicy.direct(text) == text,
               let match = text.lowercased().wholeMatch(of: /\s*(?:请)?(?:取消|撤回|cancel |revoke )([\p{L}\d -]{1,40})[，,。.！!]\s*(.+)/),
               matches(String(match.2), #"^(?:其[他余]|仍|保留|keep |leave )"#),
               !matches(String(match.2), #"取消|撤回|(?:cancel|revoke)\b|[?？]"#) else { return nil }
         let target = match.1.trimmingCharacters(in:.whitespaces)
-        guard !target.isEmpty else { return nil }
+        let remainder = String(match.2)
+        guard !target.isEmpty, !matches(target, #"所有|整个|全部|任务|\b(?:all|entire|everything|task|job)\b"#) else { return nil }
         for pair in prior.reversed() {
             let user = pair[0]
             guard user.text.utf8.count <= 8192, !endsScope(user.text) else { break }
             let entries = lines(user.text)
-            guard entries.contains(where: { if case .boundary = $0.0 { true } else { false } }) else { continue }
-            let keys = entries.compactMap { entry, line -> String? in
+            let scopes = entries.filter { if case .boundary = $0.0 { true } else { false } }
+            guard let scope = scopes.first else { continue }
+            guard scopes.count == 1, !scope.1.lowercased().contains(target) else { return nil }
+            let fields = entries.compactMap { entry, line -> (key:String,value:String)? in
                 guard case .field(let key) = entry, let colon = line.firstIndex(where:{ ":：".contains($0) }) else { return nil }
                 let value = line[line.index(after:colon)...].trimmingCharacters(in:.whitespaces).lowercased()
-                return key == target || value == target ? key : nil
+                return (key,value)
             }
-            return keys.count == 1 ? keys[0] : nil
+            let keys = Set(fields.map(\.key))
+            guard !keys.isEmpty, keys.count == fields.count else { return nil }
+            let exact = fields.filter { $0.key == target || $0.value == target }
+            if !exact.isEmpty { return exact.count == 1 ? [exact[0].key] : nil }
+            // An explicit reference to an unchanged field stands on its
+            // own, even if the removed option was never in the transcript.
+            if matches(remainder, #"^(?:仍(?:照|按)原|保留原|keep (?:the )?original )"#) {
+                let pinned = keys.filter { remainder.contains($0) }
+                return pinned.count == 1 ? keys.subtracting(pinned) : nil
+            }
+            guard matches(remainder,#"^(?:其[他余]不变|keep the rest|leave the rest unchanged)[。.!！]*$"#),
+                  let head = target.split(separator:" ").first, head.count >= 3, head.count < target.count else { return nil }
+            let possible = fields.filter { $0.value.split(separator:" ").first == head }
+            return possible.count == 1 ? [possible[0].key] : nil
         }
         return nil
     }
@@ -153,8 +168,8 @@ struct TaskContext {
             (choice(query) || matches(query, #"最后|上一个|\blast (?:one|choice|option)\b"#))
         let window = turns.suffix(limit)
         let stopping = endsScope(query)
-        let withdrawal = stopping ? withdrawnField(query,in:window) : nil
-        let current = withdrawal.map { [(Line.correction($0),query)] } ?? lines(query)
+        let withdrawal = stopping ? partialWithdrawal(query,in:window) : nil
+        let current = lines(query)
         if (stopping && withdrawal == nil) || current.contains(where: { if case .boundary = $0.0 { true } else { false } }) || picking {
             return Self(suppressed: hits)
         }
@@ -162,11 +177,11 @@ struct TaskContext {
             if case let .correction(key) = kind { return key }
             return nil
         }
-        let focused = continuing || !edits.isEmpty || matches(query, #"^(?:更正|correction\b)"#) || present
+        let focused = continuing || withdrawal != nil || !edits.isEmpty || matches(query, #"^(?:更正|correction\b)"#) || present
         var relevant = !present || continuing || !edits.isEmpty
         guard focused || !hits.isEmpty else { return result }
 
-        var changed = Set(edits)
+        var changed = withdrawal ?? Set(edits)
         var remaining = budget
         var anchored = false
         var picked = false
@@ -185,11 +200,14 @@ struct TaskContext {
             guard user.text.utf8.count <= 8192 else { break }
             let entries: [(Line,String)]
             if endsScope(user.text) {
-                guard focused, let key = withdrawnField(user.text,in:window[..<i]) else {
+                guard focused, let omitted = partialWithdrawal(user.text,in:window[..<i]) else {
                     if focused { result.suppressed.formUnion(hits) }
                     break
                 }
-                entries = [(.correction(key),user.text)]
+                changed.formUnion(omitted)
+                include(user,user.text,10)
+                result.suppressed.formUnion(pair.map(\.id))
+                continue
             } else {
                 if !focused && !hits.contains(user.id) { continue }
                 entries = lines(user.text)
