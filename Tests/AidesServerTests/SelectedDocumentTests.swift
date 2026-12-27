@@ -6,6 +6,14 @@ import Testing
 @testable import AidesServer
 
 struct SelectedDocumentTests {
+    @Test func previewUsesReceiverWindow() throws {
+        let short = MaterialOptions(query:"Find EQ67",contextLength:4096)
+        let full = MaterialOptions(query:"Find EQ67")
+        #expect(try short.previewBytes() < full.previewBytes())
+        #expect(try short.previewBytes(images:1) < short.previewBytes())
+        #expect(throws: (any Error).self) { try short.previewBytes(images:3) }
+    }
+
     private func sample(_ labels: [String]) throws -> Data {
         var box = CGRect(x: 0, y: 0, width: 412, height: 300)
         let bytes = NSMutableData()

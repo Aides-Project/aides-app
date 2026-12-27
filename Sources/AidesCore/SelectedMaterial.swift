@@ -8,11 +8,27 @@ package struct MaterialOptions: Sendable {
     package let range: String
     package let pixels: Bool
     package let language: String
-    package init(query: String, range: String = "", pixels: Bool = false, language: String = "en-US") {
+    private let remaining: Int
+    package init(query: String, range: String = "", pixels: Bool = false, language: String = "en-US",
+                 contextLength: Int? = nil, existing: [ChatFileAttachment] = []) {
         self.query = String(query.prefix(800))
         self.range = range.trimmingCharacters(in: .whitespacesAndNewlines)
         self.pixels = pixels
         self.language = language
+        // Share the receiver's input and output accounting. Its exact template,
+        // instructions and any other mandatory selections are checked at send.
+        let used = existing.reduce(0) { total, file in
+            total + (file.image == nil ? ContextPurpose.estimatedCost(file.text ?? file.entries?.joined(separator:"\n") ?? "") : 1024)
+        }
+        remaining = ContextPurpose.reply.inputLimit(contextLength:contextLength, local:true) -
+            ContextPurpose.estimatedCost(query) - used - 960
+    }
+
+    package func previewBytes(images: Int = 0) throws -> Int {
+        // Reserve framing and labels, using the non-ASCII rate for excerpts.
+        let bytes = (remaining - images * 1024) * 3 / 2 - 360
+        guard bytes >= 200 else { throw SelectedMaterial.narrow }
+        return min(ChatFileAttachment.maximumFileBytes - 512, bytes)
     }
 
     func positions(maximum: Int, limit: Int) throws -> [Int] {

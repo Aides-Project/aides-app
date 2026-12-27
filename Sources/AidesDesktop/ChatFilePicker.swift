@@ -7,6 +7,7 @@ import Vision
 @MainActor
 enum ChatFilePicker {
     static func select(keeping existing: [ChatFileAttachment], supportsImages: Bool, contentSize: CGFloat, query: String = "",
+                       contextLength: Int? = nil,
                        current: @MainActor () -> Bool = { true }) async throws -> [ChatFileAttachment]? {
         guard existing.count < ChatFileAttachment.maximumCount else { throw ChatAttachmentError.count }
 
@@ -37,7 +38,8 @@ enum ChatFilePicker {
         for url in urls {
             guard current(), parent.isVisible, !Task.isCancelled else { return nil }
             if try await Task.detached(priority: .userInitiated, operation: { try SelectedMaterial.needsReview(url) }).value {
-                guard let options = await chooseRange(url, query: query, supportsImages: supportsImages, parent: parent),
+                guard let options = await chooseRange(url, query: query, supportsImages: supportsImages,
+                                                      contextLength:contextLength, existing:result, parent:parent),
                       current(), parent.isVisible, !Task.isCancelled,
                       let review = try await prepare(url, options: options, parent: parent) else { return nil }
                 excerpts.formUnion(review.files.map(\.id))
@@ -124,6 +126,9 @@ enum ChatFilePicker {
                                    excerpt: Bool = false, photos: [ChatFileAttachment] = []) async -> Bool {
         let alert = NSAlert()
         alert.messageText = excerpt ? L10n.text("Review selected excerpts") : L10n.text("Review recognized text")
+        if excerpt && text.split(separator:"\n").dropFirst().first?.hasPrefix("Line excerpts only.") == true {
+            alert.messageText = L10n.text("Review the shortened selection. Some lines are omitted.")
+        }
         alert.informativeText = name + "\n" + (excerpt
             ? L10n.text("Check the included range and any images. Only reviewed excerpts and selected images go to the local model. Recognition may miss details.")
             : L10n.text("This text-only model will receive the text below. Recognition may miss details. The image stays on this Mac."))
@@ -203,6 +208,7 @@ enum ChatFilePicker {
     }
 
     private static func chooseRange(_ url: URL, query: String, supportsImages: Bool,
+                                    contextLength: Int?, existing: [ChatFileAttachment],
                                     parent: NSWindow) async -> MaterialOptions? {
         let pdf = url.pathExtension.lowercased() == "pdf"
         let alert = NSAlert()
@@ -225,7 +231,8 @@ enum ChatFilePicker {
         alert.accessoryView = stack
         alert.window.initialFirstResponder = range
         guard await confirm(alert, in: parent, action: L10n.text("Review excerpts")) else { return nil }
-        return MaterialOptions(query: query, range: range.stringValue, pixels: supportsImages && pdf && photos.state == .on)
+        return MaterialOptions(query: query, range: range.stringValue, pixels: supportsImages && pdf && photos.state == .on,
+                               contextLength:contextLength,existing:existing)
     }
 
     private static func prepare(_ url: URL, options: MaterialOptions, parent: NSWindow) async throws -> MaterialReview? {

@@ -52,6 +52,9 @@ def export(args):
         src = (HERE / "Materials.swift").read_text()
         if args.classic:
             src = re.sub(r"// BEGIN NEW.*?// END NEW", "", src, flags=re.S)
+        elif args.preview_window is not None and not 512 <= args.preview_window <= 262144:
+            raise SystemExit("Preview window outside supported range.")
+        src = src.replace("__PREVIEW_WINDOW__", str(args.preview_window or "nil"))
     repo = args.repo.resolve()
     if args.archive_revision:
         roots = {Path("/private/tmp")}
@@ -109,6 +112,8 @@ def export(args):
             assert len(samples) == len(cases) * (1 if planning else 2)
             extra = {} if not planning else {"mode": "script" if args.script else "device",
                     "date": time.strftime("%Y-%m-%d %H:%M:%S %Z"), "os": platform.mac_ver()[0]}
+            if materials and not args.classic:
+                extra["previewWindow"] = args.preview_window
             save(args.out, {**extra, "cases": hashlib.sha256((directory / "input.json").read_bytes()).hexdigest(),
                             "revision": revision, "revisionSource": "declared" if args.archive_revision else "git",
                             "samples": samples})
@@ -213,6 +218,7 @@ def main():
         if mode == "materials":
             x.add_argument("--synthetic-dir", type=Path, required=True)
             x.add_argument("--classic", action="store_true", help="Use pre-04b file selection")
+            x.add_argument("--preview-window", type=int, help="Use the selected model's context length in the pre-send review")
         if mode == "plan":
             x.add_argument("--script", type=Path, help="Use fixed protocol replies instead of the on-device model")
         x.add_argument("--out", type=Path, required=True)

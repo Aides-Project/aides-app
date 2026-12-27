@@ -288,6 +288,7 @@
   "PDF text may omit figures or unreadable pages. OCR can be inaccurate. Select specific pages in chat to review them.": "PDF 文字可能缺少图表或无法读取的页面。识别文字可能有误，可在聊天附件中指定页码复核。",
   "Select a local model to read scanned pages.": "请选用本地模型读取扫描页。",
   "Remove this excerpt and its images": "移除此摘录及其图片",
+  "Review the shortened selection. Some lines are omitted.": "请核对缩短后的摘录。部分原文行未包含在内。",
   "Older turns trimmed to fit.": "已按容量裁剪较早的问答。",
   "Import or update component…": "导入或更新组件…",
   "Choose a folder on the host Mac. Only declarative files are supported.": "在托管 Mac 上选择文件夹，仅支持声明式文件。",

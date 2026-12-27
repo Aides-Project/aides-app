@@ -41,7 +41,7 @@ enum MaterialRanking {
             for term in overlap {
                 let frequency = counts[term] ?? 1
                 if frequency == items.count && items.count > 2 { continue }
-                let specific = term.contains(where: \.isNumber) && term.contains(where: \.isLetter)
+                let specific = term.contains { $0.isASCII && $0.isNumber } && term.contains(where: \.isLetter)
                 scores[index,default:0] += (specific ? 6 : 1) / Double(frequency)
             }
         }

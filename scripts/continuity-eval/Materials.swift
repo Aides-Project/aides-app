@@ -58,7 +58,7 @@ struct OfflineMaterialsProbe {
         // BEGIN NEW
         if !row.file.isEmpty {
             let options = MaterialOptions(query: row.ask, range: row.range ?? "", pixels: row.pixels == true,
-                                          language: row.language ?? "en-US")
+                                          language: row.language ?? "en-US", contextLength: __PREVIEW_WINDOW__)
             let review = try await SelectedMaterial.read(url, options: options)
             try #require(review.digest == hash)
             sample.coverage = review.coverage

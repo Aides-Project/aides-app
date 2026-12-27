@@ -7,6 +7,27 @@ public enum ContextKind: String, Codable, CaseIterable, Sendable {
 public enum ContextPurpose: String, Codable, Sendable {
     case reply, lookup, title, summary, extraction, review
 
+    package var outputLimit: Int {
+        switch self {
+        case .reply: 2048
+        case .lookup: 512
+        case .title: 64
+        case .review: 256
+        case .extraction, .summary: 300
+        }
+    }
+
+    package func inputLimit(contextLength: Int?, local: Bool) -> Int {
+        let cap = local ? 65536 : 32768
+        let window = max(512, min(contextLength ?? cap, local ? 262144 : cap))
+        return window - min(window / 4, outputLimit) - min(512, window / 16)
+    }
+
+    package static func estimatedCost(_ text: String) -> Int {
+        let ascii = text.utf8.reduce(0) { $0 + ($1 < 128 ? 1 : 0) }
+        return ascii / 2 + (text.utf8.count - ascii) * 2 / 3 + 16
+    }
+
     public var allowed: Set<ContextKind> {
         switch self {
         case .reply: Set(ContextKind.allCases)

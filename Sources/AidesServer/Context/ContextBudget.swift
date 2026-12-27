@@ -10,9 +10,7 @@ struct ContextBudget {
 
     init(model: ModelProfile, purpose: ContextPurpose) {
         local = model.kind.isLocal
-        let cap = local ? 65536 : 32768
-        let window = max(512, min(model.contextLength ?? cap, local ? 262144 : cap))
-        limit = window - min(window / 4, purpose.outputLimit) - min(512, window / 16)
+        limit = purpose.inputLimit(contextLength: model.contextLength, local: local)
     }
 
     private enum Bucket: Int, CaseIterable {
@@ -27,8 +25,7 @@ struct ContextBudget {
     }
 
     private static func cost(_ text: String) -> Int {
-        let ascii = text.utf8.reduce(0) { $0 + ($1 < 128 ? 1 : 0) }
-        return ascii / 2 + (text.utf8.count - ascii) * 2 / 3 + 16
+        ContextPurpose.estimatedCost(text)
     }
 
     /// An optional display format must never compete with approved evidence.

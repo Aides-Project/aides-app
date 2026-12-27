@@ -611,7 +611,8 @@ struct ChatView: View {
         do {
             if let selected = try await ChatFilePicker.select(
                 keeping: draftAttachments, supportsImages: selectedModel?.acceptsLocalImages == true,
-                contentSize: typography.contentSize, query: draft, current: { captured == turnTarget && canPickFiles }
+                contentSize: typography.contentSize, query: draft, contextLength: selectedModel?.contextLength,
+                current: { captured == turnTarget && canPickFiles }
             ), captured == turnTarget, canPickFiles {
                 draftAttachments = selected
             }

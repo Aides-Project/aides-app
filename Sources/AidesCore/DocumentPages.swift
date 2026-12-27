@@ -94,7 +94,9 @@ package final class DocumentPages {
         guard ContinuousClock.now < deadline else { throw SelectedMaterial.narrow }
         if original.isEmpty { return MaterialVision.rows(lines).joined(separator: "\n") }
         // Keep OCR supplementary. Do not replace a native value with an OCR guess.
-        func compact(_ value: String) -> String { value.filter { !$0.isWhitespace } }
+        func compact(_ value: String) -> String {
+            value.filter { !$0.isWhitespace && !"，。·,；;".contains($0) }
+        }
         let native = compact(original)
         let extra = lines.filter { !native.contains(compact($0.value)) }
         return MaterialVision.rows(extra).joined(separator: "\n")
@@ -133,11 +135,14 @@ package final class DocumentPages {
             guard blanks.count <= 8 else {
                 throw StorageError("Many pages are scans. Select specific PDF pages for recognition.")
             }
-            for i in blanks {
-                recognized[i] = try autoreleasepool { try reader.recognize(reader.render(i), beside: "") }
+            let sparse = (1...count).filter { (1..<100).contains(native[$0]?.utf8.count ?? 0) }
+            for i in blanks + sparse.prefix(8 - blanks.count) {
+                recognized[i] = try autoreleasepool { try reader.recognize(reader.render(i), beside: native[i] ?? "") }
             }
             let start = Date()
-            let hits = try MaterialRanking.hits(options.query, in: (1...count).map { recognized[$0] ?? native[$0] ?? "" })
+            let hits = try MaterialRanking.hits(options.query, in: (1...count).map {
+                (native[$0] ?? "") + "\n" + (recognized[$0] ?? "")
+            })
             reader.timing["search"] = SelectedMaterial.ms(start)
             if count <= 3 { pages = Array(1...count) }
             else if options.query.isEmpty { pages = [1,(count+1)/2,count] }
@@ -158,10 +163,11 @@ package final class DocumentPages {
         draft.coverage = ["\(selection) · p. \(list) / \(count). Only listed pages included. OCR can miss or misread values.",
             options.pixels ? "Use only separate images with the matching version and page number." :
             "Text only. No pixels. Chart heights, colours and spatial relationships are unverified."]
-        let compact = explicit.isEmpty && pages.count > 1
-        if compact {
-            draft.coverage.append("Line excerpts only. Nonconsecutive lines are separate. Select a single page for full text.")
-        }
+        let budget = try options.previewBytes(images: options.pixels ? pages.count : 0)
+        let automatic = explicit.isEmpty && pages.count > 1
+        let bytes = (automatic ? min(budget,3150) : budget) / pages.count
+        guard bytes >= 160 else { throw SelectedMaterial.narrow }
+        var excerpts = false
         for i in pages {
             try autoreleasepool {
                 let original = try native[i] ?? reader.native(i)
@@ -170,13 +176,15 @@ package final class DocumentPages {
                 if let existing = recognized[i] { addition = existing }
                 else if let image { addition = try reader.recognize(image, beside: original) }
                 else { addition = "" }
-                if compact {
-                    let bytes = 3150 / pages.count
+                if automatic || original.utf8.count + addition.utf8.count > bytes {
+                    excerpts = true
                     let added = try preview(addition, options.query, bytes: original.isEmpty ? bytes : bytes/3)
                     let text = try preview(original, options.query, bytes: bytes - added.utf8.count)
                     if !text.isEmpty { draft.text.append("Page \(i) · PDF text layer\n" + text) }
                     if !added.isEmpty { draft.text.append("Page \(i) · OCR, unverified\n" + added) }
-                    if text.isEmpty && added.isEmpty { draft.coverage.append("Page \(i) · No lines fit the preview.") }
+                    if text.isEmpty && added.isEmpty && (!original.isEmpty || !addition.isEmpty) {
+                        throw SelectedMaterial.narrow
+                    }
                 } else {
                     if !original.isEmpty { draft.text.append("Page \(i) · PDF text layer\n" + original) }
                     if !addition.isEmpty { draft.text.append("Page \(i) · OCR, unverified\n" + addition) }
@@ -187,6 +195,9 @@ package final class DocumentPages {
                     draft.images.append(("page \(i)",try MaterialVision.jpeg(image,budget:budget)))
                 }
             }
+        }
+        if excerpts {
+            draft.coverage.insert("Line excerpts only. Nonconsecutive lines are separate. Other lines were omitted.",at:0)
         }
         draft.timing = reader.timing
         return draft

@@ -2,18 +2,6 @@ import AidesCore
 import AidesExecution
 import Foundation
 
-extension ContextPurpose {
-    var outputLimit: Int {
-        switch self {
-        case .reply: 2048
-        case .lookup: 512
-        case .title: 64
-        case .review: 256
-        case .extraction, .summary: 300
-        }
-    }
-}
-
 struct ApprovalExpired: LocalizedError {
     let errorDescription: String?
     init(_ error: any Error) {
