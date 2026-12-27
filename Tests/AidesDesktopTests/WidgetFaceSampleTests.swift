@@ -89,7 +89,10 @@ struct WidgetFaceSampleTests {
         let a = WidgetFaceRow(title: "00:00", value: "84%")
         let b = WidgetFaceRow(title: "04:00", value: "97%")
         #expect(WidgetFaceModel.trendPoints([a, b]) == [84, 97])
+        let face = WidgetFaceModel(title: "Cache", size: .medium, rows: [a, b], trend: [84, 97])
+        #expect(face.accessibilityLabel == "Cache\n00:00\n84%\n04:00\n97%")
         #expect(WidgetFaceModel.trendPoints([b, a]).isEmpty)
+        #expect(WidgetFaceModel.trendPoints([a, .init(title: "04:00", value: "80%", detail: "CPU")]).isEmpty)
         #expect(WidgetFaceModel.trendPoints([a, .init(title: "04:00", value: "2 MB")]).isEmpty)
         #expect(WidgetFaceModel.trendPoints([a, .init(title: "Next", value: "22%")]).isEmpty)
     }

@@ -68,7 +68,8 @@ struct WidgetFaceModel: Equatable, Sendable {
             parts.append(row.value)
             if let detail = row.detail { parts.append(detail) }
         }
-        if !trend.isEmpty {
+        // A derived series is already spoken together with its times and units.
+        if !trend.isEmpty, trend != Self.trendPoints(rows[...]) {
             parts.append(trend.map { $0.formatted() }.joined(separator: ", "))
         }
         return parts.filter { !$0.isEmpty }.joined(separator: "\n")

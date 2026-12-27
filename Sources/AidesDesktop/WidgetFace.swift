@@ -44,34 +44,51 @@ struct WidgetFace<Controls: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    @ViewBuilder private var tools: some View {
+        if let controls {
+            controls
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .fixedSize()
+        }
+    }
+
     private var face: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 if let open {
-                    Button(action: open) { heading.contentShape(.rect) }
-                        .buttonStyle(.plain)
-                        .help(L10n.text("Open view"))
-                        .accessibilityHint(L10n.text("Open view"))
+                    Button(action: open) {
+                        HStack(spacing: 3) {
+                            heading
+                            Image(systemName: "chevron.right").desktopUIFont(.caption).accessibilityHidden(true)
+                        }
+                        .foregroundStyle(palette.link)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.text("Open view"))
+                    .accessibilityHint(L10n.text("Open view"))
                 } else {
                     heading.accessibilityHidden(true)
                 }
-                if let controls {
-                    controls
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.plain)
-                        .fixedSize()
-                }
+                if model.size != .small { tools }
             }
             // Keep the same heading width whether the corner menu is visible or not.
             .padding(.trailing, 28)
             .frame(minHeight: 24)
             .layoutPriority(1)
             WidgetFaceContent(model: model)
+            // Keeping two buttons next to a compact title leaves as little
+            // as one readable character for the widget's identity.
+            if model.size == .small, controls != nil {
+                HStack(spacing: 6) { tools }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
         }
         .multilineTextAlignment(.leading)
         .foregroundStyle(palette.text.color)
         .padding(14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .background(palette.shade.color)
         .clipShape(.rect(cornerRadius: 14))
         .overlay {
@@ -116,12 +133,19 @@ struct WidgetFaceContent: View {
                         listing(detailed: false)
                     }
                     summary(first, chart: false)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: first.value).desktopUIFont(.title3, weight: .semibold, monospacedDigit: true)
+                            .foregroundStyle(palette.link).lineLimit(2).truncationMode(.middle)
+                            .layoutPriority(1)
+                        Text(verbatim: first.title).desktopUIFont(.body).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
         .multilineTextAlignment(.leading)
         .foregroundStyle(palette.text.color)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .leading)
         .clipped()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: model.accessibilityLabel))

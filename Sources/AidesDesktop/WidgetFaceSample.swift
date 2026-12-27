@@ -49,12 +49,13 @@ extension WidgetFaceModel {
     /// clock labels with a common unit can be plotted. Do not draw connections
     /// between the unrelated measurements of a typical summary widget.
     static func trendPoints(_ rows: ArraySlice<WidgetFaceRow>) -> [Double] {
-        guard rows.count >= 2 else { return [] }
+        guard rows.count >= 2, let first = rows.first else { return [] }
         var previous = ""
         var unit: String?
         var points = [Double]()
         for row in rows {
-            guard row.title.wholeMatch(of: /(?:[01][0-9]|2[0-3]):[0-5][0-9]/) != nil, row.title > previous,
+            guard row.detail == first.detail,
+                  row.title.wholeMatch(of: /(?:[01][0-9]|2[0-3]):[0-5][0-9]/) != nil, row.title > previous,
                   let match = row.value.wholeMatch(of: /([+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?)([ %A-Za-z\p{Han}]*)/),
                   let value = Double(match.1.replacingOccurrences(of: ",", with: "")), value.isFinite
             else { return [] }
