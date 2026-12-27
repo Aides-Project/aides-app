@@ -37,7 +37,12 @@ struct AgendaPicker: View {
             open(source.id)
         })
         return DesktopPicker(L10n.text("Source"), selection: selection,
-                             options: choices.map { .init($0.id, $0.label) }, showsLabel: false, allowsReselection: true)
+                             options: choices.map { source in
+                                 let lines = source.label.split(separator: "\n").map(String.init)
+                                 let scope = lines.dropFirst().joined(separator: ", ")
+                                 return DesktopOption(source.id, scope.isEmpty ? source.label : scope,
+                                     detail: scope.isEmpty ? nil : lines.first)
+                             }, showsLabel: false, allowsReselection: true)
             .frame(maxWidth: 360, alignment: .leading)
             .help(current.label)
     }

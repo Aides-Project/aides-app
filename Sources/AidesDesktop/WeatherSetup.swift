@@ -47,8 +47,8 @@ struct OpenMeteoTerms: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(DesktopSecondary())
                 SettingsActions {
-                    Link(L10n.text("Open-Meteo terms"), destination: URL(string: "https://open-meteo.com/en/terms")!)
-                    Link("CC BY 4.0", destination: OpenMeteoAttribution.license)
+                    Link(L10n.text("Open-Meteo terms"), destination: URL(string: "https://open-meteo.com/en/terms")!).desktopLink()
+                    Link("CC BY 4.0", destination: OpenMeteoAttribution.license).desktopLink()
                 }
             }
         }

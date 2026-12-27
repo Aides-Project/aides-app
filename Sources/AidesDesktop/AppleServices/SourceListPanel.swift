@@ -16,6 +16,27 @@ struct SourceList {
     }
 }
 
+/// Picker triggers are single-line and can truncate long names. Preserve the
+/// exact reviewed value in narrow windows without repeating short labels.
+struct SourceSelectionName: ViewModifier {
+    let name: String?
+    @Environment(\.desktopTypography) private var typography
+    @Environment(\.desktopPalette) private var palette
+    @ViewState private var width: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        let style = DesktopPickerStyle(palette: palette, typography: typography, rtl: false)
+        VStack(alignment: .leading, spacing: 6) {
+            content.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            if let name, width > 0,
+               style.idealWidth(DesktopPickerItem(DesktopOption(0, name)), trigger: true) > width {
+                Text(verbatim: name).desktopUIFont(.body)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
 struct SourceListForm: View {
     let list: SourceList
     let finish: (Int?) -> Void
@@ -32,6 +53,7 @@ struct SourceListForm: View {
                                   DesktopOption($0, list.options[$0])
                               }, showsLabel: false)
                     .accessibilityIdentifier("source-list-picker")
+                    .modifier(SourceSelectionName(name: list.options.indices.contains(index) ? list.options[index] : nil))
             }
             if list.options.indices.contains(index) {
                 if list.locked {

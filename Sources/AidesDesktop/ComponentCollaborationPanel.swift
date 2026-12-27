@@ -214,11 +214,11 @@ private struct TravelPlanner: View {
             sourcePicker(title("Inbox","收件箱"), pages:mail, selection:$account)
                 .onChange(of:account) { clearMail() }
             if let mailbox {
-                HStack {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), alignment: .leading)]) {
                     TextField(title("From YYYY-MM-DD", "起日 YYYY-MM-DD"),text:$after).desktopInput()
                     TextField(title("Before YYYY-MM-DD", "止日（不含）YYYY-MM-DD"),text:$before).desktopInput()
-                    Button(title("Find mail", "查邮件")) { launch { try await find(mailbox) } }
                 }.onChange(of:[after,before]) { clearMail() }
+                Button(title("Find mail", "查邮件")) { launch { try await find(mailbox) } }
                 ForEach(messages, id:\.fieldID) { message in
                     Button {
                         launch {
@@ -273,8 +273,17 @@ private struct TravelPlanner: View {
     }
 
     private func sourcePicker(_ label: String, pages: [Value], selection: Binding<String>) -> some View {
-        DesktopPicker(label, selection: selection, options:
-            [.init("", "—")] + pages.map { .init($0.fieldID, client.pagePresentation($0).label) })
+        let options = pages.map { page in
+            let display = client.pagePresentation(page)
+            let details = display.sourceSummary.split(separator: "\n").joined(separator: ", ")
+            let title = details.isEmpty ? client.entryTitle(page) : details
+            return DesktopOption(page.fieldID, title, detail: details.isEmpty ? nil : client.entryTitle(page))
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: label).desktopUIFont(.body)
+            DesktopPicker(label, selection: selection, options: [.init("", "—")] + options, showsLabel: false)
+                .modifier(SourceSelectionName(name: options.first { $0.value == selection.wrappedValue }?.title))
+        }
     }
 
     @ViewBuilder private var location: some View {

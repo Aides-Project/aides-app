@@ -163,11 +163,13 @@ struct ShortcutSelection: View {
 
     var body: some View {
         SourceForm(height: 520) {
-            DesktopPicker(L10n.lookup("Shortcuts") + " " + catalog.version, selection: $selection,
+            Text(verbatim: L10n.lookup("Shortcuts") + " " + catalog.version).desktopUIFont(.callout)
+            DesktopPicker(L10n.lookup("Shortcuts"), selection: $selection,
                           options: [.init(-1, L10n.lookup("Choose a shortcut…"))] + catalog.items.indices.map {
                               DesktopOption($0, catalog.items[$0].name)
-                          })
+                          }, showsLabel: false)
             .accessibilityIdentifier("shortcut-selection")
+            .modifier(SourceSelectionName(name: item?.name))
             .onChange(of: selection) {
                 input = .none
                 output = .none

@@ -91,7 +91,7 @@ final class ApplePhotosAdapter: NSObject, AppleServiceAdapter {
                 let target = try await chooser.album(options, destination: true, expires: request.expires)
                 guard options.contains(target), target.title != source.title else { throw AppleFailure.conflict }
                 destination = target
-                labels.append("→ " + target.title)
+                labels[labels.count - 1] = source.title + " → " + target.title
                 try await request.check()
             }
         }
