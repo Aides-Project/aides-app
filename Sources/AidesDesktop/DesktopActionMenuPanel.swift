@@ -154,6 +154,7 @@ final class DesktopActionMenuAnchor: NSView {
     weak var owner: DesktopActionMenuOwner?
     private(set) var popup: DesktopActionMenuPanel?
     private var render: ((DesktopActionMenuSelection) -> AnyView)?
+    private var focusedKey: (@MainActor (NSEvent) -> Bool)?
     private var style: DesktopPickerStyle?
     private var monitor: Any?
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -175,9 +176,11 @@ final class DesktopActionMenuAnchor: NSView {
     }
 
     func configure(enabled: Bool, style: DesktopPickerStyle,
+                   focusedKey: (@MainActor (NSEvent) -> Bool)? = nil,
                    render: @escaping (DesktopActionMenuSelection) -> AnyView) {
         self.style = style
         self.render = enabled ? render : nil
+        self.focusedKey = enabled ? focusedKey : nil
         if !enabled {
             dismiss()
         } else if let popup {
@@ -262,8 +265,9 @@ final class DesktopActionMenuAnchor: NSView {
     @objc private func windowChanged(_ notification: Notification) { dismiss() }
 
     private func handle(_ event: NSEvent) -> Bool {
-        guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
-              window?.firstResponder === self else { return false }
+        guard window?.firstResponder === self else { return false }
+        if popup == nil, window?.attachedSheet == nil, focusedKey?(event) == true { return true }
+        guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
         switch event.keyCode {
         case 48:
             dismiss()
