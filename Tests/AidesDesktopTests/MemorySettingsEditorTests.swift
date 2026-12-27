@@ -200,6 +200,8 @@ struct MemorySettingsEditorTests {
         editor.receive(snapshot(1, [existing]))
         editor.navigate(.edit(existing.id))
         editor.draft?.value = "Mine"
+        let deadline = Date.now.addingTimeInterval(600)
+        editor.draft?.expires = deadline
         var latest = existing
         latest.version += 1
         latest.value = "Peer"
@@ -209,6 +211,7 @@ struct MemorySettingsEditorTests {
         editor.resolveConflict(keepDraft: true)
         let draft = try #require(editor.draft)
         #expect(draft.version == latest.version && draft.value == "Mine" && !draft.eligible)
+        #expect(draft.expires == deadline)
         #expect(editor.request(.save(draft))?.revision == 2 && editor.dirty)
         editor.receive(snapshot(3, []))
         editor.resolveConflict(keepDraft: true)

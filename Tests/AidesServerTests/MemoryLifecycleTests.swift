@@ -98,6 +98,44 @@ struct MemoryLifecycleTests {
         #expect(!state.context.notes.values.contains { $0.automatic && $0.type == .goal })
         #expect(!state.context.summaries.values.contains { $0.excerpt.contains("普通对话") })
         #expect(state.memorySettings.notes.map(\.id) == [suggestion.id])
+        var legacy = state
+        var preview = suggestion
+        preview.value = String(text.prefix(320))
+        legacy.context.notes[preview.id] = preview
+        #expect(!legacy.memorySettings.notes.contains { $0.id == preview.id })
+        preview.status = .confirmed
+        #expect(throws: (any Error).self) {
+            try legacy.editMemory(.init(legacy.contextRevision ?? 0, .save(preview)), device: f.owner)
+        }
+        var expired = state
+        expired.context.notes[suggestion.id]?.expires = .distantPast
+        var proposal = suggestion
+        proposal.status = .confirmed
+        #expect(throws: (any Error).self) {
+            try expired.editMemory(.init(expired.contextRevision ?? 0, .save(proposal)), device: f.owner)
+        }
+    }
+
+    @Test(arguments: ["本项目的纸张代号是什么？","What is the project paper code?","按第二项继续。","Choose the second paper code."])
+    func independentCurrentFactCanAnswerTheFirstDirectQuestion(_ question: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let note = ContextNote(scope:.chat(f.chat.id),type:.fact,topic:"Paper code",value:"本项目的纸张代号 paper code HY14")
+        try await f.service.store.update { state in
+            try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
+        }
+        let old = try await chat.reply("What is the project paper code?", answer:"HY14")
+        try await f.service.store.update { state in
+            var updated = try #require(state.context.notes[note.id])
+            updated.value = "本项目的纸张代号 paper code WX18"
+            try state.editMemory(.init(state.contextRevision ?? 0, .save(updated)),device:f.peer)
+        }
+        let next = try await chat.reply(question)
+        let text = try next.plan.input.reviewableText()
+        #expect(!text.contains("HY14"))
+        #expect(!next.plan.input.history.contains { $0.sourceMessageID == old.claim.run.id })
+        #expect(text.contains("WX18") == (question.hasSuffix("？") || question.hasSuffix("?")))
     }
 
     @Test(arguments: [true, false])
