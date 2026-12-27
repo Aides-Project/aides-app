@@ -12,7 +12,7 @@ enum DecisionRelation: String {
 }
 
 enum DecisionResponse {
-    case adopt, undo(Int)
+    case adopt, reply, undo(Int)
 
     /// Only a complete, unqualified user response links adjacent turns.
     /// An excerpt, a quotation or a conditional must speak for itself.
@@ -20,13 +20,18 @@ enum DecisionResponse {
         guard text.utf8.count <= 128 else { return nil }
         let line = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard line.contains("撤") || line.contains("建议") || line.contains("undo ") ||
-              line.hasPrefix("i ") || line.hasPrefix("we ") else { return nil }
+              line.contains("your ") else { return nil }
         if line.wholeMatch(of: /(?:(?:我|我们)?(?:接受|采纳)你的建议|(?:i|we) (?:accept|adopt) your (?:suggestion|recommendation|proposal))[。.!！]?/) != nil {
             self = .adopt
         } else if line.wholeMatch(of: /(?:(?:请)?撤[销回](?:上次|最后一次|上一次|刚才的)(?:修改|改动|更正)|(?:please )?undo (?:the )?(?:last|previous) (?:change|revision))[。.!！]?/) != nil {
             self = .undo(1)
         } else if line.wholeMatch(of: /(?:(?:请)?撤[销回](?:最后|前|上)[两二2]次(?:修改|改动|更正)|(?:please )?undo (?:the )?last (?:two|2) (?:changes|revisions))[。.!！]?/) != nil {
             self = .undo(2)
+        } else if line.contains(/你的建议|\byour (?:suggestion|recommendation|proposal)\b/),
+                  RecallPolicy.direct(text) == text {
+            // A direct reference may accept, qualify or reject a proposal.
+            // Preserve the relationship, not a guessed outcome.
+            self = .reply
         } else { return nil }
     }
 }
@@ -46,7 +51,7 @@ extension TaskContext {
             var group: [(Message, DecisionRelation?)]
             let field: String?
             switch response {
-            case .adopt:
+            case .adopt, .reply:
                 // Retain the actual proposal and its request as an unverified
                 // pair. Do not convert assistant text into a user value.
                 guard Self.adjacentResponse(answer, reply: decision),
@@ -58,7 +63,9 @@ extension TaskContext {
                 guard (query.identifiers.count == 1 && (query.identifierSupport(in: request.text) ?? 0) > 0) ||
                         (!query.hasIdentifier && query.coversSubject(shared) &&
                             (ranked.contains(request.id) || recent.contains(request.id))) else { return }
-                group = [(request, nil), (answer, nil), (decision, .adoption)]
+                let relation: DecisionRelation?
+                if case .adopt = response { relation = .adoption } else { relation = nil }
+                group = [(request, nil), (answer, nil), (decision, relation)]
                 field = nil
             case .undo(let count):
                 let users: [Message]
@@ -95,6 +102,7 @@ extension TaskContext {
         var next: Int?
         let ids = Set(group.map { $0.0.id })
         var updated = quotes.filter { !ids.contains($0.original.id) }
+        var compact = [Quote]()
         for (message, relation) in group {
             guard let pair = history.localPairs[message.id], !pair.usesMemory,
                   pair.updatedUserText == nil, pair.updatedAssistantText == nil,
@@ -102,16 +110,40 @@ extension TaskContext {
                   let order = history.order[message.id], next == nil || next == order,
                   history.keyed?.range.contains(order) != false else { return }
             next = order + (message.role == .user && !ids.contains(pair.reply) ? 2 : 1)
-            if recent.contains(message.id) { continue }
             let position = message.role == .assistant ? "task/pair" : "task"
+            let quote = Quote(original: message, text: message.text, score: 10, position: position, relation: relation)
+            if recent.contains(message.id) { compact.append(quote); continue }
             let source = SourceLocation(message.id, version: pair.revision, position: position)
             guard history.taskSource(source)?.message.text == message.text else { return }
-            updated.append(Quote(original: message, text: message.text, score: 10,
-                                 position: position, relation: relation))
+            updated.append(quote)
         }
         guard updated.count <= 6, updated.reduce(0, { $0 + $1.text.utf8.count }) <= Self.budget else { return }
+        if compact.count == group.count { compactDecision = compact }
         quotes = updated
         retained.formUnion(ids.intersection(recent))
         suppressed.formUnion(ids)
+    }
+
+    /// Prepare only a fallback for the *same* checked recent turns. The
+    /// fitter may use it if it had to remove the entire protected group.
+    func compactEvidence(_ question: String, in history: ChatHistory, recent: Set<UUID>,
+                         dated: Bool) -> [PlanDependencies.CompactEntry] {
+        let group = compactDecision.isEmpty
+            ? Self.authoredRevision(question, turns: history.taskTurns).map { Quote(original: $0, text: $0.text, score: 10) }
+            : compactDecision
+        guard !group.isEmpty else { return [] }
+        let ids = Set(group.map(\.original.id))
+        guard ids.isSubset(of: recent), retained.isSubset(of: ids) else { return [] }
+        var result = [PlanDependencies.CompactEntry]()
+        for quote in group {
+            let message = quote.original
+            guard let pair = history.localPairs[message.id], pair.updatedAssistantText == nil,
+                  recent.contains(pair.reply) else { return [] }
+            let source = SourceLocation(message.id, version: pair.revision, position: quote.position)
+            guard let checked = history.taskSource(source), checked.message.role == message.role,
+                  checked.message.text == message.text, quote.text == message.text else { return [] }
+            result.append((source, message.text, quote.label(dated: dated), message.role, checked.choice))
+        }
+        return result
     }
 }

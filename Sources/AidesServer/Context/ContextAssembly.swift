@@ -154,22 +154,13 @@ extension TurnSession {
                         }
                     }
                 }
+                if !gap { task.retainDecisions(question, in: history, recent: recentIDs, ranked: ranked) }
                 retained = task.retained
                 if !gap, recent.count >= 4, task.quotes.isEmpty, ranked.isEmpty {
-                    let originals = TaskContext.authoredRevision(question, turns: history.taskTurns)
-                    let ids = Set(originals.map(\.id))
-                    if !ids.isEmpty, ids.isSubset(of: recentIDs), retained.isSubset(of: ids) {
-                        let checked = originals.compactMap { user -> (SourceLocation, String, String)? in
-                            guard let pair = history.localPairs[user.id], pair.updatedAssistantText == nil,
-                                  recentIDs.contains(pair.reply) else { return nil }
-                            let source = SourceLocation(user.id, version: pair.revision, position: "task")
-                            guard history.taskSource(source)?.message.text == user.text else { return nil }
-                            return (source, user.text, HistoryExcerpt.label(for:user, partial:false, dated:dated))
-                        }
-                        if checked.count == originals.count {
-                            retained = ids
-                            dependencies.authored = checked
-                        }
+                    let compact = task.compactEvidence(question, in: history, recent: recentIDs, dated: dated)
+                    if !compact.isEmpty {
+                        retained = Set(compact.map { $0.source.id })
+                        dependencies.authored = compact
                     }
                 }
                 if !gap, recent.count > 2 {
@@ -200,7 +191,7 @@ extension TurnSession {
                 let source = SourceLocation(message.id, version: pair.revision, position: quote.position)
                 guard let checked = history.taskSource(source) else { continue }
                 quotes[source] = .taskQuote(source, message.role, message.text, checked.choice)
-                let label = HistoryExcerpt.label(for: message, partial: quote.text != message.text, dated: dated)
+                let label = quote.label(dated: dated)
                 candidates.append(.init(kind: .history, source: source, scope: .chat(request.scope.chatID),
                                         label: label, text: quote.text, score: quote.score))
             }

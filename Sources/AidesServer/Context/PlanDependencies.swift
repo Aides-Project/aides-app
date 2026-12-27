@@ -52,9 +52,10 @@ struct PlanDependencies: Sendable {
     var mandatory = Set<SourceUse>()
     var blocks = [String: Set<SourceUse>]()
     var history = [UUID: SourceUse]()
-    // A smaller rendering of the same checked, recent user originals. The
-    // dormant copy is neither a new grant nor an independent search result.
-    var authored: [(source: SourceLocation, text: String, label: String)] = []
+    // A smaller rendering of the same checked, recent originals. A
+    // proposal retains its role and the original pair dependency.
+    typealias CompactEntry = (source: SourceLocation, text: String, label: String, role: MessageRole, choice: UUID?)
+    var authored = [CompactEntry]()
 
     mutating func compactTask(in input: ModelContext, trace: inout ContextTrace,
                               budget: ContextBudget? = nil) -> ModelContext {
@@ -73,11 +74,15 @@ struct PlanDependencies: Sendable {
             .prioritizing(citations: Set(keys), messages: [])
         guard budget?.accommodates(compact) != false else { return input }
         for (quote, original) in zip(quotes, authored) {
-            blocks[quote.citation] = [.taskQuote(original.source, .user, original.text, nil)]
+            blocks[quote.citation] = [.taskQuote(original.source, original.role, original.text, original.choice)]
             trace.sources.append(.init(id: quote.citation, kind: .history,
                 location: original.source, label: original.label))
         }
-        trace.omissions.append("Retained the user's task and revisions without the assistant replies.")
+        if authored.contains(where: { $0.role == .assistant }) {
+            trace.omissions.append("Optional context trimmed to fit.")
+        } else {
+            trace.omissions.append("Retained the user's task and revisions without the assistant replies.")
+        }
         return compact
     }
 
