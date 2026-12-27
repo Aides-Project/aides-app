@@ -52,7 +52,8 @@ enum ChatFilePicker {
             guard current(), parent.isVisible, parent.attachedSheet == nil, !Task.isCancelled else { return nil }
             let alert = NSAlert()
             alert.messageText = L10n.text("Review recognized text")
-            alert.informativeText = L10n.text("This text-only model will receive the text below. Recognition may miss details. The image stays on this Mac.")
+            alert.informativeText = result[index].name + "\n" +
+                L10n.text("This text-only model will receive the text below. Recognition may miss details. The image stays on this Mac.")
             let viewer = NSScrollView(frame: NSRect(x: 0, y: 0, width: 360, height: 180))
             viewer.hasVerticalScroller = true
             let view = NSTextView(frame: viewer.contentView.bounds)
@@ -126,7 +127,7 @@ private struct AttachmentHistoryAccessory: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             DesktopPicker(L10n.text("Attachment history"), selection: $history.choice,
-                          options: history.options, showsLabel: false)
+                          options: history.options)
             Text(L10n.text("If kept, paired devices can reopen the images and text you send. Folders are excluded."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal: false, vertical: true)
