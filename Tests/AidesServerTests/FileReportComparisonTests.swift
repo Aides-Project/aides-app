@@ -157,6 +157,63 @@ struct FileReportComparisonTests {
         #expect(latest.agentReceipts(claim.run.id).allSatisfy { $0.1["preview"] == nil })
     }
 
+    @Test func literalFileUsesOnlyTheSelectedFolder() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let store = f.service.store
+        let registry = ComponentRegistry(workspace:f.service.host.directory,testImports:true)
+        let area = try #require(f.chat.areaID)
+        let folders = ["Visible","Other"].map { f.root.appending(path:$0) }
+        for folder in folders { try Self.report(folder.lastPathComponent, at:folder) }
+        let connectors = try await store.update { state in
+            try registry.install(Self.archive(),state:&state)
+            let key = try #require(state.installed?.keys.first)
+            try registry.install(LocalImport(at: ComponentTests.library),state:&state)
+            let library = try #require(state.installed?.keys.first { $0 != key })
+            state.components.areaMembers = [area:[key,library]]
+            let copy = ComponentBinding(area:area,component:library,kind:.connector,entry:"documents")
+            try state.bind(copy)
+            let data = try Data(contentsOf:folders[1].appending(path:"Report.pdf"))
+            let doc = LibraryDocument(binding:copy.id,name:"Report.pdf",digest:LocalImport.digest(data),version:1)
+            try LocalImport.makeDirectory(registry.file(doc.id).deletingLastPathComponent())
+            try data.write(to:registry.file(doc.id))
+            state.documents = [doc]
+            return try folders.map { folder in
+                try Self.bind(folder,label:folder.lastPathComponent,state:&state,registry:registry,installation:key,area:area)
+            }
+        }
+        let state = await store.snapshot()
+        var choice = TurnSelection(revision:state.contextRevision ?? 0)
+        choice.modelID = f.model.id
+        choice.lookup = false // The local picker doesn't expose the cloud lookup toggle.
+        choice.approved = [connectors[0].id]
+        let input = NewMessage(text:"Read Report.pdf page 1.",modelID:f.model.id,approveCloud:false,
+            cloudPreferenceRevision:nil,computerObservation:nil,attachments:nil,
+            toolkitResourceID:nil,toolkitMailAccountID:nil,selection:choice)
+        _ = try await f.service.message(in:f.chat.id,input:input,deviceID:f.owner)
+        let claim = try #require(try await store.claimQueuedReply())
+        let snapshot = await store.snapshot()
+        let request = try #require(snapshot.context.requests[claim.run.id])
+        try request.validateFormat()
+        let basis = try #require(request.basis)
+        #expect(basis.isolated && basis.notes.isEmpty && basis.documents.isEmpty && basis.workspaceRead == nil)
+        #expect(basis.selectedConnectors == choice.approved)
+        let gateway = OperationGateway(registry:registry)
+        let (_,catalog) = try gateway.runCatalog(for:request,in:snapshot,local:true,checking:nil)
+        #expect(catalog.resources.isEmpty && catalog.skills.isEmpty)
+        #expect(Set(catalog.operations.map(\.binding.id)) == [connectors[0].id])
+        #expect(Set(catalog.operations.map(\.id)) == ["files","inspect"])
+        await #expect(throws:(any Error).self) {
+            try await gateway.invokeAgent(store:store,request:request,binding:connectors[1],
+                                          operation:"files",input:.object([:]),host:f.service.host)
+        }
+        try await store.update { $0.detach([connectors[0].id]) }
+        await #expect(throws:(any Error).self) {
+            try await gateway.invokeAgent(store:store,request:request,binding:connectors[0],
+                                          operation:"files",input:.object([:]),host:f.service.host)
+        }
+    }
+
     @Test(arguments:[false,true])
     func ambiguousUnlessBothDistinctSourcesAreChosen(_ selected:Bool) async throws {
         let f = try await OperationFixture()

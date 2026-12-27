@@ -82,25 +82,11 @@ struct GitChatTests {
             "locales/en.json":Data(#"{"title":"Repository"}"#.utf8)])
     }
 
-    @Test(arguments: ["status", "diff"])
-    func localTurnReadAndNavigation(_ name: String) async throws {
-        let repo = try Repository()
-        defer { repo.remove() }
-        try repo.write("one.txt", "before\n")
-        try repo.git("add", "--", "one.txt")
-        try repo.git("commit", "-m", "base")
-        try repo.write("one.txt", "middle\n")
-        try repo.git("add", "--", "one.txt")
-        try repo.write("one.txt", "synthetic new line\n")
-        try repo.write(".env", "do not disclose")
-        let f = try await OperationFixture()
-        defer { f.cleanup() }
-        let service = f.service
-        let registry = ComponentRegistry(workspace: service.host.directory)
+    private func install(_ repo: Repository, _ f: OperationFixture, _ registry: ComponentRegistry) async throws -> (UUID, UUID) {
         try LocalImport.makeDirectory(registry.data)
         let area = try #require(f.chat.areaID)
         let package = archive()
-        let (binding, page) = try await service.store.update { state -> (UUID, UUID) in
+        return try await f.service.store.update { state -> (UUID, UUID) in
             var board = DeviceBoard()
             board.host = f.owner
             board.profiles = [DeviceProfile(f.owner, alias: "Host", enabled: true)]
@@ -119,6 +105,58 @@ struct GitChatTests {
                 "entry":.string("panel"), "connector":.id(binding)]), registry:registry)
             return (binding, try #require(state.bindings?.last?.id))
         }
+    }
+
+    @Test func literalRepositoryReadCannotCreatePermission() async throws {
+        let repo = try Repository()
+        defer { repo.remove() }
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let registry = ComponentRegistry(workspace: f.service.host.directory)
+        let (binding, _) = try await install(repo, f, registry)
+        let snapshot = await f.service.store.snapshot()
+        let cloud = ModelProfile(name: "Cloud", kind: .openAI, endpoint: "", model: "test", connectionID: UUID())
+        let question = "Check the diff for one.txt."
+        for (text, selected, model) in [(question, false, f.model), (question, true, cloud),
+                (question + " Do not use any tools.", true, f.model),
+                (question + " Don't read it yet.", true, f.model)] {
+            var state = snapshot
+            let user = Message(text, role: .user)
+            var chat = f.chat
+            chat.messages.append(user)
+            state.app.chats = [chat]
+            let work = Run(chatID: chat.id, input: user, modelID: model.id,
+                           authority: .frozen(cutoff: state.app.revision), approvedCloud: !model.kind.isLocal)
+            var choice = TurnSelection(revision: state.contextRevision ?? 0)
+            choice.modelID = model.id
+            choice.lookup = true
+            choice.approved = selected ? [binding] : []
+            var request = ContextRequest(scope: try state.resolve(chat), deviceID: f.owner, taskID: work.id,
+                origin: user.id, modelID: model.id, connectionID: model.connectionID,
+                credentialRevision: nil, preferenceRevision: 0, cutoff: state.app.revision, selection: choice)
+            try request.freeze(work: work, model: model, in: state)
+            let basis = try #require(request.basis)
+            #expect(basis.operationGrants == nil && basis.selectedConnectors == nil)
+            #expect(basis.notes.isEmpty && basis.documents.isEmpty && basis.workspaceRead == nil)
+        }
+    }
+
+    @Test(arguments: ["status", "diff"])
+    func localTurnReadAndNavigation(_ name: String) async throws {
+        let repo = try Repository()
+        defer { repo.remove() }
+        try repo.write("one.txt", "before\n")
+        try repo.git("add", "--", "one.txt")
+        try repo.git("commit", "-m", "base")
+        try repo.write("one.txt", "middle\n")
+        try repo.git("add", "--", "one.txt")
+        try repo.write("one.txt", "synthetic new line\n")
+        try repo.write(".env", "do not disclose")
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = f.service
+        let registry = ComponentRegistry(workspace: service.host.directory)
+        let (binding, page) = try await install(repo, f, registry)
         let latest: @Sendable () async -> ServerState = { await service.store.snapshot() }
         var choice = TurnSelection(revision: await latest().contextRevision ?? 0)
         choice.lookup = true
