@@ -20,8 +20,7 @@ struct HomeOverviewTask: Sendable {
         guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
               !value.isEmpty, value.count <= 96, value.utf8.count <= 256,
               UUID(uuidString: value) == nil, CloudBoundary.classify(value) == .ordinary,
-              value.rangeOfCharacter(from: .controlCharacters) == nil,
-              value.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\@<>\n\r")) == nil
+              value.range(of: #"[\p{C}@/\\<>]"#, options: .regularExpression) == nil
         else { return nil }
         return value
     }
@@ -36,11 +35,21 @@ extension ServerState {
     }
 
     func homeOverviewValid(_ tasks: [HomeAgentTaskReference], device: UUID, now: Date) -> Bool {
-        tasks.allSatisfy { pin in
+        var checked: [UUID: HomeAgentTaskReference] = [:]
+        return tasks.allSatisfy { pin in
+            if let prior = checked[pin.taskID] { return prior == pin }
+            checked[pin.taskID] = pin
             guard let offset = homeRunOffset(pin.taskID), runs[offset].chatID == pin.chatID,
                   runs[offset].inputMessageID == pin.messageID else { return false }
             return homeOverviewTask(at: offset, device: device, now: now)?.reference == pin
         }
+    }
+
+    func homeOverviewDeviceName(_ id: UUID) -> String? {
+        let alias = devices?.aliases?.first { $0.id == id }?.value
+            ?? devices?.profiles.first { $0.id == id }?.alias
+        let fallback = app.devices.first { $0.id == id }?.name
+        return HomeOverviewTask.label(alias?.isEmpty == false ? alias : fallback)
     }
 
     /// Resolve the accepted input and the initiating device again even when a
@@ -94,16 +103,12 @@ extension ServerState {
             }
         }
 
-        func deviceName(_ id: UUID) -> String? {
-            let alias = devices?.aliases?.first { $0.id == id }?.value
-            return HomeOverviewTask.label(alias ?? app.devices.first { $0.id == id }?.name)
-        }
         let title = HomeOverviewTask.label(chat.title)
         let area = HomeOverviewTask.label(app.areas.first { $0.id == scope.areaID }?.name)
         let project = HomeOverviewTask.label(app.projects.first { $0.id == scope.projectID }?.name)
-        let origin = deviceName(request.deviceID)
-        let target = request.deviceTurn?.target.flatMap(deviceName)
-        let proof = [
+        let origin = homeOverviewDeviceName(request.deviceID)
+        let target = request.deviceTurn?.target.flatMap(homeOverviewDeviceName)
+        let proof: [String] = [
             workspaceID.uuidString, device.uuidString, run.id.uuidString, run.chatID.uuidString,
             run.inputMessageID.uuidString, run.inputDigest, run.status.rawValue,
             String(Int(run.updatedAt.timeIntervalSince1970)), request.attemptID?.uuidString ?? "",

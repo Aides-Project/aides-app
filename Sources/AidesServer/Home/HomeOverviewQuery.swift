@@ -30,6 +30,11 @@ struct HomeOverviewQuery {
         }
         let text = body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         func has(_ phrases: String...) -> Bool { phrases.contains { text.contains($0) } }
+        if ["write ", "translate ", "draft ", "rewrite ", "compose ", "写一", "翻译", "帮我写", "起草", "改写"]
+            .contains(where: { text.hasPrefix($0) }) {
+            focus = .general
+            return
+        }
         fromDevice = has("from ", "initiated by", "started by", "来自", "发起")
         if ["ok", "okay", "yes", "sure", "go ahead", "do it", "approve", "approve it",
             "好", "可以", "好的", "同意", "确认", "通过", "执行", "批准", "就这样", "继续吧"].contains(text)
@@ -69,7 +74,7 @@ struct HomeOverviewQuery {
                             "卡住", "先做", "先看", "先处理", "优先", "该做什么")
         if attention, !statuses.isEmpty { statuses.insert(.waiting) }
         recent = has("just ", "recent", "last 24 hours", "刚", "最近", "过去24小时", "过去 24 小时")
-        let progress = exact || !statuses.isEmpty || has("task", "status", "progress", "device", "work from", "what changed",
+        let progress = !statuses.isEmpty || has("task", "status", "progress", "device", "work from", "what changed",
             "working on", "how is", "how's", "how’s", "what about", "任务", "进度", "进展", "状态", "设备", "怎么样", "变化")
         if !statuses.isEmpty { focus = .progress }
         else if attention { focus = .review }
@@ -133,6 +138,7 @@ struct HomeOverviewPage: Sendable {
     var hasMore = false
     var recent = false
     var continuation = false
+    var status: WorkStatus?
 
     init(_ focus: Focus, rows: [HomeOverviewRow] = []) {
         self.focus = focus
@@ -199,6 +205,7 @@ extension ServerState {
         }
 
         var page = HomeOverviewPage(query.focus)
+        if query.statuses.count == 1 { page.status = query.statuses.first }
         page.recent = query.recent
         page.continuation = continuation
         func include(_ candidate: HomeOverviewRow) -> Bool {
@@ -219,11 +226,13 @@ extension ServerState {
         // message. A run waiting for input must also have a visible Home
         // source, never resurrect muted, dismissed, or snoozed reviews.
         let earliest = now.addingTimeInterval(-86_400)
+        let matches = query.terms.isEmpty ? nil : HomeOverviewNames(in: self)
         let offsets = runs.indices.filter { offset in
             let run = runs[offset]
             return (query.statuses.isEmpty || query.statuses.contains(run.status))
                 && (!query.recent || (earliest...now).contains(run.updatedAt))
                 && !seenTasks.contains(run.id)
+                && (matches?.mayMatch(query, run: run, request: context.requests[run.id]) ?? true)
         }.sorted { a, b in
             runs[a].updatedAt == runs[b].updatedAt ? a > b : runs[a].updatedAt > runs[b].updatedAt
         }
@@ -235,5 +244,33 @@ extension ServerState {
             if !include(.init(item: item, task: task)) { break }
         }
         return page
+    }
+}
+
+/// Use cheap names only to rule out unrelated runs before checking input
+/// digests. Every remaining result must pass the full task and label checks.
+private struct HomeOverviewNames {
+    private var chats: [UUID: [String]] = [:]
+    private var devices: [UUID: String] = [:]
+
+    init(in state: ServerState) {
+        var areas: [UUID: String] = [:]
+        var projects: [UUID: Project] = [:]
+        for area in state.app.areas { areas[area.id] = area.name }
+        for project in state.app.projects { projects[project.id] = project }
+        for chat in state.app.chats where chat.archivedAt == nil {
+            let project = chat.projectID.flatMap { projects[$0] }
+            let area = (chat.areaID ?? project?.areaID).flatMap { areas[$0] }
+            chats[chat.id] = [chat.title, project?.name, area].compactMap { $0 }
+        }
+        for device in state.app.devices { devices[device.id] = state.homeOverviewDeviceName(device.id) }
+    }
+
+    func mayMatch(_ query: HomeOverviewQuery, run: Run, request: ContextRequest?) -> Bool {
+        guard let request, var names = chats[run.chatID] else { return false }
+        let origin = devices[request.deviceID]
+        if let origin { names.append(origin) }
+        if let id = request.deviceTurn?.target, let target = devices[id] { names.append(target) }
+        return query.matches(names, origin: origin)
     }
 }

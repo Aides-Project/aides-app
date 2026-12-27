@@ -22,7 +22,22 @@ extension HomeOverviewPage {
         if rows.isEmpty {
             if continuation { return [zh ? "没有更多可核实的匹配项。" : "There are no more verified matches."] }
             if focus == .review {
-                return [zh ? "当前可核实的匹配事项中，有 0 项待你处理。" : "There are 0 matching items waiting for your input."]
+                return [zh ? "当前有 0 项匹配的待办。" : "There are 0 matching items waiting for your input."]
+            }
+            if let status {
+                let what: String
+                switch status {
+                case .running: what = zh ? "运行中的任务" : "running tasks"
+                case .queued: what = zh ? "排队中的任务" : "queued tasks"
+                case .scheduled: what = zh ? "已安排的任务" : "scheduled tasks"
+                case .completed: what = zh ? "已生成的回复" : "finished replies"
+                case .failed: what = zh ? "失败的任务" : "failed tasks"
+                case .cancelled: what = zh ? "已取消的任务" : "canceled tasks"
+                case .waiting, .waitingApproval: what = zh ? "待确认的事项" : "pending decisions"
+                }
+                let period = recent ? (zh ? "过去 24 小时内，" : " in the last 24 hours") : ""
+                return [zh ? "\(period)我能查看的范围内没有匹配的\(what)。"
+                    : "I found no matching \(what)\(period) in the tasks I can check."]
             }
             return [zh ? "在当前可查看的任务中找不到匹配进度。可以提供任务名或发起设备名称。"
                 : "I found no matching status in the tasks I can check. Try a task title or the name of the originating device."]
@@ -79,8 +94,9 @@ extension HomeOverviewPage {
         // Connector and rule labels can be supplied by outside services.
         let names = forModel ? [] : item.sourceNames.prefix(3).compactMap { HomeOverviewTask.label($0) }
         let label = names.isEmpty ? "" : " (\(names.joined(separator: zh ? "、" : ", ")))"
-        let queue = item.blockedCount == 0 ? "" : (zh ? "另有 \(item.blockedCount) 项任务在后面排队。" :
-            " Another \(item.blockedCount) task(s) are queued behind it.")
+        let englishQueue = item.blockedCount == 1 ? " One task is queued behind it." :
+            " Another \(item.blockedCount) tasks are queued behind it."
+        let queue = item.blockedCount == 0 ? "" : (zh ? "另有 \(item.blockedCount) 项任务在后面排队。" : englishQueue)
         switch item.kind {
         case .meeting:
             guard let date = item.eventDate else { break }
