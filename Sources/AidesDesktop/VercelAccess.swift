@@ -113,6 +113,10 @@ struct VercelConsent: View {
                 draft.scopeText = selected.sorted().joined(separator:", ")
             })).toggleStyle(.switch).accessibilityIdentifier("vercel." + scope)
                 .disabled(scope == "events.read" && !draft.scopes.contains("deployments.read"))
+            if scope == "events.read", !draft.scopes.contains("deployments.read") {
+                Text(ccText("Allow deployment reads first to select events.", "先允许读取部署，才能选择读取部署事件。"))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            }
         }
     }
 }

@@ -86,6 +86,17 @@ struct VercelTarget {
         }
     }
 
+    // Validate only a nonempty edited field. Use the same parser as the
+    // final selection without treating unfinished sibling fields as errors.
+    func invalid(_ key: WritableKeyPath<VercelTarget, String>) -> Bool {
+        guard !self[keyPath: key].isEmpty else { return false }
+        var isolated = self
+        if key != \.team { isolated.team = "team_1" }
+        if key != \.project { isolated.project = "prj_1" }
+        if key != \.domain { isolated.domain = "" }
+        return isolated.resource == nil
+    }
+
     var resource: String? {
         let value = team + "/" + project + (domain.isEmpty ? "" : "/" + domain)
         guard let selected = VercelSelection(value), selected.team == team, selected.project == project,
@@ -122,9 +133,16 @@ struct VercelResourcePicker: View {
 
     private func field(_ key: WritableKeyPath<VercelTarget, String>, _ label: String, _ prompt: String) -> some View {
         let input = Binding<String>(get: { target[keyPath: key] }, set: { draft.updateVercelTarget(key, to: $0) })
-        return DesktopEditableField(label, text: input, placeholder: prompt, onRevert: { [old = draft] in
-            draft.revertResourceEdit(to: old)
-        })
+        return VStack(alignment: .leading, spacing: 4) {
+            DesktopEditableField(label, text: input, placeholder: prompt, onRevert: { [old = draft] in
+                draft.revertResourceEdit(to: old)
+            })
+            if target.invalid(key) {
+                let example = key == \.domain ? "app.example.com" : key == \.team ? "team_123" : "prj_123"
+                Text(ccText("Check the format, for example \(example).", "请检查格式，例如 \(example)。"))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+            }
+        }
     }
 
     var body: some View {
@@ -140,10 +158,9 @@ struct VercelResourcePicker: View {
         Text(L10n.text("Changing the account or target clears your operation choices. The host checks access on every read."))
             .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
         if let resource = target.resource {
-            Text(verbatim:resource).desktopUIFont(.callout).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
-        } else {
-            Text(L10n.text("Use one team ID and one project ID. Check the format of each field."))
-                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            DisclosureGroup(ccText("Full resource ID","完整资源 ID")) {
+                Text(verbatim:resource).desktopUIFont(.callout).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+            }
         }
     }
 }

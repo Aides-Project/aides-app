@@ -47,6 +47,7 @@ struct ComponentNotionAccount: View {
     let replacing: ComponentJSON?
     @Binding var draft: ComponentAccountDraft
     @Binding var secret: String
+    var replacementLabel: String? = nil
 
     var body: some View {
         Section {
@@ -55,7 +56,10 @@ struct ComponentNotionAccount: View {
                 Text(verbatim: NotionConnection.origin).desktopUIFont(.callout).textSelection(.enabled)
             }
             if let replacing {
-                Text(verbatim: replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
+                NativePanelFact(ccText("Account", "账号"), replacementLabel ?? replacing.fieldName)
+                DisclosureGroup(ccText("Account ID", "账号 ID")) {
+                    Text(verbatim: replacing.fieldID).desktopUIFont(.caption).textSelection(.enabled)
+                }
                 Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
                     .desktopUIFont(.callout)
             } else {
