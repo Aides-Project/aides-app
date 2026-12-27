@@ -90,7 +90,8 @@ struct ChatHistory {
                   user.notificationKind == nil, answer.notificationKind == nil,
                   user.privateReplyExpiry == nil, answer.privateReplyExpiry == nil,
                   state.context.forgotten[user.id] == nil, state.context.forgotten[answer.id] == nil,
-                  let trace = state.context.traces[task.id], !trace.approved, trace.calls == 1,
+                  let trace = state.context.traces[task.id], !trace.approved,
+                  trace.calls == 1 || (trace.calls > 1 && pin.steeredReplyID != nil && trace.localHistory?.isEmpty == true),
                   let end = trace.completedAtRevision, end > pin.cutoff else { return nil }
             reply = task.id
             revision = end
@@ -150,6 +151,7 @@ struct ChatHistory {
         var turns = [[Message]]()
         var start = 0
         var lastGap: Int?
+        var queueGap = false
         var legacy: [Message] = []
         for i in messages.indices where messages[i].role == .user {
             let user = messages[i]
@@ -157,6 +159,14 @@ struct ChatHistory {
             let next = i + 1 < index ? messages[i + 1] : nil
             let before = turns.count
             defer {
+                // A withdrawn item was never a turn. A cancelled, failed or
+                // ineligible predecessor must not silently become an older answer.
+                if let parent = request?.queuedAfter, let prior = byUser[user.id] {
+                    let sibling = state.context.requests[prior.id]
+                    if prior.id == parent || (sibling?.queuedAfter == parent && sibling?.queueHistoryRevision != nil) {
+                        queueGap = turns.count == before
+                    }
+                }
                 if index - i <= 6 && tail.last?.1.first?.id != user.id { tail.removeAll() }
                 // Neither side of a gap may supply a definition for the other.
                 if turns.count == before || pairs[user.id] == nil {
@@ -230,7 +240,10 @@ struct ChatHistory {
             cost += size
         }
         restrictedIDs = restricted
-        if let request, let last = messages.last, last.role == .assistant,
+        if queueGap {
+            previousUnavailable = true
+            lastGap = turns.count
+        } else if let request, let last = messages.last, last.role == .assistant,
            let trace = state.context.traces[last.id],
            trace.restricted || (messages.count >= 2 &&
              !state.includesOriginal(messages[messages.count - 2].id, through: request.cutoff)),
@@ -364,12 +377,16 @@ extension ServerState {
             if links.isEmpty {
                 // Only the explicitly queued local successor can see this
                 // otherwise plain result. No new planning or search grant.
-                guard request.queuedAfter == task.id, request.queueHistoryRevision != nil,
+                guard let parent = request.queuedAfter, request.queueHistoryRevision != nil,
+                      parent == task.id || (prior.queuedAfter == parent && prior.queueHistoryRevision != nil),
+                      let call = prior.steeredReplyID.flatMap({ context.calls[$0] }),
+                      call.taskID == task.id, call.attemptID == prior.attemptID, call.purpose == .reply,
+                      call.dispatchedAt != nil, call.receivedAt != nil, call.modelID == prior.modelID,
                       trace.sources.isEmpty, trace.localMemory == nil,
-                      let items = prior.followUps, items.contains(where: {
+                      context.requests[parent]?.followUps?.contains(where: {
                           $0.display.queuedTaskID == request.taskID && $0.display.status == .started &&
                           $0.display.id == request.origin && $0.deviceID == request.deviceID
-                      }), items.contains(where: { $0.display.mode == .steer }),
+                      }) == true, let items = prior.followUps, items.contains(where: { $0.display.mode == .steer }),
                       items.allSatisfy({ item in
                           item.display.mode != .steer || (item.display.status == .applied && item.cloudModel == nil &&
                           app.devices.contains(where: { $0.id == item.deviceID }))

@@ -218,4 +218,48 @@ struct FollowUpAdmissionTests {
         let revoked = await f.service.store.snapshot()
         #expect(throws: (any Error).self) { try policy.validate(revoked, verifyFiles: false) }
     }
+
+    @Test func unstartedHeadIsWithdrawableEvenWhenAnotherChatHasTheWorker() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let parent = try await chat.submit("Write a draft.")
+        let other = Chat(title: "Other", role: .task, projectID: f.project.id, areaID: f.project.areaID)
+        try await f.service.store.update { state in
+            state.app.chats.append(other)
+            state.revise()
+        }
+        let otherText = NewMessage(text: "Other task.", modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil)
+        _ = try await f.service.message(in: other.id, input: otherText, deviceID: f.peer)
+        let queued = try await chat.addition(parent, .queue, "Next document.")
+        let receipt = try #require(try await chat.submit(queued).chatFollowUps.first)
+        _ = try await f.service.cancelTask(parent.run.id, deviceID: f.owner)
+        let busy = try #require(try await f.service.store.claimQueuedReply())
+        try #require(busy.chatID == other.id)
+        let id = try #require(receipt.queuedTaskID)
+        let premature = ChatFollowUpRequest(workspaceID: queued.workspaceID, chatID: f.chat.id, taskID: id,
+            originMessageID: receipt.id, attemptID: nil, requestID: UUID(), mode: .steer, text: "Add a statement.",
+            expectedRoute: queued.expectedRoute, approveCloud: false)
+        await #expect(throws: (any Error).self) { try await chat.submit(premature) }
+        let withdrawal = ChatFollowUpWithdrawal(workspaceID: queued.workspaceID, chatID: f.chat.id,
+            taskID: parent.run.id, id: receipt.id, queuedTaskID: id)
+        let after = try await f.service.withdrawFollowUp(in: f.chat.id, input: withdrawal, deviceID: f.owner)
+        #expect(after.chatFollowUps.first?.status == .withdrawn)
+        #expect(after.tasks.first(where: { $0.id == busy.run.id })?.status == .running)
+    }
+
+    @Test func cancelledPredecessorDoesNotBecomeAnOlderAnswer() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let older = try await chat.reply("Suggest a design.", answer: "Olive BL83.")
+        let parent = try await chat.submit("Find a different design.")
+        _ = try await chat.submit(chat.addition(parent, .queue, "Continue."))
+        _ = try await f.service.cancelTask(parent.run.id, deviceID: f.owner)
+        let queue = try #require(try await f.service.store.claimQueuedReply())
+        let plan = try await chat.plan(queue)
+        #expect(!plan.input.history.contains { $0.sourceMessageID == older.claim.run.id })
+    }
 }
