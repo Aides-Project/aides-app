@@ -66,17 +66,26 @@ final class WeatherOpenMeteoAttributionTests: XCTestCase {
 
     func testBothSurfacesUseOnlyFixedLinksForLiveCachedAndStaleData() async throws {
         let client = await client()
-        let page = try ComponentPage(content)
-        for kind in ["view", "widget"] {
-            for state in ["live", "cached", "stale"] {
-                let data = reading.updating("cacheState", .string(state)).updating("url", .string("https://example.invalid/"))
-                let credit = try XCTUnwrap(Credit(client: client, binding: binding(kind), page: page, data: ["forecast": data]))
-                XCTAssertEqual(credit.sourceLabel, "Adapted from Open-Meteo")
-                XCTAssertEqual(Credit.source.absoluteString, "https://open-meteo.com/")
-                XCTAssertEqual(Credit.license.absoluteString, "https://creativecommons.org/licenses/by/4.0/")
+        // Exercise the active application language and both explicit display
+        // languages, even on machines that only ever run tests in one locale.
+        let current = DesktopLocalization.shared.language.resolved
+        for language in [AppLanguage.system, .english, .simplifiedChinese] {
+            let preferences = language == .system ? nil : [language.rawValue]
+            let page = try ComponentPage(content, preferences: preferences)
+            let resolved = language == .system ? current : language
+            let expected = resolved == .simplifiedChinese ? "数据整理自 Open-Meteo" : "Adapted from Open-Meteo"
+            for kind in ["view", "widget"] {
+                for state in ["live", "cached", "stale"] {
+                    let data = reading.updating("cacheState", .string(state)).updating("url", .string("https://example.invalid/"))
+                    let credit = try XCTUnwrap(Credit(client: client, binding: binding(kind), page: page, data: ["forecast": data]))
+                    XCTAssertEqual(credit.sourceLabel, expected, "\(language.rawValue) \(kind) \(state)")
+                    XCTAssertEqual(Credit.source.absoluteString, "https://open-meteo.com/")
+                    XCTAssertEqual(Credit.license.absoluteString, "https://creativecommons.org/licenses/by/4.0/")
+                }
             }
         }
         client.invalidate()
+        let page = try ComponentPage(content)
         XCTAssertNil(Credit(client: client, binding: binding("view"), page: page, data: ["forecast": reading]))
     }
 
