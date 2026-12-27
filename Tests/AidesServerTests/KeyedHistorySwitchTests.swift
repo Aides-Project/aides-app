@@ -5,6 +5,35 @@ import Testing
 @testable import AidesServer
 
 struct KeyedHistorySwitchTests {
+    @Test(arguments: [
+        ("New task. Is ‘Pier QT68 beacon LS72’ a complete sentence?", false),
+        ("新任务。请校对这句「Pier QT68 beacon LS72」。", false),
+        ("New task. Theatre QT68 beacon LS72.", false),
+        ("New task. Pier QT68 now uses LS72.", true),
+        ("新任务。Pier 的 QT68 改为 LS72。", true)
+    ])
+    func explicitReturnUsesDirectSubjectInsteadOfQuotedMatch(_ other: String, _ revised: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("Pier QT68 beacon WB13.", answer: "OK.")
+        try await chat.reply(other, answer: "Noted.")
+        let claim = try await chat.submit("Return to the pier. What is the QT68 beacon?", peer:true)
+        var plan = try await chat.plan(claim)
+        let state = await chat.service.store.snapshot()
+        for length in [f.model.contextLength, 4096] {
+            var model = f.model
+            model.contextLength = length
+            while !ContextBudget(model:model, purpose:.reply).accommodates(plan.input) {
+                try #require(try plan.trimOptional())
+            }
+            let input = try plan.input.reviewableText()
+            #expect(input.contains(revised ? "LS72" : "WB13"))
+            if !revised { #expect(!input.contains("LS72")) }
+            try DispatchPolicy(claim:claim, model:f.model, plan:plan, registry:chat.registry).validate(state)
+        }
+    }
+
     @Test(arguments: [false, true])
     func verifiedLaterEditSurvivesAScriptSwitchAndRefitting(_ chinese: Bool) async throws {
         let f = try await OperationFixture()
