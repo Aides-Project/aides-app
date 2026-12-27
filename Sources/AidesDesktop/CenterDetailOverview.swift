@@ -8,7 +8,6 @@ struct CenterDetailOverview: View {
     let reserve: Bool
     @Environment(CenterMedia.self) private var media
     @Environment(CenterModel.self) private var model
-    @Environment(\.desktopPalette) private var palette
 
     private var entries: [String] {
         let kinds = item.entry?.items("entries").map { $0.text("kind") }
@@ -18,35 +17,12 @@ struct CenterDetailOverview: View {
             .compactMap { kinds.contains($0.0) ? $0.1 : nil }
     }
 
-    private var workspaceStatus: String {
-        guard model.connected, model.client.catalog != nil else {
-            return ccText("Reconnect to check the workspace.", "重新连接后查看工作区状态。")
-        }
-        guard let package = item.installation else { return ccText("Not installed", "尚未安装") }
-        let version = package["manifest"]?.text("version") ?? ""
-        let membership: String
-        if !model.client.supportsMembership || package["memberAreas"]?.arrayValue == nil {
-            membership = ccText("Area membership unknown", "领域成员状态未知")
-        } else if package.strings("memberAreas").isEmpty {
-            membership = ccText("Not in an Area", "未加入领域")
-        } else if item.memberNames.isEmpty {
-            membership = ccText("Added to an Area", "已加入领域")
-        } else {
-            membership = ccText("Added to ", "已加入") + item.memberNames.joined(separator: ccText(", ", "、"))
-        }
-        var status = [ccText("Installed ", "已安装 ") + version]
-        if package.flag("invalid") { status.append(ccText("Needs repair", "需要修复")) }
-        if package.flag("incompatible") { status.append(ccText("Incompatible", "不兼容")) }
-        if item.needsUpdate { status.append(ccText("Update available", "有可用更新")) }
-        return (status + [membership]).joined(separator: " · ")
-    }
-
     private var source: String {
-        if item.entry != nil { return ccText("Aides Project · Signed catalog", "Aides Project · 官方签名目录") }
+        if item.entry != nil { return ccText("Official signed catalog", "官方签名目录") }
         if item.installation?.isOfficial == true {
-            return ccText("Official installation · No matching catalog entry", "官方安装 · 当前目录无匹配条目")
+            return ccText("Official installation without a matching catalog entry", "官方安装，当前目录无匹配条目")
         }
-        return item.installation?.text("source") == "github" ? ccText("Community · GitHub", "社区 · GitHub")
+        return item.installation?.text("source") == "github" ? ccText("GitHub community", "GitHub 社区")
                                                             : ccText("Local installation", "本地安装")
     }
 
@@ -60,61 +36,83 @@ struct CenterDetailOverview: View {
 
     var body: some View {
         let question = detail?.text("question").trimmed ?? ""
-        let usage = detail?.text("usage").trimmed ?? ""
+        let guide = CenterUsageGuide(summary: item.summary, usage: detail?.text("usage") ?? "")
         VStack(alignment: .leading, spacing: 20) {
             if reserve {
                 CenterDetailExample(item: item, width: width, question: question, detail: detail, bannerOnly: true)
             }
-            VStack(alignment: .leading, spacing: 10) {
-                Text(ccText("How to use it", "使用方式")).desktopUIFont(.title3, weight: .semibold)
-                    .accessibilityAddTraits(.isHeader)
-                Text(verbatim: usage.isEmpty ? item.summary : usage)
-                    .desktopContentFont().foregroundStyle(DesktopSecondary())
-                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                if !entries.isEmpty {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 6) {
-                            ForEach(entries, id: \.self) { label in
-                                Text(verbatim: label).desktopUIFont(.callout).padding(.horizontal, 9)
-                                    .frame(minHeight: 28)
-                                    .background(palette.sidebar.color, in: RoundedRectangle(cornerRadius: 7))
-                            }
-                        }.fixedSize()
-                        Text(verbatim: entries.joined(separator: " · ")).desktopUIFont(.callout)
-                    }.padding(.top, 4)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(verbatim: guide.summary.isEmpty ? ccText("No description available.", "暂无简介。") : guide.summary)
+                    .desktopContentFont().fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled).accessibilityIdentifier("component-detail-summary")
+                if let package = item.installation, !package.canJoinArea || package.flag("upgradeClient") {
+                    if package.componentSummary != guide.summary {
+                        limitation(package.componentSummary)
+                    }
                 }
             }
-            VStack(alignment: .leading, spacing: 0) {
-                Text(ccText("Component information", "组件信息")).desktopUIFont(.title3, weight: .semibold)
-                    .accessibilityAddTraits(.isHeader).padding(.bottom, 8)
-                CenterDetailFact(label: ccText("Source", "来源"), value: source, width: width)
-                Divider()
-                CenterDetailFact(label: ccText("Compatibility", "兼容性"), value: requirement, width: width)
-                Divider()
-                CenterDetailFact(label: ccText("This workspace", "当前工作区"), value: workspaceStatus, width: width)
-            }
-            // Unknown-length responses and narrow-window prompts belong after
-            // the signed information, never between its heading and the tabs.
             if let detail, !question.isEmpty {
                 if !reserve && media.hasArt(for: model.artworkEntry(for: item), kind: "banner") {
                     CenterDetailExample(item: item, width: width, question: question, detail: detail, bannerOnly: true)
                 }
                 CenterDetailExample(item: item, width: width, question: question, detail: detail, bannerOnly: false)
-                if model.canDraft, model.connected, !question.isEmpty,
-                   let package = item.installation, package.canJoinArea, !package.strings("memberAreas").isEmpty,
-                   package["digest"] == item.entry?["digest"] {
+                if model.canDraft, CenterDetailSample.canDraft(item) {
                     Button(ccText("Add example to chat draft", "将示例加入聊天草稿")) { model.sendToDraft(question) }
-                        .desktopLink().accessibilityIdentifier("component-detail-draft")
+                        .desktopUIFont(.body).desktopLink().accessibilityIdentifier("component-detail-draft")
                 }
             }
+            if !guide.sections.isEmpty {
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(Array(guide.sections.enumerated()), id: \.offset) { _, section in
+                            Text(verbatim: section).desktopContentFont().lineSpacing(3)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(.top, 10)
+                } label: {
+                    Text(ccText("Usage guide", "使用指南")).desktopUIFont(.body, weight: .semibold)
+                }
+                .accessibilityIdentifier("component-detail-guide")
+            }
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 0) {
+                    if !entries.isEmpty {
+                        CenterDetailFact(label: ccText("Includes", "包含"),
+                                         value: entries.joined(separator: ccText(", ", "、")), width: width)
+                        Divider()
+                    }
+                    CenterDetailFact(label: ccText("Source", "来源"), value: source, width: width)
+                    Divider()
+                    CenterDetailFact(label: ccText("Compatibility", "兼容性"), value: requirement, width: width)
+                }
+            } label: {
+                Text(ccText("Component information", "组件信息")).desktopUIFont(.body, weight: .semibold)
+            }
+            .accessibilityIdentifier("component-detail-info")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func limitation(_ reason: String) -> some View {
+        Text(verbatim: reason).desktopUIFont(.body).foregroundStyle(DesktopWarning())
+            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            .accessibilityIdentifier("component-detail-limitation")
     }
 }
 
 /// This is a static, curated example. Never invoke the component to populate it.
 struct CenterDetailSample: Equatable {
     let label, value, symbol: String
+
+    /// Drafts only. The example describes the catalog version, which may
+    /// differ from the installation on this workspace.
+    static func canDraft(_ item: CenterItem) -> Bool {
+        guard let package = item.installation, package.canJoinArea,
+              !package.strings("memberAreas").isEmpty, let digest = package["digest"]?.stringValue,
+              !digest.isEmpty, digest == item.entry?.text("digest") else { return false }
+        return true
+    }
 
     static func days(in detail: ComponentJSON) -> [Self] {
         let days = detail.items("samples")
@@ -176,10 +174,13 @@ private struct CenterDetailExample: View {
                 }
             }.padding(12)
         } else if !result.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(ccText("Example result", "示例结果")).desktopUIFont(.callout, weight: .medium).foregroundStyle(DesktopSecondary())
+            DisclosureGroup {
                 Text(verbatim: result).desktopContentFont().fixedSize(horizontal: false, vertical: true)
-            }.padding(19)
+                    .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(.top, 8)
+            } label: {
+                Text(ccText("Example result", "示例结果")).desktopUIFont(.body, weight: .medium)
+            }
+            .padding(14).accessibilityIdentifier("component-detail-example-result")
         }
     }
 
@@ -188,7 +189,7 @@ private struct CenterDetailExample: View {
             HStack(spacing: 8) {
                 Image(systemName: "sparkles").desktopUIFont(.title3).accessibilityHidden(true)
                 Text(days.isEmpty ? ccText("Try asking", "可以这样问")
-                                  : ccText("Forecast preview · Sample data", "天气预览 · 示例数据"))
+                                  : ccText("Sample forecast", "天气预报示例"))
             }.desktopUIFont(.callout, weight: .medium).foregroundStyle(DesktopSecondary())
             Text(verbatim: "“\(question)”").desktopUIFont(.title3, weight: .semibold)
                 .fixedSize(horizontal: false, vertical: true)

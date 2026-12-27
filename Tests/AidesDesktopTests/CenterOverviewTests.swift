@@ -30,3 +30,46 @@ struct CenterOverviewTests {
         #expect(guide.sections.joined(separator: "\n") == long)
     }
 }
+
+extension CenterOverviewTests {
+    @Test func draftRequiresAnEligibleMemberAtTheDisplayedVersion() {
+        let digest = ComponentJSON.string(String(repeating: "a", count: 64))
+        let offer = ComponentJSON.object(["digest": digest])
+        let package = ComponentJSON.object(["digest": digest, "memberAreas": .array([.string(UUID().uuidString)])])
+        func eligible(_ installation: ComponentJSON?, _ entry: ComponentJSON?) -> Bool {
+            CenterDetailSample.canDraft(CenterItem(entry: entry, installation: installation, copy: nil, update: nil,
+                                                 status: "installed", memberNames: []))
+        }
+        #expect(eligible(package, offer))
+        #expect(!eligible(nil, offer))
+        #expect(!eligible(package, nil))
+        #expect(!eligible(package.updating("invalid", .bool(true)), offer))
+        #expect(!eligible(package.updating("incompatible", .bool(true)), offer))
+        #expect(!eligible(package.updating("memberAreas", .array([])), offer))
+        #expect(!eligible(package.updating("digest", .string("older")), offer))
+        #expect(!eligible(package.updating("digest", .string("")), offer.updating("digest", .string(""))))
+    }
+
+    @MainActor @Test func longUsageAndResultDoNotDisplaceFirstScreenContent() throws {
+        let model = CenterModel(workspace: Workspace(preview: true),
+                                client: ComponentClient(area: nil) { _ in throw CancellationError() })
+        for (width, scheme, theme) in [(CGFloat(350), ColorScheme.dark, DesktopTheme.study),
+                                        (CGFloat(700), ColorScheme.light, DesktopTheme.sunlitIsle)] {
+            let summary = "Prepare drafts locally. Publishing is unavailable."
+            let item = CenterItem(entry: .object(["description": .string(summary)]), installation: nil, copy: nil,
+                                  update: nil, status: "installable", memberNames: [])
+            func height(_ text: String) throws -> Int {
+                let detail = ComponentJSON.object(["usage": .string(text), "question": .string("Prepare my draft."),
+                                                   "result": .string(text)])
+                let view = CenterDetailOverview(item: item, width: width, detail: detail, reserve: true)
+                    .environment(model).environment(model.media).frame(width: width)
+                    .environment(\.desktopTypography, DesktopTypography(ui: 20, content: 28))
+                    .environment(\.desktopAccent, DesktopAccent(theme: theme)).environment(\.colorScheme, scheme)
+                return try #require(ImageRenderer(content: view).cgImage).height
+            }
+            let short = try height("One paragraph.")
+            let long = try height(String(repeating: "First paragraph.\n\nSecond paragraph.\n", count: 24))
+            #expect(long == short)
+        }
+    }
+}
