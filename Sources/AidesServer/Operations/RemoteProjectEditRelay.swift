@@ -41,6 +41,18 @@ final class RemoteEditRelay: Sendable {
         return selection.map { current.available.contains($0) } ?? true
     }
 
+    /// A completed native selection is an immediate availability report. The
+    /// next inventory replaces it and can mark a moved folder unavailable.
+    func selected(_ selection: UUID, session: WorkspaceSession, state: ServerState) throws {
+        try session.validate(in: state)
+        try queue.withLock { q in
+            guard let peer = q.peers[session.device], peer.until > .now,
+                  peer.session == session else { throw Abort(.conflict) }
+            q.peers[session.device] = Inventory(session: session, available: peer.available.union([selection]),
+                                                  until: peer.until)
+        }
+    }
+
     func submit(_ job: RemoteEditJob, state: ServerState, check: @escaping Check) throws {
         guard job.payload.count <= Self.payloadLimit,
               available(job.binding.target, selection: job.selection, state: state) else { throw ProjectIO.unavailable }

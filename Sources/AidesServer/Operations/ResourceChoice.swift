@@ -16,6 +16,7 @@ struct ResourceChoice: Sendable {
     var expires = ContinuousClock.now + .seconds(600)
     var status = "pending"
     var pin: ComponentFilePin?
+    var remoteLeaf: String?
     var projectGrant: ProjectGrant?
     var sourceGeneration: UUID?
     var programs = [String:String]()
@@ -43,6 +44,7 @@ struct ResourceChoice: Sendable {
         if let pin, status == "ready", request["sheet"] == nil {
             fields["name"] = .string(pin.name ?? pin.root.lastPathComponent)
         }
+        if let remoteLeaf, status == "ready" { fields["name"] = .string(remoteLeaf) }
         return .object(fields)
     }
 
@@ -55,7 +57,11 @@ struct ResourceChoice: Sendable {
 
     func check(_ state: ServerState) throws {
         try state.requirePairedDevice(requester)
-        try Self.host(target, in: state)
+        if purpose == "projectEditFolder", target != state.devices?.host {
+            guard state.context.remoteEdits.available(target, state: state) else { throw Abort(.serviceUnavailable) }
+        } else {
+            try Self.host(target, in: state)
+        }
         guard state.workspaceID == workspace, ContinuousClock.now < expires,
               try Self.validate(request, state: state) == stamp else { throw Abort(.conflict) }
     }

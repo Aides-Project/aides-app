@@ -20,14 +20,14 @@ extension ProjectEditGrant {
         return id
     }
 
-    func validate(in state: ServerState, workspace directory: URL) throws {
+    func validate(in state: ServerState, workspace directory: URL, online: Bool = true) throws {
         guard workspace == state.workspaceID, grantor == binding.target,
               binding.version == ProjectEditBinding.currentVersion,
               state.app.projects.contains(where: { $0.id == project && $0.areaID == area })
         else { throw ProjectIO.changed }
         try state.requireArea(area)
         if remoteSelection != nil {
-            try state.requireRemoteEditor(grantor)
+            try state.requireRemoteEditor(grantor, online: online)
             try binding.access.validate()
             guard try ProjectRelativePath(binding.folder).components.count == 1 else { throw ProjectIO.changed }
             return
@@ -55,11 +55,12 @@ extension ProjectEditGrant {
 }
 
 extension ServerState {
-    func requireRemoteEditor(_ target: UUID) throws {
+    func requireRemoteEditor(_ target: UUID, online: Bool = true) throws {
         try requirePairedDevice(target)
         guard let board = devices, let host = board.host, host != target,
               board.profiles.contains(where: {
-                  $0.id == target && $0.available && $0.access?.managed == true && $0.verifiedHost != true
+                  $0.id == target && $0.enabled && $0.access?.managed == true && $0.verifiedHost != true &&
+                  (!online || $0.online)
               }) else { throw ProjectIO.changed }
         try ResourceChoice.host(host, in: self)
     }
@@ -96,7 +97,7 @@ extension ServerState {
             let binding = ProjectEditBinding(revision: revision, target: target, folder: folder, access: access)
             let grant = ProjectEditGrant(workspace: scope.workspace, area: area, project: project,
                                          grantor: target, requester: device, root: chosen, binding: binding)
-            try grant.validate(in: self, workspace: directory)
+            try grant.validate(in: self, workspace: directory, online: root != nil)
             replacement = grant
         } else {
             // A lost directory or offline target must never block revocation.

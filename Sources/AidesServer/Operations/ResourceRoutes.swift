@@ -36,9 +36,13 @@ extension OperationGateway {
             switch action {
             case "list":
                 try input.fields("op", action)
-                try ResourceChoice.host(device, in: state)
+                let remote = device != state.devices?.host
+                if remote {
+                    guard ChatProjection.projectEditEnabled, state.context.remoteEdits.available(device, state: state)
+                    else { throw Abort(.forbidden) }
+                } else { try ResourceChoice.host(device, in: state) }
                 let choices = state.context.resourceChoices.values.filter {
-                    $0.status == "pending" && $0.target == device &&
+                    $0.status == "pending" && $0.target == device && (!remote || $0.purpose == "projectEditFolder") &&
                         ($0.purpose != "projectEditFolder" || ChatProjection.projectEditEnabled) &&
                         (try? $0.check(state)) != nil
                 }
@@ -57,8 +61,8 @@ extension OperationGateway {
                 if input["reuse"] != nil { try choice.select(nil, gateway: self, state: state) }
                 state.context.resourceChoices[choice.id] = choice
                 return choice.response
-            case "select", "reject", "cancel", "status":
-                try input.fields(action == "select" ? "op id ticket" : "op id", action)
+            case "select", "selectRemote", "reject", "cancel", "status":
+                try input.fields(action == "select" ? "op id ticket" : action == "selectRemote" ? "op id name" : "op id", action)
                 let id = try input.identifier("id")
                 guard var choice = state.context.resourceChoices[id] else { throw Abort(.conflict) }
                 if choice.purpose == "projectEditFolder", !ChatProjection.projectEditEnabled {
@@ -71,11 +75,25 @@ extension OperationGateway {
                     guard ["pending","ready"].contains(choice.status) else { throw Abort(.conflict) }
                     choice.status = "cancelled"
                     choice.pin = nil
+                    choice.remoteLeaf = nil
                     choice.projectGrant = nil
                 } else {
                     guard choice.target == device, choice.status == "pending" else { throw Abort(.forbidden) }
                     if action == "reject" { choice.status = "rejected" }
-                    else { try choice.select(input.identifier("ticket"), gateway: self, state: state) }
+                    else if action == "selectRemote" {
+                        let name = try input.field("name")
+                        guard choice.purpose == "projectEditFolder", choice.pin == nil, device != state.devices?.host,
+                              let session = WorkspaceSession.current, session.device == device,
+                              (try? ProjectRelativePath(name).components.count) == 1 else { throw Abort(.forbidden) }
+                        try state.context.remoteEdits.selected(choice.id, session: session, state: state)
+                        choice.remoteLeaf = name
+                        choice.status = "ready"
+                        choice.expires = min(choice.expires, .now + .seconds(ProjectEditChoice.lifetime))
+                    } else {
+                        // No network peer can read or consume a host-local handoff.
+                        try ResourceChoice.host(device, in: state)
+                        try choice.select(input.identifier("ticket"), gateway: self, state: state)
+                    }
                 }
                 state.context.resourceChoices[id] = choice
                 return choice.response

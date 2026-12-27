@@ -51,9 +51,11 @@ extension OperationGateway {
             guard grant.project == project, grant.area == area, grant.workspace == scope.workspace
             else { throw Abort(.conflict) }
         }
-        let available = grant.map {
-            (try? policy.editGrant(project: project, device: device, state: state, workspace: registry.workspace,
-                                   revision: $0.binding.revision)) != nil
+        let available = grant.map { grant in
+            if let selection = grant.remoteSelection,
+               !state.context.remoteEdits.available(grant.grantor, selection: selection, state: state) { return false }
+            return (try? policy.editGrant(project: project, device: device, state: state, workspace: registry.workspace,
+                                   revision: grant.binding.revision)) != nil
         } ?? false
         return .init(project: project, area: area, binding: grant?.binding, available: available)
     }
@@ -69,6 +71,7 @@ extension OperationGateway {
         return try observed("project.edit.access", scope: scope, target: change.target,
                             key: TaskBasis.fingerprint(change)) {
             let root: ComponentFilePin?
+            var selectedLeaf: String?
             if let ticket = change.ticket {
                 guard let choice = state.context.resourceChoices[ticket],
                       choice.purpose == "projectEditFolder", choice.requester == device,
@@ -76,7 +79,18 @@ extension OperationGateway {
                       choice.request["project"]?.uuid == project, choice.request["previous"]?.uuid == change.previous,
                       try ProjectEditAccess.selection(choice.request["access"]) == change.access
                 else { throw Abort(.forbidden) }
-                do { root = try choice.resolve("projectEditFolder", device: device, state: state) }
+                do {
+                    if let name = choice.remoteLeaf {
+                        try choice.check(state)
+                        guard choice.status == "ready", choice.pin == nil, change.target != state.devices?.host,
+                              state.context.remoteEdits.available(change.target, selection: ticket, state: state)
+                        else { throw Abort(.conflict) }
+                        selectedLeaf = name
+                        root = .remoteSelection(ticket)
+                    } else {
+                        root = try choice.resolve("projectEditFolder", device: device, state: state)
+                    }
+                }
                 catch let error as Abort { throw error }
                 catch { throw Abort(.conflict, reason: "The selected folder changed. Choose it again.") }
             } else {
@@ -89,7 +103,7 @@ extension OperationGateway {
                 // this project, including concurrent requests from peers.
                 try state.setProjectEditAccess(project: project, device: device, target: change.target,
                                                 previous: change.previous, root: root, access: change.access,
-                                                workspace: registry.workspace)
+                                                workspace: registry.workspace, selectedLeaf: selectedLeaf)
             } catch let error as Abort { throw error }
             catch { throw Abort(.conflict, reason: "Check the project folder and its permissions.") }
             state.revise()

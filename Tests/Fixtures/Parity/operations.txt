@@ -49,7 +49,7 @@ EQ05|GET tasks/:id/edits|route|-|Edit history|project and run|member|read only|s
 EQ05|POST tasks/:id/edits,tasks/:id/edits/proposal|projectEdit|create modify move delete|New proposal|project and selected files|member|preview|grant target|bounded diff|reject arbitrary path or other peer ticket|ProjectEditParityTests
 EQ05|POST tasks/:id/edits/decision,tasks/:id/edits/:operation/undo|route|-|Edit review|plan and identities|member|explicit|grant target|receipt|reject replaced files|ProjectEditUndoTests
 EQ05|POST resource-choices|resource|available start cancel status|Resource picker|resource grants and revision|member|explicit|grant target|initiator ticket|no ticket delegation|ResourceChoiceTests
-EQ05|POST resource-choices|resource|list select reject|Native selector|original file picker|target|OS|grant target|ticket to requester|remote peer uses start|ResourceChoiceRouteTests
+EQ05|POST resource-choices|resource|list select selectRemote reject|Native selector|original file picker|target|OS|grant target|ticket to requester|remote peer uses start|ResourceChoiceRouteTests
 EQ05|POST device-files|device|setAlias|Devices|target and alias revision|member|explicit|server|workspace|stale revision rejected|DeviceAliasTests
 EQ05|POST device-files|device|browseFolder planFromPage|Device browser|folder grant and page identity|member|policy|grant target|requester page|reject expired cursor|DeviceOperationTests
 EQ05|POST device-files|device|register poll claim check receipt deliverFolderPage|Device session|device lease and generation|target|OS|grant target|private execution|peer uses browseFolder or plan|DeviceRegistrationTests
