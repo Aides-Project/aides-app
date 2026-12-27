@@ -407,10 +407,10 @@ final class DeviceSession {
         defer {
             if generation == epoch { changingAccess = false; folderPanel = nil }
         }
-        let scope = [workspace.deviceLabel(device),
-                     workspace.state.areas.first { $0.id == chat.areaID }?.name,
-                     workspace.state.projects.first { $0.id == chat.projectID }?.name, chat.title]
-            .compactMap { $0 }.joined(separator: " · ")
+        let path = [workspace.state.areas.first { $0.id == chat.areaID }?.name,
+                    workspace.state.projects.first { $0.id == chat.projectID }?.name, chat.title]
+            .compactMap { $0 }.joined(separator: " → ")
+        let scope = workspace.deviceLabel(device) + "\n" + path
         let panel = Self.folderPanel(scope: scope, replacing: own.grant != nil)
         folderPanel = panel
         guard await panel.beginSheetModal(for: parent) == .OK, let url = panel.url,
@@ -449,7 +449,8 @@ final class DeviceSession {
 
     func propose(_ turn: DeviceTurn, grant: FolderGrant, action: FileAction, source: String,
                  name: String, artifact: UUID?, page: FolderPage?) async -> Bool {
-        guard grant.workspace == workspaceID,
+        guard grant.workspace == workspaceID, !registration.readFailed,
+              !board.tickets.contains(where: { DeviceFilePlanPresentation.blocksNewPlan($0, run: turn.id) }),
               let target = board.profiles.first(where: { $0.id == grant.device }),
               target.grant == grant, target.available else { return false }
         let usesPage = target.folderPaging == true && [.read, .rename, .organize].contains(action)

@@ -325,63 +325,135 @@ struct FileReview: View {
     let ticket: FileTicket
     @Environment(\.desktopPalette) private var palette
     @ViewState private var preview: String?
-    private static func status(_ raw:String) -> String {
-        let labels = ["pending":"Needs approval","approved":"Approved","denied":"Cancelled","dispatched":"In progress",
-                      "unknown":"Check result","verified":"Completed","failed":"Failed","ready":"Ready",
-                      "skipped":"Skipped","done":"Done","unattempted":"Not attempted"]
-        return L10n.lookup(labels[raw] ?? "Unknown")
-    }
+    @ViewState private var submitting = false
     private var b: FileBasis { ticket.basis }
     private var files: DeviceSession { workspace.files }
+    private var review: DeviceFilePlanPresentation {
+        DeviceFilePlanPresentation(ticket, profile: files.board.profiles.first { $0.id == b.target },
+                                   readFailed: files.registration.readFailed)
+    }
 
     var body: some View {
-        VStack(alignment:.leading,spacing:8) {
-            Text(verbatim:b.action.title + " · " + Self.status(ticket.status.rawValue)).desktopUIFont(.headline)
+        let state = review
+        VStack(alignment: .leading, spacing: 8) {
+            SettingsPairLayout {
+                Text(verbatim: b.action.title).desktopUIFont(.headline)
+                Text(verbatim: state.label).desktopUIFont(.callout)
+            }
             DecisionLabels(lines: DecisionDevices(origin: b.origin, executor: b.target, approver: ticket.approver)
                 .labels(in: workspace, reviewing: ticket.status == .pending))
-            if let grant = files.board.profiles.first(where:{ $0.id == b.target })?.grant, grant.version == b.generation {
-                Text(verbatim:grant.label + " · " + String(b.steps.count) + " · " + ticket.basis.expires.deviceTimestamp)
+            if let grant = state.grant {
+                Label(grant.label, systemImage: "folder")
             }
-            if ticket.status == .dispatched {
-                ProgressView(value:Double(ticket.outcomes.filter { $0 != .ready }.count),total:Double(b.steps.count))
-                    .accessibilityLabel(L10n.text("In progress"))
+            if state.uncertain {
+                Text(ccText("The plan couldn’t be verified. Refresh before deciding.",
+                            "无法核实计划，请刷新后再决定。")).foregroundStyle(DesktopWarning())
+                Button(L10n.text("Refresh")) { files.registration.retry() }
+                    .disabled(files.registration.checking)
+            } else if ticket.status == .unknown {
+                Text(ccText("Check the folder on the target Mac before starting another plan.",
+                            "请先在目标 Mac 上核对文件夹，再发起其他计划。")).foregroundStyle(DesktopWarning())
+            } else if state.canCancel {
+                Text(L10n.text("Expires at \(b.expires.deviceTimestamp)"))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                if state.grant == nil {
+                    Text(L10n.text("The plan changed or access expired. Review the device and folder."))
+                        .foregroundStyle(DesktopWarning())
+                } else if workspace.presence(of: b.target) == .offline {
+                    Text(ccText("The target Mac needs to reconnect before the plan expires.",
+                                "目标 Mac 需要在计划到期前重新连接。")).foregroundStyle(DesktopWarning())
+                }
+                if ticket.status == .dispatched {
+                    ProgressView(value: Double(ticket.outcomes.filter { $0 != .ready }.count),
+                                 total: Double(b.steps.count))
+                        .accessibilityLabel(L10n.text("In progress"))
+                }
             }
             if b.action == .save {
                 Text(b.artifact == nil ? L10n.text("Verified project report") : L10n.text("Selected assistant response"))
-                Text(verbatim:L10n.text("Workspace host") + " → " + workspace.deviceLabel(b.target) + " · \(b.bytes) B")
-                Text(verbatim:b.digest ?? "").desktopUIFont(.caption,design:.monospaced).textSelection(.enabled)
+                SettingsPairLayout {
+                    Text(verbatim: L10n.text("Workspace host") + " → " + workspace.deviceLabel(b.target))
+                    Text(verbatim: "\(b.bytes) B").desktopUIFont(.callout)
+                }
             } else if b.action == .read {
                 Text(L10n.text("Send up to 64 KiB to the host for a private preview. No model access."))
             }
-            ForEach(Array(b.steps.enumerated()),id:\.element.id) { index,step in
-                let prefix = step.source.map { $0.name + " → " } ?? ""
-                let path = (step.folder.map { $0 + "/" } ?? "") + step.name
-                Text(verbatim:prefix + path + " · " + Self.status(ticket.outcomes[index].rawValue))
-                    .desktopUIFont(.callout).textSelection(.enabled)
+            if b.steps.contains(where: \.conflict) {
+                if ticket.status == .pending && !ticket.outcomes.contains(.ready) {
+                    Text(ccText("All destinations already exist. Cancel this plan to choose another name.",
+                                "目标名称已存在。请取消计划后换一个名称。")).foregroundStyle(DesktopWarning())
+                } else {
+                    Text(ccText("Existing destinations are skipped. No files will be overwritten.",
+                                "已有同名项目会跳过，不会覆盖文件。")).foregroundStyle(DesktopWarning())
+                }
             }
-            SettingsActions {
-                if ticket.status == .pending {
-                    Button(L10n.text("Approve this plan")) { Task { await files.decide(ticket,.decide) } }
-                        .buttonStyle(.desktopFlatProminent)
-                }
-                if [.pending,.approved,.dispatched].contains(ticket.status) {
-                    Button(L10n.text("Cancel")) { Task { await files.decide(ticket,.cancel) } }
-                }
-                if b.action == .read && ticket.status == .verified && b.caller == workspace.deviceID {
-                    if preview == nil {
-                        Button(L10n.text("View once")) { Task { preview = await files.readOnce(ticket) } }
+            ForEach(Array(b.steps.enumerated()), id: \.element.id) { index, step in
+                SettingsPairLayout {
+                    Text(verbatim: DeviceFilePlanPresentation.path(step)).textSelection(.enabled)
+                    if !state.uncertain {
+                        Text(verbatim: DeviceFilePlanPresentation.status(ticket.outcomes[index].rawValue))
+                            .foregroundStyle(DesktopSecondary())
                     }
                 }
+                .desktopUIFont(.callout)
+                .accessibilityElement(children: .combine)
             }
-            if let preview, files.board.profiles.first(where:{ $0.id == b.target })?.grant?.version == b.generation {
-                Text(verbatim:preview).textSelection(.enabled)
+            if let digest = b.digest {
+                DisclosureGroup(ccText("Content digest", "内容摘要值")) {
+                    Text(verbatim: digest).desktopUIFont(.caption, design: .monospaced).textSelection(.enabled)
+                }
+            }
+            actions(state)
+            if let preview, state.canView(on: workspace.deviceID) {
+                Text(verbatim: preview).textSelection(.enabled)
             }
         }
+        .onChange(of: state.canView(on: workspace.deviceID)) { if !review.canView(on: workspace.deviceID) { preview = nil } }
         .onDisappear { preview = nil }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .foregroundStyle(palette.text.color)
         .background(palette.shade.color, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func actions(_ state: DeviceFilePlanPresentation) -> some View {
+        SettingsActions {
+            if state.canApprove {
+                Button(L10n.text("Approve this plan")) {
+                    submit {
+                        guard review.canApprove else { return }
+                        await files.decide(ticket, .decide)
+                    }
+                }
+                .buttonStyle(.desktopFlatProminent)
+            }
+            if state.canCancel {
+                Button(ccText("Cancel plan", "取消计划")) {
+                    submit { await files.decide(ticket, .cancel) }
+                }
+            }
+            if preview == nil && state.canView(on: workspace.deviceID) {
+                Button(L10n.text("View once")) {
+                    submit {
+                        guard review.canView(on: workspace.deviceID) else { return }
+                        let content = await files.readOnce(ticket)
+                        if review.canView(on: workspace.deviceID) { preview = content }
+                    }
+                }
+            }
+            if submitting { ProgressView().controlSize(.small) }
+        }
+        .disabled(submitting || files.changingAccess)
+    }
+
+    private func submit(_ operation: @escaping @MainActor () async -> Void) {
+        guard !submitting, let session = ChatSession(workspace) else { return }
+        submitting = true
+        Task {
+            defer { submitting = false }
+            guard session == ChatSession(workspace), files.board.tickets.contains(ticket) else { return }
+            await operation()
+        }
     }
 }
 
@@ -423,7 +495,8 @@ struct DeviceFilePanel: View {
     }
     private var scope: BrowseScope? {
         guard Self.isCurrent(chat, session: session, in: workspace),
-              let profile, profile.available, profile.folderPaging == true,
+              !blockedPlan, let profile, workspace.presence(of: profile.id) == .online,
+              profile.available, profile.folderPaging == true,
               let grant = profile.grant, grant.matches(live), live.archivedAt == nil,
               let requester = workspace.deviceID else { return nil }
         return BrowseScope(session: ObjectIdentifier(files.registration), requester: requester,
@@ -445,6 +518,9 @@ struct DeviceFilePanel: View {
     private var profile:DeviceProfile? { files.board.profiles.first { $0.id == resolved } }
     private var live:Chat { workspace.state.chats.first(where:{ $0.id == chat.id }) ?? chat }
     private var intent:FileAction { action ?? turn?.action ?? .list }
+    private var blockedPlan: Bool {
+        tickets.contains { DeviceFilePlanPresentation.blocksNewPlan($0, run: turn?.id) }
+    }
     private var tickets:[FileTicket] {
         let ids = Set(workspace.state.tasks.filter { $0.chatID == chat.id }.map(\.id))
         return files.board.tickets.filter { ids.contains($0.basis.run) || $0.basis.run == turn?.id }
@@ -483,32 +559,67 @@ struct DeviceFilePanel: View {
         ScrollView {
             VStack(alignment:.leading,spacing:12) {
                 Text(verbatim: live.title).desktopUIFont(.body, weight: .medium)
-                DecisionLabels(lines: [workspace.workspaceHostLabel])
-                targetSelection
-                if let selected = profile, selected.id != workspace.deviceID {
-                    remoteFolder(selected)
-                } else if resolved == nil || resolved == workspace.deviceID {
-                    if let own = files.board.profiles.first(where:{ $0.id == workspace.deviceID }), own.access?.pending != nil {
-                        FolderHandoff(workspace:workspace, profile:own)
-                    } else {
-                        DeviceFolderButton(files: files, chat: live, request: nil)
-                        Text(L10n.text("Share file names in this chat’s area and project. Reading or changing files requires a separate plan."))
-                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                if !blockedPlan {
+                    DecisionLabels(lines: [workspace.workspaceHostLabel])
+                    if turn?.clarify == true && target == nil {
+                        Text(L10n.text("Which device should handle these files?")).desktopUIFont(.headline)
                     }
-                }
-                if let profile, let grant = profile.grant, grant.matches(live) {
-                    Text(verbatim: grant.label + " · " + (profile.available ? L10n.text("Online") : L10n.text("Offline")))
-                    if turn == nil {
-                        browsing(profile)
+                    targetSelection
+                    if let device = resolved {
+                        selectedFolder(device)
+                    } else if let own = workspace.deviceID, turn?.clarify != true {
+                        if workspace.presence(of: own) == .online {
+                            localFolder
+                        } else {
+                            DeviceRegistrationStatus(workspace: workspace, device: own)
+                        }
                     }
+                    if turn == nil { Text(L10n.text("Send a message to start a file plan.")) }
                 }
-                if let turn { proposal(turn) }
-                else { Text(L10n.text("Send a message to start a file plan.")) }
                 if let warning = files.warning { Text(L10n.lookup(warning)).foregroundStyle(DesktopWarning()) }
                 ForEach(tickets.reversed()) { FileReview(workspace:workspace,ticket:$0) }
             }.frame(maxWidth:.infinity,alignment:.leading)
         }
         .scrollBounceBehavior(.basedOnSize)
+    }
+
+    @ViewBuilder private func selectedFolder(_ device: UUID) -> some View {
+        let presence = workspace.presence(of: device)
+        if presence != .online {
+            DeviceRegistrationStatus(workspace: workspace, device: device)
+            if let profile, profile.access?.pending != nil {
+                FolderHandoff(workspace: workspace, profile: profile)
+            }
+        } else if let profile {
+            if let grant = profile.grant, grant.matches(live), profile.enabled {
+                Label(grant.label, systemImage: "folder")
+                if let turn { proposal(turn) } else { browsing(profile) }
+            }
+            if device == workspace.deviceID {
+                localFolder
+            } else {
+                remoteFolder(profile)
+            }
+        }
+    }
+
+    @ViewBuilder private var localFolder: some View {
+        if let own = files.board.profiles.first(where: { $0.id == workspace.deviceID }) {
+            if own.access?.pending != nil {
+                FolderHandoff(workspace: workspace, profile: own)
+            } else if own.access?.managed == false {
+                Text(L10n.text("Update Aides on the target Mac to manage its access."))
+            } else {
+                DeviceFolderButton(files: files, chat: live, request: nil)
+                    .disabled(previewing)
+                Text(L10n.text("Share file names in this chat’s area and project. Reading or changing files requires a separate plan."))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                if own.grant != nil {
+                    Text(L10n.text("Choosing another folder replaces the shared folder on this device and cancels its unfinished plans."))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                }
+            }
+        }
     }
 
     private func load(_ offset: Int) async {
@@ -551,6 +662,15 @@ struct DeviceFilePanel: View {
             .disabled(loading != nil || previewing)
             if let pageIssue { Text(L10n.lookup(pageIssue)).foregroundStyle(DesktopWarning()) }
         }
+        if loading == nil, pageIssue == nil, visiblePage != nil || profile.folderPaging != true {
+            if entries.isEmpty {
+                Text(ccText("No shared files on this page.", "此页没有可见的共享文件。"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            } else if (intent == .read || intent == .rename) && entries.allSatisfy(\.directory) {
+                Text(ccText("Only folders on this page. Choose a page with files.", "此页只有文件夹，请选择有文件的页面。"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            }
+        }
         if intent == .list || turn == nil || intent == .organize {
             ForEach(entries) { item in
                 Label { Text(verbatim: item.name) } icon: { Image(systemName: item.directory ? "folder" : "doc") }
@@ -572,20 +692,21 @@ struct DeviceFilePanel: View {
             FolderHandoff(workspace:workspace, profile:target)
         } else if target.access?.managed != true {
             Text(L10n.text("Update Aides on the target Mac to manage its access."))
-        } else if !target.online {
-            Text(L10n.text("The target Mac is offline. Reconnect it and try again."))
         } else {
             Button(L10n.text("Request folder selection")) {
                 Task { await files.change(.requestFolder, on:target, chat:chat) }
             }
-            .disabled(files.changingAccess)
-            Text(L10n.text("Choosing another folder replaces the shared folder on this device and cancels its unfinished plans."))
-                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            .disabled(files.changingAccess || previewing)
+            Text(verbatim: ccText("Choose the folder on ", "请在此设备上选择文件夹　") + workspace.deviceLabel(target.id))
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            if target.grant != nil {
+                Text(L10n.text("Choosing another folder replaces the shared folder on this device and cancels its unfinished plans."))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            }
         }
     }
 
     @ViewBuilder private func proposal(_ turn:DeviceTurn) -> some View {
-        if turn.clarify && target == nil { Text(L10n.text("Which device should handle these files?")).desktopUIFont(.headline) }
         if let profile, let grant = profile.grant, grant.matches(live) {
             DesktopPicker(L10n.text("Action"), selection: Binding(
                 get: { intent }, set: { action = $0; source = ""; name = "" }
@@ -612,6 +733,12 @@ struct DeviceFilePanel: View {
                 if intent != .read {
                     TextField(intent == .save ? "Report.md" : L10n.text("Destination name"),text:$name).desktopInput()
                 }
+                let validDestination = DeviceFilePlanPresentation.validDestination(name, for: intent)
+                if !validDestination && !name.isEmpty {
+                    Text(intent == .save ? ccText("Use a file name ending in .md, without a path.", "请输入以 .md 结尾的文件名，不要包含路径。") :
+                            ccText("Use a single valid name without a path.", "请输入有效名称，不要包含路径。"))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                }
                 let needsPage = [.read, .rename, .organize].contains(intent) && profile.folderPaging == true
                 Button(L10n.text("Preview plan")) {
                     let selected = visiblePage, expected = scope
@@ -627,12 +754,11 @@ struct DeviceFilePanel: View {
                         }
                     }
                 }
-                .disabled(!profile.available || previewing || loading != nil || (needsPage && visiblePage == nil)
+                .buttonStyle(.desktopFlatProminent)
+                .disabled(!profile.available || previewing || files.changingAccess || loading != nil || (needsPage && visiblePage == nil)
                           || ((intent == .read || intent == .rename) && !entries.contains { !$0.directory && $0.name == source })
-                          || (intent != .read && !FileAction.leaf(name)))
+                          || !validDestination)
             }
-        } else if resolved != nil && profile == nil {
-            Text(L10n.text("Reconnect the selected Mac to register its capabilities."))
         }
     }
 }
