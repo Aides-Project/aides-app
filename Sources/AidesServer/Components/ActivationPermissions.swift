@@ -115,12 +115,14 @@ extension ActivationPlanner {
             return .object(fields)
         })
         if effective.isEmpty {
-            if explicit && existing?.enabled == true && intent["sources"]?[entry.id] == nil &&
-                prior.intersection(selected).isEmpty && !prior.isEmpty {
-                // The final selected operation may itself depend on a
-                // revoked read. Never leave the old write live in that case.
+            let reduced = existing?.enabled == true ? !prior.isSubset(of: selected) :
+                choice?.suspendedSelection == true && selected.isStrictSubset(of: choice?.selected ?? [])
+            if explicit && reduced && intent["sources"]?[entry.id] == nil {
+                // A remaining selection may itself depend on the revoked
+                // operation. Retire the live grant, retain those selections.
                 row["shouldDisable"] = .bool(true)
-                return status(row, "disabled", "dependency")
+                let reason = source?["reason"]?.stringValue ?? selected.sorted().compactMap { pending[$0] }.first
+                return status(row, "unavailable", reason ?? "dependency")
             }
             if let source, source["status"] != .string("ready") {
                 return status(row, source["status"]?.text ?? "needsChoice", source["reason"]?.text ?? "authorization")
@@ -131,7 +133,10 @@ extension ActivationPlanner {
             // A version-bound proof cannot be copied into a new revision.
             // Ask for the original source review before claiming readiness.
             let changes = !existing.enabled || prior != effective
-            let needsProof = settings?["githubRepository"] != nil || settings?["apple"] != nil ||
+            let retainsApple = AppleSourceScope.operations(definition).contains {
+                effective.contains($0["id"]?.text ?? "")
+            }
+            let needsProof = settings?["githubRepository"] != nil || retainsApple ||
                 entry.id == GoogleDrivePurpose.view.rawValue || GoogleOfficeFile(rawValue: entry.id) != nil ||
                 (entry.id == "dropbox" && !existing.enabled)
             let cloudExpansion = existing.eligible && !effective.isSubset(of: prior)

@@ -217,7 +217,7 @@ extension ServerState {
                                       "connector","connectorVersion","size","order","expires","timeZone","slots"]
         // saveBinding revalidates retained host grants and narrows data uses
         // on scope expansion. Never submit these as new user choices.
-        for key in ["fileGrants","directoryID","directoryTarget","mcpPins","dataPurposes","resourcePurposes"] {
+        for key in ["apple","fileGrants","directoryID","directoryTarget","mcpPins","dataPurposes","resourcePurposes"] {
             raw[key] = nil
         }
         guard Set(raw.keys).isSubset(of: preserved) else { throw Abort(.conflict) }

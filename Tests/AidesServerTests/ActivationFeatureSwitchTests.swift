@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import AidesServer
 
-/// Synthetic, offline, two paired users of the same workspace. No checkout
+/// Synthetic, offline, two paired clients of the same workspace. No checkout
 /// of a component, signed catalog, account or UI session is needed.
 struct ActivationFeatureSwitchTests {
     private static func package() -> LocalImport {
@@ -17,12 +17,15 @@ struct ActivationFeatureSwitchTests {
         {"datasets":[{"id":"records","name":"Records","version":1,"collections":[{"id":"rows",
             "schema":{"type":"object","properties":{"title":{"type":"string"}}}}]}],
          "operations":[
-            {"id":"list","name":"List","effects":["read"],"availability":["view","agent"],
+            {"id":"list","name":"List","effects":["read"],"availability":["view","agent","script"],
              "input":{"type":"object"},"output":{"type":"object"},
              "execution":{"adapter":"storage","slot":"records","action":"list","collection":"rows"}},
             {"id":"save","name":"Save","effects":["create"],"availability":["view","agent"],
              "input":{"type":"object"},"output":{"type":"object"},
-             "execution":{"adapter":"storage","slot":"records","action":"commit","collection":"rows"}}]}
+             "execution":{"adapter":"storage","slot":"records","action":"commit","collection":"rows"}},
+            {"id":"summary","name":"Summary","effects":["read"],"availability":["agent"],
+             "input":{"type":"object"},"output":{"type":"object"},
+             "execution":{"adapter":"javascript","script":"connector/scripts/report.js","reads":["list"]}}]}
         """#
         let page = #"""
         {"title":"Panel","actions":[{"id":"add","operation":"save"}],
@@ -30,7 +33,8 @@ struct ActivationFeatureSwitchTests {
         """#
         return LocalImport(source: "test", files: [
             "component.json": Data(manifest.utf8), "connector/records.json": Data(connector.utf8),
-            "views/panel.json": Data(page.utf8)])
+            "views/panel.json": Data(page.utf8),
+            "connector/scripts/report.js": Data(#"function main(input,sdk) { return sdk.operations.read("list", {}); }"#.utf8)])
     }
 
     private struct Review {
@@ -204,6 +208,32 @@ struct ActivationFeatureSwitchTests {
         #expect(restored.components.settings[source.id]?["operations"] == .array([.string("list")]))
     }
 
+    @Test func revokingTheLastDependencyRetiresTheGrantWithoutForgettingOtherChoices() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let w = try await Review(f)
+        try await w.save()
+        let initial = await f.service.store.snapshot()
+        let original = try #require(initial.bindings?.first { $0.kind == .connector })
+        let plan = try w.connector(initial, operations: ["summary"])
+        #expect(plan["shouldDisable"] == .bool(true))
+        #expect(plan["reason"] == .string("dependency"))
+        try await w.save(["summary"])
+        let suspended = await f.service.store.snapshot()
+        #expect(suspended.components.settings[original.id]?["operations"] == .array([]))
+        #expect(throws: (any Error).self) { try suspended.activeBinding(original.id) }
+        #expect(try w.connector(suspended)["selected"] == .array([.string("summary")]))
+        try await w.save()
+        let unchanged = await f.service.store.snapshot()
+        #expect(throws: (any Error).self) { try unchanged.activeBinding(original.id) }
+        try await w.save([], device: f.owner)
+        let cleared = await f.service.store.snapshot()
+        #expect(try w.connector(cleared)["selected"] == .array([]))
+        try await w.save(["list"])
+        let resumed = await f.service.store.snapshot()
+        #expect(resumed.components.settings[original.id]?["operations"] == .array([.string("list")]))
+    }
+
     @Test func switchingAnOperationCannotUnpauseItsParentComponent() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -217,7 +247,7 @@ struct ActivationFeatureSwitchTests {
         try state.editAreaComponents(.object(pause), registry: w.registry)
         #expect(throws: (any Error).self) { try w.connector(state, operations: ["list"]) }
         #expect(state.componentPaused(source.component, in: source.area))
-        #expect(state.components.settings[source.id]?["operations"]?.strings == ["list", "save"])
+        #expect(state.components.settings[source.id]?["operations"]?.strings == ["list", "save", "summary"])
     }
 
     @Test func editingOneFeatureCannotOptIntoUnrelatedLegacyPages() async throws {

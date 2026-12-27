@@ -153,7 +153,14 @@ extension ServerState {
         guard let id = row["binding"]?.uuid, var binding = bindings?.first(where: { $0.id == id }),
               binding.version == row["version"]?.intValue, binding.area == tx.area,
               binding.component == tx.installation.uuidString, binding.kind == kind, binding.entry == entry,
-              binding.enabled, binding.projects.isEmpty else { throw Abort(.conflict) }
+              binding.projects.isEmpty else { throw Abort(.conflict) }
+        if !binding.enabled {
+            // Clearing the last suspended preference still rotates the version
+            // so another client cannot replay a previous selection.
+            guard kind == .connector, components.activationChoices?.contains(where: {
+                $0.binding == id && $0.disabledGeneration == binding.generation && $0.suspendedSelection == true
+            }) == true else { throw Abort(.conflict) }
+        }
         cancelComponentReviews([id])
         binding.enabled = false
         if kind == .connector, var settings = components.settings[id]?.objectValue {

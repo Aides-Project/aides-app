@@ -20,6 +20,9 @@ struct ActivationChoice: Codable, Sendable {
     // A manual off switch is distinct from a grant retired by an upgrade,
     // account change or data transfer. Legacy choices have no generation.
     var disabledGeneration: UUID?
+    // A dependency can be switched off while its consumer stays selected.
+    // The disabled binding grants nothing, even if the dependency returns.
+    var suspendedSelection: Bool?
 
     func matches(_ workspace: UUID, _ installation: UUID, _ area: UUID, _ kind: EntryKind, _ entry: String) -> Bool {
         self.workspace == workspace && self.installation == installation && self.area == area &&
@@ -97,8 +100,8 @@ extension ServerState {
             let waiting = row["status"] == .string("needsChoice") || row["status"] == .string("unavailable")
             let pending = waiting && row["binding"] == nil && row["reason"] != .string("binding") &&
                 (explicit || row["history"] == .string("first"))
-            let disabled = row["status"] == .string("disabled") && explicit &&
-                (row["binding"] == nil || row["shouldDisable"] == .bool(true))
+            let disabled = explicit && (row["shouldDisable"] == .bool(true) ||
+                (row["status"] == .string("disabled") && row["binding"] == nil))
             guard ready || pending || disabled else { continue }
             let candidates = (bindings ?? []).filter {
                 $0.area == area && $0.component == installation.uuidString && $0.kind == kind && $0.entry == entry
@@ -114,7 +117,8 @@ extension ServerState {
                                           kind: kind, entry: entry, binding: current?.id, version: package.manifest.version,
                                           reviewed: signatures, selected: Set(row["selected"]?.strings ?? []).intersection(signatures.keys),
                                           enabled: !disabled, removed: false,
-                                          disabledGeneration: disabled ? current?.generation : nil)
+                                          disabledGeneration: disabled ? current?.generation : nil,
+                                          suspendedSelection: disabled && row["selected"]?.list.isEmpty == false ? true : nil)
             saveActivationChoice(choice)
         }
     }

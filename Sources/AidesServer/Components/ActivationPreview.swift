@@ -137,6 +137,7 @@ struct ActivationPlanner {
             row["history"] = .string(historyKey)
             let explicit = intent["enabled"]?[key]?.boolValue
             let operations = kind == .connector ? intent["operations"]?[entry.id] : nil
+            let suspended = existing?.enabled == false && kind == .connector && choice?.suspendedSelection == true
             let definition = package.definitions?[entry.entry]
             if kind == .connector, let definition {
                 let declared = Set(definition["operations"]?.list.compactMap { $0["id"]?.stringValue } ?? [])
@@ -157,7 +158,7 @@ struct ActivationPlanner {
                 }
                 // A paused binding may retain settings for recovery. Do not
                 // preselect them when the user turns on one operation.
-                if existing?.enabled == false && request == nil { selected.removeAll() }
+                if existing?.enabled == false && !suspended && request == nil { selected.removeAll() }
                 row["selected"] = .array(selected.sorted().map(CJ.string))
                 row["options"] = options(definition, selected: selected, effective: [], pending: reasons)
             }
@@ -169,7 +170,7 @@ struct ActivationPlanner {
             let restoring = existing?.enabled == false && !turnOff &&
                 (kind == .connector ? operations != nil : explicit == true)
             let prior = existing.map {
-                state.activationRepair($0, resume: restoring, restoringSources: restoringSources)
+                state.activationRepair($0, resume: restoring || suspended, restoringSources: restoringSources)
             }
             if let issue = prior?.issue,
                !turnOff || !["unavailable", "connectorChanged", "configuration"].contains(issue) {
@@ -201,8 +202,8 @@ struct ActivationPlanner {
                 rows[key] = status(row, "disabled", "definitionChanged")
                 continue
             }
-            if turnOff || (choice?.enabled == false && explicit != true && operations == nil) {
-                if turnOff && existing?.enabled == true { row["shouldDisable"] = .bool(true) }
+            if turnOff || (!suspended && choice?.enabled == false && explicit != true && operations == nil) {
+                if turnOff && (existing?.enabled == true || suspended) { row["shouldDisable"] = .bool(true) }
                 if kind == .connector, let definition {
                     row["options"] = options(definition, selected: [], effective: [], pending: [:])
                     row["selected"] = .array([])
@@ -235,8 +236,15 @@ struct ActivationPlanner {
             }
             if kind == .connector {
                 guard let definition else { throw Abort(.conflict) }
-                rows[key] = try connector(row, entry: entry, definition: definition, existing: existing,
-                                          choice: choice, previous: prior)
+                let candidate = try connector(row, entry: entry, definition: definition, existing: existing,
+                                              choice: choice, previous: prior)
+                if suspended && !restoring && candidate["status"] == .string("ready") {
+                    // The previous selection was blocked. Even if eligibility
+                    // improved, repair alone is not a new grant.
+                    rows[key] = status(candidate.objectValue ?? row, "review", "permissionsChanged")
+                } else {
+                    rows[key] = candidate
+                }
                 if restoring, let existing, rows[key]?["status"] == .string("ready") {
                     restoringSources.insert(existing.id)
                 }
