@@ -203,14 +203,17 @@ enum LookupScope: String, Codable, Sendable {
         }
         // Separate what the user supplies from positive instructions to
         // consult another source. A question mark in quoted input is inert.
-        let supplied = #"(?:当前|这|本|下|以[下上])(?:一?段|一?条|一?句|一?行)?(?:文字|文本|段落|内容|消息|话|记录)|本段|(?:文件|文档)名|\bfile ?names?\b|\b(?:this|these|current|following|below) (?:message|information|facts?|passage|text|line)|\b(?:text|passage|line) (?:below|above|i (?:am )?past)"#
+        let supplied = #"(?:当前|这|本|下|以[下上])(?:一?段|一?条|一?句|一?行)?(?:文字|文本|段落|内容|消息|话|记录)|本段|\b(?:this|these|current|following|below) (?:message|information|facts?|passage|text|line)|\b(?:text|passage|line) (?:below|above|i (?:am )?past)"#
         let limited = #"(?:只|仅|按本|根据本|\b(?:only|solely|strictly|restrict yourself to|nothing else)\b)"#
+        // A request to reason from names alone restricts the whole reply.
+        // Merely describing one other name as an example does not.
+        let namesOnly = #"(?:只|仅)(?:按|看|用|凭|依据|根据|以|使用)(?:这些|现有的?)?(?:文件|文档)名|\b(?:(?:use|using|from|on) (?:only |solely )?(?:the |these )?file ?names?|file ?names? only)\b"#
         var read = false, files = false, methods = false, toolsOff = false
         var vetoedSource = false
         let clauses = text.replacingOccurrences(of:#"\.(?=\s)"#,with:"。",options:.regularExpression)
         for part in clauses.split(whereSeparator:{ "。！？,，;；!?\n".contains($0) }) {
             let clause = String(part)
-            if has(clause, exclusive) || (has(clause,supplied) && has(clause,limited)),
+            if has(clause, exclusive) || (has(clause,limited) && (has(clause,supplied) || has(clause,namesOnly))),
                !has(clause,veto + #"(?:只|仅|use only|only use)"#) {
                 self = .messageOnly
                 return
