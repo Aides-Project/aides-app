@@ -30,8 +30,36 @@ package struct ChatSourceEvidence: Codable, Sendable {
     package let text: String
     package let feed: Feed?
 
-    package init(text: String, feed: Feed? = nil) {
+    /// Echo the currently resolved reference so clients can reject a switch
+    /// between fetching the index and opening the passage.
+    package let source: ContextCitation?
+
+    package init(text: String, feed: Feed? = nil, source: ContextCitation? = nil) {
+        self.source = source
         self.text = text
         self.feed = feed
+    }
+}
+
+/// Only the server can associate an exact sentence with an authorized source.
+/// A legacy trace supplies a list, never an inferred sentence association.
+package struct ChatCitationTrace: Codable, Sendable {
+    package let trace: ContextTrace
+    package let anchors: [String: String]
+
+    package init(trace: ContextTrace, anchors: [String: String]) {
+        self.trace = trace
+        self.anchors = anchors
+    }
+
+    package init(from decoder: Decoder) throws {
+        let keyed = try decoder.container(keyedBy: CodingKeys.self)
+        if keyed.contains(.trace) {
+            trace = try keyed.decode(ContextTrace.self, forKey: .trace)
+            anchors = try keyed.decode([String: String].self, forKey: .anchors)
+        } else {
+            trace = try ContextTrace(from: decoder)
+            anchors = [:]
+        }
     }
 }

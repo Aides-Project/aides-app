@@ -288,7 +288,8 @@ enum CitationTarget {
 extension ServerState {
     func citation(_ task: UUID, key: String) throws -> CitationTarget {
         let invalid = StorageError("This source is no longer available.")
-        guard let source = context.traces[task]?.sources.first(where: { $0.id == key }),
+        guard let matches = context.traces[task]?.sources.filter({ $0.id == key }),
+              matches.count == 1, let source = matches.first,
               let pin = context.requests[task], pin.taskID == task,
               let work = runs.first(where: { $0.id == task && $0.status == .completed }),
               let chat = app.chats.first(where: { $0.id == pin.scope.chatID && $0.archivedAt == nil }),
@@ -296,10 +297,15 @@ extension ServerState {
               let provider = pin.basis?.target.provider ?? app.models.first(where: { $0.id == pin.modelID })?.kind,
               pin.accepts(try resolve(chat)) else { throw invalid }
         try requirePairedDevice(pin.deviceID)
+        // A failed inline pin must not remain accessible through the trace
+        // or source endpoints. Unpinned legacy references still resolve.
+        if let blocks = chat.messages.first(where: { $0.id == task && $0.role == .assistant })?.presentation?.blocks,
+           blocks.contains(where: { $0.id.hasPrefix("src1:\(key):") }) {
+            guard source.kind == .reference, matchesReplyPin(pin, citation: source) else { throw invalid }
+        }
         let location = source.location
         if let locator = location.workspaceSource {
-            guard source.kind == .reference, location == locator.location,
-                  context.traces[task]?.sources.filter({ $0.id == key }).count == 1 else { throw invalid }
+            guard source.kind == .reference, location == locator.location else { throw invalid }
             try validateWorkspaceSource(locator, for: pin)
             return .workspace(locator, OptionsRequest(chat))
         }
@@ -445,6 +451,12 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
     }
     api.get("context", "trace", ":id") { request in
         let device = try await service.authenticatedDevice(request)
-        return try json(gateway.trace(id(request), device: device, in: await service.store.snapshot()))
+        let task = try id(request)
+        let state = await service.store.snapshot()
+        let trace = try gateway.trace(task, device: device, in: state)
+        if request.query[String.self, at: "display"] == "citation" {
+            return try json(state.citationTrace(trace, task: task, device: device))
+        }
+        return try json(trace)
     }
 }

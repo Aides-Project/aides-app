@@ -2,6 +2,27 @@ import AidesCore
 import Foundation
 
 extension ServerState {
+    /// Only host-computed summaries and host-extracted quotes have reliable
+    /// sentence-level provenance. Model-placed citations are list entries.
+    func citationTrace(_ trace: ContextTrace, task: UUID, device: UUID) -> ChatCitationTrace {
+        var anchors = [String: String]()
+        if ChatProjection.available, ChatProjection.enabled, context.mail[task] == nil,
+           let chat = context.requests[task]?.scope.chatID,
+           let message = app.chats.first(where: { $0.id == chat })?.messages.first(where: {
+               $0.id == task && $0.role == .assistant
+           }), let blocks = message.presentation?.blocks {
+            let keys = Set(trace.sources.filter { $0.kind == .reference }.map(\.id))
+            for block in blocks where block.kind == "markdown" && block.id.hasPrefix("src1:") {
+                let parts = block.id.split(separator: ":", omittingEmptySubsequences: false)
+                guard parts.count == 4, parts[3] == "summary" || parts[3] == "excerpt",
+                      keys.contains(String(parts[1])),
+                      canDisplayReplySource(block, chat: chat, task: task, device: device) else { continue }
+                anchors[block.id] = String(parts[1])
+            }
+        }
+        return ChatCitationTrace(trace: trace, anchors: anchors)
+    }
+
     /// The ordinary citation gateway has already validated the locator and
     /// returned its text. Only a live card for this exact read can enrich it.
     func sourcePanel(task: UUID, key: String, device: UUID, text: String) throws -> ChatSourceEvidence {
@@ -10,11 +31,11 @@ extension ServerState {
             throw StorageError("This source is no longer available.")
         }
         guard source.kind == .reference, source.location.position.hasPrefix("operation/") else {
-            return ChatSourceEvidence(text: text)
+            return ChatSourceEvidence(text: text, source: source)
         }
         // Operation evidence includes an internal digest for audit clients.
         // It isn't display text. Do not turn it into an export or a lookup.
-        let fallback = ChatSourceEvidence(text: "")
+        let fallback = ChatSourceEvidence(text: "", source: source)
         guard let request = context.requests[task], request.deviceID == device,
               let cards = context.chatCards[task]?.filter({ $0.source == source.location }), cards.count == 1,
               let id = cards.first?.card.id,
@@ -25,7 +46,7 @@ extension ServerState {
               let feed = ChatSourceEvidence.Feed.rss(record.card, execution: grant.execution,
                                                      resources: grant.settings["resources"]?.strings ?? [])
         else { return fallback }
-        return ChatSourceEvidence(text: "", feed: feed)
+        return ChatSourceEvidence(text: "", feed: feed, source: source)
     }
 }
 
