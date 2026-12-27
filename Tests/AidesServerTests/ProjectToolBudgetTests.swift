@@ -46,6 +46,10 @@ extension ProjectToolBudgetTests {
         try Data(before.utf8).write(to: file, options: .withoutOverwriting)
         let count = scenario == .oneWithSecondFragment ? 1 : 2
         let docs = try await store.update { state -> [UUID] in
+            // The synthetic model artifact has an 8K window, but an unset
+            // chat profile otherwise gets the much larger local default.
+            let index = try #require(state.app.models.firstIndex { $0.kind == .mlx && $0.canRun })
+            state.app.models[index].contextLength = 8192
             try state.setProjectEditAccess(project: f.project.id, device: f.peer, target: f.owner,
                 previous: nil, root: .choose(f.folder, directory: true), access: .init(mode: .direct, recursive: false),
                 workspace: f.service.host.directory)
