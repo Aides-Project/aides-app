@@ -76,7 +76,29 @@ struct ComponentContextRead: Sendable {
         }].compactMap { $0 }.joined(separator: " · ")
         let component = local && binding.entry != DriveUse.agent ? label : package.manifest.name
         let entry = package.manifest.connectors?.first { $0.id == binding.entry }?.searchable ?? ""
-        let allowed = declarations.filter { permitted.contains($0["id"]?.text ?? "") }
+        // The same filter runs in both the catalog and Policy.agentAction
+        // before dispatch. A named file grants no sibling action on a picker.
+        let named = basis?.lookupScope?.named == true
+        let folder = named ? try HostFileSelection.grants(settings)["source"] : nil
+        func selectedRead(_ op: CJ) -> Bool {
+            guard local, explicit, basis?.approvedCloud == false, settings["connection"] == nil,
+                  op["effects"]?.strings == ["read"], let execution = op["execution"],
+                  execution["adapter"] == .string("host"), execution["proposes"] == nil else { return false }
+            if GitChatPin.covers(execution) {
+                return settings["directoryID"] != nil && state.components.directories[binding.id] != nil &&
+                    settings["directoryTarget"]?.uuid == state.devices?.host
+            }
+            guard let folder, folder.binding == binding.id, folder.installation == binding.component,
+                  folder.area == binding.area, folder.entry == binding.entry, folder.target == state.devices?.host,
+                  folder.pin.name == nil, folder.metric == nil, op["resources"]?.strings == [folder.resource],
+                  settings["resources"]?.strings.contains(folder.resource) == true else { return false }
+            switch (execution["capability"]?.text, execution["action"]?.text) {
+            case ("file","list"): return execution["profile"] == nil && folder.actions.contains("list")
+            case ("format","inspect"): return folder.actions.contains("read")
+            default: return false
+            }
+        }
+        let allowed = declarations.filter { permitted.contains($0["id"]?.text ?? "") && (!named || selectedRead($0)) }
         func eligible(_ op: CJ, child: Bool) -> Bool {
             guard let exec = op["execution"], let adapter = exec["adapter"]?.stringValue,
                   let effects = op["effects"]?.strings, !effects.isEmpty,

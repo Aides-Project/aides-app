@@ -121,7 +121,8 @@ extension ContextRequest {
         }
         let local = model.kind.isLocal
         let intent = LookupIntent(message.text)
-        let fileLookup = (selection == nil || (selection?.lookup == true && selection?.documents.isEmpty == true &&
+        let approved = Set(selection?.approved ?? [])
+        let fileLookup = (selection == nil || ((local || selection?.lookup == true) && selection?.documents.isEmpty == true &&
             selection?.selectedOnly != true && selection?.skill == nil && selection?.workspaceSources?.isEmpty != false)) &&
             projectWork == nil && editIntent == nil && work.handoffID == nil && sensitiveReply == nil &&
             state.pendingChatAttachments?[taskID] == nil
@@ -134,13 +135,20 @@ extension ContextRequest {
         // Resolve a restrictive request against names only. Never use the
         // forbidden clause, an index hit, or a model proposal to expand it.
         var namedIDs = Set<UUID>()
+        var pickedFolders = false
         let requestedMethod = lookup.permitsMethod ? intent.namedMethod : nil
         if lookup.canDiscover, literal {
             // Resolve each positive name against the same area and project before
             // forming any menu. No guessing from the eligible subset, negative
             // clauses, method or a later planner search. Ambiguity fails closed.
             lookup = intent.filenames.count > 1 ? .namedList : .namedDocument
-            if !intent.conflictingNames && intent.filenames.count <= LookupLimits.prefetchReads {
+            // A picked connector isn't a Library copy. Do not substitute a
+            // same-named copy when a folder is unavailable or was revoked.
+            let picked = !approved.isEmpty && !approved.isSubset(of: Set((state.documents ?? []).map(\.id)))
+            if picked {
+                pickedFolders = local && !work.approvedCloud && !intent.conflictingNames &&
+                    intent.filenames.count == 1 && intent.namedMethod == nil
+            } else if !intent.conflictingNames && intent.filenames.count <= LookupLimits.prefetchReads {
                 let matches = (state.documents ?? []).filter { doc in
                     intent.filenames.contains(doc.name.lowercased()) && state.bindings?.contains(where:{
                         $0.id == doc.binding && $0.area == scope.areaID &&
@@ -172,7 +180,6 @@ extension ContextRequest {
             selection?.workspaceSources?.contains(where: { $0.kind == .memory || $0.kind == .message }) == true {
             throw Abort(.badRequest, reason:"Remove the prior source or clarify which material to use.")
         }
-        let approved = Set(selection?.approved ?? [])
         let report = selection?.analysisConnector != nil || selection?.reportCanvas != nil
         let exclusive = recall == .selectedOnly
         let sources = selection?.workspaceSources ?? []
@@ -228,7 +235,11 @@ extension ContextRequest {
             // neither operation access nor permission to search sibling copies.
             if binding.kind == .skill && !lookup.permitsMethod { continue }
             if binding.kind == .skill && selection?.skill != binding.id && !intent.methods && selection?.lookup != true { continue }
-            if lookup.named {
+            if pickedFolders {
+                guard binding.kind == .connector, approved.contains(binding.id),
+                      let settings = state.components.settings[binding.id], settings["connection"] == nil,
+                      settings["fileGrants"]?["source"] != nil || settings["directoryID"] != nil else { continue }
+            } else if lookup.named {
                 if binding.kind == .skill {
                     guard !namedIDs.isEmpty, binding.entry.lowercased() == requestedMethod else { continue }
                 } else {
@@ -251,11 +262,14 @@ extension ContextRequest {
                 packages[binding.component] = try TaskBasis.fingerprint(package)
             }
             bindings[binding.id.uuidString] = try TaskBasis.fingerprint(binding)
-            if !exclusive, lookup.canDiscover, !lookup.named, !report, binding.kind == .connector, let settings = state.components.settings[binding.id],
+            if !exclusive, lookup.canDiscover, !lookup.named || pickedFolders, !report, binding.kind == .connector, let settings = state.components.settings[binding.id],
                local || (binding.eligible && selection?.lookup == true && approved.contains(binding.id)) {
                 if approved.contains(binding.id) { selected.append(binding.id) }
                 grants[binding.id.uuidString] = try state.agentGrant(binding, settings)
             }
+        }
+        if pickedFolders && Set(selected) != approved {
+            throw Abort(.conflict, reason:"Check folder permissions and select the sources again.")
         }
         let connectors = Set((state.bindings ?? []).filter {
             $0.kind == .connector && bindings[$0.id.uuidString] != nil && (local || $0.eligible)
@@ -319,9 +333,16 @@ extension ContextRequest {
 
     func validateFormat() throws {
         if let basis, basis.lookupScope?.named == true {
-            guard basis.recall == .excluded, basis.notes.isEmpty, basis.operationGrants == nil, basis.selectedConnectors == nil,
+            if let grants = basis.operationGrants {
+                let ids = Set(selection?.approved ?? [])
+                guard basis.target.provider.isLocal, !basis.approvedCloud, !ids.isEmpty, basis.documents.isEmpty,
+                      basis.lookupScope == .namedDocument, Set(basis.selectedConnectors ?? []) == ids,
+                      Set(grants.keys) == Set(ids.map(\.uuidString)), Set(basis.bindings.keys) == Set(grants.keys)
+                else { throw StorageError("Invalid selected folder authorization.") }
+            } else if basis.selectedConnectors != nil { throw StorageError("Missing folder authorization.") }
+            guard basis.recall == .excluded, basis.notes.isEmpty,
                   basis.reference == nil, basis.workspaceRead == nil,
-                  selection == nil || (selection?.lookup == true && selection?.documents.isEmpty == true &&
+                  selection == nil || ((basis.target.provider.isLocal || selection?.lookup == true) && selection?.documents.isEmpty == true &&
                         selection?.selectedOnly != true && selection?.skill == nil && selection?.workspaceSources?.isEmpty != false),
                   basis.documents.count <= (basis.lookupScope == .namedList ? LookupLimits.prefetchReads :
                     basis.lookupScope == .namedPair ? 2 : 1)
