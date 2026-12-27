@@ -41,7 +41,24 @@ struct TurnPreparation: Sendable {
             }
             let message = try claim.run.acceptedInput(in: chat, request: pin).message
             let chinese = message.text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
-            try current.completeAreaClarification(claim, model: model, question: issue.message(chinese: chinese))
+            let steering = pin.steering
+            let response: String
+            if steering.sequence == 0 {
+                response = issue.message(chinese: chinese)
+            } else {
+                try steering.validateDevices(in: current)
+                // A restriction can stop this handoff locally. Do not mark
+                // other amendments applied or infer a replacement action.
+                if steering.readOnly, steering.entries.count == 1,
+                   pin.followUps?.contains(where: { $0.display.sequence == steering.sequence && $0.questionDelivery == nil }) == true {
+                    try current.markSteering(claim.run.id, through: steering.sequence, as: .applied)
+                    response = chinese ? "已按追加的限制处理，未发送修改请求。" : "No change request was sent, in line with your update."
+                } else {
+                    response = chinese ? "收到追加消息后，未发送原修改请求。请在一条新消息中确认对象和完整改动。"
+                        : "Your update arrived before the change was sent. Confirm the item and revised action in one new message."
+                }
+            }
+            try current.completeAreaClarification(claim, model: model, question: response)
         }
         return true
     }

@@ -43,6 +43,15 @@ struct WorkspaceSourceAuth {
     }
 }
 
+extension ContextRequest {
+    /// The handoff grammar authenticates only the original instruction.
+    /// An old host may have closed the source and marked its amendments
+    /// unapplied while the destination was still waiting for approval.
+    var permitsOriginalHandoff: Bool {
+        followUps?.contains { $0.display.mode == .steer && $0.steeringText != nil } != true
+    }
+}
+
 extension ServerState {
     func requireWorkspaceOwner(area: UUID?, project: UUID?, chat: UUID?) throws {
         let invalid = StorageError("The workspace owner is ambiguous or unavailable.")
@@ -73,7 +82,8 @@ extension ServerState {
     }
 
     func workspaceHandoffIntent(_ request: ContextRequest) throws -> AreaHandoffIntent {
-        guard request.basis?.blocksDiscovery != true, request.handoffDigest == nil, request.projectWork == nil, request.sensitiveReply == nil,
+        guard context.requests[request.taskID]?.permitsOriginalHandoff == true,
+              request.basis?.blocksDiscovery != true, request.handoffDigest == nil, request.projectWork == nil, request.sensitiveReply == nil,
               request.scope.workspaceID == workspaceID, request.basis?.workspaceRead != nil,
               let work = runs.first(where: { $0.id == request.taskID && $0.handoffID == nil }),
               let chat = app.chats.first(where: { $0.id == work.chatID && $0.archivedAt == nil }),

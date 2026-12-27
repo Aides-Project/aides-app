@@ -75,9 +75,10 @@ struct HandoffSteeringTests {
         } else {
             #expect(result.handoffs == nil)
             #expect(!result.app.chats.contains { $0.areaID == work.id })
-            if scenario == "禁止修改" {
-                #expect(result.chatState(for: f.peer).chatFollowUps.first?.status == .applied)
-            }
+            let reply = try #require(result.app.chats.first { $0.id == f.chat.id }?.messages.last)
+            #expect(reply.id == source.run.id && reply.text.contains("未发送"))
+            let status = result.chatState(for: f.peer).chatFollowUps.first?.status
+            #expect(status == (scenario == "禁止修改" ? .applied : .unapplied))
         }
     }
 
@@ -106,6 +107,13 @@ struct HandoffSteeringTests {
         _ = try await f.service.followUp(in: chat.id, input: steer, deviceID: f.manager.id)
         let narrowed = await store.snapshot()
         try #require(narrowed.context.requests[claim.run.id]?.steering.readOnly == true)
+        let original = try #require(initial.context.requests[claim.run.id])
+        #expect(throws: (any Error).self) { try narrowed.workspaceHandoffIntent(original) }
+        // A pre-upgrade handoff could have closed its source with the
+        // update still unapplied. The owner cannot use that old grant.
+        var legacy = narrowed
+        legacy.context.requests[claim.run.id]?.followUps?[0].display.status = .unapplied
+        #expect(throws: (any Error).self) { try legacy.workspaceHandoffIntent(original) }
         // Exercise the decision made by a worker starting from the *new*
         // revision. A stale search version alone would mask a missing check.
         proposal.searchRevision = narrowed.app.revision

@@ -54,7 +54,7 @@ extension OperationGateway {
             case .shiftEvent, .pauseRule, .addTravelEvent: break
             }
         }
-        guard pin.basis?.workspaceRead != nil, pin.deviceTurn?.clarify != true,
+        guard pin.permitsOriginalHandoff, pin.basis?.workspaceRead != nil, pin.deviceTurn?.clarify != true,
               state.pendingChatAttachments?[pin.taskID] == nil, state.context.mail[pin.taskID] == nil else {
             throw Issue.unavailable
         }
