@@ -213,7 +213,12 @@ private struct ReadingReplayUI {
         control.selectedSegment = 2
         try #require(control.sendAction(control.action, to: control.target))
         try await fixture.settle { fixture.find(NSTableView.self).contains { $0.numberOfRows == 2 } }
-        try await fixture.settle { elements.contains { title($0).contains("110") } }
+        try await fixture.settle {
+            elements.contains {
+                let value = title($0)
+                return value.contains("小计 110 分钟") || value.contains("Subtotal 110 min")
+            }
+        }
         let table = try #require(fixture.find(NSTableView.self).first { $0.numberOfRows == 2 })
         table.selectRowIndexes([1], byExtendingSelection: false)
         try await fixture.settle { table.selectedRow == 1 }
@@ -224,6 +229,11 @@ private struct ReadingReplayUI {
     }
 
     func coverAndReport() async throws {
+        let next = try #require(matches("chat-gallery-next").min {
+            ($0.accessibilityFrame?().midY ?? 0) < ($1.accessibilityFrame?().midY ?? 0)
+        })
+        try #require(next.accessibilityPerformPress?() == true)
+        try await fixture.settle()
         try await press("chat-gallery-cover")
         try await ready("chat-weekly-preview-cover")
         try await press("chat-file-open")
@@ -261,7 +271,8 @@ private struct ReadingReplayUI {
         try await press("junit-disclosure")
         try await fixture.settle { peer.reads["commands-testCases"] != nil }
         try await fixture.settle {
-            matches("junit-disclosure").filter { $0.accessibilityRole?() == .staticText }.count >= 3
+            let rows = matches("junit-disclosure").map(title)
+            return ["total", "average", "weekend"].allSatisfy { name in rows.contains { $0.contains(name) } }
         }
         try fixture.capture(to: output.appending(path: "results.png"))
         let ids = peer.edits.files.map { "edit-file-" + $0.id.uuidString }
@@ -310,7 +321,7 @@ private struct ReadingReplayUI {
     }
 
     func revokeImage(_ peer: ReadingReplayPeer, workspace: Workspace) async throws {
-        let reference = try #require(peer.reply.presentation?.blocks.first(where: { $0.kind == "gallery" })?.artifact)
+        let reference = try #require(peer.reply.presentation?.blocks.filter { $0.kind == "gallery" }.dropFirst().first?.artifact)
         peer.denyImage = reference.id
         // Simulate a permission-change notification without altering the
         // original message or the bytes of the already issued report.
