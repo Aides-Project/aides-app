@@ -15,6 +15,9 @@ private final class RemovalFixture {
     var joined = true
     var revision = 9
     var lostReply = false
+    var name = "Fixture inbox"
+    var membershipProjection: ComponentJSON?
+    var lingeringGrant = false
     var writes = [ComponentClient.Payload]()
 
     var host: ComponentUpdateHost {
@@ -28,7 +31,7 @@ private final class RemovalFixture {
                 let item: ComponentJSON = .object([
                     "id": .string(installation), "generation": .string(generation),
                     "manifest": .object(["name": .string("Mail")]), "invalid": .bool(true),
-                    "memberAreas": .array(areas.map { .string($0.uuidString) }),
+                    "memberAreas": membershipProjection ?? .array(areas.map { .string($0.uuidString) }),
                     "connectors": .object(["mail": .object(["operations": .array([
                         .object(["id": .string("read"), "name": .string("Read messages")]),
                         .object(["id": .string("send"), "name": .string("Send messages")])
@@ -36,11 +39,11 @@ private final class RemovalFixture {
                 ])
                 let grant: ComponentJSON = .object(["id": .string(binding), "installation": .string(installation),
                                                     "area": .string(area.id.uuidString), "entry": .string("mail"),
-                                                    "name": .string("Fixture inbox"), "operations": .array([.string("read")])])
+                                                    "name": .string(name), "operations": .array([.string("read")])])
                 return .object([
                     "revision": .number(Double(revision)), "workspaceID": .string(workspace.uuidString),
                     "memberships": .bool(true), "areaEnabled": .bool(false), "installations": .array([item]),
-                    "bindings": .array(joined ? [grant] : []),
+                    "bindings": .array(joined || lingeringGrant ? [grant] : []),
                     "rules": .array([.object(["binding": .string(binding), "name": .string("Morning digest")]),
                                      .object(["binding": .string("other"), "name": .string("Other rule")])])
                 ])
@@ -84,15 +87,20 @@ private final class RemovalFixture {
             return .object(fields)
         }
         let entries = [
-            setting("connector", "Calendar", true, true), setting("view", "Calendar", false, false),
-            setting("widget", "Upcoming events", true, false), setting("skill", "Agenda", nil, nil),
+            setting("connector", "Calendar", true, true).updating("connection", .string(UUID().uuidString)),
+            setting("view", "Calendar", false, false),
+            setting("widget", "Events", true, false).updating("widgetLayout", .object([
+                "name": .string("Upcoming events"), "hidden": .bool(true)
+            ])),
+            setting("skill", "Agenda", nil, nil),
+            setting("widget", "Unrelated", true, true).updating("area", .string(f.other.uuidString)),
             setting("view", "Another Area", true, true).updating("area", .string(f.other.uuidString)),
             setting("view", "Other install", false, false).updating("installation", .string(UUID().uuidString))
         ]
         let client = ComponentClient(area: f.area.id) { payload in
             guard payload["action"] == .string("catalog") else { throw ServerError.invalidResponse }
             return .object(["workspaceID": .string(f.workspace.uuidString), "revision": .number(9),
-                            "memberships": .bool(true), "areaEnabled": .bool(true),
+                            "memberships": .bool(true), "areaEnabled": .bool(true), "componentsAlwaysOn": .number(1),
                             "installations": .array([item]), "bindings": .array(entries)])
         }
         await client.refresh()
@@ -107,6 +115,10 @@ private final class RemovalFixture {
             #expect(!english.contains("Access to remove"))
             #expect(english.contains("Page: Calendar (already disabled)"))
             #expect(english.contains("Widget: Upcoming events (inactive)"))
+            #expect(english.contains("Dashboard widgets and saved layouts to remove: 1"))
+            #expect(english.contains("Account sign-ins are kept."))
+            #expect(english.contains("saved datasets"))
+            #expect(!english.contains("Unrelated") && !english.contains("paused"))
             #expect(english.contains("Skill: Agenda (status unknown)"))
             #expect(!english.contains("Another Area") && !english.contains("Other install"))
             #expect(!english.contains("mail drafts"))
@@ -116,12 +128,16 @@ private final class RemovalFixture {
             #expect(!chinese.contains("4 项访问权限"))
             #expect(chinese.contains("页面：Calendar（已停用）"))
             #expect(chinese.contains("小组件：Upcoming events（当前未生效）"))
+            #expect(chinese.contains("1 项小组件及其仪表板布局"))
+            #expect(chinese.contains("账户登录状态保留"))
+            #expect(chinese.contains("已保存的数据集"))
+            #expect(!chinese.contains("Unrelated") && !chinese.contains("暂停"))
             #expect(chinese.contains("技能：Agenda（状态未核实）"))
             #expect(!chinese.contains("邮件草稿"))
         }
     }
 
-    @Test func pausedMailStillWarnsAboutDraftsWithoutCountingActiveGrants() async throws {
+    @Test func restrictedLegacyMailStillWarnsAboutDraftsWithoutCountingActiveGrants() async throws {
         let f = RemovalFixture()
         let client = ComponentClient(area: f.area.id) { _ in
             let entry: ComponentJSON = .object(["kind": .string("connector"), "entry": .string("smtp"),
@@ -135,12 +151,14 @@ private final class RemovalFixture {
         }
         await client.refresh()
         let summary = try f.review(client).summary
-        #expect(summary.contains(ccText("Outbox (paused)", "Outbox（已暂停）")))
+        #expect(summary.contains(ccText("Outbox (inactive)", "Outbox（当前未生效）")))
+        #expect(!summary.contains(ccText("(paused)", "（已暂停）")))
+        #expect(!summary.contains(ccText("Dashboard widgets", "仪表板")))
         #expect(summary.contains(ccText("local mail drafts", "本地邮件草稿")))
     }
     #endif
 
-    @Test func pausedBrokenMemberOnlyLeavesSelectedAreaAfterConfirmation() async throws {
+    @Test func restrictedBrokenMemberOnlyLeavesSelectedAreaAfterConfirmation() async throws {
         let f = RemovalFixture()
         let client = await f.directory()
         let request = try f.review(client)
@@ -192,5 +210,49 @@ private final class RemovalFixture {
         await #expect(throws: (any Error).self) { try await request.perform(client: client, area: f.area, host: f.host) }
         #expect(f.writes.count == 1)
         #expect(client.members.isEmpty)
+        #expect(request.verifiedRemoval(in: client))
+    }
+
+    @Test func impactChangedWithoutNewRevisionRequiresAnotherConfirmation() async throws {
+        let f = RemovalFixture()
+        let client = await f.directory()
+        let request = try f.review(client)
+        f.name = "A different inbox"
+        await client.refresh(force: true)
+        #expect(client.epoch == request.epoch)
+        #expect(client.revision == request.revision)
+        await #expect(throws: (any Error).self) {
+            try await request.perform(client: client, area: f.area, host: f.host)
+        }
+        #expect(f.writes.isEmpty)
+        #expect(client.members == [request.item])
+        let updated = try f.review(client)
+        #expect(updated.summary.contains(f.name))
+    }
+
+    @Test func missingMembershipStaleRevisionResidualGrantsAndReplacementAreNotSuccess() async throws {
+        let f = RemovalFixture()
+        let client = await f.directory()
+        let request = try f.review(client)
+        f.joined = false
+        await client.refresh(force: true)
+        #expect(!request.verifiedRemoval(in: client))
+        f.revision += 1
+        for projection in [ComponentJSON.null, .array([.string("invalid")]), .array([.string(f.area.id.uuidString.lowercased())])] {
+            f.membershipProjection = projection
+            await client.refresh(force: true)
+            #expect(!request.verifiedRemoval(in: client))
+        }
+        f.membershipProjection = nil
+        f.lingeringGrant = true
+        await client.refresh(force: true)
+        #expect(!request.verifiedRemoval(in: client))
+        f.lingeringGrant = false
+        await client.refresh(force: true)
+        #expect(request.verifiedRemoval(in: client))
+        f.generation = UUID().uuidString
+        await client.refresh(force: true)
+        #expect(!request.verifiedRemoval(in: client))
+        #expect(f.writes.isEmpty)
     }
 }
