@@ -94,7 +94,7 @@ struct ComponentEntrySettings: View {
             ForEach(actions.connections.filter { row in
                 !bound.contains { $0["connection"] == row["id"] }
             }, id: \.fieldID) { row in
-                unlinkedAccount(row, choices: actions.connections)
+                unlinkedAccount(row, actions: actions)
             }
         }
         if actions.connect {
@@ -121,15 +121,19 @@ struct ComponentEntrySettings: View {
         }
     }
 
-    private func unlinkedAccount(_ row: ComponentJSON, choices: [ComponentJSON]) -> some View {
+    private func unlinkedAccount(_ row: ComponentJSON, actions: ComponentSourceActions) -> some View {
         let status = client.accountStatus(row.fieldID)
+        let selectable = actions.selectable.contains(row.fieldID)
+        let label: String
+        if status != .active { label = status.label(issue: client.credentialIssue(row.fieldID)) }
+        else if !selectable { label = ccText("This account lacks the required access.", "此账户缺少所需权限。") }
+        else { label = ccText("Connected, not yet in use in this Area", "账户已连接，此领域尚未使用") }
         return VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: client.sourceAccountTitle(row, in: choices))
+            Text(verbatim: client.sourceAccountTitle(row, in: actions.connections))
                 .fixedSize(horizontal: false, vertical: true)
-            Text(status == .active ? ccText("Connected, not yet in use in this Area", "账户已连接，此领域尚未使用") :
-                    status.label(issue: client.credentialIssue(row.fieldID)))
+            Text(verbatim: label)
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
-            if let connection = UUID(uuidString: row.fieldID), connected == connection || status != .active,
+            if let connection = UUID(uuidString: row.fieldID), connected == connection || !selectable,
                let accounts, let workspaceID = workspace.currentWorkspaceID {
                 Button(L10n.text("Manage connection…")) {
                     guard workspace.currentWorkspaceID == workspaceID, workspace.isConnected,
@@ -140,7 +144,7 @@ struct ComponentEntrySettings: View {
                 }
                 .disabled(!workspace.isConnected || workspace.hasPendingTransition)
                 .accessibilityIdentifier("component-connected-" + connection.uuidString)
-            } else if status != .active {
+            } else if !selectable {
                 Text(ccText("Review this connection in Settings → Accounts.", "请在「设置」的「账户」中检查此连接。"))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }

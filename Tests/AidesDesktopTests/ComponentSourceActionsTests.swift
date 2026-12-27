@@ -70,6 +70,7 @@ struct ComponentSourceActionsTests {
             #expect(!actions.connect)
             #expect(actions.connections == [account])
             #expect(actions.addSource == (status == "active"))
+            #expect(actions.selectable.contains(account.fieldID) == (status == "active"))
         }
         let duplicate = await client([account, account])
         let ambiguous = ComponentSourceActions(item: package, entry: "search", client: duplicate, canConnect: false)

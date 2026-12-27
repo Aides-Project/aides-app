@@ -38,6 +38,7 @@ struct ComponentSourceActions {
     let connections: [ComponentJSON]
     let connect: Bool
     let addSource: Bool
+    private(set) var selectable = Set<String>()
 
     @MainActor init(item: ComponentJSON, entry: String, client: ComponentClient, canConnect: Bool) {
         guard let connector = item["connectors"]?[entry] else {
@@ -64,9 +65,11 @@ struct ComponentSourceActions {
         connections = scoped
         connect = canConnect && scoped.isEmpty
         let service = ServiceResourceSelection(connector: connector, entry: entry, installation: item.fieldID)
-        addSource = scoped.contains {
+        let eligible = scoped.filter {
             client.accountStatus($0.fieldID) == .active && (service?.accepts($0) ?? true)
-        } || connector.items("operations").contains { $0["connection"] == nil }
+        }
+        selectable = Set(eligible.map(\.fieldID))
+        addSource = !eligible.isEmpty || connector.items("operations").contains { $0["connection"] == nil }
     }
 }
 
