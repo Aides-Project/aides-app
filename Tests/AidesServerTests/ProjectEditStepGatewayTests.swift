@@ -57,4 +57,30 @@ struct ProjectEditStepGatewayTests {
         #expect(await f.service.store.snapshot().runs.last?.status == .waiting)
         #expect(try Data(contentsOf: file) == Data("EFGHIJKL".utf8))
     }
+
+    @Test func cumulativeBytesIncludeEveryPredecessorButExcludeReplays() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let name = "daily.md", file = f.folder.appending(path: name)
+        let padding = String(repeating: "x", count: ProjectEditBudget.directFileBytes - 1)
+        try Data((padding + "A").utf8).write(to: file)
+        let tool = try await Tool(f, prompt: "Edit daily.md")
+        let run = tool.claim.run.id
+        func submit(_ step: Int, _ command: ProjectToolEdit) async throws -> ProjectEditPlan? {
+            try await tool.gateway.runProjectEdits(claim: tool.claim, model: f.model, store: f.service.store,
+                operation: ProjectToolEdit.operation(run: run, step: step), commands: [command], step: step)
+        }
+        let first = try tool.edit(name, padding + "B")
+        let initial = try #require(try await submit(0, first))
+        #expect(try await submit(0, first) == initial)
+        let second = try #require(try await submit(1, tool.edit(name, padding + "C")))
+        #expect(second.items.map(\.status) == [.verified])
+        let bytes = (initial.items + second.items).reduce(0) { $0 + $1.beforeBytes + $1.afterBytes }
+        #expect(bytes == ProjectEditBudget.directTotalBytes)
+        let third = try tool.edit(name, padding + "D")
+        await #expect(throws: ApprovalWait.self) { try await submit(2, third) }
+        let pending = try await f.service.store.routedEditResult(run, device: f.owner).summary
+        #expect(pending.reviews.map(\.id) == [try ProjectToolEdit.operation(run: run, step: 2)])
+        #expect(try Data(contentsOf: file) == Data((padding + "C").utf8))
+    }
 }
