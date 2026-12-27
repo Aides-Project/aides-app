@@ -292,3 +292,19 @@ extension HistoryRepetitionTests {
         }
     }
 }
+
+extension HistoryRepetitionTests {
+    @Test func identicalRetractionsAreTwoUserDecisions() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        for color in ["sky blue", "moss", "violet"] {
+            try await chat.reply("Set the border color to \(color).", answer: "Noted.")
+        }
+        let first = try await chat.reply("Undo the last change.", answer: "OK.")
+        let second = try await chat.reply("Undo the last change.", answer: "OK.")
+        let current = try await chat.reply("What is the current border color?", peer: true)
+        let sent = current.plan.input.history.compactMap(\.sourceMessageID)
+        #expect(sent.suffix(4) == [first.claim.origin, first.claim.run.id, second.claim.origin, second.claim.run.id])
+    }
+}
