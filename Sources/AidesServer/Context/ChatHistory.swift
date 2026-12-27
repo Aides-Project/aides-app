@@ -112,13 +112,18 @@ struct ChatHistory {
                       let items = pin.followUps else { return nil }
                 let changes = items.filter { $0.display.mode == .steer }
                 guard !changes.isEmpty, changes.allSatisfy({ item in
-                    item.display.status == .applied && item.cloudModel == nil &&
+                    (item.display.status == .applied ||
+                        (item.independentQuestion == true && item.display.status == .unapplied)) &&
+                    item.cloudModel == nil &&
                     item.display.taskID == task.id && item.display.originMessageID == user.id &&
                     item.display.chatID == task.chatID &&
                     state.app.devices.contains(where: { $0.id == item.deviceID }) &&
                     CloudBoundary.classify(item.display.text) == .ordinary
-                }), let text = try? ModelContext.priorUserText(user.text, updates: changes.map(\.display.text))
+                }), let text = try? ModelContext.priorUserText(user.text,
+                        updates: changes.filter { $0.independentQuestion != true }.map(\.display.text))
                 else { return nil }
+                // An independently answered question is not a correction
+                // to the main task. Its separate receipt stays in the UI.
                 updatedUserText = text
             } else {
                 guard pin.followUps?.contains(where: { $0.display.mode == .steer }) != true else { return nil }

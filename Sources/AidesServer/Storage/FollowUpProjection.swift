@@ -42,6 +42,14 @@ extension ServerState {
                   !receipt.text.isEmpty, receipt.text.count <= 4000, item.digest.utf8.count == 64,
                   item.cloudModel == (basis.approvedCloud ? basis.target : nil),
                   item.cloudPreferenceRevision == basis.cloudPreferenceRevision else { throw invalid }
+            if item.independentQuestion == true {
+                guard receipt.mode == .steer, item.cloudModel == nil else { throw invalid }
+                if let id = item.sideReplyID {
+                    guard let call = context.calls[id], call.taskID == run.id, call.modelID == run.modelID,
+                          call.purpose == .reply, call.receivedAt != nil, id != request.steeredReplyID else { throw invalid }
+                }
+                if receipt.status == .applied && (item.sideReplyID == nil || receipt.answer == nil) { throw invalid }
+            } else if item.sideReplyID != nil { throw invalid }
             switch receipt.mode {
             case .queue:
                 guard let child = receipt.queuedTaskID, links[child] == nil, receipt.progress == nil,
@@ -62,10 +70,11 @@ extension ServerState {
     mutating func markSteering(_ id: UUID, through sequence: Int, as status: ChatFollowUpStatus) throws {
         guard status == .applied || status == .unapplied,
               var additions = context.requests[id]?.followUps, sequence > 0,
-              sequence <= additions.count, additions[sequence - 1].display.mode == .steer
+              sequence <= additions.count, additions[sequence - 1].display.mode == .steer,
+              additions[sequence - 1].independentQuestion != true
         else { throw ObsoleteAttempt() }
         var changed = false
-        for i in 0..<sequence where additions[i].display.mode == .steer &&
+        for i in 0..<sequence where additions[i].display.mode == .steer && additions[i].independentQuestion != true &&
             additions[i].display.status == .received {
             additions[i].display.status = status
             changed = true
