@@ -67,7 +67,8 @@ struct ChatTurnTarget: Equatable {
         let allowed = options.items.filter { route.kind.isLocal || $0.eligible }
         let documents = Set(allowed.filter { $0.kind == .reference }.map(\.id))
         guard selection.selectedOnly != true || (options.supportsSelectedOnly == true &&
-              selection.compatibleWithSelectedOnly),
+              selection.compatibleWithSelectedOnly && !selection.lookup && selection.approvePreference != true &&
+              approved.allSatisfy { selection.documents.contains($0) || selection.skill == $0 }),
               selection.acceptsCanvas(in: allowed),
               selection.acceptsReport(in: options, local: route.kind.isLocal),
               WorkspaceLookup.accepts(selection, in: options, workspace: workspaceID, local: route.kind.isLocal),
@@ -96,6 +97,26 @@ extension ChatDocumentRequest {
 
 extension TurnSelection {
     var withinLimits: Bool { approved.count <= 64 && documents.count <= 8 }
+
+    mutating func useOnlyMaterial(_ on: Bool) {
+        selectedOnly = on ? true : nil
+        guard on else { return }
+        lookup = false
+        approvePreference = nil
+        reference = nil
+        record = nil
+        approveRecord = nil
+        handoffChatID = nil
+        let files = (workspaceSources ?? []).filter { $0.kind == .document || $0.kind == .file }
+        workspaceSources = files.isEmpty ? nil : files
+        analysisConnector = nil
+        analysisDocuments = nil
+        reportCanvas = nil
+        canvasRevision = nil
+        canvasSummary = nil
+        let allowed = Set(documents + [skill].compactMap { $0 })
+        approved.removeAll { !allowed.contains($0) }
+    }
 
     mutating func remove(_ id: UUID) {
         if analysisDocuments?.contains(id) == true { analysisDocuments = nil }

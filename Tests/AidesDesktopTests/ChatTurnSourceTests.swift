@@ -40,6 +40,20 @@ struct ChatTurnSourceTests {
         #expect(!target.accepts(selection,in:legacy))
         selection.includeLocal(file)
         #expect(selection.hasSelectedMaterial(attachments:false) && target.accepts(selection,in:current))
+        let tool = TurnOption(UUID(),.progress,"Operation","",eligible:true)
+        selection.approved.append(tool.id)
+        selection.lookup = true
+        selection.approvePreference = true
+        selection.reference = UUID()
+        selection.analysisDocuments = [file.id]
+        selection.useOnlyMaterial(true)
+        #expect(selection.approved == [file.id] && selection.documents == [file.id])
+        #expect(selection.reference == nil && selection.analysisDocuments == nil)
+        #expect(selection.approvePreference == nil && !selection.lookup)
+        #expect(!tool.canChoose(local:false,preview:"visible",selection:selection))
+        #expect(!tool.canChoose(local:true,preview:nil,selection:selection))
+        #expect(file.canChoose(local:true,preview:nil,selection:selection))
+        #expect(target.accepts(selection,in:current))
         let submitted = try AppJSON.decoder().decode(TurnSelection.self,from:AppJSON.encoder().encode(selection))
         #expect(submitted.selectedOnly == true)
         let reviewed = ChatReviewBaseline(selection)

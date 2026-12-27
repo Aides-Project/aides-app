@@ -64,8 +64,8 @@ struct ChatContextPicker: View {
                 Toggle(L10n.text("Use only selected material"), isOn: Binding(
                     get: { selection.selectedOnly == true },
                     set: { on in
-                        selection.selectedOnly = on ? true : nil
-                        if on { selection.lookup = false; selection.approvePreference = nil }
+                        selection.useOnlyMaterial(on)
+                        if on { fromChat = nil }
                     }))
                     .accessibilityIdentifier("chat-selected-only")
                 if !selection.hasSelectedMaterial(attachments:attached) {
@@ -189,12 +189,12 @@ struct ChatContextPicker: View {
                     } header: {
                         DesktopSectionHeader(L10n.text("Skills and references"))
                     }
-                    if model.kind.isLocal && !options.replyWidgets.isEmpty {
+                    if selection.selectedOnly != true && model.kind.isLocal && !options.replyWidgets.isEmpty {
                         Section {
                             ChatReplyWidgetPicker(selection: $selection, options: options)
                         }
                     }
-                    if options.supportsAnalysis(count: selection.documents.count) {
+                    if selection.selectedOnly != true && options.supportsAnalysis(count: selection.documents.count) {
                         Section {
                             VStack(alignment: .leading, spacing: 6) {
                                 Toggle(ChatAgentProgress.choice(selection.documents.count), isOn: Binding(
@@ -217,7 +217,7 @@ struct ChatContextPicker: View {
                             }
                         }
                     }
-                    if model.kind.isLocal && selection.canvasSummary == nil && !selection.hasReportChoices {
+                    if selection.selectedOnly != true && model.kind.isLocal && selection.canvasSummary == nil && !selection.hasReportChoices {
                         Section {
                             let none = DesktopOption<UUID?>(nil, L10n.text("None"))
                             let chats = workspace.state.chats.filter { $0.archivedAt == nil }
@@ -363,7 +363,7 @@ struct ChatContextPicker: View {
                         }
                     }))
             }
-            if let source = item.canvasChoice, selection.documents.contains(item.id) {
+            if selection.selectedOnly != true, let source = item.canvasChoice, selection.documents.contains(item.id) {
                 if model.kind.isLocal, let options, options.supportsReportCanvas == true,
                    selection.canvasSummary == nil,
                    selection.reportCanvas == nil || selection.reportCanvas?.documentID == item.id {
@@ -374,7 +374,7 @@ struct ChatContextPicker: View {
                     ChatCanvasConsent(selection: $selection, source: source, reviewed: previews[item.id] != nil)
                 }
             }
-            if item.kind == .progress {
+            if item.kind == .progress && selection.selectedOnly != true {
                 Text(model.kind.isLocal
                      ? L10n.text("Select the component for this turn. Changes require approval.")
                      : L10n.text("Allow lookup to share operation descriptions and results with this model once. Changes require approval."))
@@ -441,6 +441,7 @@ struct ChatContextPicker: View {
                 selection.remove(item.id)
                 return
             }
+            if selection.selectedOnly == true && item.kind != .reference && item.kind != .skill { return }
             if item.kind == .skill && model.kind.isLocal {
                 let old = selection.skill
                 selection.approved.removeAll { $0 == old }
@@ -624,6 +625,7 @@ struct UsedContext: View {
 
 extension TurnOption {
     func canChoose(local: Bool, preview: String?, selection: TurnSelection) -> Bool {
+        if selection.selectedOnly == true && kind != .reference && kind != .skill { return false }
         if selection.hasReportChoices && !selection.approved.contains(id) {
             return local && kind == .reference && selection.documents.count < 2 && selection.analysisConnector != id
         }
