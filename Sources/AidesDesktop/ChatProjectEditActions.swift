@@ -116,10 +116,10 @@ struct ChatProjectEditActions: View {
 
     private func issueTitle(_ options: EditRecoveryOptions) -> String {
         if !options.blocked.isEmpty, !options.undo.isEmpty {
-            return ccText("Can undo \(options.undo.count)…", "可撤销 \(options.undo.count) 个文件…")
+            return ccText("Can undo \(options.undo.count)…", "可撤销 \(options.undo.count) 项…")
         }
         if !options.blocked.isEmpty, !options.redo.isEmpty {
-            return ccText("Can redo \(options.redo.count)…", "可重做 \(options.redo.count) 个文件…")
+            return ccText("Can redo \(options.redo.count)…", "可重做 \(options.redo.count) 项…")
         }
         return ccText("Check results…", "核对结果…")
     }
@@ -131,7 +131,7 @@ struct ChatProjectEditActions: View {
         let title = !mixed ? name : undo ? ccText("Undo remaining edits", "撤销剩余修改") :
             ccText("Redo undone edits", "重做已撤销项")
         let suffix = file.map { "-\($0.id)" } ?? ""
-        let subject = file?.name ?? ccText(items.count == 1 ? "1 file" : "\(items.count) files", "\(items.count) 个文件")
+        let subject = results.editSubject(items, focused: file)
         return Button {
             guard let intent = results.reversal(action, items: items) else { refresh(); return }
             submit(intent, scope: scope)

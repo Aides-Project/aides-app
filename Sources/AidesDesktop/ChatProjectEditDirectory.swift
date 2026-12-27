@@ -2,6 +2,19 @@ import AidesCore
 import SwiftUI
 
 extension ProjectEditResults {
+    func editSubject(_ items: [UUID], focused: ProjectEditFile?) -> String {
+        let selected = Set(items)
+        let targets = files.filter { selected.contains($0.id) }
+        if let first = targets.first, targets.count == 1, let paths = first.directoryPaths {
+            return ccText("folder creation", "创建文件夹") + " " + paths.joined(separator: ccText(", ", "，"))
+        }
+        if let focused { return focused.name }
+        if targets.contains(where: { $0.directoryPaths != nil }) {
+            return ccText("\(items.count) changes", "\(items.count) 项修改")
+        }
+        return ccText(items.count == 1 ? "1 file" : "\(items.count) files", "\(items.count) 个文件")
+    }
+
     /// A folder review addresses one indivisible chain of missing levels.
     /// Don't offer a decision if the paths shown could describe a different
     /// target or include extra ancestors. Older file rows omit this field.

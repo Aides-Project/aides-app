@@ -60,4 +60,30 @@ struct ChatProjectEditDirectoryTests {
             #expect(incomplete.createdFolders == 0 && incomplete.active == 0 && incomplete.incomplete == 1)
         }
     }
+
+    @Test func decisionsAndUndoReferToOneOperationForAllLevels() throws {
+        let folder = item(.pending, paths: levels)
+        let review = ProjectEditReview(id: folder.operation, fingerprint: String(repeating: "a", count: 64),
+                                       sequence: 1, expires: .distantFuture, selected: [folder.id], action: .apply)
+        let pending = result([folder], reviews: [review])
+        #expect(pending.editDecision(review, selection: [folder.id]) ==
+                .decision(.init(revision: 1, id: review.id, fingerprint: review.fingerprint,
+                                sequence: 1, selected: [folder.id])))
+        #expect(pending.editDecision(review, selection: []) != nil)
+        #expect(pending.editDecision(review, selection: [UUID()]) == nil)
+        #expect(pending.reversal(.undo, items: [folder.id]) == nil)
+
+        let created = item(paths: levels)
+        let confirmed = result([created])
+        #expect(confirmed.reversal(.undo, items: [created.id]) != nil)
+        #expect(confirmed.reversal(.redo, items: [created.id]) == nil)
+        let subject = confirmed.editSubject([created.id], focused: nil)
+        #expect(subject == confirmed.editSubject([created.id], focused: created))
+        #expect(subject == ccText("folder creation existing/reading, existing/reading/weekly",
+                                  "创建文件夹 existing/reading，existing/reading/weekly"))
+        let undone = item(paths: levels, undone: true)
+        #expect(result([undone]).reversal(.redo, items: [undone.id]) != nil)
+        let blocked = item(paths: levels, reason: "conflict")
+        #expect(result([blocked]).reversal(.undo, items: [blocked.id]) == nil)
+    }
 }

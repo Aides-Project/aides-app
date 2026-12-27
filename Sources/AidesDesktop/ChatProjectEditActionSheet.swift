@@ -17,11 +17,18 @@ struct ChatProjectEditActionSheet: View {
     private var current: Bool { panel.scope == EditActionScope(workspace, results: results) }
 
     private var title: String {
-        switch panel.review?.action {
+        if let review = panel.review, rows.first?.directoryPaths != nil {
+            return switch review.action {
+            case .apply: ccText("Review folder creation", "复核创建文件夹")
+            case .undo: ccText("Review undo", "复核撤销操作")
+            case .redo: ccText("Review redo", "复核重做操作")
+            }
+        }
+        return switch panel.review?.action {
         case .apply: ccText("Review file changes", "复核文件修改")
         case .undo: ccText("Review undo", "复核撤销操作")
         case .redo: ccText("Review redo", "复核重做操作")
-        case nil: ccText("Check file results", "核对文件结果")
+        case nil: ccText("Check results", "核对结果")
         }
     }
 
@@ -85,6 +92,15 @@ struct ChatProjectEditActionSheet: View {
 
     @ViewBuilder private func reviewHeader(_ review: ProjectEditReview) -> some View {
         ActivityExpiry(date: review.expires)
+        if rows.first?.directoryPaths != nil {
+            Text(ccText("Review all listed levels together. Paths are relative to the authorized project folder.",
+                        "请一并确认下列各层文件夹。路径相对于已授权的项目文件夹。"))
+        } else {
+            fileInstructions(review)
+        }
+    }
+
+    @ViewBuilder private func fileInstructions(_ review: ProjectEditReview) -> some View {
         Text(ccText("This operation needs your approval. Only checked changes will run, in order. Unchecked changes will be rejected. Earlier changes may remain if a later one fails.",
                     "此操作需要你确认。仅按顺序执行勾选的变更，其余将被拒绝。后续操作失败时，已完成的变更可能保留。"))
         if rows.contains(where: { $0.kind == .delete }) {
@@ -101,8 +117,8 @@ struct ChatProjectEditActionSheet: View {
         Text(EditReading(results.files).title).desktopUIFont(.headline)
         if options.blocked.contains(where: { $0.reason == "conflict" }) ||
             options.issues.contains(where: { $0.status == .conflict }) {
-            Text(ccText("Changed files are excluded. Compare the recorded changes with the current files and ask for a new proposal if needed.",
-                        "存在冲突的文件不会被覆盖。可对照本轮记录和当前文件，必要时请 Aides 重新生成方案。"))
+            Text(ccText("Conflicting changes are excluded. Compare the recorded changes with the current project and ask for a new proposal if needed.",
+                        "存在冲突的项不会被覆盖。可对照本轮记录和项目现状，必要时请 Aides 重新生成方案。"))
                 .foregroundStyle(DesktopWarning())
         }
         if options.issues.contains(where: { $0.status == .unknown || $0.status == .dispatched }) {
@@ -110,12 +126,24 @@ struct ChatProjectEditActionSheet: View {
                         "请检查目标设备并重新核对结果。不会重复发送操作。"))
         }
         if !options.blocked.isEmpty {
-            Text(ccText("Only eligible changes below can be restored. Other files will stay as they are.",
-                        "仅下方标明可撤销或可重做的文件能恢复，其余文件保持原样。"))
+            Text(ccText("Only eligible changes below can be restored. Everything else will stay as it is.",
+                        "仅下方标明可撤销或可重做的项能恢复，其余内容保持原样。"))
         }
     }
 
     @ViewBuilder private func row(_ file: ProjectEditFile, options: EditRecoveryOptions) -> some View {
+        if let paths = file.directoryPaths {
+            Text(EditReading.kind(file)).desktopUIFont(.headline)
+            if panel.review == nil {
+                Text(verbatim: status(file, options: options)).foregroundStyle(ReviewSecondary())
+            }
+            ChatProjectEditDirectory(paths: paths)
+        } else {
+            fileRow(file, options: options)
+        }
+    }
+
+    @ViewBuilder private func fileRow(_ file: ProjectEditFile, options: EditRecoveryOptions) -> some View {
         let path = [file.name, file.destination].compactMap { $0 }.map(ProjectLineDiff.visible).joined(separator: " → ")
         let name = EditReading.kind(file) + "  " + path
         if panel.review != nil {
@@ -147,14 +175,34 @@ struct ChatProjectEditActionSheet: View {
     }
 
     @ViewBuilder private func decision(_ review: ProjectEditReview) -> some View {
+        if let folder = rows.first, folder.directoryPaths != nil {
+            Button(ccText("Reject", "拒绝")) { decide(review, selection: []) }
+                .accessibilityIdentifier("edit-reject-folder")
+            Button(role: folder.kind == .delete ? .destructive : nil) {
+                decide(review, selection: [folder.id])
+            } label: {
+                Text(EditReading.kind(folder))
+            }
+            .buttonStyle(DesktopButtonStyle(prominent: true))
+            .accessibilityIdentifier("edit-confirm-review")
+        } else {
+            fileDecision(review)
+        }
+    }
+
+    private func decide(_ review: ProjectEditReview, selection: Set<UUID>) {
+        guard current, let request = results.editDecision(review, selection: selection)
+        else { dismiss(); refresh(); return }
+        submit(request)
+    }
+
+    private func fileDecision(_ review: ProjectEditReview) -> some View {
         let reject = selected.isEmpty
         let label = reject ? ccText("Reject all", "全部拒绝") :
             ccText("Approve once (\(selected.count))", "仅批准本次（\(selected.count)）")
         let destructive = rows.contains { selected.contains($0.id) && $0.kind == .delete }
-        Button(role: destructive ? .destructive : nil) {
-            guard current, let request = results.editDecision(review, selection: selected)
-            else { dismiss(); refresh(); return }
-            submit(request)
+        return Button(role: destructive ? .destructive : nil) {
+            decide(review, selection: selected)
         } label: { Text(verbatim: label) }
         .buttonStyle(DesktopButtonStyle(prominent: !reject))
         .accessibilityIdentifier("edit-confirm-review")
