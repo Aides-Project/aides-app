@@ -349,6 +349,44 @@ extension ProjectToolMultipleStepsTests {
         try await turn.replay()
     }
 
+    @Test func lateSteerCannotStrandACompletedCheckOrItsQueue() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let turn = try await Turn(f, question:"Edit a.md to change one to 1. Run the authorized check.sh.", checkExit:0)
+        try #require(turn.claim.run.operationSeal != nil)
+        let note = "Give a brief summary of what succeeded."
+        let later = "Use the final result in a short heading."
+        let refused = "Also mention the full file path."
+        let result = await turn.run(reply:{ request in
+            let body = try request.context.reviewableText()
+            #expect(!body.contains(later) && !body.contains(refused))
+            if !body.contains(note) {
+                try await f.sendFollowUp(to:turn.claim,mode:.steer,note)
+                try await f.sendFollowUp(to:turn.claim,mode:.queue,later)
+                return "Obsolete draft"
+            }
+            await #expect(throws:(any Error).self) {
+                try await f.sendFollowUp(to:turn.claim,mode:.steer,refused)
+            }
+            return "Updated one digit and verified the change."
+        }) { request in
+            try Self.proposal(request,edits:[("one","1")])
+        }
+        try #require(result == .completed)
+        let final = await f.service.store.snapshot()
+        let items = final.chatState(for:f.peer).chatFollowUps
+        #expect(items.map(\.text) == [note,later])
+        #expect(items.map(\.status) == [.applied,.queued])
+        #expect(final.app.chats.first?.messages.first { $0.id == turn.task }?.text == "Updated one digit and verified the change.")
+        let commands = try await f.service.operationDetails(turn.task,device:f.owner)
+        #expect(commands.entries.filter { $0.action == .validate }.compactMap(\.exitCode) == [0])
+        #expect(try turn.batches().flatMap { $0.receipts.values }.count == 1)
+        #expect(try Data(contentsOf:turn.file) == Self.bytes("1 two three"))
+        let next = try #require(try await f.service.store.claimQueuedReply())
+        #expect(next.run.id == items.last?.queuedTaskID)
+        _ = try await f.service.cancelTask(next.run.id,deviceID:f.owner)
+    }
+
     private static func revoke(_ f: OperationFixture) async throws {
         let grant = try #require(await f.service.store.snapshot().editFolders?[f.project.id])
         _ = try await f.service.setProjectEditFolder(f.project.id, change: .init(

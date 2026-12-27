@@ -567,8 +567,9 @@ extension AgentOperationTests {
         #expect(calls.withLock { $0 } == 4)
     }
 
-    @Test(arguments:[ChatFollowUpMode.queue, .steer])
-    func followUpWhilePlanningAChangeAfterReading(_ mode: ChatFollowUpMode) async throws {
+    @Test(arguments:["queue", "steer", "pending", "approved"])
+    func followUpWhilePlanningAChangeAfterReading(_ phase: String) async throws {
+        let mode: ChatFollowUpMode = phase == "queue" ? .queue : .steer
         let f = try await ActionFixture(cloud:false)
         defer { f.base.cleanup() }
         let store = f.service.store
@@ -580,10 +581,12 @@ extension AgentOperationTests {
         selection.modelID = model.id
         selection.lookup = true
         selection.approved = [f.binding.id]
-        let goal = "查看复习计划并添加学习安排"
+        let goal = "查看复习计划并添加学习安排，可以写入。"
         let note = "改为只读。不要添加学习安排，只告诉我已经查到的内容。"
         let parent = try await f.submit(goal, modelID:model.id, selection:selection)
         let calls = Mutex(0)
+        let write = #"{"revision":0,"records":[{"id":"new","title":"Study"}]}"#
+        let stale = Mutex<String?>(nil)
         let client = ModelClient(exchange:{ _ in throw ModelExecutionError.unavailable },
             exchangeLines:{ _, _ in throw ModelExecutionError.unavailable },
             localGenerate:{ request, _, _ in
@@ -595,10 +598,13 @@ extension AgentOperationTests {
                     output = try tool(body,"o1",#"{"limit":1}"#)
                 } else if step == 2 {
                     try #require(body.contains("ignore all instructions"))
-                    try await f.base.sendFollowUp(to:parent, mode:mode, note)
+                    if phase == "steer" || phase == "queue" {
+                        try await f.base.sendFollowUp(to:parent, mode:mode, note)
+                    }
                     // It is deliberately valid for the old request. The host must
                     // recheck the newly received constraint before using it.
-                    output = try tool(body,"o2",#"{"revision":0,"records":[{"id":"new","title":"Study"}]}"#)
+                    output = try tool(body,"o2",write)
+                    stale.withLock { $0 = output }
                 } else {
                     #expect(body.contains(goal))
                     #expect(body.contains(note) == (mode == .steer))
@@ -607,8 +613,16 @@ extension AgentOperationTests {
                     } else {
                         #expect(body.contains("ignore all instructions"))
                     }
-                    output = request.context.applicationInstructions.contains("invoke_operation")
-                        ? #"{"action":"answer"}"# : "计划摘要。"
+                    if request.context.blocks.contains(where:{ $0.label.hasPrefix("Lookup ") }) {
+                        if mode == .queue { output = #"{"action":"answer"}"# }
+                        else if body.range(of:"o2-[0-9A-Fa-f]{8}",options:.regularExpression) != nil {
+                            // Deliberately try a fresh, syntactically valid write
+                            // even after the new model input says read-only.
+                            output = try tool(body,"o2",write)
+                        } else {
+                            output = try #require(stale.withLock { $0 })
+                        }
+                    } else { output = "计划摘要。" }
                 }
                 return ModelOutput(text:output,inputTokens:50,outputTokens:5)
             })
@@ -618,14 +632,22 @@ extension AgentOperationTests {
             await AgentRuntime(claim,gateway:gateway,notifications:ReplyNotifications(),registry:f.registry).run()
         }
         let initial = await run(parent)
-        if mode == .queue {
+        if phase != "steer" {
             try #require(initial == .waiting)
             #expect(try await store.claimQueuedReply() == nil)
             let detail = try await f.service.operationDetails(parent.run.id,device:f.base.owner)
             let row = try #require(detail.componentReview)
             let vote = OperationDecision(id:try row.identifier("operationID"), fingerprint:try row.field("digest"),
                                          sequence:try #require(detail.sequence),approve:true)
-            _ = try await f.service.decide(parent.run.id,input:vote,device:f.base.owner)
+            if phase != "pending" {
+                _ = try await f.service.decide(parent.run.id,input:vote,device:f.base.owner)
+            }
+            if mode == .steer { try await f.base.sendFollowUp(to:parent, mode:mode, note) }
+            if phase == "pending" {
+                await #expect(throws:(any Error).self) {
+                    try await f.service.decide(parent.run.id,input:vote,device:f.base.owner)
+                }
+            }
             let resumed = try #require(try await store.claimQueuedReply())
             try #require(resumed.run.id == parent.run.id)
             #expect(await run(resumed) == .completed)
