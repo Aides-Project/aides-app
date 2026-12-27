@@ -23,6 +23,7 @@ final class HomeAgentClient {
     static let selected = Notification.Name("Aides.HomeAgentSelected")
     private(set) var snapshot: HomeAgentSnapshot?
     private(set) var supported = false
+    private(set) var loadFailed = false
     private(set) var notificationPermission: String?
     @ObservationIgnored private var session: Session?
     @ObservationIgnored private var viewing = Set<UUID>()
@@ -81,6 +82,7 @@ final class HomeAgentClient {
         snapshot = nil
         notificationPermission = nil
         supported = false
+        loadFailed = false
     }
 
     /// Coalesce changes behind one reader. A preview stream or a repeated
@@ -123,6 +125,7 @@ final class HomeAgentClient {
             // A late failed fetch must not erase a newer successful action.
             guard self.session === session, !Task.isCancelled, before == snapshot?.revision else { return nil }
             snapshot = nil
+            loadFailed = true
             session.expiry?.cancel()
             scheduleNotices(session)
             return nil
@@ -176,6 +179,7 @@ final class HomeAgentClient {
         }
         let changed = next.items != snapshot?.items || next.snoozed != snapshot?.snoozed || next.settings != snapshot?.settings
         snapshot = next
+        loadFailed = false
         if changed {
             scheduleNotices(session)
             session.expiry?.cancel()
@@ -203,13 +207,14 @@ final class HomeAgentClient {
         guard let snapshot, snapshot.settings.enabled, snapshot.settings.notifications,
               (snapshot.settings.pausedUntil ?? .distantPast) <= .now else { return [] }
         return snapshot.items.filter {
-            !$0.isRead && ($0.expiresAt ?? .distantFuture) > .now && !snapshot.settings.muted.contains($0.kind)
+            !$0.isRead && ($0.expiresAt ?? .distantFuture) > .now && ($0.eventDate ?? .distantFuture) > .now &&
+                !snapshot.settings.muted.contains($0.kind)
         }
     }
 
     func canPresent(_ identifier: String) -> Bool {
         guard let session, viewing.isEmpty else { return false }
-        return activeItems.contains { session.identifier($0) == identifier }
+        return activeItems.contains { $0.notificationClaimedHere && session.identifier($0) == identifier }
     }
 
     /// Tapping a notification never follows a cached destination. Re-fetch
@@ -217,7 +222,7 @@ final class HomeAgentClient {
     func resolveNotification(_ identifier: String) async -> HomeAgentItem? {
         guard let session, identifier.hasPrefix(HomeAgentNotices.prefix),
               await refresh() != nil, self.session === session,
-              let item = activeItems.first(where: { !$0.eligible && session.identifier($0) == identifier }),
+              let item = activeItems.first(where: { $0.notificationClaimedHere && session.identifier($0) == identifier }),
               let updated = try? await perform(.init(workspaceID: session.workspaceID, action: .open, item: item)),
               self.session === session else { return nil }
         return updated.items.first { $0.id == item.id && $0.version == item.version }
@@ -247,13 +252,15 @@ final class HomeAgentClient {
         guard self.session === session else { return }
         notificationPermission = permission
         session.checkPermissionAfter = Date.now.addingTimeInterval(60)
-        let active = Set(activeItems.map { session.identifier($0) })
-        let stale = (session.previousNotices ?? []).subtracting(permission == "authorized" ? active : [])
+        let active = activeItems
+        let keep = active.filter { $0.notificationClaimedHere && permission == "authorized" }
+        let stale = (session.previousNotices ?? []).subtracting(keep.map { session.identifier($0) })
         notices.withdraw(stale)
         session.previousNotices?.subtract(stale)
-        session.attempted.formIntersection(active)
+        session.attempted.formIntersection(active.map { session.identifier($0) })
         guard permission == "authorized", viewing.isEmpty,
-              let item = activeItems.first(where: { $0.eligible && !session.attempted.contains(session.identifier($0)) })
+              let item = active.first(where: { $0.eligible && !$0.notificationClaimedHere &&
+                  !session.attempted.contains(session.identifier($0)) })
         else { return }
         let identifier = session.identifier(item)
         session.attempted.insert(identifier)
@@ -263,10 +270,12 @@ final class HomeAgentClient {
         // An acknowledgement can race the claim, permission dialog or the
         // add itself. Eligibility ends at claim, validity ends at withdrawal.
         var result = HomeAgentAction.Action.failed
+        let verified = await refresh() != nil
+        guard self.session === session else { return }
         let access = await notices.permission()
         guard self.session === session else { return }
         notificationPermission = access
-        if access == "authorized", canPresent(identifier) {
+        if verified, access == "authorized", canPresent(identifier) {
             do {
                 try await notices.post(identifier)
                 if self.session === session, canPresent(identifier) {
@@ -277,7 +286,8 @@ final class HomeAgentClient {
                 }
             } catch { notices.withdraw([identifier]) }
         }
-        guard self.session === session else { return }
+        guard self.session === session,
+              snapshot?.items.contains(where: { $0.version == item.version && $0.id == item.id }) == true else { return }
         _ = try? await perform(.init(workspaceID: session.workspaceID, action: result, item: item))
     }
 }
