@@ -104,6 +104,7 @@ private struct AgendaSheet: View {
         .padding(20)
         .frame(minWidth: 440, idealWidth: 650, minHeight: 400, idealHeight: 570, alignment: .topLeading)
         .accessibilityIdentifier("agenda-sheet")
+        .modalBackdropDismiss { finish(nil) }
         // Account and connector expiry invalidate the client epoch earlier.
         // Expire even an idle, still-authorized display at the purpose ceiling.
         .task {

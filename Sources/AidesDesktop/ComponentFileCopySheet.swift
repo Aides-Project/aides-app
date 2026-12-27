@@ -72,6 +72,7 @@ struct ComponentFileCopySheet: View {
         .desktopUIFont(.body).padding(18).privacySensitive()
         .managementSheetSize(SourcePanel.size(width: 490, height: 420))
         .accessibilityIdentifier("component-file-copy")
+        .modalBackdropDismiss(disabled: saving || panel != nil)
         .onChange(of:permissions() != nil,initial:true) { if permissions() == nil { dismiss() } }
         .onDisappear { saving = false; panel?.cancel(nil); panel = nil }
         .task {

@@ -146,5 +146,79 @@ struct ApprovalBackdropTests {
         #expect(window.attachedSheet == nil && probe.returned == 1 && probe.dismissed == 1)
         #expect(probe.actions == 0 && probe.pending != nil)
     }
+
+    @Test func componentReadersAndCopyChoiceReturnWithoutSavingOrOpening() async throws {
+        let token = ComponentJSON.string(String(repeating: "0", count: 64))
+        let source = ComponentJSON.object(["name": .string("Demo.csv"), "size": .number(90),
+            "kind": .string("external"), "handle": token, "digest": token, "transfer": token])
+        let copy = try ComponentFileCopy(source, selected: source, epoch: UUID(), host: UUID(), device: UUID())
+        let preview = try ComponentFilePreview(.object(["name": .string("Demo.csv"), "size": .number(90),
+            "kind": .string("external"), "preview": .object(["type": .string("table"),
+                "rows": .array([.array([.string("SKU")]), .array([.string("001")])])])]),
+            action: "preview", epoch: UUID())
+        var output = ComponentJSON.object(["contentPreview": .object(["version": .number(1),
+            "untrusted": .bool(true), "source": .string("example.test"), "blocked": .bool(true),
+            "blocks": .array([.object(["text": .string("Synthetic content")])])])])
+        let content = try ComponentContentPreview(output: &output, epoch: UUID())
+        for index in 0..<3 {
+            let probe = Probe()
+            let window = try await show(probe) { _, _ in
+                switch index {
+                case 0:
+                    ComponentContentSheet(item: content, label: "Demo") { true }.managementSheetSize()
+                case 1:
+                    ComponentFilePreviewSheet(item: preview, host: "Host", active: true, server: nil)
+                        .managementSheetSize()
+                default:
+                    ComponentFileCopySheet(item: copy, source: "Host", receiver: "Reader", server: nil) { [] }
+                }
+            }
+            defer { window.close() }
+            try await click(window)
+            #expect(probe.dismissed == 1 && probe.actions == 0 && window.attachedSheet == nil)
+        }
+    }
+
+    private func descendants(_ view: NSView) -> [NSView] {
+        [view] + view.subviews.flatMap { descendants($0) }
+    }
+
+    @Test func addressHandoffProtectsTypedTextAndNeverSends() async throws {
+        let fixture = ContactDeliveryTests.Fixture()
+        try await fixture.setup()
+        let delivery = try fixture.delivery()
+        let workspace = Workspace(preview: true)
+        let probe = Probe()
+        let window = try await show(probe) { _, _ in
+            ContactDeliverySheet(workspace: workspace, delivery: delivery, title: "Draft", destination: "Test")
+        }
+        defer { window.close() }
+        let sheet = try #require(window.attachedSheet)
+        let body = try #require(sheet.contentView)
+        let field = try #require(descendants(body).compactMap { $0 as? NSTextField }.first { $0.isEditable })
+        try #require(sheet.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        let value = "测试 Draft"
+        editor.insertText(value, replacementRange: NSRange(location: 0, length: 0))
+        try await settle()
+        for keep in [true, false] {
+            try await click(window)
+            let alert = try #require(sheet.attachedSheet)
+            try await click(window)
+            #expect(sheet.attachedSheet === alert && window.attachedSheet === sheet)
+            #expect(probe.dismissed == 0 && probe.actions == 0)
+            let view = try #require(alert.contentView)
+            let label = keep ? L10n.text("Keep editing") : L10n.text("Discard changes")
+            let button = try #require(descendants(view).compactMap { $0 as? NSButton }.first { $0.title == label })
+            button.performClick(nil)
+            try await settle()
+            if keep {
+                #expect(sheet.attachedSheet == nil && probe.presented)
+                #expect(field.stringValue == value || editor.string == value)
+            }
+        }
+        #expect(probe.dismissed == 1 && probe.actions == 0)
+        #expect(!fixture.calls.contains { ["invoke", "approve"].contains($0.text("action")) })
+    }
 }
 #endif

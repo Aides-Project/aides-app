@@ -121,6 +121,7 @@ private struct AnalyticsComparisonSheet: View {
         .privacySensitive()
         .padding(20)
         .frame(minWidth: 440, idealWidth: 720, minHeight: 420, idealHeight: 520, alignment: .topLeading)
+        .modalBackdropDismiss { finish() }
         .onChange(of: property) { clear() }
         .onChange(of: site) { clear() }
         .onChange(of: days) { clear() }

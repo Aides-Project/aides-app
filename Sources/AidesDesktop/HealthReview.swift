@@ -96,7 +96,7 @@ private struct HealthReviewSheet: View {
             HStack {
                 Text(ccText("Review health", "健康回顾")).desktopUIFont(.title2, weight: .semibold)
                 Spacer()
-                Button(L10n.text("Done")) { clear(); finish() }.keyboardShortcut(.cancelAction)
+                Button(L10n.text("Done"), action: close).keyboardShortcut(.cancelAction)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -133,6 +133,12 @@ private struct HealthReviewSheet: View {
         .onChange(of: filter) { clear() }
         .task(id: ticket) { if let ticket { await load(ticket) } }
         .healthPrivacy(workspace: workspace, client: client, binding: page, expires: deadline) { clear() }
+        .modalBackdropDismiss(lease: WorkspaceRouteLease(workspace)) { close() }
+    }
+
+    private func close() {
+        clear()
+        finish()
     }
 
     @ViewBuilder private var metricControls: some View {

@@ -135,6 +135,8 @@ struct CalendarReminderSheet: View {
             }
         }
         .interactiveDismissDisabled()
+        .modalBackdropDismiss(lease: WorkspaceRouteLease(workspace),
+                              disabled: delivery.busy || (delivery.current && delivery.waiting != nil))
         .desktopUIFont(.body)
         .privacySensitive()
         .onDisappear {

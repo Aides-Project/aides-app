@@ -190,6 +190,7 @@ struct ComponentFilePreviewSheet: View {
         .padding(16).privacySensitive()
         .desktopUIFont(.body)
         .accessibilityIdentifier("component-file-preview")
+        .modalBackdropDismiss()
         .onChange(of:active,initial:true) { if !active { received = nil; dismiss() } }
         .onDisappear { received = nil; receiving = false }
         .task(id:item.id) {

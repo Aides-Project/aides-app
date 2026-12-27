@@ -160,11 +160,7 @@ struct ContactDeliverySheet: View {
                     }
                     Divider()
                     SettingsActions(alignment: .trailing) {
-                        Button(L10n.text("Close")) {
-                            if delivery.current, delivery.outcome == nil, datesChanged || !subject.isEmpty || !message.isEmpty {
-                                discard = true
-                            } else { dismiss() }
-                        }.buttonStyle(.desktopFlat)
+                        Button(L10n.text("Close"), action: close).buttonStyle(.desktopFlat)
                             .keyboardShortcut(.cancelAction).disabled(delivery.busy)
                         if delivery.busy {
                             ProgressView().controlSize(.small)
@@ -184,6 +180,8 @@ struct ContactDeliverySheet: View {
         }
         .desktopUIFont(.body)
         .interactiveDismissDisabled()
+        .modalBackdropDismiss(lease: WorkspaceRouteLease(workspace),
+                              disabled: discard || delivery.busy || (delivery.current && delivery.waiting != nil)) { close() }
         .privacySensitive()
         .onChange(of: start) { datesChanged = true }
         .onChange(of: end) { datesChanged = true }
@@ -198,6 +196,13 @@ struct ContactDeliverySheet: View {
             task?.cancel()
             delivery.close()
         }
+    }
+
+    private func close() {
+        guard !discard, !delivery.busy, !delivery.current || delivery.waiting == nil else { return }
+        if delivery.current, delivery.outcome == nil, datesChanged || !subject.isEmpty || !message.isEmpty {
+            discard = true
+        } else { dismiss() }
     }
 
     private var invalid: Bool {
