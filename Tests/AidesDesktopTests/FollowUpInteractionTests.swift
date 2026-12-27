@@ -360,7 +360,7 @@ struct FollowUpInteractionTests {
                     try await window.settle { window.find(ComposerTextView.self).count == 1 }
                     try capture(window,prefix+"-1-initial")
                     let texts = zh ? ["已核对到哪一步？","根据结果列出摘要。","只读，不修改任何文件。"]
-                                   : ["Summarize the comparison.","Which day was the first note written? Then continue.","List the dates."]
+                                   : ["Summarize the comparison.","Quick question: Which weekday comes after Tuesday? Then continue.","List the dates."]
                     for (i, text) in texts.enumerated() {
                         let editor = try await type(text,in:window)
                         try pressReturn(editor,flags:i == 1 ? .command : [])
@@ -378,7 +378,7 @@ struct FollowUpInteractionTests {
                     try capture(window,prefix+"-3-pending")
                     let i = try #require(peer.state.chatFollowUps.firstIndex { $0.mode == .steer })
                     let id = peer.state.chatFollowUps[i].id.uuidString
-                    let answer = zh ? "你发来消息时，任务正在等待批准。" : "The first note was written on Wednesday."
+                    let answer = zh ? "你发来消息时，任务正在等待批准。" : "Wednesday."
                     if zh {
                         #expect(peer.task.status == .waiting)
                         let event = TaskProgress(workspaceID:peer.cursor.workspaceID,taskID:peer.task.id,
