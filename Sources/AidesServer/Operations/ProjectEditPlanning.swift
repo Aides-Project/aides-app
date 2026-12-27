@@ -46,6 +46,11 @@ private struct EditPreview {
                   afterBytes: input.kind == .move ? size : text?.utf8.count ?? 0,
                   status: .unavailable, reason: reason)
         }
+        // A legacy, explicitly confirmed proposal cannot expose private
+        // content or names that a running tool cannot safely preview.
+        guard ProjectEditRiskPolicy.target(input.name) != .blocked,
+              input.destination.map(ProjectEditRiskPolicy.target) != .blocked,
+              text.map(ProjectEditRiskPolicy.content) != .blocked else { return disabled("unreadable") }
         // An enclosing directory's rename permission alone is insufficient
         // to approve replacing a file the current account cannot write.
         let writable = try root.withParent { fd in
@@ -63,6 +68,7 @@ private struct EditPreview {
             guard size <= ProjectEditChoice.fileLimit, size <= budget else { return disabled("limit") }
             guard let data = try? live.chunk(0..<size) else { return disabled("unreadable") }
             guard !data.contains(0), let source = String(data: data, encoding: .utf8) else { return disabled("binary") }
+            guard ProjectEditRiskPolicy.content(source) != .blocked else { return disabled("unreadable") }
             if input.kind == .modify, let text, data == Data(text.utf8) { return disabled("unchanged") }
             original = source
             pins[input.id] = live

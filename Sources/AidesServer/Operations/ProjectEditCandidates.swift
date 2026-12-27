@@ -27,6 +27,7 @@ enum ProjectEditCandidates {
               let work = state.runs.first(where: { $0.id == run }), work.status == .completed,
               let request = state.context.requests[run], let attempt = request.attemptID,
               request.basis != nil, request.selection == nil, request.projectWork == nil,
+              request.editIntent == nil, request.editBlock == nil, work.editSeal == nil,
               request.scope.projectID != nil, request.needsNewApproval != true,
               let chat = state.app.chats.first(where: { $0.id == work.chatID && $0.archivedAt == nil }),
               request.accepts(try state.resolve(chat)), state.context.mail[run] == nil,
