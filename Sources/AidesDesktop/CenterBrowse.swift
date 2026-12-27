@@ -124,7 +124,7 @@ struct CenterBrowse: View {
         switch model.page {
         case .search: return ccText("Found \(amount)", "找到 \(amount)")
         case .topic: return ccText("Choose from \(amount)", "按需选择，共 \(amount)")
-        default: return ccText("Official catalog", "官方目录") + " · " + amount
+        default: return amount
         }
     }
 
@@ -155,8 +155,9 @@ struct CenterBrowse: View {
 
     private var catalogTitle: String {
         guard let catalog = model.catalog else { return ccText("Catalog unavailable", "无法获取官方目录") }
-        if catalog.flag("cached") { return ccText("Offline catalog · Read only", "离线目录 · 只读") }
-        return ccText("Read only · Update the App Server to install components", "目录只读 · 更新工作区服务器后可安装组件")
+        if !model.connected { return ccText("Reconnect to the workspace to install components.", "重新连接工作区后才能安装组件。") }
+        if catalog.flag("cached") { return ccText("Offline catalog is read-only", "离线目录仅供浏览") }
+        return ccText("Update the App Server to install components.", "更新工作区服务器后可安装组件。")
     }
 
     private var catalogNotice: some View {
@@ -177,8 +178,8 @@ struct CenterBrowse: View {
                      ?? ccText("Last verification time unknown", "上次核验时间未知"))
                 .foregroundStyle(DesktopSecondary())
             }
-            HStack {
-                retry
+            SettingsActions {
+                if model.connected { retry }
                 BrowseLink(id: "center-view-installed", action: { model.navigate(.installed) }) {
                     Text(ccText("View installed", "查看已安装"))
                 }.desktopLink()
@@ -191,7 +192,7 @@ struct CenterBrowse: View {
     private var retry: some View {
         Button(ccText("Reload", "重新加载")) { Task { await model.load(force: true) } }
             .buttonStyle(.desktopFlat)
-            .disabled(model.loading)
+            .disabled(!model.connected || model.loading || model.checking || model.client.busy)
     }
 
     private func empty(catalog: Bool) -> some View {
@@ -201,7 +202,11 @@ struct CenterBrowse: View {
             heading(catalog ? ccText("No published components yet", "暂无已发布的组件")
                             : ccText("No matching components", "没有找到匹配的组件"))
             if catalog { retry }
-            else {
+            else if case .search = model.page {
+                Button(ccText("Clear search", "清除搜索")) { model.search("") }
+                    .buttonStyle(.desktopFlat)
+                    .accessibilityIdentifier("center-clear-empty-search")
+            } else {
                 BrowseLink(id: "center-browse-all", action: { model.navigate(.all) }) {
                     Text(ccText("Browse all components", "浏览全部组件"))
                 }.desktopLink().desktopUIFont(.body)
@@ -233,26 +238,23 @@ private struct CenterFeature: View {
     }
 
     var body: some View {
-        BrowseLink(id: "center-feature", action: { model.open(item) }) {
-            VStack(alignment: .leading, spacing: 0) {
-                if detached {
-                    Color.clear.frame(height: max(90, layout.width * 2 / 7))
-                        .background { banner }
-                }
-                copy
-                    .padding(.horizontal, inset)
-                    .padding(.vertical, 18)
-                    .frame(maxWidth: .infinity, minHeight: detached ? 0 : min(226, max(168, layout.windowWidth * 0.192)),
-                           alignment: .leading)
-                    .background {
-                        if !detached { banner }
-                    }
+        VStack(alignment: .leading, spacing: 0) {
+            if detached {
+                Color.clear.frame(height: max(90, layout.width * 2 / 7))
+                    .background { banner }
             }
-            .background(paper)
-            .clipShape(.rect(cornerRadius: 17))
-            .contentShape(.rect(cornerRadius: 17))
+            copy
+                .padding(.horizontal, inset)
+                .padding(.vertical, 18)
+                .frame(maxWidth: .infinity, minHeight: detached ? 0 : min(226, max(168, layout.windowWidth * 0.192)),
+                       alignment: .leading)
+                .background {
+                    if !detached { banner }
+                }
         }
-        .buttonStyle(.plain)
+        .background(paper)
+        .clipShape(.rect(cornerRadius: 17))
+        .contentShape(.rect(cornerRadius: 17))
         .onHover { hovering = $0 }
     }
 
@@ -279,32 +281,37 @@ private struct CenterFeature: View {
         let width = max(1, layout.width - 2 * inset)
         let ink = Color(red: 37/255, green: 39/255, blue: 37/255)
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 7) {
-                CenterArt(entry: item.entry, kind: "mono", size: 19, fallback: item.symbol)
-                    .accessibilityHidden(true)
-                Text(item.name + " · " + ccText("Featured", "本期精选"))
-                    .desktopUIFont(.callout, weight: .semibold)
+            BrowseLink(id: "center-feature", action: { model.open(item) }) {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 7) {
+                        CenterArt(entry: item.entry, kind: "mono", size: 19, fallback: item.symbol)
+                            .accessibilityHidden(true)
+                        Text(verbatim: item.name)
+                            .desktopUIFont(.callout, weight: .semibold)
+                    }
+                    Text(verbatim: feature.text("title"))
+                        .font(.system(size: titleSize, weight: .semibold))
+                        .tracking(-titleSize * 0.025)
+                        .frame(minHeight: titleSize * 1.3)
+                        .padding(.top, 10)
+                    Text(verbatim: feature.text("subtitle"))
+                        .desktopUIFont(layout.windowWidth <= 570 ? .callout : .body)
+                        .foregroundStyle(palette.increased ? ink : Color(red: 71/255, green: 73/255, blue: 64/255))
+                        .frame(minHeight: 20)
+                        .padding(.top, 4)
+                }
+                .contentShape(.rect)
             }
-            Text(verbatim: feature.text("title"))
-                .font(.system(size: titleSize, weight: .semibold))
-                .tracking(-titleSize * 0.025)
-                .frame(minHeight: titleSize * 1.3)
-                .padding(.top, 10)
-            Text(verbatim: feature.text("subtitle"))
-                .desktopUIFont(layout.windowWidth <= 570 ? .callout : .body)
-                .foregroundStyle(palette.increased ? ink : Color(red: 71/255, green: 73/255, blue: 64/255))
-                .frame(minHeight: 20)
-                .padding(.top, 4)
-            HStack(spacing: 6) {
-                Text(ccText("View component", "查看组件"))
-                Image(systemName: "arrow.right")
+            .buttonStyle(.plain)
+            .accessibilityHint(ccText("View component details", "查看组件详情"))
+            BrowseLink(id: "center-feature-action", action: { model.action(item) }) {
+                Text(verbatim: item.actionTitle).desktopUIFont(.callout, weight: .semibold)
             }
-            .desktopUIFont(.callout, weight: .semibold)
-            .padding(.horizontal, 13).padding(.vertical, 6)
-            .frame(minHeight: 29)
-            .background(.white, in: Capsule())
-            .shadow(color: .black.opacity(0.07), radius: 2, y: 1)
-            .padding(.top, 18)
+            .buttonStyle(.desktopFlatProminent)
+            .disabled(item.actionable && (model.loading || model.checking || model.client.busy ||
+                      ((item.installation == nil || item.needsUpdate) && model.readOnly)))
+            .accessibilityLabel(item.actionTitle + " " + item.name)
+            .padding(.top, 16)
         }
         .frame(maxWidth: width * (detached ? 1 : layout.small ? 0.56 : 0.48), alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)

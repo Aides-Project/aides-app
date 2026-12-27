@@ -1,6 +1,26 @@
 import AidesCore
 import SwiftUI
 
+/// A catalog offer can differ from the installed generation. A missing
+/// installed version must never fall back to the offer in this header.
+struct CenterHeader {
+    let item: CenterItem
+
+    var versionLabels: [String] {
+        let offered = item.entry?.text("version") ?? ""
+        guard let installation = item.installation else { return offered.isEmpty ? [] : [offered] }
+        let current = installation["manifest"]?.text("version") ?? ""
+        let label = current.isEmpty ? ccText("Installed version unknown", "已安装版本未知")
+            : ccText("Installed ", "已安装 ") + current
+        guard !offered.isEmpty, current != offered else { return [label] }
+        return [label, ccText("Catalog ", "目录版本 ") + offered]
+    }
+
+    var action: String? {
+        item.installation != nil ? item.managementTitle : (item.actionable ? item.actionTitle : nil)
+    }
+}
+
 /// The outer sheet owns navigation, scroll position and review presentation.
 struct CenterDetail: View {
     let item: CenterItem
@@ -74,35 +94,39 @@ struct CenterDetail: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 10) {
-            let stacked = width < 20 * type.uiSize + 84
+            let metadata = CenterHeader(item: item)
+            let stacked = width < (item.needsUpdate ? 32 : 25) * type.uiSize + 84
             HStack(spacing: 16) {
                 CenterArt(entry: model.artworkEntry(for: item), kind: "color", size: 68, fallback: item.symbol)
                     .frame(width: 68, height: 68).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: item.name).font(.system(size: type.pointSize(for: .title2) + 2, weight: .semibold))
                         .accessibilityAddTraits(.isHeader)
-                    Text(verbatim: subtitle).desktopUIFont(.body).foregroundStyle(DesktopSecondary())
+                    SettingsActions {
+                        if !item.category.isEmpty { Text(verbatim: item.category) }
+                        ForEach(metadata.versionLabels, id: \.self) { label in
+                            Text(verbatim: label)
+                        }
+                    }
+                    .desktopUIFont(.callout, monospacedDigit: true).foregroundStyle(DesktopSecondary())
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if !stacked { primary }
+                if !stacked { actions(metadata).fixedSize() }
             }
-            if stacked { primary }
+            if stacked { SettingsActions { actions(metadata) } }
             if !item.actionable, item.installation == nil {
-                HStack {
-                    Text(verbatim: blockedReason).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                SettingsActions {
+                    Text(verbatim: blockedReason).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                         .fixedSize(horizontal: false, vertical: true)
-                    Button(ccText("Reload", "重新载入")) { Task { await model.load(force: true) } }
-                        .disabled(model.loading || !model.connected)
+                    if model.connected && item.status != "incompatible" {
+                        Button(ccText("Reload", "重新载入")) { Task { await model.load(force: true) } }
+                            .buttonStyle(.desktopFlat)
+                            .disabled(model.loading || model.checking || model.client.busy)
+                    }
                 }
             }
         }
-    }
-
-    private var subtitle: String {
-        let english = item.copy?["englishName"]?.stringValue ?? item.entry?.fieldName ?? ""
-        return [english == item.name ? "" : english, item.category, item.entry?.text("version") ?? item.version]
-            .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     private var blockedReason: String {
@@ -120,35 +144,31 @@ struct CenterDetail: View {
                       "当前版本不可用。请重新载入以核对签名目录。")
     }
 
-    private var primaryTitle: String {
-        guard item.actionable else { return ccText("Unavailable", "暂不可用") }
-        if item.installation == nil { return ccText("Get component", "获取组件") }
-        if item.needsUpdate { return ccText("View update", "查看更新") }
-        if item.status == "repair" || item.installation?.canJoinArea == false { return item.actionTitle }
-        if item.installation?["memberAreas"]?.arrayValue?.isEmpty == true {
-            return ccText("Add to Area", "加入领域")
-        }
-        return ccText("Manage Areas", "管理领域")
-    }
-
     private func performAction() {
         model.focus = actionFocus
-        if item.installation != nil && item.needsUpdate { model.navigate(.updates) }
-        else { model.action(item) }
+        if item.installation == nil { model.review(item) }
+        else { model.tab = .manage }
     }
 
-    private var primary: some View {
-        Button(action: performAction) {
-            Text(verbatim: primaryTitle).desktopUIFont(.body, weight: .semibold)
-                .padding(.horizontal, 2).frame(minHeight: 32)
+    @ViewBuilder private func actions(_ metadata: CenterHeader) -> some View {
+        if selected != .manage, let title = metadata.action {
+            if item.needsUpdate {
+                Button(item.actionTitle) { model.review(item) }
+                    .buttonStyle(.desktopFlat)
+                    .disabled(model.readOnly || model.loading || model.checking || model.client.busy)
+                    .accessibilityIdentifier("component-detail-update")
+            }
+            Button(action: performAction) {
+                Text(verbatim: title).desktopUIFont(.body, weight: .semibold)
+                    .padding(.horizontal, 2).frame(minHeight: 32)
+            }
+            .buttonStyle(.desktopFlatProminent)
+            .focused($focused, equals: actionFocus)
+            .onKeyPress(.return) { performAction(); return .handled }
+            .disabled(model.loading || model.checking || model.client.busy ||
+                      (item.installation == nil && model.readOnly))
+            .accessibilityIdentifier("component-detail-action")
         }
-        .buttonStyle(.desktopFlatProminent)
-        .focused($focused, equals: actionFocus)
-        .onKeyPress(.return) { performAction(); return .handled }
-        .fixedSize()
-        .disabled(!item.actionable || model.loading || model.checking || model.client.busy ||
-                  (item.installation == nil && model.readOnly))
-        .accessibilityIdentifier("component-detail-action")
     }
 
     private var tabs: some View {

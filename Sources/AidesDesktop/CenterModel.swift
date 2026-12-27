@@ -2,6 +2,22 @@ import AidesCore
 import Foundation
 import Observation
 
+extension Workspace {
+    /// Match the target used by component installation and Area removal.
+    /// An address is not a verified device name.
+    var componentHostName: String {
+        if isLocalMode { return ccText("This Mac", "这台 Mac") }
+        if let host = files.board.host {
+            let name = deviceLabel(host, includeHost: false)
+            if !name.trimmed.isEmpty && name != L10n.text("Unknown") { return name }
+            return ccText("Unnamed host ", "未命名主机 ") + String(host.uuidString.prefix(8))
+        }
+        let unknown = ccText("Host name unverified", "主机名未核实")
+        guard let currentWorkspaceID else { return unknown }
+        return unknown + " (" + String(currentWorkspaceID.uuidString.prefix(8)) + ")"
+    }
+}
+
 enum CenterPage: Hashable {
     case discover, all, installed, updates, sources, category(String), topic(String), search(String)
 
@@ -66,11 +82,7 @@ final class CenterModel {
     }
 
     var locale: String { ccText("en", "zh") }
-    var hostName: String {
-        if workspace.isLocalMode { return ccText("This Mac", "这台 Mac") }
-        if let host = workspace.files.board.host { return workspace.deviceLabel(host, includeHost: false) }
-        return ccText("Remote Mac", "远程 Mac")
-    }
+    var hostName: String { workspace.componentHostName }
     var connected: Bool {
         ComponentUpdateHost.current(workspace) != nil && !workspace.isConnectionBusy
     }
@@ -199,8 +211,27 @@ final class CenterModel {
     }
 
     private func reconcile() {
+        // A successful inventory read can retire a specific installation.
+        // Drop its detail routes only, preserving the exact list the user
+        // came from, including search text, focus and scroll position.
+        if client.revision != nil {
+            let active = Set(client.installations.map { "installed-" + $0.fieldID })
+            func removed(_ route: CenterDestination) -> Bool {
+                guard let id = route.detailID, id.hasPrefix("installed-") else { return false }
+                return !active.contains(id)
+            }
+            previous.removeAll { removed($0) }
+            next.removeAll { removed($0) }
+        }
         if let id = location.detailID, resolve(id) == nil {
-            location = CenterDestination(page: id.hasPrefix("installed-") ? .installed : .all)
+            if let origin = previous.last, origin.page == location.page, origin.detailID == nil {
+                location = previous.removeLast()
+            } else if case .search = location.page {
+                location = CenterDestination(page: location.page)
+            } else {
+                location = CenterDestination(page: id.hasPrefix("installed-") ? .installed : .all)
+            }
+            restore()
         }
         if case .category(let key) = page, catalog != nil, !categories.contains(key) {
             location = CenterDestination(page: .all)

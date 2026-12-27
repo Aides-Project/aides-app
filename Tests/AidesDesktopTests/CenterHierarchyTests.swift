@@ -56,3 +56,102 @@ struct CenterHierarchyTests {
         #expect(checking.timeLabel == nil)
     }
 }
+
+@MainActor private final class CenterHierarchyHost {
+    let device = UUID(), workspace = UUID(), area = UUID(), installation = UUID(), binding = UUID()
+    var installed = true
+    var activitySupported = true
+    var rejectActivity = false
+    var catalogEntry: ComponentJSON {
+        .object(["id": .string("example"), "name": .string("Example"), "version": .string("1.1.0"),
+                 "ownerID": .number(368857922), "repositoryID": .number(1234),
+                 "repository": .string("Aides-Project/comp-example")])
+    }
+    let generation = UUID()
+    var package: ComponentJSON {
+        catalogEntry.updating("id", .string(installation.uuidString))
+            .updating("manifest", catalogEntry.updating("version", .string("1.0.0")))
+            .updating("memberAreas", .array([.string(area.uuidString)]))
+            .updating("generation", .string(generation.uuidString))
+            .updating("official", .bool(true)).updating("source", .string("github"))
+    }
+
+    func client(scoped: Bool = false) -> ComponentClient {
+        ComponentClient(area: scoped ? area : nil) { [self] payload in
+            var fields: ComponentClient.Payload = [
+                "workspaceID": .string(workspace.uuidString), "revision": .number(installed ? 1 : 2)
+            ]
+            switch payload["action"]?.stringValue {
+            case "catalog":
+                fields["installations"] = .array(installed ? [package] : [])
+                fields["memberships"] = .bool(true)
+                fields["activity"] = .bool(activitySupported)
+                fields["areaEnabled"] = .bool(true)
+                fields["bindings"] = .array([.object([
+                    "id": .string(binding.uuidString), "installation": .string(installation.uuidString),
+                    "area": .string(area.uuidString), "version": .number(4), "enabled": .bool(true),
+                    "kind": .string("skill"), "entry": .string("example")
+                ])])
+            case "index":
+                fields["entries"] = .array([catalogEntry])
+                fields["deviceID"] = .string(device.uuidString)
+                fields["cached"] = .bool(false)
+                fields["catalogRevision"] = .number(2)
+            case "activity":
+                if rejectActivity { throw URLError(.timedOut) }
+                fields["items"] = .array([])
+            default:
+                Issue.record("Unexpected request")
+                throw ServerError.invalidResponse
+            }
+            return .object(fields)
+        }
+    }
+}
+
+@MainActor struct CenterHierarchyFlowTests {
+    @Test func removedInstallationRestoresSearchAndDoesNotResurrectInForwardHistory() async throws {
+        let host = CenterHierarchyHost(), workspace = Workspace(preview: true)
+        workspace.deviceID = host.device
+        let model = CenterModel(workspace: workspace, client: host.client())
+        await model.load()
+        model.search("Example")
+        model.offset = 120
+        model.focus = "row"
+        let item = try #require(model.results.first)
+        let header = CenterHeader(item: item)
+        #expect(header.versionLabels.count == 2)
+        #expect(header.versionLabels.first?.contains("1.0.0") == true)
+        #expect(header.versionLabels.last?.contains("1.1.0") == true)
+        #expect(header.action == item.managementTitle)
+        model.open(item, tab: .manage)
+        #expect(model.current?.id == item.id)
+        host.installed = false
+        await model.load()
+        #expect(model.current == nil && model.searchText == "Example")
+        #expect(model.offset == 120 && model.focus == "row")
+        #expect(model.results.first?.installation == nil)
+        model.back()
+        #expect(model.page == .discover)
+        model.forward()
+        #expect(model.page == .search("Example") && !model.canForward)
+    }
+
+    @Test func unavailableActivityIsDifferentFromVerifiedNoPendingApproval() async throws {
+        let host = CenterHierarchyHost(), client = host.client(scoped: true)
+        await client.refresh()
+        let read = try await CenterAreaStatus.pending(client)
+        #expect(CenterAreaStatus.verified(host.package, client: client, pending: read) == .available)
+        host.rejectActivity = true
+        let missing = try? await CenterAreaStatus.pending(client)
+        #expect(missing == nil)
+        #expect(CenterAreaStatus.verified(host.package, client: client, pending: missing) == .unknown)
+        host.activitySupported = false
+        host.rejectActivity = false
+        await client.refresh(force: true)
+        let unsupported = try? await CenterAreaStatus.pending(client)
+        #expect(unsupported == nil)
+        let disabled = try #require(client.bindings.first).updating("configuredEnabled", .bool(false))
+        #expect(CenterAreaStatus.bindingStatus(disabled, package: host.package, client: client, pending: nil) == .disabled)
+    }
+}

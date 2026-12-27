@@ -12,23 +12,28 @@ enum CenterAreaStatus: Equatable {
         case .unknown: L10n.text("Unknown")
         case .notAdded: ccText("Not added", "未加入")
         case .paused: ccText("Area paused", "领域已暂停")
-        case .unconfigured: ccText("Added · Set up required", "已加入 · 尚未配置")
+        case .unconfigured: ccText("Added. Continue setup.", "已加入，请继续设置")
         case .account: ccText("Check account access", "需检查账户授权")
         case .resource: ccText("Check resource access", "需检查资源授权")
-        case .missingStorage: ccText("Workspace data not linked · Repair setup", "工作区数据未绑定，请修复设置")
+        case .missingStorage: ccText("Workspace data not linked. Repair setup.", "工作区数据未绑定，请修复设置")
         case .pending: ccText("Awaiting approval", "待审批")
         case .review: L10n.text("Review required")
         case .partial: ccText("Some sources need attention", "部分来源需处理")
-        case .available: ccText("Available", "可使用")
+        case .available: ccText("Enabled", "已启用")
         case .unavailable: L10n.text("Unavailable")
         case .disabled: ccText("Disabled", "已停用")
         }
     }
 
     static func pending(_ client: ComponentClient) async throws -> [ComponentJSON] {
-        guard let area = client.area, client.catalog?.flag("activity") == true else { return [] }
+        guard let area = client.area, client.catalog?.flag("activity") == true else {
+            throw ServerError.invalidResponse
+        }
+        let stamp = client.activityStamp
         let response = try await client.request("activity", ["area": .string(area.uuidString)])
-        guard let items = response["items"]?.arrayValue else { throw ServerError.invalidResponse }
+        guard stamp == client.activityStamp, let items = response["items"]?.arrayValue else {
+            throw ServerError.invalidResponse
+        }
         // Never retain the operation payload or approval text in the center.
         return items.map { row in
             .object((row.objectValue ?? [:]).filter { ["area","binding","version","status","expires"].contains($0.key) })
@@ -48,6 +53,13 @@ enum CenterAreaStatus: Equatable {
 
     static func resolve(_ package: ComponentJSON, client: ComponentClient,
                         pending: [ComponentJSON] = []) -> Self {
+        verified(package, client: client, pending: pending)
+    }
+
+    /// A missing activity read is not an empty list. A known pause or
+    /// explicitly disabled choice remains visible even while approvals load.
+    static func verified(_ package: ComponentJSON, client: ComponentClient,
+                         pending: [ComponentJSON]?) -> Self {
         guard let row = current(package, in: client), client.area != nil, client.project == nil,
               client.supportsMembership, row["memberAreas"]?.arrayValue != nil else { return .unknown }
         guard client.isMember(row) else { return .notAdded }
@@ -80,9 +92,10 @@ enum CenterAreaStatus: Equatable {
     }
 
     static func bindingStatus(_ row: ComponentJSON, package: ComponentJSON, client: ComponentClient,
-                              pending: [ComponentJSON]) -> Self {
-        if client.accountIssue(for: row) != nil { return .account }
+                              pending: [ComponentJSON]?) -> Self {
         if row["configuredEnabled"] == .bool(false) { return .disabled }
+        guard let pending else { return .unknown }
+        if client.accountIssue(for: row) != nil { return .account }
         if let id = row["connection"]?.stringValue {
             guard client.connections.contains(where: {
                 $0.fieldID == id && $0["installation"] == row["installation"] && $0["entry"] == row["entry"]
