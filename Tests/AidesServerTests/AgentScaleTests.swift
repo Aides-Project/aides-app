@@ -189,6 +189,8 @@ struct AgentScaleTests {
         ("更正，Catalog 0 只查两条。", "按约定的条数查看 Catalog 0。", 2),
         ("Only read three entries from the Catalog 0.", "Use the agreed limit but inspect only one row of Catalog 0.", 1),
         ("Only read three entries from the Catalog 1.", "Inspect Catalog 0 with the agreed limit.", 0),
+        ("Only read three entries from the Catalog 0.", "Inspect Catalog 1 with the agreed limit.", 0),
+        ("Only read three entries from the Catalog 0.", "Inspect Catalog 0 for the agreed group with the agreed limit.", 0),
         ("Only read three entries from the Catalog 0.", "Inspect Catalog 0 for the agreed group.", 0),
         ("Translate “Only read three entries from the Catalog 0.”", "Inspect Catalog 0 with the agreed limit.", 0),
         ("Only read three entries from the Catalog 0 if I confirm.", "Inspect Catalog 0 with the agreed limit.", 0)
@@ -225,6 +227,11 @@ struct AgentScaleTests {
         let plan = try turn.plan(.lookup, model: f.model)
         #expect(try !plan.input.reviewableText().contains(previous))
         #expect(turn.readConstraint?.contains("at most \(limit)") == true)
+        var resumed = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, recovering: true, componentStore: store, componentHost: f.service.host)
+        try await resumed.restore(turn.evidence(), latest: live)
+        _ = try resumed.plan(.lookup, model: f.model)
+        #expect(resumed.readConstraint == turn.readConstraint)
         let handle = try #require(turn.offers.first { $0.name.contains("Catalog 0") }?.handle)
         func read(_ n: Int) -> String {
             #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":\#(n)}}]}"#

@@ -3,6 +3,17 @@ import AidesExecution
 import Foundation
 
 extension TurnSelection {
+    // This selection can validate one previous numeric restriction. It
+    // cannot send a prior conversation to the method or choose a binding.
+    var pageLimitBinding: UUID? {
+        guard let skill, lookup, approved.count == 1, let id = approved.first, id != skill,
+              messageOnly != true, selectedOnly != true else { return nil }
+        var method = self
+        method.approved = []
+        method.lookup = false
+        return method.onlyPlanningMethod ? id : nil
+    }
+
     // A method-only selection cannot open the rest of the reply history.
     var onlyPlanningMethod: Bool {
         guard let skill else { return false }
@@ -272,7 +283,8 @@ struct ChatHistory {
             local && chat.archivedAt == nil && pin.scope.workspaceID == state.workspaceID &&
                 pin.basisVersion == 1 && pin.basis?.target.provider.isLocal == true &&
                 pin.sensitiveReply == nil && pin.projectWork == nil && pin.handoffDigest == nil &&
-                pin.editIntent == nil && pin.selection?.onlyPlanningMethod != false && pin.basis?.attachmentDigest == nil &&
+                pin.editIntent == nil && (pin.selection?.onlyPlanningMethod != false || pin.selection?.pageLimitBinding != nil) &&
+                pin.basis?.attachmentDigest == nil &&
                 pin.deviceTurn?.action == nil && pin.deviceTurn?.target == nil && pin.deviceTurn?.clarify != true &&
                 state.app.devices.contains(where: { $0.id == pin.deviceID }) &&
                 (try? state.resolve(chat))?.path == pin.scope.path ? pin : nil
@@ -369,7 +381,14 @@ struct ChatHistory {
             positions[user.id] = i
             if let next, next.role == .assistant, turns.count > before { positions[next.id] = i + 1 }
         }
-        planningTail = tail.last?.1.last?.id == messages.last?.id ? tail : []
+        if request?.selection?.pageLimitBinding != nil {
+            // No assistant or nonadjacent candidate is eligible in this mode.
+            if let last = tail.last, last.1.last?.id == messages.last?.id, let user = last.1.first {
+                planningTail = [(last.0, [user])]
+            } else { planningTail = [] }
+        } else {
+            planningTail = tail.last?.1.last?.id == messages.last?.id ? tail : []
+        }
         order = positions
         var cost = 0
         var count = 0

@@ -101,14 +101,44 @@ struct ReadConditions: Sendable {
     // No arbitrary tool parameter is inferred from a number in a prompt.
     mutating func restrictPage(_ text: String, operations: [ComponentContextRead]) {
         guard operations.contains(where: Self.pagedList) else { return }
-        // The cap can occur anywhere in the user's message. Bound the
-        // candidate tokens, not the message (or the position of the cap).
-        let sizes = text.lowercased().matches(of: /\b([a-z]{1,12}|[0-9]{1,18})\s+(?:rows?|records?|samples?|entry|entries)\b|([0-9]{1,18}|[一二两三四五六七八九十]{1,3})\s*[行条笔]/)
-        for match in sizes {
-            guard let token = match.output.1 ?? match.output.2,
-                  let limit = Int(token) ?? Self.smallCounts[String(token)] else { continue }
+        for (_, limit) in Self.pageCounts(text.lowercased()) {
             rowCeiling = min(rowCeiling ?? limit, limit)
         }
+    }
+
+    private static func pageCounts(_ text: String) -> [(Range<String.Index>, Int)] {
+        // The cap can occur anywhere in the user's message. Bound the
+        // candidate tokens, not the message (or the position of the cap).
+        let sizes = text.matches(of: /\b([a-z]{1,12}|[0-9]{1,18})\s+(?:rows?|records?|samples?|entry|entries)\b|([0-9]{1,18}|[一二两三四五六七八九十]{1,3})\s*[行条笔]/)
+        return sizes.compactMap { match in
+            guard let token = match.output.1 ?? match.output.2,
+                  let limit = Int(token) ?? smallCounts[String(token)] else { return nil }
+            return (match.range, limit)
+        }
+    }
+
+    // Accept only a whole, direct ceiling on the selected list. Never
+    // infer a count from a method, an example or a different account.
+    static func pageDecision(_ text: String, for name: String, request: String) -> Bool {
+        guard !name.isEmpty, text.utf8.count <= 256, request.utf8.count <= 1024,
+              RecallPolicy.direct(text) == text, !text.contains(where: \.isNewline) else { return false }
+        let question = RecallPolicy.direct(request).lowercased()
+        guard question.matches(of: /\bagreed\b|约定/).count == 1,
+              question.contains(/\bagreed (?:limit|count)\b|约定的(?:上限|数量|条数|行数|笔数)/) else { return false }
+        // The preceding instruction must name the full label. A shorter
+        // mention now may corroborate an explicit binding, never select it.
+        let title = name.lowercased()
+        let topic = title.wholeMatch(of: /([a-z]{3,}) [a-z]+/).map { String($0.1) } ?? title
+        let target = #"(?<![\w-])"# + NSRegularExpression.escapedPattern(for: topic) + #"(?![\w-]|\s+\d)"#
+        guard question.range(of: target, options: .regularExpression) != nil else { return false }
+        var body = text.lowercased().trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ".。")))
+            .replacingOccurrences(of: correction, with: "", options: .regularExpression)
+        let counts = pageCounts(body)
+        guard counts.count == 1 else { return false }
+        body.replaceSubrange(counts[0].0, with: "#")
+        let label = NSRegularExpression.escapedPattern(for: title)
+        let shape = #"^(?:only (?:read|inspect) # (?:of|from) (?:the )?"# + label + "|" + label + #"\s*只[准能]?[查看读]#)$"#
+        return body.range(of: shape, options: .regularExpression) != nil
     }
 
     private static let smallCounts: [String: Int] = {
@@ -343,6 +373,10 @@ struct TurnSession: Sendable {
         catalog = access.catalog
         var limits = componentStore != nil && !access.catalog.operations.isEmpty
             ? ReadConditions(RecallPolicy.direct(base.currentMessage.text), operations: access.catalog.operations) : nil
+        if limits?.prior == true, let binding = request.selection?.pageLimitBinding {
+            let narrowed = limits?.scope?.intersection([binding]) ?? [binding]
+            limits?.scope = narrowed
+        }
         if request.basis?.lookupScope == .noMethods { limits?.method = false }
         conditions = limits
         self.registry = registry
@@ -654,13 +688,25 @@ struct TurnSession: Sendable {
     /// Local read-only storage has no remote parameters or write capability.
     /// Never copy the reply transcript, or let unverified text select a binding.
     private mutating func planningChoice() -> [String] {
-        guard local, componentStore != nil, selection?.onlyPlanningMethod != false, !usedWorkspace,
+        guard local, componentStore != nil, !usedWorkspace,
               request.projectWork == nil, request.handoffDigest == nil, request.sensitiveReply == nil,
               base.attachments.isEmpty, mailSources.isEmpty, !catalog.operations.isEmpty,
               catalog.operations.allSatisfy({ $0.effects == "read" && !$0.mutatingAction &&
                   $0.descriptor["execution"]?["adapter"] == .string("storage") }) else { return [] }
         if history.previousUnavailable { return [] }
         let pairs = history.planningTurns
+        if selection?.onlyPlanningMethod == false {
+            // Record the dependency for revocation and recovery. Only the
+            // resulting upper bound belongs in the planner's input.
+            guard conditions?.prior == true, let user = pairs.last?.first,
+                  let revision = history.planningRevision(user.id), ServerState.safeNote(user.text),
+                  history.planningMessage(user.id, revision: revision) != nil else { return [] }
+            let use = SourceUse.recentChoice(user.id, revision, .user, user.text)
+            guard priorDecision(in: [use]) != nil else { return [] }
+            displayed.insert(use)
+            restrictPriorPage(in: [use])
+            return []
+        }
         guard let lastUser = pairs.last?.first, question.utf8.count <= 1024,
               conditions?.prior != true || ReadConditions.decision(lastUser.text) else { return [] }
         let selectionNow = TaskContext.hasChoice(question)
@@ -735,10 +781,17 @@ struct TurnSession: Sendable {
     }
 
     private func priorDecision(in uses: Set<SourceUse>) -> String? {
-        guard let user = history.planningTurns.last?.first, ReadConditions.decision(user.text),
+        guard let user = history.planningTurns.last?.first,
               let revision = history.planningRevision(user.id),
               uses.contains(.recentChoice(user.id, revision, .user, user.text)) else { return nil }
-        return user.text
+        if selection?.onlyPlanningMethod == false {
+            guard let id = selection?.pageLimitBinding, catalog.operations.count == 1,
+                  let op = catalog.operations.first, op.explicit, op.binding.id == id,
+                  ReadConditions.pagedList(op), ReadConditions.pageDecision(user.text, for: op.component, request: question)
+            else { return nil }
+            return user.text
+        }
+        return ReadConditions.decision(user.text) ? user.text : nil
     }
 
     // Rebuild the same ceiling from the verified original on restore,
