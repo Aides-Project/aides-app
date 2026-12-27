@@ -224,5 +224,6 @@ struct ProjectEditJournal {
         let vault = ProjectEditRecovery(directory: gateway.registry.workspace, workspace: workspace)
         try vault.purgeExpired(now: now, holding: unresolvedEditItems())
         try purgeBatches(now: now)
+        try purgeRemoteEditIndex(now: now)
     }
 }
