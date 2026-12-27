@@ -1,0 +1,88 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesDesktop
+
+struct ProjectEditFolderDraftTests {
+    let project = UUID(), area = UUID(), host = UUID(), requester = UUID()
+    func state(_ binding: ProjectEditBinding? = nil, available: Bool = false) -> ProjectEditFolderState {
+        .init(project: project, area: area, binding: binding, available: available)
+    }
+
+    func selection(_ draft: ProjectEditFolderDraft) throws -> ReadyResource {
+        let scope = draft.scope(host: host, project: project, area: area)
+        let reply = scope.fields.updating("id", .string(UUID().uuidString)).updating("name", .string("Books"))
+            .updating("requester", .string(requester.uuidString)).updating("status", .string("ready"))
+        return try ReadyResource(reply, scope: scope, requester: requester)
+    }
+
+    @Test(arguments: ProjectEditMode.allCases)
+    func firstGrantRequiresExactPickerScope(_ mode: ProjectEditMode) throws {
+        var draft = ProjectEditFolderDraft()
+        #expect(!draft.dirty && !draft.recursive && draft.mode == .readOnly)
+        draft.mode = mode
+        draft.recursive = true
+        draft.exclusions = "草稿/内部\nprivate"
+        #expect(draft.access.includes("weekly/report.md"))
+        #expect(!draft.access.includes("草稿/内部/note.md"))
+        #expect(draft.change(in: state(), host: host, requester: requester) == nil)
+        let resource = try selection(draft)
+        #expect(!draft.choose(resource, host: host, project: project, area: area, requester: UUID()) == true)
+        #expect(!draft.choose(resource, host: host, project: UUID(), area: area, requester: requester) == true)
+        #expect(draft.choose(resource, host: host, project: project, area: area, requester: requester) == true)
+        let request = try #require(draft.change(in: state(), host: host, requester: requester))
+        #expect(request.ticket == resource.id && request.target == host && request.access?.mode == mode)
+        #expect(draft.change(in: state(), host: UUID(), requester: requester) == nil)
+        #expect(draft.change(in: state(), host: host, requester: host) == nil)
+        draft.recursive = false
+        #expect(draft.requiresSelection && draft.selected == nil)
+        draft.recursive = true
+        #expect(draft.change(in: state(), host: host, requester: requester) == nil)
+    }
+
+    @Test func draftNeverRedirectsAfterPeerChangesOrLosingASelection() throws {
+        let access = ProjectEditAccess(mode: .direct, recursive: true, operations: [.modify])
+        let binding = ProjectEditBinding(revision: UUID(), target: host, folder: "Books", access: access)
+        var draft = ProjectEditFolderDraft(binding)
+        let active = state(binding, available: true)
+        draft.mode = .ask
+        let change = try #require(draft.change(in: active, host: host, requester: requester))
+        #expect(change.access?.operations == [.modify] && change.previous == binding.revision)
+        #expect(draft.change(in: state(), host: host, requester: requester) == nil)
+        #expect(draft.change(in: state(binding), host: host, requester: requester) == nil)
+        draft.mode = .readOnly
+        #expect(draft.change(in: active, host: host, requester: requester)?.access?.operations == [])
+        let replacement = try selection(draft)
+        #expect(draft.choose(replacement, host: host, project: project, area: area, requester: requester) == true)
+        draft.mode = .ask
+        #expect(draft.change(in: active, host: host, requester: requester) == nil)
+        draft.exclusions = "Drafts\ndrafts"
+        #expect(!draft.valid)
+        draft.exclusions = "../notes"
+        #expect(!draft.valid)
+        let revoke = try #require(draft.change(in: state(binding), host: nil, requester: requester, remove: true))
+        #expect(revoke.target == host && revoke.previous == binding.revision && revoke.remove)
+        #expect(revoke.access == nil && revoke.ticket == nil)
+        try ProjectEditFolderDraft.check(state(), project: project, area: area, change: revoke)
+        #expect(throws: ServerError.self) {
+            try ProjectEditFolderDraft.check(active, project: project, area: area, change: revoke)
+        }
+    }
+
+    @Test func rejectStaleOrMisdirectedReceipt() throws {
+        let access = ProjectEditAccess(mode: .ask, recursive: false)
+        let binding = ProjectEditBinding(revision: UUID(), target: host, folder: "Books", access: access)
+        let request = ProjectEditFolderChange(area: area, target: host, previous: binding.revision, ticket: nil, access: access)
+        let next = ProjectEditBinding(revision: UUID(), target: host, folder: "Books", access: access)
+        try ProjectEditFolderDraft.check(state(next, available: true), project: project, area: area, change: request)
+        for invalid in [state(binding), state(nil, available: true), state(),
+                        state(.init(revision: UUID(), target: UUID(), folder: "Books", access: access))] {
+            #expect(throws: ServerError.self) {
+                try ProjectEditFolderDraft.check(invalid, project: project, area: area, change: request)
+            }
+        }
+        #expect(throws: ServerError.self) {
+            try ProjectEditFolderDraft.check(state(next), project: UUID(), area: area, change: request)
+        }
+    }
+}
