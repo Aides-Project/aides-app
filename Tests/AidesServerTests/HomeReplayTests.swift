@@ -66,6 +66,21 @@ struct HomeReplayTests {
         #expect(steps[1].snapshot?.workspaceID != empty[3].snapshot?.workspaceID)
     }
 
+    @Test func twoDevicesCannotBothClaimTheSameAdvancedMeeting() async throws {
+        let story = #"""
+        {"id":"notification","fixture":"calendar","events":[
+          {"op":"link"},{"op":"move","seconds":1800},{"op":"notify"},
+          {"op":"notify","device":"peer"},{"op":"snapshot","save":"meeting"},
+          {"op":"race","use":"meeting"},{"op":"restart"},{"op":"claim","use":"meeting"}
+        ]}
+        """#
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        #expect(steps.allSatisfy { $0.status == 200 })
+        #expect(steps[4].snapshot?.items.first?.eligible == true)
+        #expect(steps[5].granted != steps[5].peerGranted)
+        #expect(steps[7].granted == false && steps[7].claims == 1)
+    }
+
     @Test func malformedBatchInputCannotSilentlySelectAnotherDeviceOrFixture() async {
         for story in [
             #"{"id":"typo","fixture":"empty","events":[{"op":"snapshot","device":"peerr"}]}"#,
