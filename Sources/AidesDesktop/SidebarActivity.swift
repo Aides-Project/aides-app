@@ -6,14 +6,20 @@ extension ComponentReceiptInbox.Item {
     var needsAttention: Bool { status == .waiting || !modelRunning }
 }
 
+extension AreaRunFeed.Row {
+    func needsAttention(servicePending: Set<UUID>) -> Bool {
+        needsAttention || (summary.status == .running && summary.hasOperations == true && servicePending.contains(id))
+    }
+}
+
 struct SidebarActivity {
     let pending: Int
     let inProgress: Bool
 
-    init(receipts: [ComponentReceiptInbox.Item], runs: [AreaRunFeed.Row]) {
-        pending = receipts.count(where: \.needsAttention) + runs.count(where: \.needsAttention)
+    init(receipts: [ComponentReceiptInbox.Item], runs: [AreaRunFeed.Row], servicePending: Set<UUID> = []) {
+        pending = receipts.count(where: \.needsAttention) + runs.count { $0.needsAttention(servicePending: servicePending) }
         inProgress = receipts.contains(where: \.modelRunning) || runs.contains {
-            !$0.needsAttention && $0.summary.isPendingReply
+            !$0.needsAttention(servicePending: servicePending) && $0.summary.isPendingReply
         }
     }
 }

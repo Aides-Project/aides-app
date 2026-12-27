@@ -21,6 +21,23 @@ struct SidebarActivityTests {
         #expect(empty.pending == 0 && !empty.inProgress)
     }
 
+    @Test func onlyLiveServiceApprovalsCountAndNoTaskIsCountedTwice() {
+        let chat = Chat(title: "Changes", role: .task)
+        var task = RunSummary(title: "Service", chatID: chat.id)
+        task.status = .running
+        func badge(_ ids: Set<UUID>, unknown: Bool = false) -> SidebarActivity {
+            SidebarActivity(receipts: [], runs: [.init(summary: task, chat: chat, unknown: unknown)], servicePending: ids)
+        }
+        #expect(badge([task.id]).pending == 0)
+        task.hasOperations = true
+        #expect(badge([UUID()]).pending == 0)
+        #expect(badge([task.id]).pending == 1)
+        #expect(!badge([task.id]).inProgress)
+        #expect(badge([task.id], unknown: true).pending == 1)
+        task.status = .completed
+        #expect(badge([task.id]).pending == 0)
+    }
+
     @Test func deliveryUnknownTakesPriorityOverRunningState() {
         let chat = Chat(title: "Changes", role: .task)
         var task = RunSummary(title: "Changes", chatID: chat.id)
