@@ -359,6 +359,25 @@ private enum RequestInspection: Error, Equatable {
 }
 
 extension CloudModelTests {
+    @Test func localSoftRemovalNeverSplitsAnExchangeOrOverridesAnAssistantSource() throws {
+        let ids = (0..<8).map { _ in UUID() }
+        let pairs = ids.indices.map { index in
+            ModelMessage(role: index.isMultiple(of: 2) ? .user : .assistant,
+                         text: "message \(index)", sourceMessageID: ids[index])
+        }
+        let plain = ModelContext(applicationInstructions:"Use the requested evidence", history:pairs,
+                                 currentMessage:.init(role:.user,text:"Which option?"))
+        let ordinary = try #require(plain.discardingOldestOptionalContent())
+        #expect(ordinary.history.compactMap(\.sourceMessageID) == Array(ids.dropFirst(2)))
+        var local = plain.including([],localOnly:true,removalOrder:[])
+            .prioritizing(citations:[],messages:[ids[3]],lowerPriority:[ids[2],ids[4]])
+        for expected in [[0,1,2,3,6,7],[2,3,6,7],[2,3],[]] {
+            local = try #require(local.discardingOldestOptionalContent())
+            #expect(local.history.compactMap(\.sourceMessageID) == expected.map { ids[$0] })
+        }
+        #expect(local.discardingOldestOptionalContent() == nil)
+    }
+
     @Test func localExcerptsAreEarlierThanTheUserResponseAtEveryFit() throws {
         let history = [
             ModelMessage(role: .user, text: "I reject selection M74. Use Q92."),
