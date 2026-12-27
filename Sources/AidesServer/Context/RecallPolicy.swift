@@ -58,7 +58,7 @@ enum LookupScope: String, Codable, Sendable {
         let text = direct.lowercased()
         let veto = #"(?:禁止|不(?:允许|要|可|准|得|用|必|希望)|请勿|别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
         let exclusive = #"(?:只|仅)(?:用|以|使用|根据|按|看|基于)我?(?:发的?|这|本)(?:一?条|则)(?:消息|信息|提供|内容)|\b(?:use only|only use|based (?:solely|only) on|using only) (?:this|the current) message\b"#
-        let lookup = #"(?:查[询找阅看]?|检索|搜索|打开|读取?|访问|\b(?:look(?:ing)?|search(?:ing)?|check(?:ing)?|open(?:ing)?|read(?:ing)?|access(?:ing)?)\b)"#
+        let lookup = #"(?:查[询找阅看]?|核对|对照|检索|搜索|打开|读取?|访问|\b(?:look(?:ing)?|search(?:ing)?|check(?:ing)?|verif(?:y|ying)|open(?:ing)?|read(?:ing)?|access(?:ing)?)\b)"#
         let use = #"(?:使用|用|调(?:用)?|执行|\b(?:us(?:e|ing)|call(?:ing)?|invok(?:e|ing)|run(?:ning)?)\b)"#
         let assets = #"(?:资料库|知识库|文件|文档|材料|\b(?:library|files?|documents?)\b)"#
         let method = #"(?:技能|\bskills?\b)"#
