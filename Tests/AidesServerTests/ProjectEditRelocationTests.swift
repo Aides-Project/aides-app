@@ -83,8 +83,8 @@ struct ProjectEditRelocationTests {
             let end = try #require(record.expires)
             #expect(end.timeIntervalSince(start) >= 86_400)
         }
-        try verifyOriginal(#require(move.source.pin), now: #require(moved.pin), bytes: text, recovery: false)
-        try verifyOriginal(#require(delete.source.pin), now: #require(deleted.recovery), bytes: large, recovery: true)
+        try verifyOriginal(#require(move.source.local?.pin), now: #require(moved.pin), bytes: text, recovery: false)
+        try verifyOriginal(#require(delete.source.local?.pin), now: #require(deleted.recovery), bytes: large, recovery: true)
         #expect(!fm.fileExists(atPath: source.path))
         #expect(!fm.fileExists(atPath: obsolete.path))
         #expect(try Data(contentsOf: output) == text)
