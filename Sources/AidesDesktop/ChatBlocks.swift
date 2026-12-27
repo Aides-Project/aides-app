@@ -73,6 +73,7 @@ struct ChatMessageBlocks: View {
     let chat: Chat
     let message: Message
     let presentation: MessagePresentation
+    @Environment(\.desktopTypography) private var typography
 
     var body: some View {
         if ChatPresentationMode.enabled {
@@ -83,7 +84,7 @@ struct ChatMessageBlocks: View {
     }
 
     private var blocks: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        ChatReadingStack(metrics: ChatReadingMetrics(typography)) {
             ForEach(ChatGallerySequence.rows(presentation.blocks)) { block in
                 if block.kind == "markdown", let source = block.text, !source.isEmpty, block.artifact == nil {
                     ChatMarkdownView(source: source)
@@ -95,6 +96,7 @@ struct ChatMessageBlocks: View {
                         .id(scope)
                 } else {
                     ChatBlockFallback(block: block)
+                        .chatReadingEdges(first: .paragraph, last: .paragraph)
                 }
             }
         }
@@ -106,9 +108,16 @@ struct ChatMessageBlocks: View {
 struct ChatDurableText: View {
     let text: String
 
+    @Environment(\.desktopTypography) private var typography
+
     var body: some View {
+        let metrics = ChatReadingMetrics(typography)
+        let spacing = ChatReadingMetrics.extraLineSpacing(font: .systemFont(ofSize: metrics.bodySize),
+                                                          target: metrics.bodyLineHeight)
         Text(verbatim: text)
             .desktopContentFont()
+            .lineSpacing(spacing)
+            .padding(.vertical, spacing / 2)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
