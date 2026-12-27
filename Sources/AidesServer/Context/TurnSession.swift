@@ -1243,10 +1243,22 @@ struct TurnSession: Sendable {
 
     /// The checklist tracks the most recent observation for each requested source.
     /// Searching a different document cannot resolve an outstanding gap.
-    private var gaps: [String: Read] {
-        var missing = [String: Read]()
+    // Different operations can share a binding. A successful sibling
+    // must not close a failed read. Keep search/expansion grouped by
+    // source as before, so opening the relevant hit still clears a gap.
+    private enum Gap: Hashable {
+        case operation(SourceLocation), source(UUID), search(Lookup.Operation)
+
+        init(_ read: Read) {
+            guard let target = read.target else { self = .search(read.operation); return }
+            self = read.operation == .read_operation ? .operation(target) : .source(target.id)
+        }
+    }
+
+    private var gaps: [Gap: Read] {
+        var missing = [Gap: Read]()
         for read in checked where !read.automatic {
-            let key = read.target?.id.uuidString ?? read.operation.rawValue
+            let key = Gap(read)
             switch read.outcome {
             case .noMatch, .partial, .unavailable: missing[key] = read
             case .hit, .expanded: missing[key] = nil
@@ -1778,7 +1790,7 @@ struct TurnSession: Sendable {
                 updated.checked.append(incomplete)
                 continue
             }
-            if gaps[target?.id.uuidString ?? op.op.rawValue] != nil { adjusted = true }
+            if gaps[Gap(read)] != nil { adjusted = true }
             let previous = Set(updated.checked.flatMap(\.points))
             if [.search_operations,.search_components,.describe_operation].contains(op.op) && read.outcome == .directoryOnly { gained = true }
             if read.points.contains(where: { !previous.contains($0) }) { gained = true }
