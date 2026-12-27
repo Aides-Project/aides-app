@@ -2,6 +2,13 @@ import AidesCore
 import Foundation
 import Observation
 
+/// The value rendered alongside Send. A first-message draft has no server
+/// version yet, so only its own successful save may supply one.
+struct ChatSubmissionApproval: Equatable {
+    let version: UUID?
+    let draft: ApprovalMode?
+}
+
 @MainActor
 @Observable
 final class Workspace {
@@ -1162,17 +1169,30 @@ final class Workspace {
         }
     }
 
-    /// New chats acquire a server version only after creation. Bind an explicit
-    /// selection to this exact response, never to another client's later edit.
-    private func prepareOperation(chatID: UUID, draftID: UUID, modelID: UUID, approveCloud: Bool) async throws -> ProjectIntent? {
-        if let mode = draftApprovals[draftID] {
+    func submissionApproval(for chat: Chat) -> ChatSubmissionApproval {
+        let current = state.chats.first { $0.id == chat.id } ?? chat
+        return .init(version: current.approval?.version, draft: draftApprovals[chat.id])
+    }
+
+    private func prepareOperation(chatID: UUID, draftID: UUID, modelID: UUID, approveCloud: Bool,
+                                  approval: ChatSubmissionApproval) async throws -> (ProjectIntent?, UUID?) {
+        let conflict = ServerError.response(status: 409, message: ccText(
+            "Chat permissions changed. Review them before sending again.", "对话权限已更改，请核对后再发送。"))
+        guard let chat = state.chats.first(where: { $0.id == chatID }),
+              chat.approval?.version == approval.version, draftApprovals[draftID] == approval.draft else { throw conflict }
+        var version = approval.version
+        if let mode = approval.draft {
             let saved = try await saveApproval(.mode(mode), chatID: chatID, previous: nil, confirmed: mode == .full)
+            version = saved.version
             draftApprovals[draftID] = nil
             if projectSelections[draftID]?.policy == nil { projectSelections[draftID]?.policy = saved.version }
         }
-        guard let selection = projectSelections[draftID] else { return nil }
-        guard !approveCloud, let chat = state.chats.first(where: { $0.id == chatID }) else { throw ServerError.invalidResponse }
-        return try selection.intent(chat: chat, project: project(for: chat), model: state.chatModels.first { $0.id == modelID })
+        guard let selection = projectSelections[draftID] else { return (nil, version) }
+        guard !approveCloud, let current = state.chats.first(where: { $0.id == chatID }),
+              current.approval?.version == version else { throw conflict }
+        let intent = try selection.intent(chat: current, project: project(for: current),
+                                          model: state.chatModels.first { $0.id == modelID })
+        return (intent, version)
     }
 
     private func submitMessage(in id: UUID, _ input: MessageRequest) async throws {
@@ -1184,6 +1204,9 @@ final class Workspace {
         // submission. Read back the original receipt before attempting a POST.
         var identity = input
         identity.sensitiveReply = nil
+        // A policy change cannot hide a receipt for an earlier ambiguous
+        // send. The server still binds the exact version to the request ID.
+        identity.expectedApproval = nil
         let next = try ChatSubmissionAttempt(workspace: currentWorkspaceID, device: device, chat: chat, body: identity)
         let labels = input.attachments?.map(\.label) ?? []
         func reconcile(_ attempt: ChatSubmissionAttempt) async throws -> Bool {
@@ -1224,7 +1247,7 @@ final class Workspace {
 
     func send(
         _ message: String, in chatID: UUID, modelID: UUID, approveCloud: Bool,
-        attachments: [ChatFileAttachment] = [], draftID: UUID? = nil
+        attachments: [ChatFileAttachment] = [], draftID: UUID? = nil, approval: ChatSubmissionApproval? = nil
     ) async -> Bool {
         var sent = false
         await perform {
@@ -1244,10 +1267,13 @@ final class Workspace {
                 sent = true
                 return
             }
+            let seen = approval ?? ChatSubmissionApproval(
+                version: state.chats.first { $0.id == chatID }?.approval?.version, draft: draftApprovals[source])
             let consent = try SensitiveMessageReview.confirm(message, chatID: chatID, route: route,
                                                              selected: turnSelections[source] != nil)
             try await files.prepareMessage()
-            let operation = try await prepareOperation(chatID: chatID, draftID: source, modelID: modelID, approveCloud: approveCloud)
+            let (operation, version) = try await prepareOperation(chatID: chatID, draftID: source, modelID: modelID,
+                                                                  approveCloud: approveCloud, approval: seen)
             guard route.available(in: state) else { throw ChatModelProblem.changed }
             try await submitMessage(in: chatID,
                 MessageRequest(
@@ -1258,7 +1284,7 @@ final class Workspace {
                     cloudPreferenceRevision: approveCloud && turnSelections[source]?.approvePreference == true
                         ? turnSelections[source]?.preferenceRevision : nil,
                     attachments: attachments.isEmpty ? nil : attachments, operation: operation, expectedRoute: route, targetDevice:files.targets[source],
-                    sensitiveReply: consent
+                    expectedApproval: version, sensitiveReply: consent
                 )
             )
             let kept = attachments.filter { $0.keepSnapshot == true }
@@ -1464,6 +1490,7 @@ private struct MessageRequest: Encodable {
     let operation: ProjectIntent?
     let expectedRoute: ChatModelRoute
     let targetDevice: UUID?
+    var expectedApproval: UUID?
     var sensitiveReply: SensitiveReplyConsent?
     let senderDescription = DeviceDescription.current
     let componentTimeZone = TimeZone.current.identifier

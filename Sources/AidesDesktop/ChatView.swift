@@ -49,7 +49,7 @@ struct ChatView: View {
 
     struct Composition {
         let selectModel: (UUID) -> Void
-        let send: (String, ModelProfile, [ChatFileAttachment]) async -> Void
+        let send: (String, ModelProfile, [ChatFileAttachment], ChatSubmissionApproval) async -> Void
     }
 
     @Environment(\.desktopTypography) private var typography
@@ -339,7 +339,8 @@ struct ChatView: View {
     }
 
     private var composer: some View {
-        ChatComposerCard(focused: editor.isFocused) {
+        let approval = workspace.submissionApproval(for: chat)
+        return ChatComposerCard(focused: editor.isFocused) {
             if workspace.approvalMode(for: chat) == .delegate { ReviewerNotice(workspace: workspace) }
             if let selection = workspace.projectSelections[chat.id] {
                 HStack {
@@ -385,7 +386,7 @@ struct ChatView: View {
             }
             ChatComposerInput(
                 text: $draft, placeholder: L10n.text("Message Aides ..."), fontSize: typography.contentSize,
-                send: sendDraft, focus: editor, sources: turnTarget == nil ? nil : sources,
+                send: { sendDraft(approval) }, focus: editor, sources: turnTarget == nil ? nil : sources,
                 presentSelection: { editor.save(); textRequest = $0 }
             )
                 .sheet(item: $textRequest, onDismiss: editor.restore) { SelectionSheet(request: $0) }
@@ -418,7 +419,7 @@ struct ChatView: View {
                     // Preserve the three layout slots while setup owns the only model actions.
                     Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
                 }
-                sendButton
+                sendButton(approval)
             }
         }
     }
@@ -443,14 +444,14 @@ struct ChatView: View {
             L10n.text("Send this message and approved context to \(model.name) in the cloud once")
     }
 
-    private var sendButton: some View {
+    private func sendButton(_ approval: ChatSubmissionApproval) -> some View {
         let canAct = pendingReply == nil ? canSendDraft : !workspace.isWorking
         let title = pendingReply == nil ? Self.sendLabel(for: modelPrompt == .ready ? selectedModel : nil) : L10n.text("Stop reply")
         return Button {
             if let reply = pendingReply {
                 Task { await workspace.cancel(reply.id) }
             } else {
-                sendDraft()
+                sendDraft(approval)
             }
         } label: {
             Image(systemName: pendingReply == nil ? "paperplane.fill" : "stop.fill")
@@ -608,7 +609,7 @@ struct ChatView: View {
             modelPrompt == .ready && contextReady && attachmentWarning == nil && !staleProjectCheck
     }
 
-    private func sendDraft() {
+    private func sendDraft(_ approval: ChatSubmissionApproval) {
         guard canSendDraft, let selectedModel, let session = ChatSession(workspace) else { return }
         sources.mention = nil
         let original = draft
@@ -618,12 +619,12 @@ struct ChatView: View {
         Task {
             guard ChatSession(workspace) == session, canSendDraft else { return }
             if let composition {
-                await composition.send(message, selectedModel, attachments)
+                await composition.send(message, selectedModel, attachments, approval)
                 return
             }
             if await workspace.send(
                 message, in: chatID, modelID: selectedModel.id, approveCloud: !selectedModel.kind.isLocal,
-                attachments: attachments
+                attachments: attachments, approval: approval
             ) {
                 if draft == original { draft = "" }
                 if draftAttachments.map(\.id) == attachments.map(\.id) { draftAttachments = [] }

@@ -747,7 +747,7 @@ struct WorkspaceView: View {
 
     private func sendFirstMessage(
         _ message: String, model: ModelProfile, attachments: [ChatFileAttachment],
-        from pendingChat: Chat, at destination: DraftChatLocation
+        approval: ChatSubmissionApproval, from pendingChat: Chat, at destination: DraftChatLocation
     ) async {
         let revision = workspace.workspaceResetRevision
         let title = String(message.prefix(while: { !$0.isNewline }).prefix(72)).trimmed
@@ -757,7 +757,8 @@ struct WorkspaceView: View {
               workspace.workspaceResetRevision == revision else { return }
         if id != pendingChat.id { createdChatIDs[pendingChat.id] = id }
         guard await workspace.send(message, in: id, modelID: model.id,
-                                   approveCloud: !model.kind.isLocal, attachments: attachments, draftID: pendingChat.id),
+                                   approveCloud: !model.kind.isLocal, attachments: attachments,
+                                   draftID: pendingChat.id, approval: approval),
               workspace.workspaceResetRevision == revision else { return }
         let latest = drafts.removeValue(forKey: pendingChat.id) ?? message
         let files = draftAttachments.removeValue(forKey: pendingChat.id) ?? attachments
@@ -1020,8 +1021,9 @@ struct WorkspaceView: View {
         let composition = destination.map { destination in
             ChatView.Composition(
                 selectModel: { model in unsentChats[destination]?.modelID = model },
-                send: { message, model, attachments in
-                    await sendFirstMessage(message, model: model, attachments: attachments, from: chat, at: destination)
+                send: { message, model, attachments, approval in
+                    await sendFirstMessage(message, model: model, attachments: attachments, approval: approval,
+                                           from: chat, at: destination)
                 }
             )
         }
