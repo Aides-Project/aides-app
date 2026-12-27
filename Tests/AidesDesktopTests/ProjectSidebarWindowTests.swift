@@ -176,12 +176,14 @@ struct ProjectSidebarWindowTests {
         #expect(folded.contains { $0.id == "project-activity-" + project.id.uuidString && $0.enabled == readOnly })
         if size == 13 { try fixture.save("project-collapsed", in: output) }
         if readOnly {
-            let first = try #require(fixture.host.nextValidKeyView)
-            #expect(fixture.window.makeFirstResponder(first))
-            try await fixture.settle()
+            try await fixture.tab(to: row)
+            try await fixture.tab(to: icon)
             try fixture.save("project-read-only", in: output)
+            try await fixture.tab(to: row, backwards: true)
+            try fixture.space()
+        } else {
+            try fixture.click(row.frame)
         }
-        try fixture.click(row.frame)
         try await fixture.settle()
         #expect(expansion.collapsed.isEmpty)
         #expect(fixture.nodes().contains { $0.label == nested.title })
@@ -209,19 +211,18 @@ struct ProjectSidebarWindowTests {
         #expect(controls.allSatisfy { $0.enabled && $0.frame.size == controls[0].frame.size })
         #expect(controls[0].frame.maxX < controls[1].frame.minX)
         #expect(controls[1].frame.maxX < controls[2].frame.minX)
-        let first = try #require(fixture.host.nextValidKeyView)
+        let title = try #require(nodes.first { $0.id == "project-settings-row-" + id.uuidString })
         #expect(fixture.window.makeFirstResponder(nil))
         try await fixture.settle()
         try fixture.save("project-rest", in: output)
         for control in controls { try fixture.click(control.frame) }
         try await fixture.settle()
         #expect(events.isEmpty)
-        #expect(fixture.window.makeFirstResponder(first))
-        try await fixture.settle()
+        try await fixture.tab(to: title)
+        let first = try #require(fixture.window.firstResponder as? NSView)
         try fixture.save("project-focus", in: output)
-        for _ in controls {
-            fixture.window.selectNextKeyView(nil)
-            try await fixture.settle()
+        for control in controls {
+            try await fixture.tab(to: control)
             try fixture.space()
         }
         try await fixture.settle()
@@ -319,6 +320,18 @@ private struct SidebarWindow {
                 context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
             window.sendEvent(event)
         }
+    }
+
+    // After a SwiftUI row disappears, AppKit rebuilds the key loop lazily.
+    // Navigate through the window as Tab does, then compare the actual focus
+    // with the target button published to accessibility in window coordinates.
+    func tab(to target: Node, backwards: Bool = false) async throws {
+        if backwards { window.selectPreviousKeyView(nil) }
+        else { window.selectNextKeyView(nil) }
+        try await settle()
+        let focused = try #require(window.firstResponder as? NSView)
+        let frame = focused.convert(focused.bounds, to: nil)
+        try #require(target.frame.contains(CGPoint(x: frame.midX, y: frame.midY)), "Expected focus on \(target.id)")
     }
 
     func space() throws {
