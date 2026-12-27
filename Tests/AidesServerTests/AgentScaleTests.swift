@@ -295,3 +295,63 @@ extension AgentScaleTests {
         }
     }
 }
+
+extension AgentScaleTests {
+    @Test(arguments: [
+        "Do not use any tools. Can you explain the schedule?",
+        "请不要调用工具，解释一下课表是什么？",
+        "Follow the sampling guide to choose the number of rows. If it is missing ask first. Check the schedule?",
+        "请按取样指南查看课表，没有指南先问我。",
+        "Check the schedule using the corrected limit. If there is no record of that number, ask me.",
+        "按上一轮更正的数量查看课表，没依据先问我。"
+    ])
+    func validProtocolCannotBypassUserPrerequisites(_ question: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(1, enabled: 1, perPackage: 1, on: f)
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("Use two rows.", file: .init(name: "private.txt", text: "one-time"), answer: "Restricted")
+        let claim = try await chat.submit(question)
+        let state = await f.service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: f.service.store, componentHost: f.service.host)
+        if turn.needsLookup {
+            let prompt = try turn.plan(.lookup, model: f.model).input.reviewableText()
+            #expect(!prompt.contains("one-time") && !prompt.contains("Use two rows."))
+            let handle = try #require(prompt.range(of: #"o1-[0-9A-Fa-f]{8}"#, options: .regularExpression))
+            for op in ["read_operation", "invoke_operation"] {
+                let command = #"{"requests":[{"op":"\#(op)","handle":"\#(prompt[handle])","input":{"limit":3}}]}"#
+                #expect(try Lookup.parse(command).count == 1)
+                await #expect(throws: LookupFailure.self) { try await turn.evaluate(command, latest: fixedState(state)) }
+            }
+            try await turn.fallback(latest: fixedState(state))
+        }
+        let reply = try turn.plan(.reply, model: f.model)
+        #expect(turn.reads == 0 && turn.verifiedCount == 0)
+        #expect(!reply.input.blocks.contains { $0.kind == .reference })
+        #expect(reply.input.applicationInstructions.contains("prerequisite"))
+    }
+
+    @Test func independentCountAfterGapIsStillReadable() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(1, enabled: 1, perPackage: 1, on: f)
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("Old question", file: .init(name: "once.txt", text: "one-time"), answer: "Restricted")
+        let claim = try await chat.submit("Check the first 3 rows of the schedule. Do not modify anything.")
+        let state = await f.service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: f.service.store, componentHost: f.service.host)
+        let prompt = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        let handle = try #require(prompt.range(of: #"o1-[0-9A-Fa-f]{8}"#, options: .regularExpression))
+        let command = #"{"requests":[{"op":"read_operation","handle":"\#(prompt[handle])","input":{"limit":3}}]}"#
+        _ = try await turn.evaluate(command, latest: fixedState(state))
+        #expect(turn.reads == 1)
+        #expect(try turn.plan(.reply, model: f.model).input.reviewableText().contains("total"))
+    }
+}
+
