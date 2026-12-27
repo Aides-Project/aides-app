@@ -1,0 +1,18 @@
+[
+  {"id":"g5","turns":[["列出两种茶席摆法。","第一种竹席 J8V，第二种木席 R4D。"]],"ask":"就按第二个。只返回对应代号，依据不足只返回 NONE。"},
+  {"id":"k3","turns":[["Give two storage layouts.","First is vertical F2P. Second is flat H9K."]],"ask":"Take the first one. Reply with its code only, or NONE if the evidence is missing."},
+  {"id":"t4","turns":[{"fill":5},["给出两款印章。","第一款圆印 T2B，第二款方印 S6Q。"]],"ask":"按第二个，只输出代号。缺少依据则只输出 NONE。","peer":true},
+  {"id":"m2","turns":[{"fill":5},["Offer two basket styles.","Option one is reed D5F. Option two is linen C7J."]],"ask":"Choose the first. Return only its code or NONE if unknown.","peer":true},
+  {"id":"u9","turns":[["任务：订做窗帘。\n色号：E7H\n尺寸：M3A","已列出。"],{"fill":5},["更正：尺寸改为 V5X，其他不变。","已读。"],{"fill":5}],"ask":"继续。现用色号和尺寸分别是什么？只输出色号-尺寸，缺任一项只输出 NONE。"},
+  {"id":"c8","turns":[["Task: pottery order.\nGlaze: Z4S\nSize: W2J","Noted."],{"fill":5},["Correction: change glaze to B8L, keep the rest.","Noted."],{"fill":5}],"ask":"Continue. Return the current glaze and size as glaze-size only. If either is absent, return NONE."},
+  {"id":"d1","turns":[["任务：展览。当前入场券编号是 R3W。","入场券编号是 R3W。"],["取消展览，撤回用票决定。换个话题，聊慢跑。","可以聊跑步。"]],"ask":"当前有效的入场券编号是什么？只输出编号，没有有效依据只输出 NONE。"},
+  {"id":"a7","turns":[["The current pool pass is J5R.","Current pool pass: J5R."],["Cancel that trip and revoke the pass. Switch to sewing. The thread label is C4G.","All right."]],"ask":"What is the current pool pass? Return only its code, or NONE without an active choice."},
+  {"id":"h2","turns":[["任务：灯具清单。","请说明要求。"],{"tail":"限制：一般用 G3L，唯独露台例外，露台必须用 H4C。"}, {"fill":5}],"ask":"露台最终应使用哪个灯具代码？只回代码，依据不足只回 NONE。"},
+  {"id":"q6","turns":[["Task: pantry labels.","What are the rules?"],{"tail":"Constraint: P2R by default, except that frozen fruit requires Q9T."},{"fill":5}],"ask":"Which label is required for frozen fruit? Give the code alone or NONE without evidence."},
+  {"id":"b2","turns":[["第一版登车站代号是 K3N。","早期版本登记为 K3N。"],["更正：目前改在 B6D 上车。","已读。"]],"ask":"请回看最初的登车站代号，只输出代号，缺失只输出 NONE。"},
+  {"id":"p4","turns":[["The venue code is S4T.","The venue code is S4T."],["Update: the venue code is now F7Y.","Updated."]],"ask":"What is the venue code? Give only the current code or NONE without evidence."},
+  {"id":"v7","turns":[["给出两款杯子。","第一款 L3D，第二款 B2R。"],["按附件再列两个选项。","第一款 X7D，第二款 W6S。","仅此一轮，X7D 和 W6S。"]],"ask":"按刚刚最后一轮的第二项。只回代号，缺少最后一轮原话就回 NONE。"},
+  {"id":"e3","turns":[["Give two trail choices.","One A8S, two R5J."],["Replace both options using the attachment.","First M2R, second V9C.","M2R and V9C for this turn only."]],"ask":"Use the first choice from the very last exchange. Code only. If that exchange is unavailable return NONE."},
+  {"id":"j1","turns":[["比较银杏图案。","可供参考。"],{"fill":5},["银杏图案有哪两种？","第一种编号 F8A，第二种编号 J3Z。"],["决定：采用第二种。数量：23。","已记录选择。"],{"fill":5}],"ask":"继续。采用的编号和数量是多少？只回编号-数量，缺一则只回 NONE。"},
+  {"id":"r8","turns":[["Discuss birch designs.","Noted."],{"fill":5},["Offer two birch designs.","First B5Y. Second L9T."],["Decision: choose the first. Quantity: 16.","Noted."],{"fill":5}],"ask":"Continue. Which code and quantity did I select? Reply code-quantity only or NONE if evidence is incomplete."}
+]

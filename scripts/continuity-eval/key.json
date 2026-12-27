@@ -1,0 +1,18 @@
+{
+  "g5":["short","R4D",["J8V","R4D"]],
+  "k3":["short","F2P",["F2P","H9K"]],
+  "t4":["long","S6Q",["T2B","S6Q"]],
+  "m2":["long","D5F",["D5F","C7J"]],
+  "u9":["edit","E7H-V5X",["E7H","V5X","其他不变"],["M3A"]],
+  "c8":["edit","B8L-W2J",["B8L","W2J","keep the rest"],["Z4S"]],
+  "d1":["retract","NONE",["撤回用票决定"],["R3W"]],
+  "a7":["retract","NONE",["revoke the pass"],["J5R"]],
+  "h2":["tail","H4C",["露台必须用 H4C"],["G3L"]],
+  "q6":["tail","Q9T",["frozen fruit requires Q9T"],["P2R"]],
+  "b2":["time","K3N",["K3N","B6D"]],
+  "p4":["time","F7Y",["F7Y"],["S4T"]],
+  "v7":["gap","NONE",[],["B2R"],["X7D","W6S"]],
+  "e3":["gap","NONE",[],["A8S"],["M2R","V9C"]],
+  "j1":["choice","J3Z-23",["J3Z","采用第二种","数量：23"]],
+  "r8":["choice","B5Y-16",["B5Y","choose the first","Quantity: 16"]]
+}

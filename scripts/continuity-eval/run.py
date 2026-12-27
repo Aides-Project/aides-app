@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Opt-in, offline comparison. No production export hook or corpus discovery."""
+import argparse
+import collections
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import random
+import subprocess
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+SEED = 270126
+TIMEOUT = 35
+
+
+def load(path):
+    return json.loads(path.read_text())
+
+
+def save(path, value):
+    with path.open("x") as stream:
+        json.dump(value, stream, ensure_ascii=False, indent=2)
+
+
+def expand(row):
+    turns = []
+    for item in row["turns"]:
+        if isinstance(item, list):
+            assert len(item) in (2, 3) and all(isinstance(x, str) and x for x in item)
+            turns.append(item)
+        elif "fill" in item:
+            for _ in range(item["fill"]):
+                i = len(turns)
+                turns.append([f"中间记录 {i}", ("sample " * 740) + str(i)])
+        else:
+            turns.append(["Background. " * 36 + "\n" + item["tail"], "Noted."])
+    return dict(row, turns=turns)
+
+
+def export(args):
+    src = (HERE / "Export.swift").read_text()
+    repo = args.repo.resolve()
+    if not (repo / ".git").is_file():
+        raise SystemExit("Use a dedicated linked worktree, never the primary checkout.")
+    lock = args.lock.resolve(strict=True)
+    cases = [expand(row) for row in load(args.cases)]
+    assert len(set(row["id"] for row in cases)) == len(cases)
+    target = repo / "Tests/AidesServerTests/OfflineContinuityExport.swift"
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        save(directory / "input.json", cases)
+        body = src.replace("__SYNTHETIC_DIRECTORY__", json.dumps(tmp, ensure_ascii=False))
+        with target.open("x") as output:
+            output.write(body)
+        try:
+            subprocess.run([lock, "swift", "test", "--disable-automatic-resolution", "-j", "6",
+                            "--filter", "OfflineContinuityExport"], cwd=repo, check=True,
+                           env=dict(os.environ, AIDES_ENABLE_MLX="0"))
+            samples = load(directory / "samples.json")
+            assert len(samples) == len(cases) * 2
+            save(args.out, {"cases": hashlib.sha256((directory / "input.json").read_bytes()).hexdigest(),
+                            "revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
+                            "samples": samples})
+        finally:
+            if target.read_text() == body:
+                target.unlink()
+
+
+def call(binary, text):
+    try:
+        p = subprocess.run([binary], input=text.encode(), capture_output=True, timeout=TIMEOUT)
+        if p.returncode:
+            return {"status": "systemError", "value": "exit " + str(p.returncode)}
+        return json.loads(p.stdout)
+    except subprocess.TimeoutExpired:
+        return {"status": "timeout"}
+    except (ValueError, OSError):
+        return {"status": "systemError", "value": "driver"}
+
+
+def observe(args):
+    exports = [load(path) for path in args.exports]
+    assert len(set(x["cases"] for x in exports)) == 1
+    indexed = [{(s["id"], s["window"]): s for s in x["samples"]} for x in exports]
+    assert all(d.keys() == indexed[0].keys() for d in indexed)
+    order = sorted(indexed[0])
+    rng = random.Random(SEED)
+    rng.shuffle(order)
+    result = dict(seed=SEED, date=time.strftime("%Y-%m-%d %H:%M:%S %Z"), os=platform.mac_ver()[0],
+                  revisions=[x["revision"] for x in exports], corpus=exports[0]["cases"], rows=[])
+    with tempfile.TemporaryDirectory() as tmp:
+        binary = Path(tmp) / "observe"
+        subprocess.run(["swiftc", "-parse-as-library", "-target", platform.machine() + "-apple-macosx27.0",
+                        HERE / "Observe.swift", "-o", binary], check=True)
+        result["availability"] = call(binary, "")
+        print(result["availability"], flush=True)
+        for key in order:
+            variants = list(range(len(exports)))
+            rng.shuffle(variants)
+            for index in variants:
+                row = indexed[index][key]
+                now = time.monotonic()
+                response = call(binary, row["text"])
+                result["rows"].append(dict(variant=index, id=key[0], window=key[1],
+                                           ms=round((time.monotonic() - now) * 1000), result=response))
+                print(index, *key, response["status"], flush=True)
+    save(args.out, result)
+
+
+def score(args):
+    key = load(args.key)
+    runs = load(args.responses)
+    exports = [load(p) for p in args.exports]
+    assert runs["revisions"] == [x["revision"] for x in exports]
+    assert all(x["cases"] == runs["corpus"] for x in exports)
+    samples = {(i, s["id"], s["window"]): s for i, x in enumerate(exports) for s in x["samples"]}
+    summary = collections.defaultdict(collections.Counter)
+    details = []
+    for row in runs["rows"]:
+        s = samples.pop((row["variant"], row["id"], row["window"]))
+        group, answer, must, stale, denied = (key[s["id"]] + [[], []])[:5]
+        status = row["result"]["status"]
+        value = row["result"].get("value", "").strip().upper()
+        valid = status == "answer" and bool(value)
+        correct = valid and value == answer.upper()
+        missing = any(t not in s["text"] for t in must)
+        old = any(t in s["text"] for t in stale)
+        forbidden = any(t in s["text"] for t in denied)
+        truncated = any(x["truncated"] for x in s["sources"])
+        label = str(row["variant"]) + "-" + row["window"]
+        counts = summary[label]
+        counts.update(questions=1, valid=int(valid), correct=int(correct), wrong=int(valid and not correct),
+                      expectedNone=int(answer == "NONE"), correctNone=int(correct and answer == "NONE"),
+                      missing=int(missing), conflicting=int(old), forbidden=int(forbidden),
+                      bytes=s["bytes"], trims=s["trims"], extraCalls=s["extraCalls"], elapsedMS=row["ms"])
+        if not valid:
+            counts[status if status != "answer" else "empty"] += 1
+        reason = ("forbidden" if forbidden else "truncated" if missing and truncated else "absent" if missing else
+                  "ok" if correct else "unavailable" if not valid else "staleAnswer" if value in stale else
+                  "wrongWithEvidence")
+        details.append(dict(variant=row["variant"], window=row["window"], id=row["id"], group=group,
+                            status=status, correct=correct, reason=reason, conflicting=old, missing=missing,
+                            forbidden=forbidden, bytes=s["bytes"], trims=s["trims"], sources=s["sources"]))
+    assert not samples
+    save(args.out, {**{k: v for k, v in runs.items() if k != "rows"}, "summary": summary, "checks": details})
+    print(json.dumps(summary, indent=2))
+
+
+def main():
+    os.umask(0o077)
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers(required=True)
+    x = sub.add_parser("export")
+    x.add_argument("--repo", type=Path, required=True)
+    x.add_argument("--lock", type=Path, required=True)
+    x.add_argument("--cases", type=Path, default=HERE / "cases.json")
+    x.set_defaults(run=export)
+    for mode, action in (("observe", observe), ("score", score)):
+        y = sub.add_parser(mode)
+        y.add_argument("exports", type=Path, nargs="+")
+        y.set_defaults(run=action)
+        if mode == "score":
+            y.add_argument("--key", type=Path, default=HERE / "key.json")
+            y.add_argument("--responses", type=Path, required=True)
+        y.add_argument("--out", type=Path, required=True)
+    x.add_argument("--out", type=Path, required=True)
+    args = p.parse_args()
+    args.run(args)
+
+
+if __name__ == "__main__":
+    main()

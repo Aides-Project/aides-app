@@ -1,0 +1,4 @@
+[
+  {"id":"z4","turns":[["挑两个风筝造型备用。","甲，海星 X6D。乙，山雀 G5K。"],["取乙，尾带用棉布。","明白。"],{"fill":5}],"ask":"照刚定的款式做，给我款号即可。要是无法判断，就写 NONE。"},
+  {"id":"s8","turns":[["Two bouquet suggestions please.","A. Lavender N4G. B. Thistle P6U."],["A suits me, tied in ribbon.","Understood."],{"fill":5}],"ask":"Repeat my chosen reference alone. Lacking a firm choice, say NONE."}
+]
