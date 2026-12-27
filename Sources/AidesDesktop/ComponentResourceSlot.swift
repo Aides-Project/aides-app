@@ -5,6 +5,7 @@ struct ComponentResourceSlot: View {
     let spec: ComponentJSON
     let datasets: [ComponentJSON]
     @Binding var binding: ComponentJSON
+    var copy = ComponentCopy(tables: [:])
 
     private var documents: Bool { spec.text("type") == "documents" }
     private var key: String { spec.fieldID }
@@ -49,17 +50,18 @@ struct ComponentResourceSlot: View {
         })
     }
     var body: some View {
-        DesktopPicker(spec.fieldName + " · " + key, selection: Binding(get:{ grant.text("dataset") },set:{ id in
+        let options = choices
+        DesktopPicker(copy.resolve(spec.fieldName), selection: Binding(get:{ grant.text("dataset") },set:{ id in
             guard let choice = choices.first(where:{ $0.fieldID == id }) else { set(nil); return }
             set(defaults(choice,manage:!documents && choice["manager"] == binding["installation"] && choice["definition"] == spec))
-        }), options: [DesktopOption("", L10n.text("None"))] + choices.map { item in
-            DesktopOption(item.fieldID, item.fieldName + " · " + String(item.fieldID.prefix(8)))
+        }), options: [DesktopOption("", L10n.text("None"))] + options.map { item in
+            DesktopOption(item.fieldID, ComponentConfiguration.choiceLabel(item, in: options))
         }, placeholder: L10n.text("Unavailable"))
         if let selected {
             if documents {
-                ForEach(["list","search","read","reference","outbound","manage"],id:\.self) { name in
-                    if name != "manage" || selected["manager"] == binding["installation"] {
-                        Toggle(L10n.lookup("Documents · " + name),isOn:permission(name)).toggleStyle(.switch)
+                ForEach(Self.documentAccess, id: \.key) { access in
+                    if access.key != "manage" || selected["manager"] == binding["installation"] {
+                        Toggle(access.value, isOn: permission(access.key)).toggleStyle(.switch)
                     }
                 }
             } else {
@@ -77,6 +79,17 @@ struct ComponentResourceSlot: View {
         }
     }
 
+    static var documentAccess: KeyValuePairs<String, String> {
+        [
+            "list": ccText("List copies", "允许列出副本"),
+            "search": ccText("Search passages", "允许搜索段落"),
+            "read": ccText("Read content", "允许读取内容"),
+            "reference": ccText("Cite content", "允许引用"),
+            "outbound": ccText("Request permission to send content", "允许申请外发"),
+            "manage": ccText("Manage copies", "允许管理副本")
+        ]
+    }
+
     @ViewBuilder private func projection(_ collection:ComponentJSON,_ set:ComponentJSON) -> some View {
         let schema = collection["schema"]
         let source = set["definition"]?.items("collections").first(where:{ $0.fieldID == collection.fieldID })?["schema"]
@@ -84,9 +97,13 @@ struct ComponentResourceSlot: View {
         ForEach(properties.keys.sorted(),id:\.self) { name in
             let required = schema?.strings("required").contains(name) == true
             let available = source?["properties"]?[name]?["type"] == properties[name]?["type"] && source != nil
-            Toggle(collection.fieldID + "." + name,isOn:projected(name,in:collection.fieldID)).toggleStyle(.switch)
-                .disabled(required || !available)
-            if !available && required { Text(L10n.text("Missing required field") + " · " + name).foregroundStyle(DesktopWarning()) }
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle(isOn: projected(name, in: collection.fieldID)) {
+                    Text(verbatim: name)
+                    Text(verbatim: collection.fieldID).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                }.toggleStyle(.switch).disabled(required || !available)
+                if !available && required { Text(L10n.text("Missing required field")).foregroundStyle(DesktopWarning()) }
+            }
         }
     }
 }

@@ -156,7 +156,7 @@ struct ComponentEntrySettings: View {
             if schemas.count > 1 {
                 DesktopPicker(L10n.text("Data structure"), selection: $schemaID,
                     options: [DesktopOption("", L10n.text("None"))] + schemas.map {
-                        DesktopOption($0.fieldID, $0.fieldName + " · " + $0.fieldID)
+                        DesktopOption($0.fieldID, ComponentConfiguration.choiceLabel($0, in: schemas))
                     }, placeholder: L10n.text("Unavailable"))
             }
             DesktopEditableField(L10n.text("Dataset name"), text: $datasetName)
@@ -656,9 +656,11 @@ struct ComponentBindingEditor: View {
             Form {
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
-                        let area = workspace.state.areas.first { $0.id == client.area }?.name
-                        Text(verbatim: [area, item.settingsLabel].compactMap { $0 }.joined(separator: " · "))
-                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
+                        Text(verbatim: item.settingsLabel).desktopUIFont(.body, weight: .medium)
+                        if let area = workspace.state.areas.first(where: { $0.id == client.area })?.name {
+                            LabeledContent(L10n.text("Area")) { Text(verbatim: area) }
+                                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
+                        }
                         if let error { Text(verbatim: error).foregroundStyle(DesktopWarning()).textSelection(.enabled) }
                         if staleScope {
                             Text(L10n.text("The selection expired or changed. Review the resource and choose again."))
@@ -876,7 +878,8 @@ struct ComponentBindingEditor: View {
                 }
                 if let standard {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(verbatim: standard.origin + " · " + standard.entry).desktopUIFont(.callout).textSelection(.enabled)
+                        LabeledContent(L10n.text("Service origin")) { Text(verbatim: standard.origin).textSelection(.enabled) }
+                            .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
                         Text(L10n.text("Only the selected account’s read operation is available in this view."))
                             .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     }
@@ -932,11 +935,12 @@ struct ComponentBindingEditor: View {
                     link("dataset", L10n.text("Dataset"), client.datasets)
                 } else {
                     ForEach(slots,id:\.fieldID) { slot in
-                        ComponentResourceSlot(spec:slot,datasets:client.datasets,binding:$draft.value)
+                        ComponentResourceSlot(spec: slot, datasets: client.datasets, binding: $draft.value, copy: item.componentCopy)
                     }
                     if draft.value["slots"] == nil, let legacy = client.datasets.first(where:{ $0.fieldID == draft.value.text("dataset") }) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(L10n.text("Current dataset") + " · " + legacy.fieldName).desktopUIFont(.caption)
+                            LabeledContent(L10n.text("Current dataset")) { Text(verbatim: legacy.fieldName) }
+                                .desktopUIFont(.caption).fixedSize(horizontal: false, vertical: true)
                             Button(L10n.text("Revoke access")) { put("dataset",nil); put("slots",.object([:])) }
                         }
                     }
@@ -1083,10 +1087,13 @@ struct ComponentBindingEditor: View {
                     if let remoteDirectory { Text(verbatim: remoteDirectory.name).desktopUIFont(.caption) }
                 }
                 if let label = draft.value["directoryName"]?.stringValue, !draft.value.flag("revokeDirectory") {
-                    Button(L10n.text("Revoke folder access") + " · " + label,role:.destructive) {
-                        directory = nil
-                        remoteDirectory = nil
-                        put("revokeDirectory",.bool(true))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(verbatim: label).fixedSize(horizontal: false, vertical: true)
+                        Button(L10n.text("Revoke folder access"), role: .destructive) {
+                            directory = nil
+                            remoteDirectory = nil
+                            put("revokeDirectory", .bool(true))
+                        }.accessibilityHint(Text(verbatim: label))
                     }
                 }
             }

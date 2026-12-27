@@ -81,7 +81,7 @@ struct ComponentConfiguration: View {
         guard matches.count > 1 else { return row.fieldName }
         let id = String(row.fieldID.prefix(8))
         let suffix = matches.filter { $0.fieldID.hasPrefix(id) }.count == 1 ? id : row.fieldID
-        return row.fieldName + " · " + suffix
+        return row.fieldName + " (" + suffix + ")"
     }
 
     static func referenceOptions(_ choices: [ComponentJSON], current: String) -> [DesktopOption<String>] {
@@ -160,7 +160,7 @@ struct ComponentConfiguration: View {
                         if !Set(value.strings(key)).isSubset(of: ids) {
                             Button(L10n.text("Remove unavailable references")) {
                                 value = value.updating(key, .array(value.strings(key).filter(ids.contains).map(ComponentJSON.string)))
-                            }
+                            }.buttonStyle(.desktopFlat)
                         }
                         if choices.isEmpty { Text(Self.missingReference(format: spec.text("format"), choices: choices) ?? L10n.text("Unavailable")) }
                     }
@@ -195,7 +195,9 @@ struct ComponentConfiguration: View {
                 DesktopEditableField(title, text: text, onRevert: { [old = value[key]] in
                     value = value.updating(key, old)
                 })
-            default: Text(title + " · " + L10n.text("Unavailable")).foregroundStyle(DesktopSecondary())
+            default:
+                Text(verbatim: title)
+                Text(L10n.text("Unavailable")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
         }
     }
