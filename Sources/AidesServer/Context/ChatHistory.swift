@@ -424,10 +424,13 @@ struct ChatHistory {
         // messages, is not enough. Require corroboration by the originals.
         let coded = input.indices.filter { input[$0].words.hasIdentifier }
         guard !coded.isEmpty else { return [] }
-        func overlap(_ a: Int, _ b: Int) -> Int {
+        func sharesTopic(_ a: Int, _ b: Int) -> Bool {
             var words = [String]()
-            let score = input[a].words.score(input[b].text, matches:&words)
-            return words.count >= 2 || score >= 6 ? score : 0
+            _ = input[a].words.score(input[b].text, matches:&words)
+            // Neither a repeated code nor a quantity identifies a topic
+            // for a question that did not name the code.
+            words.removeAll { $0.utf8.contains(where:{ (48...57).contains($0) }) }
+            return words.count >= 2 || words.contains { $0.count >= 6 }
         }
         func han(_ text: String) -> Set<Character> {
             Set(text.filter { $0.unicodeScalars.first?.properties.isIdeographic == true })
@@ -437,7 +440,7 @@ struct ChatHistory {
             let item = input[i]
             let direct = anchors.contains(item.index) && query.score(item.text) > 0
             let common: Set<Character> = direct ? [] : han(item.text).intersection(han(subject))
-            for j in input.indices where i != j && overlap(i,j) >= 4 {
+            for j in input.indices where i != j && sharesTopic(i,j) {
                 // A rephrased single Han noun gets no search score. Only
                 // recover it with two independent query overlaps and the
                 // same character in another strongly related statement.
@@ -456,7 +459,7 @@ struct ChatHistory {
             // A quoted value has no force by itself. Reopen its original
             // only with an independently matched user response referring
             // to the surrounding (unquoted) description of that value.
-            if anchors.contains(current.index), query.score(current.text) >= 4, overlap(j-1,j) >= 4,
+            if anchors.contains(current.index), query.score(current.text) >= 4, sharesTopic(j-1,j),
                prior.text != prior.user.text, HistoryQuery(prior.user.text).hasIdentifier,
                TaskContext.adjacentResponse(answer, reply:current.user) {
                 related.formUnion([j-1,j])
@@ -464,8 +467,11 @@ struct ChatHistory {
             if related.contains(j-1), amendment(current.text) { related.insert(j) }
             // A clarification question about a new value can be answered
             // in the language of the initial request. Preserve the response
-            // with the value only when it also refers to the matched original.
-            if prior.words.hasIdentifier, !current.words.hasIdentifier, answer.text.hasSuffix("?") || answer.text.hasSuffix("？"),
+            // only when it points back explicitly and links to the original.
+            if prior.words.hasIdentifier, !current.words.hasIdentifier, !restrictedIDs.contains(answer.id),
+               answer.text.hasSuffix("?") || answer.text.hasSuffix("？"),
+               current.text.range(of:#"[这那](?:项|个|次|份)|\b(?:this|that)\b"#,
+                                  options:[.caseInsensitive,.regularExpression]) != nil,
                TaskContext.adjacentResponse(answer,reply:current.user),
                let anchor = coded.first(where:{ $0 < j-1 && anchors.contains(input[$0].index) &&
                     query.score(input[$0].text) >= 4 && input[$0].words.score(current.text) >= 4 }) {
