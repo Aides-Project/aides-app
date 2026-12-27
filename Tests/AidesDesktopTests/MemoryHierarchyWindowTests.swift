@@ -84,6 +84,14 @@ struct MemoryHierarchyWindowTests {
                 for narrow in [false, true] {
                     let zh = (index == 1) != narrow
                     localization.language = zh ? .simplifiedChinese : .english
+                    // SwiftUI may refresh the page outside of this task after the
+                    // memory request. Keep that fallback local to this test process.
+                    let defaults = UserDefaults.standard, domain = UserDefaults.argumentDomain
+                    let original = defaults.volatileDomain(forName: domain)
+                    var arguments = original
+                    arguments["aides.language"] = localization.language.rawValue
+                    defaults.setVolatileDomain(arguments, forName: domain)
+                    defer { defaults.setVolatileDomain(original, forName: domain) }
                     let workspace = Workspace(preview: true)
                     try #require(workspace.isPreview)
                     let empty = Area(name: "Design", icon: .book, sortOrder: 1)
@@ -134,6 +142,8 @@ struct MemoryHierarchyWindowTests {
             return view.subviews.flatMap { views(type, in: $0) }
         }
         func elements() -> [AnyObject] {
+            var windows: CFTypeRef?
+            _ = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows)
             _ = host.accessibilityHitTest(panel.convertPoint(toScreen: .init(x: 22, y: 22)))
             var nodes: [AnyObject] = [], pending: [AnyObject] = [host]
             var seen = Set<ObjectIdentifier>()
@@ -149,7 +159,7 @@ struct MemoryHierarchyWindowTests {
         }
         func named(_ title: String) -> AnyObject? {
             elements().first { $0.accessibilityLabel?() == title || $0.accessibilityTitle?() == title ||
-                ($0 as? NSAccessibilityProtocol)?.accessibilityValue() as? String == title }
+                ($0.accessibilityRole?() == .staticText && ($0.accessibilityValue?() as String?) == title) }
         }
         func settle(_ ready: () -> Bool, sourceLocation: Testing.SourceLocation = #_sourceLocation) async throws {
             let end = ContinuousClock.now + .seconds(3)
@@ -170,7 +180,7 @@ struct MemoryHierarchyWindowTests {
         }
 
         try await settle { control("memory-add") != nil }
-        try #require(named(L10n.text("Add memory")) != nil)
+        try #require(named(zh ? "添加记忆" : "Add memory") != nil)
         #expect(control("memory-search") == nil)
         if scope != .global {
             #expect(control("memory-scope") == nil)
