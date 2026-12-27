@@ -58,7 +58,8 @@ struct ChatFollowUpFlow {
             for var entry in group.sorted(by:{ $0.sequence < $1.sequence }) where slots[entry.sequence]?.count == 1 {
                 if let event = entry.progress {
                     if event.workspaceID != workspaceID || event.sequence <= 0 || event.taskID != entry.taskID ||
-                        event.chatID != entry.chatID || event.originMessageID != origin || event.attemptID != entry.attemptID {
+                        event.chatID != entry.chatID || event.originMessageID != origin ||
+                        !event.matchesFollowUpTarget(entry.attemptID) {
                         // A progress-derived answer must not survive a scope mismatch.
                         entry.progress = nil
                         entry.answer = nil
@@ -67,11 +68,12 @@ struct ChatFollowUpFlow {
                     } else {
                         previous = event
                     }
-                }
-                if entry.status != .applied {
+                } else if entry.status != .applied {
                     entry.answer = nil
-                    entry.continued = nil
                 }
+                // The host can answer a progress question while approval is
+                // pending. That observation does not mean work has resumed.
+                if entry.status != .applied { entry.continued = nil }
                 if entry.answer == answers[entry.taskID] { entry.answer = nil }
                 ordered.append(entry)
             }

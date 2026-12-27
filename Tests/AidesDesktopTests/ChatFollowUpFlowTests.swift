@@ -101,6 +101,29 @@ struct ChatFollowUpFlowTests {
         #expect(filtered.compactMap(\.answer).isEmpty)
     }
 
+    @Test func resumedQueueMayReportTheHandoffBeforeTheNewAttemptClaimsIt() throws {
+        let (chat,initial) = fixture()
+        var state = initial
+        var receipt = entry(1)
+        receipt.answer = "Queued when you asked."
+        let cases: [(WorkStatus,TaskPhase,UUID?,Bool)] = [
+            (WorkStatus.queued,TaskPhase.resumed,nil,true),
+            (.queued,.started,nil,false),
+            (.running,.resumed,nil,false),
+            (.queued,.resumed,UUID(),false)
+        ]
+        for (status,phase,owner,accepted) in cases {
+            receipt.progress = TaskProgress(workspaceID:workspace,taskID:task,chatID:chatID,originMessageID:origin.id,
+                                            attemptID:owner,sequence:6,status:status,phase:phase,
+                                            verified:0,missing:0,date:.now)
+            state.chatFollowUps = [receipt]
+            let flow = ChatFollowUpFlow(chat:chat,state:state,workspaceID:workspace)
+            let result = try #require(flow.byOrigin[origin.id]?.first)
+            #expect((result.answer != nil) == accepted)
+            #expect((result.progress != nil) == accepted)
+        }
+    }
+
     @Test func queueLivesOnlyAboveTheComposerUntilActivatedThenAppearsOnce() {
         var (chat, state) = fixture()
         let message = Message("Summarize the result",role:.user)
@@ -117,6 +140,27 @@ struct ChatFollowUpFlowTests {
             #expect(flow.visibleMessages(in:chat.messages).map(\.id) ==
                     (status == .started ? [origin.id,message.id] : [origin.id]))
         }
+    }
+
+    @Test func verifiedProgressAnswerSurvivesWaitingAndReconnectionWithoutSuggestingResume() throws {
+        let (chat,initial) = fixture()
+        var state = initial
+        state.tasks[0].status = .waiting
+        var question = entry(1,status:.received)
+        question.progress = TaskProgress(workspaceID:workspace,taskID:task,chatID:chatID,originMessageID:origin.id,
+                                         attemptID:attempt,sequence:7,status:.waiting,phase:.waiting,
+                                         verified:1,missing:0,date:.now)
+        question.answer = "Waiting for approval."
+        question.continued = true
+        state.chatFollowUps = [question]
+        let restored = try JSONDecoder().decode(AppState.self,from:JSONEncoder().encode(state))
+        let snapshot = ChatFollowUpFlow(chat:chat,state:restored,workspaceID:workspace)
+        let shown = try #require(snapshot.byOrigin[origin.id]?.first)
+        #expect(shown.status == .received)
+        #expect(shown.answer == question.answer)
+        #expect(shown.continued == nil)
+        let foreign = ChatFollowUpFlow(chat:chat,state:restored,workspaceID:UUID())
+        #expect(foreign.byOrigin[origin.id]?.first?.answer == nil)
     }
 
     @Test func sameGenerationCannotRegressOrReplaceAlreadyStreamedContent() {
