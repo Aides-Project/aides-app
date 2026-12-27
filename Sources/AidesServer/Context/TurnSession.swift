@@ -581,6 +581,9 @@ struct TurnSession: Sendable {
         sources.formUnion((selection?.workspaceSources ?? []).map(\.id))
         if let id = selection?.reference { sources.insert(id) }
         for read in checked where read.operation != .load_skill && read.outcome != .directoryOnly {
+            // A method's appendix is guidance too. Treating it as the
+            // requested data prematurely ends the loop before the actual read.
+            if read.operation == .read_resource, let id = read.target?.id, loaded.contains(id) { continue }
             sources.formUnion(read.points.map { $0.location.id })
         }
         return sources
