@@ -39,8 +39,25 @@ struct ChatChartIntegrationTests {
 
     @Test @MainActor func nativeMarksInEveryExport() async throws {
         var regions = Set<Data>()
+        #expect(ChatChart.Kind.allCases.count == 17)
         for kind in ChatChart.Kind.allCases {
             let data = try fixture(kind)
+            var filter = ChatChartFilter()
+            filter.selected = data.chart.points.count - 1
+            filter.zoom = 8
+            for series in data.names.indices { filter.toggle(series, in: data) }
+            let visible = data.indices(hiding: filter.hidden)
+            #expect(!visible.isEmpty && ChatChartGraphic.canDraw(data.chart, indices: visible))
+            let projected = try await data.projectedRows(visible, chinese: true)
+            #expect(projected.rows.map { $0[0] } == visible.map { .number(Double($0 + 1)) })
+            if !filter.hidden.isEmpty {
+                let filtered = try await data.csv(visible, chinese: true)
+                #expect(String(decoding: filtered, as: UTF8.self).split(separator: "\r\n").count == visible.count + 1)
+                #expect(ChatChartGraphic.png(data: data, hidden: filter.hidden, chinese: true,
+                                             typography: .init(), scheme: .dark, accent: .init(.blue)) != nil)
+            }
+            filter.reset()
+            #expect(filter.selected == nil && filter.zoom == 1 && filter.hidden.isEmpty)
             let bytes = try #require(ChatChartGraphic.png(data: data, hidden: [], chinese: false,
                                       typography: .init(), scheme: .light, accent: .init(.blue)))
             let bitmap = try #require(NSBitmapImageRep(data: bytes)?.cgImage)
@@ -52,6 +69,129 @@ struct ChatChartIntegrationTests {
         }
         // Timeline and Gantt may render the same intervals identically.
         #expect(regions.count >= ChatChart.Kind.allCases.count - 1)
+    }
+
+    private func reading(chinese: Bool) async throws -> ChatChartData {
+        let labels = chinese ? ["一", "二", "三", "四", "五", "六", "日"] : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        let points = zip(labels, [25.0, 40, 55, 20, 30, 65, 45]).map { ChatChart.Point(label: $0, y: $1) }
+        let chart = try ChatChart(kind: .bar, title: chinese ? "每天的阅读时间" : "Daily reading time",
+                                  unit: chinese ? "分钟" : "Minutes", points: points)
+        let bytes = try JSONEncoder().encode(chart)
+        let access = ArtifactAccess(workspaceID: UUID(), areaID: nil, chatID: UUID(), messageID: UUID(),
+                                    reference: .init(id: UUID(), revision: 1), purpose: .display)
+        let descriptor = ArtifactDescriptor(access: access, format: .chart, byteCount: bytes.count,
+                                            sha256: ArtifactFormat.digest(bytes), expiresAt: nil)
+        return try await ChatChartData.load(.init(descriptor: descriptor, data: bytes))
+    }
+
+    @Test func sevenDayReadingMatchesMarksRowsAndCSV() async throws {
+        for chinese in [true, false] {
+            let data = try await reading(chinese: chinese)
+            let indices = data.indices(hiding: [])
+            let plot = try #require(ChatBarPlot(chart: data.chart, visibleIndices: indices))
+            let values = plot.groups.flatMap(\.bars).map(\.value)
+            #expect(values == [25, 40, 55, 20, 30, 65, 45])
+            #expect(values.reduce(0, +) == 280)
+            #expect(values.suffix(2).reduce(0, +) == 110)
+            #expect(values.map { ($0 - 40) * ($0 - 40) }.reduce(0, +) == 1600)
+            let table = try await data.projectedRows(indices, chinese: chinese)
+            #expect(table.rows.map { $0[2] } == values.map(ComponentJSON.number))
+            let csv = try await data.csv(indices, chinese: chinese)
+            let rows = String(decoding: csv, as: UTF8.self).split(separator: "\r\n")
+            #expect(rows.first?.contains(chinese ? "分钟" : "Minutes") == true)
+            #expect(rows.dropFirst().compactMap { $0.split(separator: ",").last.flatMap { Double($0) } } == values)
+        }
+    }
+
+    @MainActor @Test func peakInkTracksChangesInTheRenderedArtifact() async throws {
+        let data = try await reading(chinese: true)
+        let theme = DesktopTheme.sunlitIsle
+        let peak = theme.palette(dark: false).accent
+        for (saturday, expected) in [(65.0, [5]), (35.0, [2]), (55.0, [2, 5])] {
+            var points = data.chart.points
+            points[5] = .init(label: points[5].label, y: saturday)
+            let chart = try ChatChart(kind: .bar, title: data.chart.title, unit: data.chart.unit, points: points)
+            let updated = ChatChartData(chart: chart, sha256: ArtifactFormat.digest(try JSONEncoder().encode(chart)))
+            let bytes = try #require(ChatChartGraphic.png(data: updated, hidden: [], chinese: true,
+                typography: .init(), scheme: .light, accent: DesktopAccent(theme: theme)))
+            let bitmap = try #require(NSBitmapImageRep(data: bytes))
+            // Probe the seven centers in the PNG's sRGB samples, without
+            // AppKit's display-dependent NSColor conversion. Require a
+            // solid vertical run taller than the label above the mark.
+            try #require(bitmap.samplesPerPixel >= 3 && bitmap.bitsPerSample == 8)
+            let accent = [peak.r, peak.g, peak.b].map { Int(($0 * 255).rounded()) }
+            let highlighted = points.indices.filter { day in
+                let fraction = (CGFloat(day) + 0.5) / CGFloat(points.count)
+                let x = Int((48 + fraction * (960 - 96)) * 2)
+                var run = 0
+                var samples = [Int](repeating: 0, count: bitmap.samplesPerPixel)
+                for y in stride(from: 0, to: bitmap.pixelsHigh, by: 4) {
+                    bitmap.getPixel(&samples, atX: x, y: y)
+                    if accent.indices.allSatisfy({ abs(samples[$0] - accent[$0]) <= 2 }) {
+                        run += 1
+                        if run > 12 { return true }
+                    } else { run = 0 }
+                }
+                return false
+            }
+            #expect(highlighted == expected)
+        }
+    }
+
+    /// Mount the actual native graphic, capturing only this synthetic NSWindow.
+    /// The desktop artifact lease and permission checks are tested separately.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_CHART_PREVIEWS"] != nil))
+    @MainActor func nativeChartPreviews() async throws {
+        _ = NSApplication.shared
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_CHART_PREVIEWS"])
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        try #require(FileManager.default.contentsOfDirectory(atPath: path).isEmpty)
+        for theme in DesktopTheme.allCases {
+            for dark in [false, true] {
+                for narrow in [false, true] {
+                    let data = try await reading(chinese: !narrow)
+                    let suffix = narrow ? "en-320-22" : "zh-704-16"
+                    let filename = "\(theme.rawValue)-\(dark ? "dark" : "light")-\(suffix).png"
+                    try await capture(data, theme: theme, dark: dark, narrow: narrow,
+                                      to: directory.appending(path: filename))
+                }
+            }
+        }
+        for kind in ChatChart.Kind.allCases {
+            try await capture(fixture(kind), theme: .sunlitIsle, dark: false, narrow: false,
+                              to: directory.appending(path: "kind-\(kind.rawValue).png"))
+        }
+    }
+
+    @MainActor private func capture(_ data: ChatChartData, theme: DesktopTheme, dark: Bool,
+                                    narrow: Bool, to file: URL) async throws {
+        let context = ChatChartContext(chart: data.chart, visibleIndices: data.indices(hiding: []),
+                                       selection: .constant(nil), zoom: .constant(1), resetID: 0,
+                                       isExpanded: false, chinese: !narrow)
+        let palette = theme.palette(dark: dark)
+        let view = ChatChartGraphic(data: data, context: context, hidden: []) { _ in }
+            .frame(width: narrow ? 320 : 704)
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(palette.text.color)
+            .background(palette.surface.color)
+            .environment(\.desktopAccent, DesktopAccent(theme: theme))
+            .environment(\.desktopTypography, narrow ? DesktopTypography(ui: 17, content: 22) : DesktopTypography())
+            .environment(\.colorScheme, dark ? .dark : .light)
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        window.alphaValue = 0
+        window.orderBack(nil)
+        try await Task.sleep(for: .milliseconds(80))
+        host.layoutSubtreeIfNeeded()
+        #expect(host.bounds.width == (narrow ? 320 : 704))
+        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let bytes = try #require(bitmap.representation(using: .png, properties: [:]))
+        try bytes.write(to: file, options: .withoutOverwriting)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TABLE_WINDOW"] == "1"))

@@ -26,6 +26,37 @@ struct ChatChartGraphic: View {
 
     private var chart: ChatChart { context.chart }
     private var chinese: Bool { context.chinese }
+    private var metrics: ChatReadingMetrics { ChatReadingMetrics(typography) }
+    private var showZone: Bool {
+        [.timeline, .gantt, .calendarHeatmap].contains(chart.kind) || chart.timeZone != nil
+    }
+    private var title: some View {
+        Text(verbatim: chart.title)
+            .font(.system(size: metrics.bodySize * 0.92, weight: .semibold))
+            .foregroundStyle(palette.text.color)
+            .accessibilityAddTraits(.isHeader)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var heading: some View {
+        if let unit = chart.unit {
+            let units = Text(verbatim: unit)
+                .font(.system(size: max(typography.uiSize, metrics.bodySize * 0.8)))
+                .foregroundStyle(palette.secondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(Text(verbatim: (chinese ? "单位 " : "Unit ") + unit))
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    title.fixedSize()
+                    Spacer(minLength: 0)
+                    units.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 3) { title; units }
+            }
+        } else {
+            title
+        }
+    }
 
     @ViewBuilder private var summary: some View {
         let count = context.visibleIndices.count
@@ -36,30 +67,26 @@ struct ChatChartGraphic: View {
         }
         if count != total {
             Text(verbatim: chinese ? "显示 \(count) / \(total) 行" : "\(count) of \(total) rows")
-        } else {
-            Text(verbatim: chinese ? "共 \(total) 行" : "\(total) " + (total == 1 ? "row" : "rows"))
         }
-        if let unit = chart.unit {
-            Text(verbatim: (chinese ? "单位 " : "Unit ") + unit)
-        }
-        if [.timeline, .gantt, .calendarHeatmap].contains(chart.kind) || chart.timeZone != nil {
+        if showZone {
             Text(verbatim: (chinese ? "时区 " : "Time zone ") + (chart.timeZone ?? "UTC"))
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: chart.title)
-                .desktopContentFont().fontWeight(.semibold).accessibilityAddTraits(.isHeader)
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        VStack(alignment: .leading, spacing: 12 * metrics.scale) {
+            heading
+            if chart.sample || context.visibleIndices.count != chart.points.count || showZone {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 14) { summary }.fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 3) { summary }
+                }
+                .desktopUIFont(.callout, monospacedDigit: true)
+                .foregroundStyle(palette.secondary.color)
                 .fixedSize(horizontal: false, vertical: true)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 14) { summary }.fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: 3) { summary }
+                .accessibilityElement(children: .combine)
             }
-            .desktopUIFont(.callout, monospacedDigit: true)
-            .foregroundStyle(palette.secondary.color)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityElement(children: .combine)
             if data.names.count > 1 || data.names.first.flatMap({ $0 }) != nil {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 14) { legend }.fixedSize(horizontal: true, vertical: false)
@@ -71,6 +98,11 @@ struct ChatChartGraphic: View {
             marks.allowsWindowActivationEvents()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, metrics.bodySize)
+        .padding(.top, metrics.bodySize * 0.8)
+        .padding(.bottom, metrics.bodySize)
+        .background(palette.surface.color, in: shape)
+        .overlay { shape.strokeBorder(palette.edge.color).allowsHitTesting(false) }
     }
 
     @ViewBuilder private var legend: some View {

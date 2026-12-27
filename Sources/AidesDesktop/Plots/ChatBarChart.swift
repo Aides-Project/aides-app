@@ -57,9 +57,13 @@ struct ChatBarChart: View {
                     interactivePlot(plot, size: proxy.size, caption: caption)
                 }
                 .frame(height: height(plot))
-                if selected != nil || !plot.simpleColumns || context.axes != nil || context.isExpanded {
+                // Merely passing over a compact chart must not shift the
+                // rest of the reply. Hover still outlines the bar and gives
+                // its complete readout as help; click or keys pin the text.
+                if context.selection.wrappedValue != nil || !plot.simpleColumns || context.axes != nil || context.isExpanded {
                     Text(verbatim: caption)
                         .desktopUIFont(.callout, monospacedDigit: true)
+                        .lineLimit((plot.stacked ? 3 : 2)...)
                         .fixedSize(horizontal: false, vertical: true)
                         .help(caption)
                         .accessibilityHidden(true)
@@ -142,7 +146,7 @@ struct ChatBarChart: View {
         .accessibilityHint(Text(verbatim: hint))
         .accessibilityAdjustableAction { direction in advance(direction == .increment, plot: plot) }
         .accessibilityIdentifier("chat-bar-chart")
-        .help(hint)
+        .help(hover == nil ? hint : caption)
     }
 
     private func revealSelection(in viewport: Viewport) {
@@ -253,7 +257,7 @@ struct ChatBarChart: View {
             }
             guard group.isMultiple(of: interval) else { continue }
             let horizontal = view.plot.horizontal
-            let width = horizontal ? box.minX - 8 : min(view.step * CGFloat(interval) - 6, 2 * min(center - box.minX, box.maxX - center))
+            let width = horizontal ? box.minX - 8 : min(view.step * CGFloat(interval) - 3, 2 * min(center - box.minX, box.maxX - center))
             guard width >= font, !horizontal || (box.minY...box.maxY).contains(center) else { continue }
             let label = fitted(bucket.label, width: width, graphics: graphics)
             if horizontal {

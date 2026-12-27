@@ -52,7 +52,7 @@ struct ChatMapChart: View {
                             let name = context.chart.points[first.index].series
                             let stops = itinerary(plot.groups[series])
                             VStack(alignment: .leading, spacing: 2) {
-                                if let name { Text(verbatim: name).desktopUIFont(.callout).foregroundStyle(.secondary) }
+                                if let name { Text(verbatim: name).desktopUIFont(.callout).foregroundStyle(palette.secondary.color) }
                                 Text(verbatim: stops).desktopUIFont(.body).fixedSize(horizontal: false, vertical: true)
                             }
                             .accessibilityElement(children: .combine)
@@ -63,7 +63,7 @@ struct ChatMapChart: View {
                      ? (chinese ? "离线示意图按给定的地点顺序直线连接，不用于导航。"
                         : "This offline map connects stops in the supplied order with straight lines. Do not use for navigation.")
                      : (chinese ? "离线地图上的标记编号对应原始行。" : "Marker numbers on this offline map match source rows."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .environment(\.layoutDirection, .leftToRight)

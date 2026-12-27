@@ -112,8 +112,11 @@ struct ChatShareChart: View {
                         Text(verbatim: String(row.id + 1))
                             .desktopUIFont(.caption, weight: .semibold, monospacedDigit: true)
                             .frame(minWidth: typography.uiSize * 1.6, minHeight: typography.uiSize * 1.6)
-                            .overlay(Capsule().stroke(plot.fallback == nil ? ChatChartInk.color(row.id, palette: palette)
-                                                       : palette.text.color, lineWidth: 2))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: typography.uiSize * 0.8, style: .circular)
+                                    .strokeBorder(plot.fallback == nil ? ChatChartInk.color(row.id, palette: palette)
+                                                  : palette.text.color, lineWidth: 2)
+                            }
                         Text(verbatim: row.label).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
                         VStack(alignment: .trailing, spacing: 0) {
