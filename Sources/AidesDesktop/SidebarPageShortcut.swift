@@ -19,9 +19,9 @@ struct SidebarPageShortcut: ViewModifier {
                     }
                 }
             )
-            .onKeyPress(keys: [.return], phases: .down) { press in
+            .onKeyPress(keys: [.return, .space], phases: .down) { press in
                 guard enabled else { return .ignored }
-                if press.modifiers == .option { manage() }
+                if press.key == .return, press.modifiers == .option { manage() }
                 else if press.modifiers.isEmpty { show() }
                 else { return .ignored }
                 return .handled

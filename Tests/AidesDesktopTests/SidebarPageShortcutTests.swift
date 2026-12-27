@@ -6,7 +6,7 @@ import Testing
 @MainActor
 struct SidebarPageShortcutTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_AREA_FOCUS"] == "1"))
-    func mouseOpensOnlyOneDestination() async throws {
+    func mouseAndKeyboardOpenOnlyOneDestination() async throws {
         _ = NSApplication.shared
         var events = [String]()
         let shortcut = SidebarPageShortcut(title: "Manage", show: { events.append("view") },
@@ -32,7 +32,9 @@ struct SidebarPageShortcutTests {
                 window.sendEvent(event)
             }
         }
-        let delay = Duration.seconds(NSEvent.doubleClickInterval + 0.3)
+        // AppKit can report zero for a hidden test process even though the
+        // recognizer still uses the system double-click interval.
+        let delay = Duration.seconds(max(1.0, NSEvent.doubleClickInterval + 0.3))
         try click(1)
         try await Task.sleep(for: delay)
         #expect(events == ["view"])
@@ -40,6 +42,21 @@ struct SidebarPageShortcutTests {
         try click(2)
         try await Task.sleep(for: delay)
         #expect(events == ["view", "manage"])
+
+        let target = try #require(host.nextValidKeyView)
+        #expect(window.makeFirstResponder(target))
+        try await Task.sleep(for: .milliseconds(80))
+        func key(_ text: String, _ code: UInt16, flags: NSEvent.ModifierFlags = []) throws {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+            window.sendEvent(event)
+        }
+        try key("\r", 36)
+        try key("\r", 36, flags: .option)
+        try key(" ", 49)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(events == ["view", "manage", "view", "manage", "view"])
     }
 }
 

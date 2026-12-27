@@ -227,7 +227,7 @@ struct SidebarListRow<Content: View>: View {
             .accessibilityAddTraits(selected ? .isSelected : [])
 
             if let shortcut {
-                button.focusable(true, interactions: .activate).modifier(shortcut)
+                button.focusable(true).modifier(shortcut)
             } else {
                 button
             }
