@@ -1,4 +1,5 @@
 import AidesCore
+import Darwin
 import Foundation
 import Testing
 @testable import AidesServer
@@ -10,7 +11,12 @@ struct ProjectEditSchemaTests {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         try await f.registerResourceHost()
-        let directory = f.root.appending(path: "schema-copy")
+        // The test runner can use /var. Maintenance correctly refuses a
+        // symlink anywhere in its input, including this macOS system alias.
+        guard let path = realpath(f.root.path, nil) else { throw ProjectIO.changed }
+        defer { free(path) }
+        let directory = URL(fileURLWithFileSystemRepresentation: path, isDirectory: true, relativeTo: nil)
+            .appending(path: "schema-copy")
         let initial = await f.service.store.snapshot()
         let owner = f.owner, peer = f.peer, project = f.project.id
         let pin = try ComponentFilePin.choose(f.folder, directory: true)
