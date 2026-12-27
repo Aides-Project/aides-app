@@ -37,6 +37,7 @@ extension ServerState {
     func editInquiryLanguage(_ run: Run) -> ProjectEditInquiry.Language? {
         guard run.handoffID == nil, run.editSeal == nil,
               let request = context.requests[run.id], request.scope.projectID != nil,
+              request.basis?.recall != .selectedOnly,
               request.handoffDigest == nil, request.sensitiveReply == nil, context.mail[run.id] == nil,
               let chat = app.chats.first(where: { $0.id == run.chatID }),
               let input = try? run.acceptedInput(in: chat, request: request),

@@ -70,7 +70,8 @@ extension ServerState {
            locale.wholeMatch(of:/[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*/) != nil {
             request.componentLocale = locale
         }
-        if let editWorkspace, handoff == nil {
+        if let editWorkspace, handoff == nil, input.selection?.selectedOnly != true,
+           RecallPolicy(message.text) != .selectedOnly {
             try request.admitProjectEdit(input, message: message, run: reply, chat: app.chats[index],
                                          state: self, workspace: editWorkspace)
             reply.editSeal = try request.editIntent.map { try TaskBasis.fingerprint($0) }

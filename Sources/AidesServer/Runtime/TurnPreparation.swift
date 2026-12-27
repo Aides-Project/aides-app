@@ -18,6 +18,7 @@ struct TurnPreparation: Sendable {
     /// On delivery the transaction itself finishes this claim. The serial
     /// scheduler is free to pick the independent destination task immediately.
     func routeAreaHandoff(_ model: ModelProfile, state: ServerState) async throws -> Bool {
+        guard state.context.requests[claim.run.id]?.basis?.recall != .selectedOnly else { return false }
         let operations = OperationGateway(registry: registry)
         let issue: AreaHandoffIntent.Issue
         do {
