@@ -4,62 +4,8 @@ import Testing
 @testable import AidesServer
 
 /// Real journal, recovery objects and a fresh production helper process per
-/// command. The local test pump replaces only the authenticated network hop.
+/// write and history request. The local test pump replaces only the authenticated network hop.
 struct ProjectEditRemoteHistoryTests {
-    private struct Target: Sendable {
-        let session: WorkspaceSession
-        let store: StateStore<ServerState>
-        let selection: UUID
-        let directory: URL
-        let grant: ProjectEditGrant
-        let pin: ComponentFilePin
-
-        init(_ f: OperationFixture, grant: ProjectEditGrant, folder: URL) async throws {
-            self.grant = grant
-            store = f.service.store
-            let state = await store.snapshot()
-            let key = try #require(state.tokenOwners.first(where: { $0.value == f.peer })?.key)
-            session = WorkspaceSession(workspace: grant.workspace, device: f.peer, credential: key)
-            selection = try #require(grant.remoteSelection)
-            directory = f.root.appending(path: grant.workspace.uuidString).appending(path: f.peer.uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-            pin = try ComponentFilePin.choose(folder, directory: true)
-            try announce(state)
-        }
-
-        func announce(_ state: ServerState) throws {
-            _ = try state.context.remoteEdits.inventory(session, saved: [selection], available: [selection], state: state)
-        }
-
-        func poll() async throws {
-            while !Task.isCancelled {
-                let state = await store.snapshot()
-                let relay = state.context.remoteEdits
-                try announce(state)
-                guard case .job(let job) = try relay.next(session, state: state) else {
-                    try await Task.sleep(for: .milliseconds(8))
-                    continue
-                }
-                let request = RemoteEditDiskRequest(job: job, directory: directory, workspace: grant.workspace,
-                    area: grant.area, project: grant.project, target: session.device, selection: selection,
-                    root: pin, access: grant.binding.access)
-                let result = try? await RemoteEditDiskProcess.exchange(request) { jobID, item, fingerprint in
-                    try relay.receive(session, job: jobID, item: item, fingerprint: fingerprint,
-                                      data: nil, state: await store.snapshot())
-                }
-                if let result, case .history(let history) = try AppJSON.decoder().decode(RemoteDiskCommand.self,
-                                                                                         from: job.payload) {
-                    let text = String(decoding: result, as: UTF8.self)
-                    #expect(!text.contains(pin.root.path) && !text.contains(session.credential))
-                    if case .page = history.action {} else { #expect(!text.contains("Unrelated change")) }
-                }
-                _ = try relay.receive(session, job: job.id, item: nil, fingerprint: nil,
-                                      data: result, state: await store.snapshot())
-            }
-        }
-    }
-
     @Test(arguments: [ProjectEditMode.direct, .ask])
     func peerReviewsOwnerEditsAndAnotherClientRestoresExactBytes(_ mode: ProjectEditMode) async throws {
         let f = try await OperationFixture()
@@ -75,8 +21,8 @@ struct ProjectEditRemoteHistoryTests {
         let after = Data("Day 2\r\nUnrelated change\n".utf8)
         try before.write(to: path)
         try before.write(to: other)
-        let target = try await Target(f, grant: grant, folder: folder)
-        let task = Task { try await target.poll() }
+        let target = try await RemoteProjectEditRelayRunTests.Device(f, session, folder: folder)
+        let task = Task { try await target.listen() }
         do {
             let tool = RemoteProjectTool(gateway: session.gateway, store: store, claim: session.claim, model: f.model,
                                          grant: grant, intent: session.intent)
@@ -128,10 +74,10 @@ struct ProjectEditRemoteHistoryTests {
             await #expect(throws: (any Error).self) { try await store.editResult(run, device: f.owner) }
         } catch {
             task.cancel()
-            _ = await task.result
+            _ = try await task.value
             throw error
         }
         task.cancel()
-        do { try await task.value } catch is CancellationError {}
+        #expect(try await task.value == 3)
     }
 }
