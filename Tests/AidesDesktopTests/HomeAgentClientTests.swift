@@ -214,6 +214,78 @@ struct HomeAgentClientTests {
         #expect(peer.claims == 1 && peer.posts.isEmpty)
     }
 
+    @Test func revisionImmediatelyMasksEvidenceAndRejectsActionsUntilTheNewestRead() async throws {
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
+        peer.state.settings.notifications = false
+        peer.state.items[0].sourceNames = ["Protected title"]
+        var conversation = HomeAgentConversation()
+        conversation.turns = [.init(question: "Why?", answer: "Sensitive answer")]
+        peer.state.conversations = [conversation]
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { home.snapshot?.conversations.count == 1 }
+        let original = peer.state.items[0]
+        peer.hold = true
+        peer.advance()
+        let delayed = peer.state
+        home.observe(delayed.revision)
+        // No main-actor yield before these checks.
+        #expect(home.isRechecking)
+        #expect(home.snapshot?.items.isEmpty == true && home.snapshot?.snoozed.isEmpty == true)
+        #expect(home.snapshot?.conversations.isEmpty == true)
+        let old = HomeAgentAction(workspaceID: peer.state.workspaceID, action: .open, item: original)
+        await #expect(throws: CancellationError.self) { try await home.perform(old) }
+        try await waitFor { peer.delayed != nil }
+        peer.advance()
+        peer.state.items = []
+        peer.state.conversations = []
+        for _ in 0..<100 { home.observe(peer.state.revision) }
+        peer.delayed?.resume(returning: delayed)
+        peer.delayed = nil
+        try await waitFor { peer.delayed != nil }
+        #expect(home.isRechecking && home.snapshot?.items.isEmpty == true)
+        peer.hold = false
+        peer.delayed?.resume(returning: peer.state)
+        peer.delayed = nil
+        try await waitFor { home.snapshot == peer.state && !home.isRechecking }
+        #expect(peer.reads == 3 && peer.actions.isEmpty && !home.loadFailed)
+    }
+
+    @Test func coldTapAttachesOnceAndAHotReplayCannotOpenTheSameReadItem() async throws {
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
+        peer.state.items[0].eligible = false
+        peer.state.items[0].notificationClaimedHere = true
+        let identifier = HomeAgentNotices.identifier(workspaceID: peer.state.workspaceID,
+            deviceID: peer.device, item: peer.state.items[0])
+        var taps = HomeAgentTapQueue()
+        #expect(!taps.receive(identifier, home: nil, restoring: true))
+        peer.attach(home)
+        defer { home.disconnect() }
+        #expect(taps.attach(home))
+        #expect(!taps.attach(home))
+        await home.resumeSelection()
+        let opened = try #require(home.snapshot?.items.first)
+        #expect(home.consumeSelection(opened))
+        #expect(taps.receive(identifier, home: home, restoring: false))
+        await home.resumeSelection()
+        #expect(!home.consumeSelection(opened) && home.pendingSelection == nil)
+        #expect(peer.actions == [.open])
+    }
+
+    @Test func signedOutTapCannotBeCarriedIntoANewWorkspace() async throws {
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
+        var taps = HomeAgentTapQueue()
+        let identifier = HomeAgentNotices.identifier(workspaceID: UUID(), deviceID: peer.device, item: peer.state.items[0])
+        #expect(!taps.receive(identifier, home: nil, restoring: false))
+        peer.state.settings.notifications = false
+        peer.attach(home)
+        defer { home.disconnect() }
+        #expect(!taps.attach(home))
+        #expect(taps.receive(identifier, home: home, restoring: false))
+        await home.resumeSelection()
+        #expect(home.pendingSelection == nil && peer.actions.isEmpty)
+    }
+
     @Test func tapWaitsForAnUnobstructedWindowAndOnlyOneWindowConsumesIt() async throws {
         let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         peer.attach(home)
