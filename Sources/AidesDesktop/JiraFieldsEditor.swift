@@ -19,12 +19,17 @@ struct JiraScreenEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(screen.issue == nil ? label("Create Jira issue", "新建 Jira 问题") :
                     label("Change Jira status", "转换 Jira 状态")).desktopUIFont(.headline)
-            Text(verbatim: account + " · " + screen.target.site)
-            Text(verbatim: screen.target.project + " · " + screen.target.resource)
-                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            NativePanelFact(label("Account","账号"), account)
+            NativePanelFact(label("Site","站点"), screen.target.site)
+            NativePanelFact(label("Project","项目"), screen.target.project)
+            DisclosureGroup(label("Resource details","资源详情")) {
+                NativePanelFact(label("Resource","资源"), screen.target.resource)
+                if let issue = screen.issue { NativePanelFact(label("Issue ID","问题 ID"), issue.id) }
+            }.textSelection(.enabled)
             if let issue = screen.issue {
                 Text(verbatim: issue.label)
-                Text(verbatim: issue.state + " → " + screen.to + " · " + screen.choice.label)
+                NativePanelFact(label("Transition","转换操作"), screen.choice.label)
+                Text(verbatim: issue.state + " → " + screen.to)
                     .desktopUIFont(.body, weight: .medium)
             } else {
                 Text(verbatim: screen.choice.label)
@@ -34,6 +39,11 @@ struct JiraScreenEditor: View {
                     TextField(summary, text: $title, prompt: Text(label("Up to 255 characters", "最多 255 个字符")))
                         .desktopInput()
                         .accessibilityIdentifier("jira-summary")
+                    if !title.isEmpty && !JiraFields.validSummary(title) {
+                        Text(label("Enter one nonblank line of up to 255 characters (1,024 bytes).",
+                                   "摘要须为非空白的单行文字，最多 255 个字符（1024 字节）。"))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    }
                 } else { Text(verbatim: title) }
             }
             if let review {
@@ -43,6 +53,7 @@ struct JiraScreenEditor: View {
             }
             Button(label("Discard form", "放弃表单"), role: .cancel, action: cancel)
         }
+        .buttonStyle(.desktopFlat)
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -59,13 +70,14 @@ struct JiraScreenEditor: View {
                 Text(label("Complete this form in Jira. A required field needs the original screen.",
                            "有必填字段需要使用原始界面，请在 Jira 中完成。")).foregroundStyle(DesktopWarning())
             } else {
-                if input == nil {
-                    Text(label("Complete required fields. Field entries including IDs must fit in 4,096 characters.",
-                               "请填写必填项。字段内容连同字段 ID 合计最多 4096 个字符。"))
+                if input == nil, screen.issue != nil || JiraFields.validSummary(title),
+                   screen.fields.allSatisfy({ $0.accepts(values[$0.id] ?? "") }) {
+                    Text(label("Shorten the entries. All fields including IDs must fit in 4,096 characters.",
+                               "请缩短字段内容。所有字段连同字段 ID 合计最多 4096 个字符。"))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 Button(label("Review changes", "预览变更")) { review = input }
-                    .disabled(input == nil).accessibilityIdentifier("jira-preview")
+                    .buttonStyle(.desktopFlatProminent).disabled(input == nil).accessibilityIdentifier("jira-preview")
             }
         }
     }
@@ -86,14 +98,14 @@ struct JiraScreenEditor: View {
                 guard review == row, input == row else { return }
                 review = nil
                 submit(row)
-            }.disabled(input != row).accessibilityIdentifier("jira-submit")
+            }.buttonStyle(.desktopFlatProminent).disabled(input != row).accessibilityIdentifier("jira-submit")
             Button(label("Continue editing", "继续编辑")) { review = nil }
         }
     }
 }
 
 private extension JiraFields.Field {
-    var caption: String { title == id ? title : title + " · " + id }
+    var caption: String { title == id ? title : title + " (" + id + ")" }
 }
 
 private struct JiraFieldInput: View {
@@ -113,12 +125,16 @@ private struct JiraFieldInput: View {
             case .text:
                 TextField(title, text: $value, prompt: Text(label("One line", "单行文本")))
                     .desktopInput().accessibilityLabel(title)
+                if !value.isEmpty && !field.accepts(value) {
+                    Text(label("Use one nonblank line of up to 4,096 bytes.", "请输入非空白的单行文字，最多 4096 字节。"))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                }
             case .day:
                 dayPicker
             case .option:
                 DesktopPicker(title, selection: $value, options: [
                     DesktopOption("", label("Choose…", "请选择…"))
-                ] + field.choices.map { DesktopOption($0.id, $0.label) }, showsLabel: false)
+                ] + field.choices.map { DesktopOption($0.id, $0.title, detail: "#" + $0.id) }, showsLabel: false)
             case .options:
                 ForEach(field.choices) { choice in
                     Toggle(choice.label, isOn: selection(choice.id)).toggleStyle(.checkbox)

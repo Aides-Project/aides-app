@@ -37,7 +37,7 @@ struct GroupJiraFieldsTests {
         #expect(row == .object(["resource": .string(resource), "type": .string("23"), "typeName": .string("Bug"),
             "title": .string("Review"), "formVersion": .string(hash),
             "values": .string("description=a=b\nduedate=2028-02-29\npriority=10\ncomponents=21,20")]))
-        #expect(editor.fields[2].display("10") == "High · 1 · 10")
+        #expect(editor.fields[2].display("10") == "High · 1 (#10)")
         for title in ["", " ", "\n", String(repeating:"a",count:256)] {
             #expect(editor.submission(title: title, values: valid) == nil)
         }

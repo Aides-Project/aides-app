@@ -43,6 +43,7 @@ struct JiraFieldsPanel: View {
                            "请选择已授权的 Jira 项目以使用问题表单。")).foregroundStyle(DesktopSecondary())
             }
         }
+        .buttonStyle(.desktopFlat)
         .desktopUIFont(.body)
         .frame(maxWidth: .infinity, alignment: .leading)
         .onChange(of: grant) { pending = nil }
@@ -78,6 +79,7 @@ struct JiraFieldsPanel: View {
             if let issue = JiraFields.verified(result, action: action, submitted: submitted) {
                 Label(label("Verified in Jira", "已在 Jira 回读核实"), systemImage: "checkmark.circle")
                 Text(verbatim: issue.label)
+                NativePanelFact(label("Status","状态"), issue.state)
             } else {
                 Text(label("Check Jira before retrying. The result could not be verified.",
                            "无法核实结果。重试前请先在 Jira 核对。")).foregroundStyle(DesktopWarning())
@@ -129,8 +131,17 @@ private struct JiraReadPicker: View {
         switch request {
         case .types: ""
         case .transitions(_, let issue): issue.label
-        case .fields(_, let type): type.label
-        case .form(_, let issue, let transition, let to): transition.label + " · " + issue.state + " → " + to
+        case .fields(_, let type): type.title
+        case .form(_, _, let transition, _): transition.title
+        }
+    }
+
+    private func detail(_ request: JiraFields.Read) -> String? {
+        switch request {
+        case .types: nil
+        case .transitions(_, let issue): issue.state
+        case .fields(_, let type): "#" + type.id
+        case .form(_, let issue, let transition, let to): issue.state + " → " + to + " (#" + transition.id + ")"
         }
     }
 
@@ -147,8 +158,10 @@ private struct JiraReadPicker: View {
             Text(title).desktopUIFont(.callout)
             DesktopPicker(title, selection: $selection, options: [
                 DesktopOption("", label("Choose…", "请选择…"))
-            ] + requests.map { DesktopOption(id($0), name($0)) }, showsLabel: false)
-            if let selected { Text(verbatim: name(selected)).fixedSize(horizontal: false, vertical: true) }
+            ] + requests.map { DesktopOption(id($0), name($0), detail: detail($0)) }, showsLabel: false)
+            if let selected, let note = detail(selected) {
+                Text(verbatim: note).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            }
             let workflow = first?.action == "transitions"
             Button(workflow ? label("Load transitions", "读取可用转换") : label("Load form", "读取表单")) {
                 if let selected { read(selected) }

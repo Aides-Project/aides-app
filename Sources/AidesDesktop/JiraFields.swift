@@ -12,7 +12,7 @@ struct JiraFields: Equatable {
             self.id = id
             self.title = title
         }
-        var label: String { title + " · " + id }
+        var label: String { title + " (#" + id + ")" }
     }
 
     struct Target: Equatable {
@@ -43,7 +43,7 @@ struct JiraFields: Equatable {
             version = row.text("version")
         }
 
-        var label: String { key + " · " + id + " · " + title + " · " + state }
+        var label: String { key + "  " + title }
     }
 
     struct Field: Identifiable, Equatable {
@@ -197,6 +197,10 @@ struct JiraFields: Equatable {
         version = result.text("formVersion")
     }
 
+    static func validSummary(_ value: String) -> Bool {
+        value.count <= 255 && line(value, bytes: 1024)
+    }
+
     func submission(title: String, values: [String:String]) -> ComponentJSON? {
         guard Set(values.keys).isSubset(of: fields.map(\.id)) else { return nil }
         var lines = [String]()
@@ -220,7 +224,7 @@ struct JiraFields: Equatable {
             input["from"] = .string(issue.state)
             input["to"] = .string(to)
         } else {
-            guard title.count <= 255, Self.line(title, bytes: 1024) else { return nil }
+            guard Self.validSummary(title) else { return nil }
             input["type"] = .string(choice.id)
             input["typeName"] = .string(choice.title)
             input["title"] = .string(title)
