@@ -159,8 +159,9 @@ struct LibrarySearch {
 
     /// A hint only, scoped to the current grant. Require at least two
     /// distinct terms on the same row before opening an untitled match.
+    /// An explicit comparison may also identify an exact leading heading.
     /// Never return bytes from the index or build a missing index here.
-    static func suggests(_ terms: [String], in partition: LibraryPartition) -> Bool {
+    static func suggests(_ terms: [String], in partition: LibraryPartition, heading: [String] = []) -> Bool {
         guard terms.count >= 2 else { return false }
         var db: OpaquePointer?, info = stat()
         defer { sqlite3_close(db) }
@@ -174,7 +175,10 @@ struct LibrarySearch {
             if !seen.isDisjoint(with:hits) { return true }
             seen.formUnion(hits)
         }
-        return false
+        guard !heading.isEmpty, !Task.isCancelled else { return false }
+        // FTS row zero starts with the filename followed by the first passage.
+        // Require the entire phrase at the start, not one matching word.
+        return rank(db,terms:heading,count:2000,leadingPhrase:true)?.contains(0) == true
     }
 
     private static func bm25(_ query: String, _ corpus: [Passage], index: LibraryPartition?) -> [Int]? {
@@ -195,13 +199,14 @@ struct LibrarySearch {
         return rank(db, terms: Array(terms), count: corpus.count)
     }
 
-    private static func rank(_ db: OpaquePointer?, terms: [String], count: Int) -> [Int]? {
+    private static func rank(_ db: OpaquePointer?, terms: [String], count: Int, leadingPhrase: Bool = false) -> [Int]? {
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         var cursor: OpaquePointer?
         defer { sqlite3_finalize(cursor) }
         let sql = "SELECT rowid FROM docs WHERE docs MATCH ? ORDER BY bm25(docs),rowid LIMIT 100"
         guard sqlite3_prepare_v2(db, sql, -1, &cursor, nil) == SQLITE_OK else { return nil }
-        let expression = terms.map { "\"" + $0 + "\"" }.joined(separator: " OR ")
+        let expression = leadingPhrase ? "^\"" + terms.joined(separator:" ") + "\"" :
+            terms.map { "\"" + $0 + "\"" }.joined(separator: " OR ")
         sqlite3_bind_text(cursor, 1, expression, -1, transient)
         var result: [Int] = []
         while true {

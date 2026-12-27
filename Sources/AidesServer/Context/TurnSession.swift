@@ -1154,6 +1154,26 @@ struct TurnSession: Sendable {
         return Point(target, text)
     }
 
+    /// A local comparison can name one file and the parallel heading of
+    /// the other. Require an already-read first side and an exact second
+    /// title followed by the user's distinct comparison term. No translation
+    /// or inference from a missing, excluded or unselected document.
+    private func counterpartHeading(_ document: LibraryDocument, terms: [String]) -> [String] {
+        guard !terms.isEmpty, comparingDocuments, catalog.resources.count == 2,
+              let first = catalog.resources.first(where: { $0.document.id != document.id })?.document,
+              first.binding == document.binding,
+              let prior = items.first(where: { $0.kind == .reference && $0.source.id == first.id }) else { return [] }
+        let direct = RecallPolicy.direct(question).lowercased()
+        guard let pair = direct.firstMatch(
+                of: /\b(?:against|versus)\s+(?:(?:the|its|our)\s+)?([a-z]{7,})\b/),
+              direct[..<pair.range.lowerBound].contains((first.name.lowercased() as NSString).deletingPathExtension),
+              terms.contains(String(pair.output.1)), !prior.text.localizedCaseInsensitiveContains(String(pair.output.1))
+        else { return [] }
+        let title = (document.name as NSString).deletingPathExtension
+        guard (2...64).contains(title.count) else { return [] }
+        return LibrarySearch.tokens(document.name + " " + title + " " + String(pair.output.1), query:false)
+    }
+
     private mutating func prefetch(_ active: TurnCatalog.Resource, access: TurnAccess, byName: Bool = false,
                                    indexedTerms: [String] = []) throws {
         let op = Lookup(op: .search_resources, handle: nil, query: byName ? active.document.name : question, filter: nil)
@@ -1162,18 +1182,19 @@ struct TurnSession: Sendable {
         guard now() < deadline, LookupLimits.permitsRead(after: reads),
               !checked.contains(where: { $0.fingerprint == key }) else { return }
         reads += 1
+        let heading = counterpartHeading(active.document,terms:indexedTerms)
         let read: Read = try access.gateway.execute(ResolvedLookup(op.op, target, key: key), in: access) { grant in
-            if !indexedTerms.isEmpty, !LibrarySearch.suggests(indexedTerms, in:try grant.index(for:active.document)) {
+            if !indexedTerms.isEmpty, !LibrarySearch.suggests(indexedTerms, in:try grant.index(for:active.document),heading:heading) {
                 return Read(operation:op.op, target:target, fingerprint:key, outcome:.noMatch, points:[], automatic:true)
             }
-            return try search(op, active, target, key, automatic: true, using: grant, matching:indexedTerms)
+            return try search(op, active, target, key, automatic: true, using: grant, matching:indexedTerms, heading:heading)
         }
         checked.append(read)
     }
 
     private mutating func search(_ op: Lookup, _ resource: TurnCatalog.Resource, _ target: SourceLocation,
                                  _ key: String, automatic: Bool = false, using grant: borrowing ComponentRead,
-                                 matching terms: [String] = []) throws -> Read {
+                                 matching terms: [String] = [], heading: [String] = []) throws -> Read {
         guard let result = try documents.search(op.query ?? "", in: resource, limit: automatic ? 2 : 8, using: grant) else {
             omissions.append("An optional document was unreadable.")
             return Read(operation: op.op, target: target, fingerprint: key, outcome: .unavailable, points: [], automatic: automatic)
@@ -1181,7 +1202,8 @@ struct TurnSession: Sendable {
         consulted.insert(resource.use(.excerpt))
         if result.degraded { omissions.append("Search used a limited fallback.") }
         let hits = terms.isEmpty ? result.hits : result.hits.filter {
-            Set(LibrarySearch.tokens($0.text,query:true)).intersection(terms).count >= 2
+            Set(LibrarySearch.tokens($0.text,query:true)).intersection(terms).count >= 2 ||
+                (!heading.isEmpty && LibrarySearch.tokens($0.searchable,query:false).starts(with:heading))
         }
         for hit in hits { accept(hit) }
         let points = hits.map { Point($0.location, $0.text) }
