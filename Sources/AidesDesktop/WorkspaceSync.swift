@@ -178,6 +178,12 @@ struct ReplyDrafts {
                           ($0.followUpAttemptID == nil || $0.followUpAttemptID == draft.ownerAttemptID)
                   })
             else { return false }
+            // Polls can cross in transit. Once a correction is visible, a
+            // delayed earlier preview must never reappear, even after apply.
+            guard !state.chatFollowUps.contains(where: {
+                $0.taskID == draft.id && $0.chatID == chat && $0.originMessageID == draft.originMessageID &&
+                    $0.mode == .steer && $0.replacesDraft == true && $0.sequence > (draft.steeringSequence ?? 0)
+            }) else { return false }
             guard let progress else { return true }
             guard let owner = progress[draft.id], let attemptID = owner.attemptID else { return false }
             return owner.status == .running && owner.chatID == chat && owner.originMessageID == draft.originMessageID &&

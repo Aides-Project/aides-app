@@ -47,11 +47,13 @@ struct SteeringPreviewTests {
                     let late = try await preview()
                     #expect(accepted.ownerAttemptID == before.ownerAttemptID && late.ownerAttemptID == before.ownerAttemptID)
                     if scenario == "correction" {
-                        #expect(receipt.status == .received)
+                        #expect(receipt.status == .received && receipt.replacesDraft == true)
+                        #expect(accepted.steeringSequence == receipt.sequence)
                         #expect(accepted.text.isEmpty && accepted.attemptID != before.attemptID)
                         #expect(late.text.isEmpty && late.attemptID == accepted.attemptID)
                         #expect((accepted.streamGeneration ?? -1) > (before.streamGeneration ?? -1))
                     } else {
+                        #expect(receipt.replacesDraft != true)
                         #expect(accepted.attemptID == before.attemptID && accepted.text == before.text)
                         #expect(late.attemptID == before.attemptID && late.text == "Welcome, four guests!")
                     }
@@ -63,7 +65,10 @@ struct SteeringPreviewTests {
                     #expect(scenario == "correction" && request.context.userUpdates == [update])
                     await emit("Welcome, seven guests!")
                     let fresh = try await preview()
-                    #expect(fresh.text == "Welcome, seven guests!")
+                    #expect(fresh.text == "Welcome, seven guests!" && fresh.steeringSequence == 1)
+                    // A late duplicate acknowledgment cannot clear the replacement.
+                    await notifications.supersede(claim.owner, through: 1)
+                    #expect(try await preview().attemptID == fresh.attemptID)
                     output = "Welcome, seven guests!"
                 }
                 return ModelOutput(text: output, inputTokens: 10, outputTokens: 5)
