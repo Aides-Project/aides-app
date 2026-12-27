@@ -86,7 +86,10 @@ private extension ProjectEditToolPlan {
         guard batch.action == .apply, batch.grant == grant, batch.plan.run == run.id,
               batch.chat == run.chatID, batch.origin == run.inputMessageID,
               batch.requester == intent.device, batch.policy == intent.setting?.version,
-              batch.plan.items.allSatisfy({ intent.allows($0.kind, path: $0.name, destination: $0.destination) })
+              batch.plan.items.allSatisfy({
+                  intent.matchesDirectory(path: $0.name, levels: $0.directoryPaths) &&
+                      intent.allows($0.kind, path: $0.name, destination: $0.destination)
+              })
         else { throw ProjectIO.changed }
     }
 }
@@ -170,7 +173,10 @@ extension StateStore where State == ServerState {
         let intent = try gateway.validateRemoteReview(run: run.id, grant: grant, state: state)
         guard results.chat == intent.chat, results.binding == intent.revision, results.target == intent.target,
               results.area == intent.area, results.project == intent.project, results.revision > 0,
-              rows.allSatisfy({ intent.allows($0.kind, path: $0.name, destination: $0.destination) })
+              rows.allSatisfy({
+                  intent.matchesDirectory(path: $0.name, levels: $0.directoryPaths) &&
+                      intent.allows($0.kind, path: $0.name, destination: $0.destination)
+              })
         else { throw ProjectIO.changed }
         try releaseEditWait(run: run.id, origin: intent.origin, chat: intent.chat, grant: grant, operation: operation)
     }

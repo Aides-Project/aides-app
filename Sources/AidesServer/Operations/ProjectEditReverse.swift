@@ -154,10 +154,11 @@ struct ProjectEditReversal {
             // and checked again on the immutable batch by the executor.
             if action == .undo && item.kind == .delete {
                 guard chain.steps.first?.item.kind == .create, item.beforeDigest == source.digest,
-                      source.pin != nil, head.receipt.recovery == nil else { throw ProjectIO.changed }
+                      source.pin != nil || (item.directoryPaths != nil && source.directoryIDs == head.receipt.directoryIDs),
+                      head.receipt.recovery == nil else { throw ProjectIO.changed }
                 assessed.append(ProjectEditItem(id: id, kind: .create, name: item.name, destination: nil,
                     before: nil, after: item.before, beforeDigest: nil, afterDigest: item.beforeDigest,
-                    beforeBytes: 0, afterBytes: item.beforeBytes, status: .pending))
+                    beforeBytes: 0, afterBytes: item.beforeBytes, status: .pending, directoryPaths: item.directoryPaths))
             } else {
                 assessed.append(item)
             }

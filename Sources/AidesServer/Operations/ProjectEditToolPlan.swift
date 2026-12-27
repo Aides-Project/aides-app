@@ -74,8 +74,10 @@ struct ProjectEditLocalPlan {
                 guard let local = target.local else { throw ProjectIO.changed }
                 return local
             }
-            let writes = input.kind == .create || input.kind == .modify
-            guard intent.allows(input.kind, path: input.name, destination: input.destination),
+            let directory = source.directoryPaths
+            let writes = directory == nil && (input.kind == .create || input.kind == .modify)
+            guard intent.matchesDirectory(path: input.name, levels: directory),
+                  intent.allows(input.kind, path: input.name, destination: input.destination),
                   grant.binding.access.allows(input.kind, path: input.name, destination: input.destination),
                   input.name.utf8.elementsEqual(source.path.value.utf8),
                   input.destination.map({ Data($0.utf8) }) == destination.map({ Data($0.path.value.utf8) }),
@@ -96,14 +98,15 @@ struct ProjectEditLocalPlan {
             cost += (before?.utf8.count ?? 0) + (after?.utf8.count ?? 0)
             guard cost <= ProjectEditBudget.hardTotalBytes else { throw ProjectIO.changed }
             for target in [source, destination].compactMap({ $0 }) {
-                if try target.requiresExecutableReview(grant) { executable = true }
+                if target.directoryIDs == nil, try target.requiresExecutableReview(grant) { executable = true }
             }
             let key = try TaskBasis.fingerprint([operation.uuidString, input.name])
             let id = try OperationGateway.operationID(key)
             let item = ProjectEditItem(id: id, kind: input.kind, name: input.name, destination: input.destination,
                 before: before, after: after, beforeDigest: source.digest,
                 afterDigest: after.map { LocalImport.digest(Data($0.utf8)) },
-                beforeBytes: before?.utf8.count ?? 0, afterBytes: after?.utf8.count ?? 0, status: .pending)
+                beforeBytes: before?.utf8.count ?? 0, afterBytes: after?.utf8.count ?? 0, status: .pending,
+                directoryPaths: directory)
             items.append(item)
             targets[id] = source
             destinations[id] = destination
@@ -111,7 +114,7 @@ struct ProjectEditLocalPlan {
         var rule: OperationRule = .routine
         if !items.isEmpty {
             var risk = ProjectEditRiskPolicy.risk(items, prior: prior)
-            if risk == .ordinary && (intent.requiresReview || executable) { risk = .review }
+            if risk == .ordinary && (intent.directoryPath != nil || intent.requiresReview || executable) { risk = .review }
             rule = try Policy().editRule(grant: grant, setting: intent.setting, items: items, prior: prior, risk: risk)
             guard rule == .routine || rule == .human else { throw ProjectIO.changed }
         }
@@ -146,10 +149,20 @@ extension ProjectEditBatch {
     /// A lost receipt is not permission to replace another writer's output.
     func rejectUnresolvedOverlap(_ history: [ProjectEditBatch]) throws {
         let keys = Set(targets.values.map(\.path.key) + destinations.values.map(\.path.key))
+        let directoryRoots = try targets.values.compactMap { target in
+            try target.directoryPaths?.first.map { try ProjectRelativePath($0).key }
+        }
         for other in history where other.grant.root.identity == grant.root.identity && other.plan.id != plan.id {
             for item in other.plan.items where item.status == .unknown || item.status == .dispatched {
                 for path in [item.name, item.destination].compactMap({ $0 }) {
-                    guard !keys.contains(try ProjectRelativePath(path).key) else { throw ProjectIO.uncertain }
+                    let key = try ProjectRelativePath(path).key
+                    guard !keys.contains(key), !directoryRoots.contains(where: { key == $0 || key.hasPrefix($0 + "/") })
+                    else { throw ProjectIO.uncertain }
+                }
+                if let first = item.directoryPaths?.first {
+                    let root = try ProjectRelativePath(first).key
+                    guard !keys.contains(where: { $0 == root || $0.hasPrefix(root + "/") })
+                    else { throw ProjectIO.uncertain }
                 }
             }
         }

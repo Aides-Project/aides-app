@@ -171,6 +171,7 @@ extension ProjectEditVersionChain {
                                destination: kind == .move ? first.item.name : nil,
                                before: last.item.after, after: first.item.before,
                                beforeDigest: last.item.afterDigest, afterDigest: first.item.beforeDigest,
-                               beforeBytes: last.item.afterBytes, afterBytes: first.item.beforeBytes, status: .pending)
+                               beforeBytes: last.item.afterBytes, afterBytes: first.item.beforeBytes, status: .pending,
+                               directoryPaths: first.item.directoryPaths)
     }
 }

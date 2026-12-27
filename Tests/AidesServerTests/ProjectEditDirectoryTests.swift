@@ -7,7 +7,7 @@ struct ProjectEditDirectoryTests {
     private let fm = FileManager.default
 
     @Test func directoryVacancyPinsOnlyExistingAncestors() throws {
-        let root = fm.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+        let root = fm.temporaryDirectory.resolvingSymlinksInPath().appending(component: UUID().uuidString, directoryHint: .isDirectory)
         try fm.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: root) }
         let device = UUID()
@@ -33,7 +33,7 @@ struct ProjectEditDirectoryTests {
 
 extension ProjectEditDirectoryTests {
     @Test func privateDirectoryStageNeverRemovesUnexpectedChildrenOrReplacements() throws {
-        let root = fm.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+        let root = fm.temporaryDirectory.resolvingSymlinksInPath().appending(component: UUID().uuidString, directoryHint: .isDirectory)
         try fm.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: root) }
         let leaf = root.appending(path: "a/b")
@@ -84,5 +84,115 @@ extension ProjectEditDirectoryTests {
                        "请新建目录 a/../b", "请创建目录 a 并创建 b.md", "新建文件 a/b.md", "Create folder a/check.sh"] {
             #expect(ProjectEditDirective.requestedDirectory(prompt) == nil)
         }
+    }
+}
+
+extension ProjectEditDirectoryTests {
+    @Test(arguments: [false, true])
+    func approvalAndReversalStayOnTheGrantedDevice(remote: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let store = f.service.store
+        let target: URL
+        let gateway: OperationGateway
+        let claim: ClaimedReply
+        var listener: Task<Int, any Error>?
+        if remote {
+            let session = try await RemoteProjectEditRunTests.Session(f, mode: .direct,
+                                                                       prompt: "Please create folder docs/a/b.")
+            gateway = session.gateway
+            claim = session.claim
+            target = f.root.appending(path: "remote").appending(path: f.folder.lastPathComponent)
+            try fm.createDirectory(at: target, withIntermediateDirectories: true)
+            let peer = try await RemoteProjectEditRelayRunTests.Device(f, session, folder: target)
+            listener = Task { try await peer.listen() }
+        } else {
+            let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "请新建目录 docs/a/b")
+            target = f.folder
+            gateway = tool.gateway
+            claim = tool.claim
+        }
+        defer { listener?.cancel() }
+        do {
+            let docs = target.appending(path: "docs")
+            try fm.createDirectory(at: docs, withIntermediateDirectories: false)
+            let run = claim.run.id
+            let offer = try await gateway.projectToolOffer(claim: claim, model: f.model, store: store)
+            let operation = try ProjectToolEdit.operation(run: run)
+            let command = try offer.directoryCommand("docs/a/b", operation: operation)
+            await #expect(throws: ApprovalWait.self) {
+                try await gateway.runProjectEdits(claim: claim, model: f.model, store: store,
+                                                  operation: operation, commands: [command])
+            }
+            let pending = try await store.routedEditResult(run, device: f.owner).summary
+            let review = try #require(pending.reviews.first)
+            #expect(pending.files.first?.directoryPaths == ["docs/a", "docs/a/b"])
+            #expect(try fm.contentsOfDirectory(atPath: docs.path).isEmpty)
+            let approval = ProjectEditReviewRequest(revision: pending.revision, id: review.id,
+                fingerprint: review.fingerprint, sequence: review.sequence, selected: review.selected)
+            let approved = try await store.routedEditResult(run, device: f.peer, command: .decide(approval)).summary
+            let row = try #require(approved.files.first)
+            try #require(row.status == .verified && row.canUndo)
+            #expect(row.directoryPaths == ["docs/a", "docs/a/b"])
+            #expect(row.added == nil && row.removed == nil)
+            let leaf = docs.appending(path: "a/b")
+            #expect(try fm.contentsOfDirectory(atPath: leaf.path).isEmpty)
+            if remote { #expect(!fm.fileExists(atPath: f.folder.appending(path: "docs").path)) }
+            let undo = ProjectEditReverseRequest(id: UUID(), revision: approved.revision, action: .undo, selected: [row.id])
+            let restored = try await store.routedEditResult(run, device: f.owner, command: .reverse(undo)).summary
+            try #require(restored.files.first?.canRedo == true)
+            #expect(try fm.contentsOfDirectory(atPath: docs.path).isEmpty)
+            let redo = ProjectEditReverseRequest(id: UUID(), revision: restored.revision, action: .redo, selected: [row.id])
+            let redone = try await store.routedEditResult(run, device: f.peer, command: .reverse(redo)).summary
+            try #require(redone.files.first?.canUndo == true)
+            let other = leaf.appending(path: "other.md")
+            try Data("user".utf8).write(to: other)
+            let changed = try await store.routedEditResult(run, device: f.owner).summary
+            #expect(changed.files.first?.reason == "conflict")
+            let denied = ProjectEditReverseRequest(id: UUID(), revision: changed.revision, action: .undo, selected: [row.id])
+            if !remote {
+                await #expect(throws: (any Error).self) {
+                    try await store.routedEditResult(run, device: f.owner, command: .reverse(denied))
+                }
+            }
+            #expect(try Data(contentsOf: other) == Data("user".utf8))
+            try fm.moveItem(at: leaf, to: docs.appending(path: "other"))
+            try fm.createDirectory(at: leaf, withIntermediateDirectories: false)
+            let changedAgain = try await store.routedEditResult(run, device: f.peer).summary
+            #expect(changedAgain.files.first?.canUndo == false)
+            #expect(fm.fileExists(atPath: leaf.path))
+        } catch {
+            listener?.cancel()
+            _ = try await listener?.value
+            throw error
+        }
+        if let listener {
+            listener.cancel()
+            #expect(try await listener.value == 3)
+        }
+    }
+
+    @Test func directoryReviewCannotAuthorizeAFileOrSurviveRevocation() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create folder docs")
+        await #expect(throws: (any Error).self) { try await tool.execute([tool.edit("docs", "text", new: true)]) }
+        let slot = try ProjectEditTarget.directoryVacancy(grant: tool.grant, path: "docs")
+        let command = ProjectToolEdit(input: .init(kind: .create, name: "docs"), source: slot, destination: nil)
+        await #expect(throws: ApprovalWait.self) { try await tool.execute([command]) }
+        let pending = try await tool.batch()
+        var copy = pending
+        #expect(throws: (any Error).self) { try copy.authorize(nil, device: pending.requester) }
+        let choice = ProjectEditDecision(id: pending.plan.id, fingerprint: pending.plan.fingerprint,
+                                         sequence: 1, selected: pending.plan.items.map(\.id))
+        try await f.service.store.update { state in
+            try state.setProjectEditAccess(project: f.project.id, device: f.owner, target: f.owner,
+                                           previous: tool.grant.binding.revision, root: nil,
+                                           access: .init(mode: .readOnly, recursive: true),
+                                           workspace: f.service.host.directory)
+            state.revise()
+        }
+        await #expect(throws: (any Error).self) { try await tool.batch(choice) }
+        #expect(!fm.fileExists(atPath: f.folder.appending(path: "docs").path))
     }
 }

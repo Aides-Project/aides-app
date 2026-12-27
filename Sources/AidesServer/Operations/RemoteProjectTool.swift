@@ -107,6 +107,9 @@ extension RemoteProjectTool {
         else { throw ProjectIO.changed }
         for item in plan.items {
             guard item.before == nil, item.after == nil,
+                  intent.matchesDirectory(path: item.name, levels: item.directoryPaths),
+                  intent.directoryPath == nil || (!response.automatic && plan.items.count == 1 &&
+                      results.files.contains(where: { $0.id == item.id && $0.directoryPaths == item.directoryPaths })),
                   intent.allows(item.kind, path: item.name, destination: item.destination),
                   grant.binding.access.allows(item.kind, path: item.name, destination: item.destination),
                   item.id == (try OperationGateway.operationID(TaskBasis.fingerprint([plan.id.uuidString, item.name]))),

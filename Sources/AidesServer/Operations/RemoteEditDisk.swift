@@ -105,7 +105,8 @@ struct RemoteEditDisk {
         let target: ProjectEditTarget
         let original: String?
         if vacant {
-            target = try ProjectEditTarget.vacant(grant: grant, path: path)
+            target = try intent.directoryPath == nil ? ProjectEditTarget.vacant(grant: grant, path: path)
+                : ProjectEditTarget.directoryVacancy(grant: grant, path: path)
             original = nil
         } else {
             let snapshot = try ProjectEditTarget.read(grant: grant, path: path)
@@ -137,7 +138,10 @@ struct RemoteEditDisk {
               batch.chat == intent.chat, batch.origin == intent.origin, batch.requester == intent.device,
               batch.policy == intent.setting?.version, batch.remoteAdmission?.selection == job.selection,
               batch.remoteAdmission?.intent == (try TaskBasis.fingerprint(intent)),
-              batch.plan.items.allSatisfy({ intent.allows($0.kind, path: $0.name, destination: $0.destination) })
+              batch.plan.items.allSatisfy({
+                  intent.matchesDirectory(path: $0.name, levels: $0.directoryPaths) &&
+                      intent.allows($0.kind, path: $0.name, destination: $0.destination)
+              })
         else { throw ProjectIO.changed }
     }
 

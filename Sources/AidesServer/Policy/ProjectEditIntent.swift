@@ -39,6 +39,17 @@ struct ProjectEditIntent: Codable, Equatable, Sendable {
 
     var directoryPath: String? { directive.directoryPath }
     var paths: [String] { directive.paths }
+    func matchesDirectory(path: String, levels: [String]?) -> Bool {
+        guard let directoryPath else { return levels == nil }
+        guard directoryPath.utf8.elementsEqual(path.utf8), let levels, !levels.isEmpty,
+              let parsed = try? ProjectRelativePath(path), levels.count <= parsed.components.count else { return false }
+        for (offset, level) in levels.reversed().enumerated() {
+            let expected = parsed.components.dropLast(offset).joined(separator: "/")
+            guard level.utf8.elementsEqual(expected.utf8) else { return false }
+        }
+        return true
+    }
+
     var needsDiscovery: Bool { !directive.discovery.isEmpty }
     var requiresReview: Bool {
         directive.requiresReview || directive.changes.count + directive.discovery.count > ProjectEditBudget.directItems
@@ -162,7 +173,8 @@ extension ContextRequest {
             return
         }
         let access = grant.binding.access
-        guard command.changes.allSatisfy({ access.allows($0.kind, path: $0.name, destination: $0.destination) }),
+        guard command.directoryPath == nil || access.recursive,
+              command.changes.allSatisfy({ access.allows($0.kind, path: $0.name, destination: $0.destination) }),
               command.discovery.allSatisfy({ access.operations.contains(.modify) &&
                   ($0.directory.isEmpty || (access.recursive && access.includes($0.directory))) }) else {
             editBlock = .scope

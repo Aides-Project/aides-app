@@ -32,7 +32,8 @@ struct ProjectEditSegment {
     }
 
     func accepts(_ next: ProjectEditVersion) -> Bool {
-        head.batch.action == .apply && first.batch.plan.run == next.batch.plan.run &&
+        first.item.directoryPaths == nil && next.item.directoryPaths == nil &&
+            head.batch.action == .apply && first.batch.plan.run == next.batch.plan.run &&
             first.batch.origin == next.batch.origin && first.batch.chat == next.batch.chat &&
             last.batch.plan.id != next.batch.plan.id && last.item.kind != .move && next.item.kind != .move &&
             last.item.feeds(next.item)
@@ -48,6 +49,7 @@ struct ProjectEditSegment {
         return next.batch.action == (undo ? .undo : .redo) &&
             next.batch.plan.run == first.batch.plan.run && next.batch.chat == first.batch.chat &&
             next.batch.origin == first.batch.origin && next.batch.incoming[current.id] == head.receipt.recovery &&
+            current.directoryPaths == first.item.directoryPaths &&
             current.name.utf8.elementsEqual(name.utf8) && current.destination == destination &&
             current.beforeDigest == (undo ? source.afterDigest : source.beforeDigest) &&
             current.afterDigest == (undo ? target.beforeDigest : target.afterDigest)
@@ -61,8 +63,10 @@ private struct EditPosition {
     let parents: [String]
     let pin: ComponentFilePin?
     let digest: String?
+    let directory: ProjectEditTarget?
 
     init(_ location: ProjectEditTarget, pin: ComponentFilePin?, digest: String?) {
+        directory = location.directoryIDs == nil ? nil : location
         path = location.path
         parents = location.parents
         self.pin = pin
@@ -71,10 +75,14 @@ private struct EditPosition {
 
     func matches(_ target: ProjectEditTarget) -> Bool {
         path.value.utf8.elementsEqual(target.path.value.utf8) && parents == target.parents &&
-            pin == target.pin && digest == target.digest
+            pin == target.pin && digest == target.digest && directory?.directoryIDs == target.directoryIDs
     }
 
     func current(grant: ProjectEditGrant) throws -> ProjectEditTarget {
+        if let directory {
+            try directory.validate(grant: grant)
+            return directory
+        }
         let target = try pin == nil ? ProjectEditTarget.vacant(grant: grant, path: path.value)
             : ProjectEditTarget.read(grant: grant, path: path.value).target
         guard matches(target) else { throw ProjectIO.changed }
@@ -98,6 +106,7 @@ struct ProjectEditLineage {
     private var unresolved = Set<String>()
     private var incomplete = Set<String>()
     private var reviewing = Set<UUID>()
+    private var lastApply = [String: Int]()
 
     init(batches: [ProjectEditBatch], grant: ProjectEditGrant, now: Date) throws {
         var events = [ProjectEditVersion]()
@@ -111,13 +120,17 @@ struct ProjectEditLineage {
                 case .verified:
                     guard let receipt = batch.receipts[item.id], receipt.status == .verified,
                           receipt.verifiedAt != nil, receipt.expires != nil,
-                          (receipt.pin == nil) == (item.kind == .delete),
-                          (receipt.recovery != nil) == (item.kind == .delete || item.kind == .modify),
+                          item.directoryPaths == source.directoryPaths,
+                          (receipt.directoryIDs != nil) == (item.directoryPaths != nil),
+                          (receipt.pin == nil) == (item.kind == .delete || item.directoryPaths != nil),
+                          (receipt.recovery != nil) == (item.directoryPaths == nil &&
+                              (item.kind == .delete || item.kind == .modify)),
                           (receipt.pin?.size ?? 0) == item.afterBytes, receipt.pin == nil || receipt.pin?.version != nil
                     else { throw ProjectIO.changed }
                     events.append(.init(batch: batch, item: item, receipt: receipt))
                 case .unknown, .dispatched:
                     unresolved.insert(source.path.key)
+                    for path in item.directoryPaths ?? [] { unresolved.insert(try ProjectRelativePath(path).key) }
                     if let target = batch.destinations[item.id] { unresolved.insert(target.path.key) }
                 case .pending:
                     if batch.plan.expires > now, let id = batch.predecessors[item.id] { reviewing.insert(id) }
@@ -156,6 +169,10 @@ struct ProjectEditLineage {
         }
 
         if event.batch.action == .apply {
+            for target in locations {
+                lastApply[target.path.key] = event.receipt.order
+                for path in target.directoryPaths ?? [] { lastApply[try ProjectRelativePath(path).key] = event.receipt.order }
+            }
             let prior = slots[source.path.key]?.applied.last
             if let prior, let segment = segments[prior], segment.accepts(event),
                segment.last.receipt.pin == source.pin, !consumed.contains(item.id),
@@ -205,7 +222,7 @@ struct ProjectEditLineage {
         if destination != nil {
             slots[source.path.key]?.position = EditPosition(source, pin: nil, digest: nil)
         }
-        let output = destination ?? source
+        let output = try item.directoryPaths == nil ? destination ?? source : source.directoryOutput(event.receipt)
         slots[output.path.key]?.position = EditPosition(output, pin: event.receipt.pin, digest: item.afterDigest)
     }
 
@@ -214,7 +231,12 @@ struct ProjectEditLineage {
         let initial = first.batch.targets[first.item.id]
         let moved = segment.last.batch.destinations[segment.last.item.id]
         let keys = [initial, moved].compactMap { $0?.path.key }
-        guard moved != nil || first.item.beforeDigest != segment.last.item.afterDigest else { return "unchanged" }
+        if let folder = first.item.directoryPaths?.first, let key = try? ProjectRelativePath(folder).key {
+            if unresolved.contains(where: { $0 == key || $0.hasPrefix(key + "/") }) { return "unknown" }
+            if segment.undone && lastApply.contains(where: {
+                ($0.key == key || $0.key.hasPrefix(key + "/")) && $0.value > head.receipt.order
+            }) { return "conflict" }
+        } else if moved == nil && first.item.beforeDigest == segment.last.item.afterDigest { return "unchanged" }
         guard unresolved.isDisjoint(with: keys) else { return "unknown" }
         guard incomplete.isDisjoint(with: keys) else { return "unavailable" }
         guard !reviewing.contains(head.item.id) else { return "review" }
@@ -270,10 +292,10 @@ struct ProjectEditLineage {
         }
         let file = ProjectEditFile(id: segment.id, operation: first.batch.plan.id, order: first.receipt.order,
                                    kind: segment.kind, name: name, destination: destination, status: .verified,
-                                   reason: reason, added: diff.replacedRange ? nil : diff.added,
-                                   removed: diff.replacedRange ? nil : diff.removed, undone: redo,
+                                   reason: reason, added: first.item.directoryPaths != nil || diff.replacedRange ? nil : diff.added,
+                                   removed: first.item.directoryPaths != nil || diff.replacedRange ? nil : diff.removed, undone: redo,
                                    canUndo: !redo && reason == nil, canRedo: redo && reason == nil,
-                                   expires: head.receipt.expires, action: .apply)
+                                   expires: head.receipt.expires, action: .apply, directoryPaths: first.item.directoryPaths)
         return .init(file: file, steps: segment.steps, head: head, source: source, destination: vacant)
     }
 }

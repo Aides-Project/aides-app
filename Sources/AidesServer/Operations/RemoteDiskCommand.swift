@@ -54,7 +54,8 @@ struct RemoteDiskPlan: Codable, Sendable {
         copy?.items = batch?.plan.items.map {
             ProjectEditItem(id: $0.id, kind: $0.kind, name: $0.name, destination: $0.destination,
                             before: nil, after: nil, beforeDigest: $0.beforeDigest, afterDigest: $0.afterDigest,
-                            beforeBytes: $0.beforeBytes, afterBytes: $0.afterBytes, status: $0.status, reason: $0.reason)
+                            beforeBytes: $0.beforeBytes, afterBytes: $0.afterBytes, status: $0.status, reason: $0.reason,
+                            directoryPaths: $0.directoryPaths)
         } ?? []
         self.plan = copy
         self.results = results

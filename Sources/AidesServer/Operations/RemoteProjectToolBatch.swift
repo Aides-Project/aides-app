@@ -7,8 +7,10 @@ import Foundation
 struct RemoteProjectToolBatch {
     let items: [ProjectEditItem]
     let routine: Bool
+    private let intent: ProjectEditIntent
 
     init(_ commands: [ProjectToolEdit], grant: ProjectEditGrant, intent: ProjectEditIntent) throws {
+        self.intent = intent
         guard grant.remoteSelection != nil, intent.target == grant.grantor,
               intent.revision == grant.binding.revision, intent.project == grant.project,
               intent.workspace == grant.workspace, intent.area == grant.area,
@@ -25,7 +27,9 @@ struct RemoteProjectToolBatch {
             guard case .remote(let path, _, _, let before) = command.source, !input.model, input.id == id,
                   path.value.utf8.elementsEqual(input.name.utf8),
                   (input.kind == .create) == (before == nil),
-                  (input.kind == .create || input.kind == .modify) == (input.text != nil),
+                  (intent.directoryPath == nil && (input.kind == .create || input.kind == .modify)) == (input.text != nil),
+                  intent.directoryPath == nil || (intent.requiresReview && grant.binding.access.recursive &&
+                      input.kind == .create && input.name == intent.directoryPath && commands.count == 1),
                   intent.allows(input.kind, path: input.name, destination: input.destination),
                   grant.binding.access.allows(input.kind, path: input.name, destination: input.destination)
             else { throw ProjectIO.changed }
@@ -60,7 +64,8 @@ struct RemoteProjectToolBatch {
     func verify(_ projected: [ProjectEditItem]) throws {
         guard projected.count == items.count else { throw ProjectIO.changed }
         for (item, row) in zip(items, projected) {
-            guard row.id == item.id, row.kind == item.kind, row.name.utf8.elementsEqual(item.name.utf8),
+            guard intent.matchesDirectory(path: item.name, levels: row.directoryPaths),
+                  row.id == item.id, row.kind == item.kind, row.name.utf8.elementsEqual(item.name.utf8),
                   row.destination.map({ Data($0.utf8) }) == item.destination.map({ Data($0.utf8) }),
                   row.before == nil, row.after == nil,
                   row.beforeDigest == item.beforeDigest, row.beforeBytes == item.beforeBytes,

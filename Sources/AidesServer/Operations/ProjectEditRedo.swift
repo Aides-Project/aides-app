@@ -28,7 +28,7 @@ extension ProjectEditVersionChain {
         let last = segment.last.item
         let kind = segment.kind
         guard source.digest == first.beforeDigest,
-              (head.receipt.recovery != nil) == (kind == .create || kind == .modify),
+              (head.receipt.recovery != nil) == (first.directoryPaths == nil && (kind == .create || kind == .modify)),
               grant.binding.access.allows(kind, path: first.name, destination: last.destination)
         else { throw ProjectIO.changed }
         try source.validate(grant: grant)
@@ -39,6 +39,7 @@ extension ProjectEditVersionChain {
         return .init(id: id, kind: kind, name: first.name, destination: last.destination,
                      before: first.before, after: last.after,
                      beforeDigest: first.beforeDigest, afterDigest: last.afterDigest,
-                     beforeBytes: first.beforeBytes, afterBytes: last.afterBytes, status: .pending)
+                     beforeBytes: first.beforeBytes, afterBytes: last.afterBytes, status: .pending,
+                     directoryPaths: first.directoryPaths)
     }
 }
