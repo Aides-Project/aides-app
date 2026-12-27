@@ -178,6 +178,45 @@ def run(server):
     require(uses == ["reference"],"A manual reference must not duplicate a memory")
     print("PASS independent selected fact after exclusion and immediate direct question after correction")
 
+    # Saving through the message menu creates a new fact. It must also close
+    # the pending automatic decision for that exact source, across devices.
+    original = "Remember the stencil color is indigo."
+    user, key, _ = ask(a, original)
+    proposal = fixtures["find"](snapshot(b)["notes"], id=key)
+    require(proposal and proposal["status"] == "candidate", "Missing suggestion")
+    saved = dict(note, id=uid(), type="fact", topic="Stencil color", value=original, source=user)
+    edit(b, "save", saved)
+    server.stop()
+    server.start()
+    same = [row["id"] for row in snapshot(a)["notes"] if row.get("source") == user]
+    require(same == [saved["id"]], "Automatic duplicate survived a direct save")
+    edit(a, "save", dict(proposal, status="confirmed"), status=409)
+
+    chat = uid()
+    b.post("/chats", {"id":chat, "title":"Temporary preference", "role":"task", "projectID":project})
+    require(memories(ask(b, "What is the stencil color?")[2]) == [saved["id"]], "Missing saved fact")
+    ask(a, "For this trip only, use salmon for the stencil.")
+    replacement = dict(note, id=uid(), type="fact", topic=saved["topic"], value="The stencil color is coral.")
+    updated = edit(b, "save", replacement)
+    record = fixtures["find"](updated["notes"], id=replacement["id"])
+    require(record.get("replaces") == saved["id"], "Missing supersession evidence")
+    edit(a, "save", dict(record, value="The stencil color is ochre."))
+    server.stop()
+    server.start()
+    record = fixtures["find"](snapshot(b)["notes"], id=replacement["id"])
+    require(record.get("replaces") == saved["id"], "Correction lost the original relationship")
+    chat = uid()
+    a.post("/chats", {"id":chat, "title":"Reopen", "role":"task", "projectID":project})
+    _, key, status = ask(b, "What is the stencil color?")
+    require(memories(status) == [record["id"]], "Outdated or temporary preference was selected")
+    entry = next(x for x in status["sources"] if x["kind"] == "memory")
+    path = "/context/source/" + key + "/" + entry["id"]
+    require(a.request("GET", path)["text"] == record["value"], "Citation did not reopen the current value")
+    edit(a, "forget", record["id"])
+    b.request("GET", path, status=404)
+    require(not memories(ask(b, "What is the stencil color?")[2]), "Forgetting revived an older preference")
+    print("PASS manual save retires suggestion, cross-chat correction, one-off exception, citation and forget")
+
 
 if __name__ == "__main__":
     os.umask(0o077)
