@@ -19,4 +19,5 @@ struct HomeCandidate: Equatable, Sendable {
     var eventDate: Date?
     var previousEventDate: Date?
     var evidence: [String] = []
+    var sourceNames: [String] = []
 }

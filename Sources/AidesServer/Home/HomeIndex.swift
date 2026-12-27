@@ -19,6 +19,7 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
     struct Conversation: Codable, Equatable, Sendable {
         let owner: UUID
         var value: HomeAgentConversation
+        var sources: Set<String> = []
     }
 
     let workspace: UUID
@@ -26,6 +27,7 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
     var devices: Set<UUID> = []
     // The version includes workspace, source, instance and visibility epoch.
     var entries: [String: Entry] = [:]
+    var following: [String: Date] = [:]
     var claims: [Date] = []
     var conversations: [Conversation] = []
     var nextCheck: Date?
@@ -90,6 +92,7 @@ extension ServerState {
             ledger.settings.version += 1
         }
         var versions = Set<String>()
+        var objects = Set<String>()
         var authorized: [UUID: Set<String>] = [:]
         var wake: Date?
         func consider(_ date: Date?) {
@@ -100,6 +103,7 @@ extension ServerState {
             consider(nextHomeFactCheck(after: now))
             for device in peers {
                 for item in homeCandidates(for: device, now: now) {
+                    objects.insert(item.id)
                     authorized[device, default: []].insert(item.version)
                     guard versions.insert(item.version).inserted else { continue }
                     var entry = ledger.entries[item.version] ?? .init()
@@ -121,9 +125,12 @@ extension ServerState {
                 }
             }
         }
+        ledger.following = ledger.following.filter { objects.contains($0.key) && $0.value > now }
+        for end in ledger.following.values { consider(end) }
         ledger.entries = ledger.entries.filter { versions.contains($0.key) }
         ledger.conversations.removeAll { record in
             guard peers.contains(record.owner) else { return true }
+            guard record.sources.isSubset(of: authorized[record.owner] ?? []) else { return true }
             guard let version = record.value.itemVersion else { return false }
             return authorized[record.owner]?.contains(version) != true
         }
@@ -139,9 +146,11 @@ extension ServerState {
         result.settings = ledger.settings
         result.settings.notifications = ledger.devices.contains(device)
         result.modelAvailable = HomeInference.profile(ledger.settings.modelID, in: app) != nil
-        guard ledger.active(now) else { return result }
+        guard ledger.settings.enabled else { return result }
         let candidates = homeCandidates(for: device, now: now)
-        result.items = candidates.filter { ledger.visible($0, now: now) }.map { source in
+        let projected = candidates.filter {
+            ledger.active(now) && ledger.entries[$0.version]?.dismissed != true && !ledger.settings.muted.contains($0.kind)
+        }.map { source in
             var item = HomeAgentItem(id: source.id, version: source.version, kind: source.kind)
             item.chatID = source.chatID
             item.taskID = source.taskID
@@ -155,6 +164,9 @@ extension ServerState {
             item.eventDate = source.eventDate
             item.previousEventDate = source.previousEventDate
             let entry = ledger.entries[source.version]
+            item.followUntil = ledger.following[source.id]
+            item.snoozedUntil = entry?.snoozedUntil
+            item.sourceNames = source.sourceNames
             item.isRead = entry?.read == true
             item.eligible = ledger.eligible(source, for: device, now: now)
             item.suggested = ledger.settings.suggestions && result.modelAvailable &&
@@ -165,13 +177,17 @@ extension ServerState {
             let left = min(a.eventDate ?? .distantFuture, a.expiresAt ?? .distantFuture)
             let right = min(b.eventDate ?? .distantFuture, b.expiresAt ?? .distantFuture)
             if left != right { return left < right }
+            if (a.followUntil != nil) != (b.followUntil != nil) { return a.followUntil != nil }
             if a.suggested != b.suggested { return a.suggested }
             if a.count != b.count { return a.count > b.count }
             return a.id < b.id
         }
+        result.items = projected.filter { ($0.snoozedUntil ?? .distantPast) <= now }
+        result.snoozed = projected.filter { ($0.snoozedUntil ?? .distantPast) > now }
         let visible = Set(result.items.map(\.version))
         result.conversations = ledger.conversations.compactMap { record in
-            guard record.owner == device, record.value.itemVersion.map(visible.contains) ?? true else { return nil }
+            guard record.owner == device, record.sources.isSubset(of: visible),
+                  record.value.itemVersion.map(visible.contains) ?? true else { return nil }
             return record.value
         }
         return result

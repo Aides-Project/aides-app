@@ -27,6 +27,9 @@ package struct HomeAgentItem: Codable, Equatable, Sendable, Identifiable {
     package var pageID: UUID?
     package var receiptID: UUID?
     package var connectionID: UUID?
+    package var followUntil: Date?
+    package var snoozedUntil: Date?
+    package var sourceNames: [String] = []
     package var count = 1
     package var expiresAt: Date?
     package var eventDate: Date?
@@ -65,6 +68,7 @@ package struct HomeAgentSnapshot: Codable, Equatable, Sendable {
     package let revision: Int
     package var settings = HomeAgentSettings()
     package var items: [HomeAgentItem] = []
+    package var snoozed: [HomeAgentItem] = []
     package var conversations: [HomeAgentConversation] = []
     package var modelAvailable = false
     package init(workspaceID: UUID, revision: Int) {
@@ -75,7 +79,7 @@ package struct HomeAgentSnapshot: Codable, Equatable, Sendable {
 
 package struct HomeAgentAction: Codable, Sendable {
     package enum Action: String, Codable, Sendable {
-        case read, snooze, dismiss, open, claim, delivered, failed, ask, archive, delete, settings, clear
+        case read, snooze, resume, follow, unfollow, dismiss, open, claim, delivered, failed, ask, archive, delete, settings, clear
     }
     package let workspaceID: UUID
     package let action: Action
