@@ -69,19 +69,19 @@ enum ChatFilePicker {
         for index in photosOnly.sorted() {
             let item = result[index]
             guard item.image != nil, current(), !Task.isCancelled, parent.isVisible, parent.attachedSheet == nil,
-                  await approveOCR(name:item.name,text:L10n.text("Only the resized image will be sent. No text recognition."),
-                                   parent:parent,contentSize:contentSize,excerpt:true,photos:[item]) else { return nil }
+                  await approveOCR(name:item.reviewTitle(in:result),text:L10n.text("Only the resized image will be sent. No text recognition."),
+                                   parent:parent,contentSize:contentSize,excerpt:true,photos:[item],files:result) else { return nil }
         }
         if !excerpts.isEmpty {
             try ChatFileAttachment.validate(result)
             for file in result where excerpts.contains(file.id) {
                 guard let text = file.text else { continue }
                 guard current(), !Task.isCancelled, parent.isVisible, parent.attachedSheet == nil,
-                      await approveOCR(name: file.name, text: text, parent: parent, contentSize: contentSize,
+                      await approveOCR(name: file.reviewTitle(in:result), text: text, parent: parent, contentSize: contentSize,
                                        excerpt: true, notice:warnings[file.id], locations:positions[file.id] ?? [],
                                        photos: result.dropFirst(existing.count).filter {
                                            file.reviewGroup != nil && $0.reviewGroup == file.reviewGroup && $0.image != nil
-                                       })
+                                       }, files:result)
                 else { return nil }
             }
         }
@@ -99,7 +99,7 @@ enum ChatFilePicker {
             var displayed: Set<UUID>?
             if history.choice == .snapshotsAndImage, photos.count > 1 {
                 guard parent.attachedSheet == nil,
-                      let chosen = await chooseReplyPhotos(photos, in: parent, current: current),
+                      let chosen = await chooseReplyPhotos(photos, files:result, in: parent, current: current),
                       current(), parent.isVisible, !Task.isCancelled else { return nil }
                 displayed = chosen
             }
@@ -142,7 +142,8 @@ enum ChatFilePicker {
 
     private static func approveOCR(name: String, text: String, parent: NSWindow, contentSize: CGFloat,
                                    excerpt: Bool = false, notice: MaterialReview.Notice? = nil,
-                                   locations: [String] = [], photos: [ChatFileAttachment] = []) async -> Bool {
+                                   locations: [String] = [], photos: [ChatFileAttachment] = [],
+                                   files: [ChatFileAttachment] = []) async -> Bool {
         let alert = NSAlert()
         alert.messageText = excerpt ? L10n.text("Review selected excerpts") : L10n.text("Review recognized text")
         switch notice {
@@ -195,7 +196,7 @@ enum ChatFilePicker {
                 preview.imageScaling = .scaleProportionallyUpOrDown
                 preview.widthAnchor.constraint(equalToConstant: 72).isActive = true
                 preview.heightAnchor.constraint(equalToConstant: 72).isActive = true
-                let label = NSTextField(wrappingLabelWithString: photo.name)
+                let label = NSTextField(wrappingLabelWithString: photo.reviewTitle(in:files))
                 label.widthAnchor.constraint(equalToConstant: 260).isActive = true
                 stack.addArrangedSubview(NSStackView(views: [preview,label]))
             }
@@ -214,7 +215,7 @@ enum ChatFilePicker {
         return decoded.bitmap
     }
 
-    private static func chooseReplyPhotos(_ photos: [ChatFileAttachment], in parent: NSWindow,
+    private static func chooseReplyPhotos(_ photos: [ChatFileAttachment], files:[ChatFileAttachment], in parent: NSWindow,
                                           current: @MainActor () -> Bool) async -> Set<UUID>? {
         let alert = NSAlert()
         alert.messageText = L10n.text("Which images should appear in the reply?")
@@ -223,7 +224,7 @@ enum ChatFilePicker {
         stack.orientation = .vertical
         stack.alignment = .leading
         var choices: [(UUID, NSButton)] = []
-        for (position, photo) in photos.enumerated() {
+        for photo in photos {
             guard let bitmap = await replyThumbnail(photo, current: current),
                   parent.isVisible, parent.attachedSheet == nil else { return nil }
             let image = NSImage(cgImage: bitmap, size: .zero)
@@ -231,7 +232,7 @@ enum ChatFilePicker {
             preview.imageScaling = .scaleProportionallyUpOrDown
             preview.widthAnchor.constraint(equalToConstant: 56).isActive = true
             preview.heightAnchor.constraint(equalToConstant: 56).isActive = true
-            let title = "\(position + 1). \(photo.name)"
+            let title = photo.reviewTitle(in:files)
             let button = NSButton(checkboxWithTitle: title, target: nil, action: nil)
             button.lineBreakMode = .byTruncatingMiddle
             button.toolTip = title

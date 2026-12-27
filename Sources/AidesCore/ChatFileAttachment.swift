@@ -33,6 +33,13 @@ public struct ChatFileAttachment: Codable, Identifiable, Sendable {
     // A preview and its pictures are one choice in the composer. This UI
     // identity is never an authority, a wire field, or a stored reference.
     package var reviewGroup: UUID?
+
+    package static func citation(at index: Int) -> String { "A\(index + 1)" }
+
+    package func reviewTitle(in files: [Self]) -> String {
+        guard let index = files.firstIndex(where: { $0.id == id }) else { return name }
+        return Self.citation(at:index) + " · " + name
+    }
     package var reviewRecipient: Recipient?
 
     package struct Recipient: Equatable, Sendable {

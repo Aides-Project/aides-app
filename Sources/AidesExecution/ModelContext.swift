@@ -76,7 +76,7 @@ public struct ModelContext: Sendable {
         let truncated: Bool?
 
         init(_ attachment: ChatFileAttachment, index: Int) {
-            citation = "A" + String(index + 1)
+            citation = ChatFileAttachment.citation(at:index)
             name = attachment.name
             kind = attachment.kind
             isImage = attachment.image != nil

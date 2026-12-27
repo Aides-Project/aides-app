@@ -577,9 +577,9 @@ struct ChatView: View {
                     HStack(spacing: 6) {
                         if ChatPresentationMode.enabled, attachment.image != nil {
                             ChatDraftThumbnail(attachment: attachment)
-                            Text(verbatim: attachment.name).lineLimit(1)
+                            Text(verbatim: attachment.reviewTitle(in:draftAttachments)).lineLimit(1)
                         } else {
-                            Label(attachment.name, systemImage: attachment.label.icon)
+                            Label(attachment.reviewTitle(in:draftAttachments), systemImage: attachment.label.icon)
                                 .lineLimit(1)
                             if ChatPresentationMode.enabled, attachment.keepSnapshot == true {
                                 Image(systemName: "pin.fill")

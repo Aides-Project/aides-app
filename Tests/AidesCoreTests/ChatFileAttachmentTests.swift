@@ -6,6 +6,16 @@ import Testing
 import UniformTypeIdentifiers
 
 struct ChatFileAttachmentTests {
+    @Test func reviewAndModelNumberAllAttachmentsAcrossGroups() {
+        let a = ChatFileAttachment(name:"index.txt",text:"first")
+        let b = ChatFileAttachment(name:"clip.excerpt.txt",text:"Frame 00:00:09.000")
+        let frame = ChatFileAttachment(name:"clip Frame 00:00:09.000.jpg",image:Data())
+        let files = [a,b,frame]
+        #expect(frame.reviewTitle(in:files) == "A3 · clip Frame 00:00:09.000.jpg")
+        #expect(b.reviewTitle(in:files) == "A2 · clip.excerpt.txt")
+        #expect(frame.reviewTitle(in:[b,frame]).hasPrefix(ChatFileAttachment.citation(at:1) + " · "))
+    }
+
     @Test func readsAnImageAsABoundedSnapshotAndStoresOnlyItsLabel() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "aides-picture-\(UUID())")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
