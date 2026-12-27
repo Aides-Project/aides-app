@@ -73,7 +73,7 @@ struct DocumentReview: Sendable {
     func summary(_ sources: [ContextCitation]) throws -> String {
         guard findings.count == jobs.count else { throw ObsoleteAttempt() }
         var pointers = [String]()
-        var fields = [String: (UUID, String)]()
+        var fields = [String: [(document: UUID, value: String)]]()
         var differs = false
         for job in jobs {
             let citations = sources.filter {
@@ -91,8 +91,10 @@ struct DocumentReview: Sendable {
                 let name = hit.text[..<split].trimmingCharacters(in: .whitespaces)
                 let value = hit.text[hit.text.index(after: split)...].trimmingCharacters(in: .whitespaces)
                 guard name.utf8.count <= 64, name.contains(where: \.isLetter), !value.isEmpty else { continue }
-                if let prior = fields[name], prior.0 != job.document, prior.1 != value { differs = true }
-                fields[name] = (job.document, value)
+                if fields[name]?.contains(where: { $0.document != job.document && $0.value != value }) == true {
+                    differs = true
+                }
+                fields[name, default: []].append((job.document, value))
             }
         }
         let warning = differs ? " Matching labels have different values. Check scope and time before choosing." : ""
