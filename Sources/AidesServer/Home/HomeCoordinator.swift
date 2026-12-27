@@ -60,7 +60,10 @@ actor HomeCoordinator {
                 // Coalesce bursts without deferring a known expiry or a foreground task.
                 do {
                     try await Task.sleep(for: .milliseconds(350))
-                    let result = try await service.homeInference.assess(model: model, evidence: work.item.evidence) {
+                    let result = try await service.homeInference.assess(
+                        model: model, evidence: work.item.evidence,
+                        requiredEvidence: work.requiredEvidence, expectedReason: work.expectedReason
+                    ) {
                         guard await work.valid(in: service.store.snapshot(), now: .now) else { throw CancellationError() }
                     }
                     try Task.checkCancellation()
@@ -128,14 +131,21 @@ struct HomeObservation: Sendable {
         return nil
     }
 
+    // The host knows which live sources authorize each suggestion. Keep
+    // these constraints out of the prompt and independently check the reply.
+    var requiredEvidence: Set<Int> { item.kind == .dependency ? [1, 2, 3] : [1, 2] }
+    var expectedReason: HomeAssessment.Reason { item.kind == .dependency ? .ready : .blocked }
+
     func commit(_ result: HomeAssessment, in state: inout ServerState, now: Date) throws {
         guard valid(in: state, now: now) else { throw CancellationError() }
         state.homeAgent?.entries[item.version]?.assessedBy = model.id
-        let expected: HomeAssessment.Reason = item.kind == .dependency ? .ready : .blocked
-        state.homeAgent?.entries[item.version]?.suggested = result.reason == expected
+        let suggested = result.reason == expectedReason && requiredEvidence.allSatisfy {
+            result.references.contains("E\($0)")
+        }
+        state.homeAgent?.entries[item.version]?.suggested = suggested
         // Only a positive change affects the device projection. Remember a
         // quiet verdict without forcing all paired clients to refresh.
-        if result.reason == expected { state.revise() }
+        if suggested { state.revise() }
     }
 
     func valid(in state: ServerState, now: Date) -> Bool {
