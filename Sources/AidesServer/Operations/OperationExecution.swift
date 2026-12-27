@@ -8,16 +8,30 @@ extension OperationBook {
         Set(entries.filter { $0.status == .verified }.map { $0.operation.id })
     }
 
-    var observation: String {
-        entries.filter { $0.status == .verified }.map { entry in
+    /// Describe the sealed target and the goal in effect at dispatch, even
+    /// when an older operation is reconciled after an amendment. Raw follow-up
+    /// sequence numbers also count questions and queue entries, so use the
+    /// same order as the updates actually sent to the model.
+    func observation(for plan: ProjectAuthority, updates: SteeringSnapshot) throws -> String {
+        guard try TaskBasis.fingerprint(plan) == seal else { throw CheckpointError() }
+        return try entries.prefix(completed).map { entry in
+            let fact: String
             switch entry.operation.action {
-            case .inspect: return "Inspected the authorized check.sh copy."
+            case .inspect: fact = "Inspected the authorized check.sh copy."
             case .validate:
                 let code = entry.exitCode ?? -1
-                return "Project check \(code == 0 ? "passed" : "failed"), exit \(code), captured \(entry.outputBytes ?? 0) bytes."
-            case .createReport: return "Created a new report without overwriting any file."
-            case .verifyReport: return "Reopened the report and verified its identity and content."
+                fact = "Project check \(code == 0 ? "passed" : "failed"), exit \(code), captured \(entry.outputBytes ?? 0) bytes."
+            case .createReport:
+                fact = "Created \(try entry.operation.target(in: plan)) without overwriting any file."
+            case .verifyReport:
+                fact = "Reopened \(try entry.operation.target(in: plan)) and verified its identity and content."
             }
+            guard let sequence = entry.goalSequence else { return "Unversioned receipt. " + fact }
+            if sequence == 0 { return "Dispatched for the original request. " + fact }
+            guard let index = updates.entries.firstIndex(where: { $0.sequence == sequence }) else {
+                throw CheckpointError()
+            }
+            return "Dispatched after user update \(index + 1). " + fact
         }.joined(separator: "\n")
     }
 }

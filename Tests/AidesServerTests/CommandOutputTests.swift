@@ -155,7 +155,9 @@ struct CommandOutputTests {
             #expect(!String(decoding: data, as: UTF8.self).contains("clean-marker"))
         }
         let book = try await service.store.inspect { state, tx in try TaskLedger(tx).operations(claim.run, in: state) }
-        #expect(!book.observation.contains("clean-marker"))
+        let request = try #require(state.context.requests[claim.run.id])
+        let authority = try #require(request.projectWork)
+        #expect(try !book.observation(for: authority, updates: request.steering).contains("clean-marker"))
         #expect(!String(decoding: try AppJSON.encoder().encode(book), as: UTF8.self).contains("clean-marker"))
         let reopened = try await AidesService(host: service.host)
         await #expect(throws: (any Error).self) { try await reopened.commandDisplays(task, request: display, device: f.owner) }

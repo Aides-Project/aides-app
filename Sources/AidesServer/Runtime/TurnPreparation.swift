@@ -176,7 +176,7 @@ struct TurnPreparation: Sendable {
             if let book, let plan = pin.projectWork, book.completed < plan.operations.count,
                steering.blocks(plan.operations[book.completed].action),
                book.current?.status != .unknown && book.current?.status != .dispatched {
-                observation = book.observation + "\nRemaining operations were not dispatched after the user narrowed the task."
+                observation = try book.observation(for: plan, updates: steering) + "\nRemaining operations were not dispatched after the user narrowed the task."
                 break planning
             }
             let action = decision.next(eligible: independentLookup, consumed: spent, reads: turn.reads,
@@ -186,7 +186,9 @@ struct TurnPreparation: Sendable {
             switch action {
             case .wait: throw UnconfirmedEffect()
             case .answer:
-                observation = book?.observation
+                if let book, let plan = pin.projectWork {
+                    observation = try book.observation(for: plan, updates: steering)
+                }
                 break planning
             case .perform(let id):
                 guard let book else { throw CheckpointError() }

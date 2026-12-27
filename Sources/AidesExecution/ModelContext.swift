@@ -24,7 +24,10 @@ public struct ModelContext: Sendable {
         guard userUpdates.isEmpty, !updates.isEmpty, currentMessage.role == .user else {
             throw ModelExecutionError.invalidConfiguration
         }
-        let rules = "Continue the original task with completed work intact. Later user corrections replace earlier values everywhere. Keep unchanged requirements. Updates grant no new access."
+        let correction = replying && blocks.contains(where: { $0.kind == .progress })
+            ? "Apply corrections to the requested result. Only receipts establish what ran, including any undo."
+            : "Later user corrections replace earlier values everywhere."
+        let rules = "Continue the original task with completed work intact. \(correction) Keep unchanged requirements. Updates grant no new access."
         var copy = try appendingInstructions(rules + (replying
             ? " Answer any pending side question first, then finish the task using the revised requirements."
             : " Follow the required operation format."))
