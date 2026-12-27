@@ -14,7 +14,7 @@ extension RunFollowUp {
     var hostProgressOnly: Bool {
         display.mode == .steer && display.status == .applied && display.answer != nil &&
             display.progress?.taskID == display.taskID && display.continued == nil &&
-            questionDelivery == nil && TaskProgress.onlyProgress(display.text)
+            questionDelivery == nil && TaskProgress.onlyProgress(standalonePrompt)
     }
 }
 
@@ -132,7 +132,7 @@ extension ServerState {
         if let progress = latest.display.progress, progress.taskID == run.id {
             latest.display.answer = progress.answer(to: question ?? latest.display.text, approval: pendingApproval)
         }
-        if latest.display.answer != nil, TaskProgress.onlyProgress(latest.display.text) {
+        if latest.display.answer != nil, TaskProgress.onlyProgress(latest.standalonePrompt) {
             // Already answered in this transaction, even during the final
             // handoff. Do not mark any preceding amendment as consumed.
             latest.display.status = .applied

@@ -27,6 +27,13 @@ extension RunFollowUp {
 
     var questionText: String? { separateRequest?.question }
 
+    /// An explicit side question may end with a bare return to the task.
+    /// Any substantial tail keeps the entire message in the steering path.
+    var standalonePrompt: String {
+        guard let request = separateRequest, request.change == nil else { return display.text }
+        return request.question
+    }
+
     /// Keep the receipt verbatim. Only a substantive instruction after an
     /// explicit return to the task participates in subsequent planning.
     var steeringText: String? {
