@@ -222,8 +222,7 @@ struct ComponentSettings: View {
             }
         }
         DisclosureGroup(L10n.text("Package details")) {
-            Text(verbatim: item.trustedPackageLabel).textSelection(.enabled)
-            Text(verbatim: item.fieldID).desktopUIFont(.callout).textSelection(.enabled)
+            item.packageDetails
         }
     }
 }
@@ -237,18 +236,43 @@ struct ComponentConfirmation {
 }
 
 extension ComponentJSON {
+    var packageOrigin: String {
+        isOfficial ? L10n.text("Official") : (text("source") == "local" ? L10n.text("Local") : L10n.text("Community"))
+    }
+
     var trustedPackageLabel: String {
-        [self["manifest"]?.fieldName, self["manifest"]?["version"]?.stringValue, sourceLabel]
-            .compactMap { $0 }.joined(separator: " · ")
+        [self["manifest"]?.fieldName, self["manifest"]?["version"]?.stringValue,
+         packageOrigin, text("source") == "github" ? text("repository") : nil, fieldID]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
-    var settingsLabel: String {
-        let origin = isOfficial ? L10n.text("Official") : (text("source") == "local" ? L10n.text("Local") : L10n.text("Community"))
-        return [componentName, self["manifest"]?["version"]?.stringValue, origin]
-            .compactMap { $0 }.joined(separator: " · ")
-    }
+
+    var settingsLabel: String { componentName }
+
     var packageLabel: String {
-        [componentCopy.message("component.name") ?? self["manifest"]?.fieldName, self["manifest"]?["version"]?.stringValue, sourceLabel]
-            .compactMap { $0 }.joined(separator: " · ")
+        [componentName, self["manifest"]?["version"]?.stringValue, packageOrigin,
+         text("source") == "github" ? text("repository") : nil, String(fieldID.prefix(8))]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    @MainActor @ViewBuilder var packageDetails: some View {
+        SettingsDetail(ccText("Source", "来源"), value: packageOrigin)
+        if let version = self["manifest"]?["version"]?.stringValue {
+            SettingsDetail(ccText("Version", "版本"), value: version)
+        }
+        SettingsDetail(ccText("Installation ID", "安装标识"), value: fieldID)
+        if !text("digest").isEmpty {
+            SettingsDetail("SHA-256", value: text("digest"))
+        }
+        if let target = OfficialInstallRequest.installed(self), let url = AidesSite.marketplace(target.id) {
+            Link(L10n.text("View in Marketplace"), destination: url).desktopLink()
+        }
+        if text("source") == "github" {
+            if let url = AidesSite.source(text("repository")) {
+                Link(text("repository"), destination: url).desktopLink()
+            } else {
+                SettingsDetail(ccText("Repository", "仓库"), value: text("repository"))
+            }
+        }
     }
 }
 
@@ -332,8 +356,6 @@ struct ComponentSources: View {
         if client.installations.isEmpty { Text(L10n.text("No components added")) }
         ForEach(client.installations, id: \.fieldID) { item in
             Section {
-                Text(item.sourceLabel + " · " + (item["manifest"]?.text("version") ?? ""))
-                    .desktopUIFont(.callout).textSelection(.enabled)
                 if let target = ComponentSetupTarget(item, device: workspace.deviceID, reset: workspace.workspaceResetRevision, alternatives: client.installations) {
                     Button(L10n.text("Set up in an Area")) { setup = target }
                         .accessibilityIdentifier("setup-installation-" + item.fieldID)
@@ -356,16 +378,10 @@ struct ComponentSources: View {
                     }
                 }
                 DisclosureGroup(L10n.text("Package details")) {
-                    Text(item.fieldID).textSelection(.enabled)
-                    if let target = OfficialInstallRequest.installed(item), let url = AidesSite.marketplace(target.id) {
-                        Link(L10n.text("View in Marketplace"), destination: url).desktopLink()
-                    }
-                    if item.text("source") == "github", let url = AidesSite.source(item.text("repository")) {
-                        Link(item.text("repository"), destination: url).desktopLink()
-                    }
-                    Text("SHA-256 · " + item.text("digest")).textSelection(.enabled)
+                    item.packageDetails
                     ForEach(ComponentSettingsEntry.list(in: item)) { entry in
-                        Text(L10n.lookup(entry.kind == "view" ? "Page" : entry.kind.capitalized) + " · " + item.displayName(entry.kind,entry.definition))
+                        SettingsDetail(L10n.lookup(entry.kind == "view" ? "Page" : entry.kind.capitalized),
+                                       value: item.displayName(entry.kind, entry.definition))
                         if entry.kind == "connector" {
                             ForEach(item["connectors"]?[entry.definition.fieldID]?.items("operations") ?? [], id: \.fieldID) { op in
                                 Text(op.permissionLabel).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
@@ -373,7 +389,7 @@ struct ComponentSources: View {
                         }
                     }
                 }
-                HStack {
+                SettingsActions {
                     if item.isOfficial {
                         Button(item.flag("invalid") ? L10n.text("Repair…") : L10n.text("Update…")) {
                             guard let target = OfficialInstallRequest.installed(item) else {
@@ -383,18 +399,19 @@ struct ComponentSources: View {
                             reviewOfficialComponent.wrappedValue = target
                         }
                     } else {
-                        Text(L10n.text("Existing package · Updates unavailable"))
+                        Text(ccText("Updates unavailable for this package", "此组件包不支持更新"))
                             .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     }
-                    Spacer()
                     Button(L10n.text("Uninstall…"), role: .destructive) {
                         let areas = Set(item.strings("areas") + item.strings("memberAreas")).map { id in
                             let name = workspace.state.areas.first { $0.id.uuidString == id }?.name ?? id
-                            return L10n.text("Area") + " · " + name
+                            return name
                         }.sorted()
-                        let summary = [item.trustedPackageLabel] + areas + [
-                            L10n.text("Bindings") + " · " + String(item["bindingCount"]?.intValue ?? 0),
-                            L10n.text("Bindings will be removed. Your data stays in the workspace.")
+                        let host = workspace.files.board.host.map { workspace.deviceLabel($0, includeHost: false) }
+                        let scope = workspace.isLocalMode ? ccText("This Mac", "这台 Mac") : host ?? ccText("Remote Mac", "远程 Mac")
+                        let summary = [item.trustedPackageLabel, scope] + areas + [
+                            ccText("This removes the component, connections, bindings and automations from all Areas. Datasets and imported copies remain in the workspace. Revoke third-party access separately with the provider.",
+                                   "将从所有领域移除该组件、连接、绑定和自动化。数据集与导入的副本保留在工作区。如需撤销第三方授权，请前往服务商处操作。")
                         ]
                         confirmation = ComponentConfirmation(title: L10n.text("Uninstall component?"),
                             summary: summary.joined(separator: "\n"),
@@ -450,7 +467,7 @@ extension LocalImport {
         let size = Int64(bytes).formatted(.byteCount(style: .file).locale(L10n.locale))
         let files = L10n.text("files")
         let excluded = L10n.text("Excluded links, unsupported or oversized items")
-        return "\(self.files.count) \(files) · \(size)\n\(excluded) · \(skipped)"
+        return "\(self.files.count) \(files) (\(size))\n\(excluded) (\(skipped))"
     }
 }
 
@@ -467,7 +484,7 @@ extension ComponentJSON {
             }
         }
         return [title, ComponentImpact.labels(strings("effects")).joined(separator: ", "), self["execution"]?.text("url") ?? ""]
-            .filter { !$0.isEmpty }.joined(separator: " · ")
+            .filter { !$0.isEmpty }.joined(separator: "\n")
     }
 }
 
@@ -479,7 +496,7 @@ struct ComponentSettingsEntry: Identifiable {
     let definition: ComponentJSON
     var id: String { installation + ":" + kind + ":" + definition.fieldID }
     var title: String {
-        L10n.lookup(kind == "view" ? "Page" : kind.capitalized) + " · " + definition.fieldName
+        definition.fieldName + " (" + L10n.lookup(kind == "view" ? "Page" : kind.capitalized) + ")"
     }
 
     static func list(in item: ComponentJSON) -> [Self] {
