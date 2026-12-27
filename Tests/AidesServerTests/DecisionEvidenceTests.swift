@@ -184,3 +184,71 @@ extension DecisionEvidenceTests {
         #expect(!plan.trace.sources.contains { $0.label.contains("adoption") })
     }
 }
+
+extension DecisionEvidenceTests {
+    @Test(arguments: [false, true])
+    func tightTemplateKeepsTheRealProposalAndTheResponseTogether(_ accept: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let prompt = "Suggest a coating for lattice DH57."
+        let proposal = "I suggest coating AQ56 for lattice DH57."
+        let choice = accept ? "我采纳你的建议。" : "我不采纳你的建议，仍用原来的。"
+        let first = try await chat.reply(prompt, answer: proposal)
+        let last = try await chat.reply(choice, peer: true, answer: String(repeating: "Paint drying tips. ", count: 360))
+        let claim = try await chat.submit("What did I decide about coating for lattice DH57?")
+        var plan = try await chat.plan(claim)
+        let before = plan.input.history.map(\.text)
+        #expect(before.prefix(3).elementsEqual([prompt, proposal, choice]))
+        var small = f.model
+        small.contextLength = 4096
+        let budget = ContextBudget(model: small, purpose: .reply)
+        while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
+        let blocks = plan.input.blocks.filter { $0.kind == .history }
+        #expect(blocks.map(\.text) == [prompt, proposal, choice])
+        #expect(blocks.map { $0.label.contains("assistant") } == [false, true, false])
+        #expect(blocks.first(where: { $0.text == proposal })?.label.contains("unverified") == true)
+        #expect(blocks.contains { $0.label.contains("adoption") } == accept)
+        let state = await chat.service.store.snapshot()
+        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+        try policy.validate(state)
+        for id in [first.claim.origin, last.claim.origin] {
+            var revoked = state
+            try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(id, true)), device: f.peer)
+            #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
+        }
+        try await chat.complete(claim, plan)
+        let saved = await chat.service.store.snapshot()
+        let source = try #require(plan.trace.sources.first { $0.location.id == first.claim.run.id })
+        guard case let .text(text) = try saved.citation(claim.run.id, key: source.id) else {
+            Issue.record("The proposal must reopen the assistant's original reply.")
+            return
+        }
+        #expect(text == proposal)
+        var revoked = saved
+        revoked.context.requests[last.claim.run.id] = nil
+        #expect(throws: StorageError.self) { try revoked.citation(claim.run.id, key: source.id) }
+    }
+
+    @Test func longAcknowledgementsDoNotDisplaceTheVersionChange() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let texts = ["任务：准备校样\n装订：线装", "装订改为胶装。", "Undo the last change."]
+        for text in texts {
+            try await chat.reply(text, answer: String(repeating: "校对提示。", count: 210))
+        }
+        let claim = try await chat.submit("继续。")
+        var plan = try await chat.plan(claim)
+        var small = f.model
+        small.contextLength = 4096
+        while !ContextBudget(model:small, purpose:.reply).accommodates(plan.input) {
+            try #require(try plan.trimOptional())
+        }
+        let history = plan.input.blocks.filter { $0.kind == .history }
+        #expect(history.map(\.text) == texts)
+        #expect(history.first?.label.contains("requested version") == true)
+        #expect(history.last?.label.contains("rollback request") == true)
+        try await chat.complete(claim, plan)
+    }
+}
