@@ -109,9 +109,14 @@ struct ReadConditions: Sendable {
     private static func pageCounts(_ text: String) -> [(Range<String.Index>, Int)] {
         // The cap can occur anywhere in the user's message. Bound the
         // candidate tokens, not the message (or the position of the cap).
-        let sizes = text.matches(of: /\b([a-z]{1,12}|[0-9]{1,18})\s+(?:rows?|records?|samples?|entry|entries)\b|([0-9]{1,18}|[一二两三四五六七八九十]{1,3})\s*[行条笔]/)
+        let sizes = text.matches(of: /\b([a-z]{1,12}|[0-9]{1,18})\s+(rows?|records?|samples?|entry|entries|transactions?)\b|([0-9]{1,18}|[一二两三四五六七八九十]{1,3})\s*(?:[行条笔]|项记录)/)
         return sizes.compactMap { match in
-            guard let token = match.output.1 ?? match.output.2,
+            // A business quantity alone need not describe the page size.
+            if match.2?.hasPrefix("transaction") == true,
+               !text[..<match.range.lowerBound].suffix(32).contains(/\b(?:(?:read|inspect)(?: only)?|first|limited to|at most)\s+$/) {
+                return nil
+            }
+            guard let token = match.1 ?? match.3,
                   let limit = Int(token) ?? smallCounts[String(token)] else { return nil }
             return (match.range, limit)
         }
