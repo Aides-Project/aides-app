@@ -9,6 +9,11 @@ struct Entry {
     static func main() async throws {
         umask(0o077)
         let command = CommandLine.arguments.dropFirst().first ?? "serve"
+        if command == "project-edit-device" {
+            guard CommandLine.arguments.count == 2 else { exit(EX_USAGE) }
+            RemoteEditDiskPipe.run()
+            return
+        }
         if command == "--version" { print(AidesVersion.current); return }
         #if DEBUG
         if command == "benchmark-operation-review" {
