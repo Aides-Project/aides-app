@@ -121,7 +121,9 @@ struct ResourcePrompt: Identifiable {
               ["project","directory","source","output","projectEdit","projectEditFolder"].contains(row.text("purpose")),
               row["path"] == nil else { return nil }
         if row.text("purpose") == "projectEditFolder" {
-            guard UUID(uuidString: row.text("project")) != nil, row["reuse"] == nil, row["folder"] == nil,
+            let allowed: Set<String> = ["purpose", "id", "status", "target", "requester", "area", "project", "previous", "access"]
+            guard let keys = row.objectValue?.keys, allowed.isSuperset(of: keys),
+                  UUID(uuidString: row.text("project")) != nil,
                   row["previous"] == nil || UUID(uuidString: row.text("previous")) != nil,
                   (try? ProjectEditAccess.selection(row["access"])) != nil else { return nil }
         } else if row.text("purpose") == "projectEdit" {
@@ -132,6 +134,13 @@ struct ResourcePrompt: Identifiable {
         self.requester = requester
         target = host
         self.row = row
+    }
+
+    func remoteChoice(name: String) throws -> ComponentJSON {
+        guard row.text("purpose") == "projectEditFolder", FileAction.leaf(name) else {
+            throw ServerError.invalidResponse
+        }
+        return .object(["op": .string("selectRemote"), "id": .string(id.uuidString), "name": .string(name)])
     }
 
     func stage(_ url: URL, ticket: UUID, root: URL) throws -> URL {
@@ -153,15 +162,56 @@ struct ResourcePrompt: Identifiable {
     }
 }
 
+extension ResourceScope {
+    /// Non-hosts can only participate in the project-folder exchange. In
+    /// particular there is no network equivalent of a host staging ticket.
+    static func acceptsPeerRequest(_ request: ComponentJSON, device: UUID, target: UUID) -> Bool {
+        guard let fields = request.objectValue else { return false }
+        let op = request.text("op")
+        switch op {
+        case "available", "start":
+            guard let project = UUID(uuidString: request.text("project")),
+                  let area = UUID(uuidString: request.text("area")),
+                  let access = try? ProjectEditAccess.selection(request["access"]) else { return false }
+            let previous = UUID(uuidString: request.text("previous"))
+            let scope = ResourceScope(target: target, project: project, area: area, previous: previous, access: access)
+            return scope.request(op) == request
+        case "list":
+            return device == target && fields.count == 1
+        case "cancel", "status", "reject":
+            return (op != "reject" || device == target) && UUID(uuidString: request.fieldID) != nil && fields.count == 2
+        case "selectRemote":
+            return device == target && UUID(uuidString: request.fieldID) != nil &&
+                FileAction.leaf(request.text("name")) && fields.count == 3
+        default: return false
+        }
+    }
+}
+
 extension Workspace {
+    var canChooseEditFolderHere: Bool {
+        guard let device = deviceID, let host = files.board.host else { return false }
+        if isLocalMode { return device == host }
+        return device != host && files.enabled && !files.changingAccess && files.board.profiles.contains {
+            $0.id == device && $0.available && $0.access?.managed == true && $0.verifiedHost != true
+        }
+    }
+
     func resourceChoice(_ request: ComponentJSON, session: ChatSession, target: UUID) async throws -> ComponentJSON {
-        guard session == ChatSession(self), files.board.host == target, !isPreview else { throw CancellationError() }
+        guard session == ChatSession(self), let device = session.device, let host = files.board.host,
+              !isPreview else { throw CancellationError() }
+        if host != target {
+            guard ResourceScope.acceptsPeerRequest(request, device: device, target: target),
+                  state.devices.contains(where: { $0.id == target }),
+                  !["list", "reject", "selectRemote"].contains(request.text("op")) || canChooseEditFolderHere
+            else { throw ServerError.invalidResponse }
+        } else if request.text("op") == "selectRemote" { throw ServerError.invalidResponse }
         let client = try authenticated()
         guard client.credential?.deviceID == session.device,
               isLocalMode ? client.endpoint.isLoopback : client.endpoint.url.scheme == "https" && !client.endpoint.isLoopback
         else { throw ServerError.insecureAddress }
         let reply: ComponentJSON = try await client.post(["resource-choices"], body: request)
-        guard session == ChatSession(self), files.board.host == target else { throw CancellationError() }
+        guard session == ChatSession(self), files.board.host == host else { throw CancellationError() }
         return reply
     }
 }
