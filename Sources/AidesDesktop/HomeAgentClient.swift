@@ -25,6 +25,11 @@ final class HomeAgentClient {
     private(set) var supported = false
     private(set) var loadFailed = false
     private(set) var notificationPermission: String?
+    private(set) var pendingSelection: String?
+    private let events: NotificationCenter
+
+    init(events: NotificationCenter = .default) { self.events = events }
+
     @ObservationIgnored private var session: Session?
     @ObservationIgnored private var viewing = Set<UUID>()
 
@@ -35,6 +40,8 @@ final class HomeAgentClient {
         let api: HomeAgentAPI
         let notices: HomeAgentNotices
         var minimumRevision: Int
+        var validatingTap: String?
+        var openedTap: String?
         var reading: Task<Void, Never>?
         var expiry: Task<Void, Never>?
         var delivering: Task<Void, Never>?
@@ -91,6 +98,7 @@ final class HomeAgentClient {
         session = nil
         snapshot = nil
         notificationPermission = nil
+        pendingSelection = nil
         supported = false
         loadFailed = false
     }
@@ -213,11 +221,14 @@ final class HomeAgentClient {
         if visible { viewing.insert(window) } else { viewing.remove(window) }
     }
 
-    private var activeItems: [HomeAgentItem] {
+    private var activeItems: [HomeAgentItem] { noticeItems.filter { !$0.isRead } }
+
+    private var noticeItems: [HomeAgentItem] {
         guard let snapshot, snapshot.settings.enabled, snapshot.settings.notifications,
               (snapshot.settings.pausedUntil ?? .distantPast) <= .now else { return [] }
         return snapshot.items.filter {
-            !$0.isRead && ($0.expiresAt ?? .distantFuture) > .now && ($0.eventDate ?? .distantFuture) > .now &&
+            ($0.eligible || $0.notificationClaimedHere) && ($0.expiresAt ?? .distantFuture) > .now &&
+                ($0.eventDate ?? .distantFuture) > .now &&
                 !snapshot.settings.muted.contains($0.kind)
         }
     }
@@ -225,6 +236,41 @@ final class HomeAgentClient {
     func canPresent(_ identifier: String) -> Bool {
         guard let session, viewing.isEmpty else { return false }
         return activeItems.contains { $0.notificationClaimedHere && session.identifier($0) == identifier }
+    }
+
+    /// Keep only the opaque tap until an unobstructed workspace window can
+    /// route it. A newly opened sheet can still block the verified response.
+    func queueSelection(_ identifier: String) {
+        guard let session, identifier.hasPrefix(HomeAgentNotices.prefix) else { return }
+        if pendingSelection != identifier { session.openedTap = nil }
+        pendingSelection = identifier
+    }
+
+    func resumeSelection() async {
+        guard let session, let id = pendingSelection, session.validatingTap != id else { return }
+        session.validatingTap = id
+        defer { if session.validatingTap == id { session.validatingTap = nil } }
+        let target: HomeAgentItem?
+        if session.openedTap == id {
+            // Already marked read by our first .open. Recheck the projection
+            // rather than repeat the mutation on a window change.
+            let current = await refresh() != nil
+            target = current ? noticeItems.first { $0.notificationClaimedHere && session.identifier($0) == id } : nil
+        } else {
+            target = await resolveNotification(id)
+        }
+        guard self.session === session, pendingSelection == id else { return }
+        guard let target else { pendingSelection = nil; return }
+        session.openedTap = id
+        events.post(name: Self.selected, object: target)
+    }
+
+    func consumeSelection(_ item: HomeAgentItem) -> Bool {
+        guard let session, let id = pendingSelection, session.openedTap == id,
+              session.identifier(item) == id, snapshot?.items.contains(item) == true else { return false }
+        pendingSelection = nil
+        session.openedTap = nil
+        return true
     }
 
     /// Tapping a notification never follows a cached destination. Re-fetch

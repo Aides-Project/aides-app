@@ -85,7 +85,7 @@ struct HomeAgentClientTests {
     }
 
     @Test func deliveredOnceAndWithdrawnOnRemoteCompletionWithoutOpeningHome() async throws {
-        let home = HomeAgentClient(), peer = HomePeer()
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         peer.delivered = ["record.unrelated", "home-agent.obsolete"]
         peer.attach(home)
         defer { home.disconnect() }
@@ -105,7 +105,7 @@ struct HomeAgentClientTests {
     }
 
     @Test func staleTapMustFetchTheSourceAgainAndMatchTheExactVersion() async throws {
-        let home = HomeAgentClient(), peer = HomePeer()
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         peer.attach(home)
         defer { home.disconnect() }
         try await waitFor { peer.actions == [.delivered] }
@@ -118,7 +118,7 @@ struct HomeAgentClientTests {
     }
 
     @Test func currentTapOpensOnlyTheClaimedItemAndAcknowledgesIt() async throws {
-        let home = HomeAgentClient(), peer = HomePeer()
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         peer.attach(home)
         defer { home.disconnect() }
         try await waitFor { peer.actions == [.delivered] }
@@ -131,7 +131,7 @@ struct HomeAgentClientTests {
 
     @Test(arguments: ["denied", "notDetermined", "unavailable"])
     func deniedDevicesNeverClaimOrPromptInTheBackground(_ permission: String) async throws {
-        let home = HomeAgentClient(), peer = HomePeer()
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         peer.permission = permission
         peer.attach(home)
         defer { home.disconnect() }
@@ -141,7 +141,7 @@ struct HomeAgentClientTests {
     }
 
     @Test func explicitEnablementCanPromptButViewingHomePreventsAnInterruption() async throws {
-        let home = HomeAgentClient(), peer = HomePeer()
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         let first = UUID(), second = UUID()
         peer.state.settings.notifications = false
         peer.permission = "notDetermined"
@@ -160,7 +160,7 @@ struct HomeAgentClientTests {
     }
 
     @Test func changingWorkspacesRetiresALateResponseAndRejectsOldActions() async throws {
-        let home = HomeAgentClient(), old = HomePeer(), new = HomePeer()
+        let home = HomeAgentClient(events: NotificationCenter()), old = HomePeer(), new = HomePeer()
         old.hold = true
         old.attach(home)
         try await waitFor { old.delayed != nil }
@@ -178,7 +178,7 @@ struct HomeAgentClientTests {
     }
 
     @Test func anOldGetCannotUndoANewerMutation() async throws {
-        let home = HomeAgentClient(), peer = HomePeer()
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         peer.state.settings.notifications = false
         let stale = peer.state
         peer.attach(home)
@@ -195,7 +195,7 @@ struct HomeAgentClientTests {
     }
 
     @Test func deliveryFailureDoesNotRemoveTheUnderlyingItemOrRetryThePost() async throws {
-        let home = HomeAgentClient(), peer = HomePeer()
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         peer.failPost = true
         peer.attach(home)
         defer { home.disconnect() }
@@ -206,7 +206,7 @@ struct HomeAgentClientTests {
     }
 
     @Test func losingPermissionWhileClaimingReportsFailureWithoutPosting() async throws {
-        let home = HomeAgentClient(), peer = HomePeer()
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         peer.onClaim = { [weak peer] in peer?.permission = "denied" }
         peer.attach(home)
         defer { home.disconnect() }
@@ -215,7 +215,7 @@ struct HomeAgentClientTests {
     }
 
     @Test func tapWaitsForAnUnobstructedWindowAndOnlyOneWindowConsumesIt() async throws {
-        let home = HomeAgentClient(), peer = HomePeer()
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         peer.attach(home)
         defer { home.disconnect() }
         try await waitFor { peer.actions == [.delivered] }
@@ -236,7 +236,7 @@ struct HomeAgentClientTests {
     }
 
     @Test func pendingTapDoesNotFollowAChangedSourceOrRetiredLease() async throws {
-        let home = HomeAgentClient(), peer = HomePeer()
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         peer.attach(home)
         try await waitFor { peer.actions == [.delivered] }
         let identifier = try #require(peer.posts.first)
@@ -252,7 +252,7 @@ struct HomeAgentClientTests {
     }
 
     @Test func losingTheClaimToAnotherDeviceShowsItsLatestStateWithoutRetrying() async throws {
-        let home = HomeAgentClient(), peer = HomePeer()
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         peer.grant = false
         peer.onClaim = { [weak peer] in
             peer?.state.items[0].isRead = true
@@ -266,7 +266,7 @@ struct HomeAgentClientTests {
     }
 
     @Test func aClaimedNoticeIsRemovedWhenAnotherDeviceReadsTheItem() async throws {
-        let home = HomeAgentClient(), peer = HomePeer()
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         peer.attach(home)
         defer { home.disconnect() }
         try await waitFor { peer.actions == [.delivered] }
@@ -280,7 +280,7 @@ struct HomeAgentClientTests {
     }
 
     @Test func immediatelyResolvedClaimIsRecheckedBeforePosting() async throws {
-        let home = HomeAgentClient(), peer = HomePeer()
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         peer.onClaim = { [weak peer] in
             peer?.state.items = []
             peer?.advance()
@@ -292,7 +292,7 @@ struct HomeAgentClientTests {
     }
 
     @Test func clearingTheDeliveryLedgerInvalidatesAnOtherwiseIdenticalTap() async throws {
-        let home = HomeAgentClient(), peer = HomePeer()
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         peer.attach(home)
         defer { home.disconnect() }
         try await waitFor { peer.actions == [.delivered] }
@@ -305,7 +305,7 @@ struct HomeAgentClientTests {
     }
 
     @Test func expiredEvidenceAndBoundConversationDisappearTogether() async throws {
-        let home = HomeAgentClient(), peer = HomePeer()
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         peer.state.items[0].expiresAt = .distantPast
         var privateTurn = HomeAgentConversation()
         privateTurn.itemID = peer.state.items[0].id
@@ -320,7 +320,7 @@ struct HomeAgentClientTests {
     }
 
     @Test func malformedWorkspaceIsRejectedAndLoadCanRecover() async throws {
-        let home = HomeAgentClient(), peer = HomePeer()
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         let valid = peer.state
         peer.hold = true
         peer.attach(home)
@@ -339,7 +339,7 @@ struct HomeAgentClientTests {
     }
 
     @Test func disconnectDuringPostWithdrawsTheLateBanner() async throws {
-        let home = HomeAgentClient(), peer = HomePeer()
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         peer.onPost = { [weak home] in home?.disconnect() }
         peer.attach(home)
         try await waitFor { peer.posts.count == 1 && peer.delivered.isEmpty }

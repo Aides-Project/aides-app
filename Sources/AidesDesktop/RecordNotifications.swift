@@ -96,18 +96,16 @@ final class RecordNotifications: NSObject, UNUserNotificationCenterDelegate {
         activeWorkspace = workspace
         guard let identifier = pendingHomeIdentifier else { return }
         pendingHomeIdentifier = nil
-        Task { await openHome(identifier) }
+        openHome(identifier)
     }
 
-    private func openHome(_ identifier: String) async {
+    private func openHome(_ identifier: String) {
         guard let workspace = activeWorkspace, workspace.home.supported else {
             if activeWorkspace?.finishedInitialRestore != true { pendingHomeIdentifier = identifier }
             return
         }
-        guard let item = await workspace.home.resolveNotification(identifier),
-              activeWorkspace === workspace, workspace.home.snapshot?.items.contains(item) == true else { return }
+        workspace.home.queueSelection(identifier)
         NSApp.activate(ignoringOtherApps: true)
-        NotificationCenter.default.post(name: HomeAgentClient.selected, object: item)
     }
 
     private func openAccountReminder(_ identifier: String) async {
