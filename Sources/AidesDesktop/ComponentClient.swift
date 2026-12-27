@@ -185,9 +185,14 @@ final class ComponentClient {
             guard let nextRevision = next["revision"]?.intValue, next["installations"]?.arrayValue != nil else {
                 throw ServerError.invalidResponse
             }
-            if revision != nextRevision { epoch = UUID() }
+            let sameWorkspace = catalog?["workspaceID"] == next["workspaceID"]
+            if revision != nextRevision || !sameWorkspace ||
+                catalog?["componentsAlwaysOn"] != next["componentsAlwaysOn"] ||
+                catalog?["areaEnabled"] != next["areaEnabled"] || catalog?["componentPause"] != next["componentPause"] {
+                epoch = UUID()
+            }
             let packages = next.items("installations").map { item in
-                guard !item.flag("invalid"), item["locales"] == nil, let stamp = item["localeStamp"],
+                guard sameWorkspace, !item.flag("invalid"), item["locales"] == nil, let stamp = item["localeStamp"],
                       let old = cached.first(where: { $0.fieldID == item.fieldID && $0["localeStamp"] == stamp &&
                         $0["generation"] == item["generation"] && $0["digest"] == item["digest"] }) else { return item }
                 return item.updating("locales", old["locales"])
@@ -608,7 +613,7 @@ extension ComponentClient {
             return ComponentPagePresentation(label: names.joined(separator: "\n"), needsReview: review,
                 sourceSummary: details.joined(separator: "\n"))
         }
-        if let package, isPaused(package) { return display(review: true) }
+        if !areaEnabled || package.map(isPaused) == true { return display(review: true) }
         if let issue = accountIssue(for:page) { return display([issue.displayLabel, issue.reason], review:true) }
         guard let id = page["connector"]?.stringValue else {
             return display(review: entry?.strings("requires").contains { $0.hasPrefix("connector:") } == true)
@@ -696,9 +701,9 @@ extension ComponentClient {
         bindings.filter { item in
             guard item.text("kind") == kind, item.items("projects").isEmpty else { return false }
             if item.flag("enabled"), !pagePresentation(item).needsReview { return true }
-            guard includePlaceholders, areaEnabled, item.flag("configuredEnabled"),
+            guard includePlaceholders, item.flag("configuredEnabled"),
                   let package = installations.first(where: { $0["id"] == item["installation"] }),
-                  package.canJoinArea, isMember(package), !isPaused(package) else { return false }
+                  package.canJoinArea, isMember(package), canUseComponents(for: package) else { return false }
             return accountIssue(for:item) != nil
         }.sorted { a, b in
             let left = a["widgetLayout"]?["order"]?.intValue ?? a["order"]?.intValue ?? Int.max
