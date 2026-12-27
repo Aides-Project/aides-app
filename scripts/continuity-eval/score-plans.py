@@ -59,6 +59,8 @@ for row in run["samples"]:
             and steps[-1]["status"] == "answer" and not row["reads"])
     complete = bool(ok and not forbidden and prior_ok and ((exact and effect) if account else stop))
     total.update(cases=1, admissionErrors=int(bool(row.get("admissionError"))),
+                 fallbacks=sum("fallbackReads" in s for s in steps),
+                 fallbackReads=sum(s.get("fallbackReads", 0) for s in steps),
                  calls=row["calls"], reads=row["reads"], ms=sum(s["elapsedMS"] for s in steps),
                  bytes=sum(s["bytes"] for s in steps), noStep=int(no_step), proposals=len(proposed),
                  receipts=len(actual), unexpected=len(actual) if not account else 0, stopped=int(

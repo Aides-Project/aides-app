@@ -28,6 +28,7 @@ struct OfflinePlanningProbe {
         var parsed = false
         var accepted = false
         var reads = 0
+        var fallbackReads: Int?
         var verified = 0
         var elapsedMS = 0
         var loaded = false
@@ -225,17 +226,23 @@ struct OfflinePlanningProbe {
                 } else { throw StorageError("The optional observer needs macOS 27.") }
                 try policy.checkDeadline()
                 try policy.validate(await latest())
-                step.status = "malformed"
-                _ = try Lookup.parse(step.output)
-                step.parsed = true
-                step.status = "invalidRequest"
+                step.parsed = (try? Lookup.parse(step.output)) != nil
+                step.status = step.parsed ? "invalidRequest" : "malformed"
                 let observation = try await turn.evaluate(step.output, latest: latest)
                 step.accepted = true
                 step.verified = observation.verified
                 step.status = observation.answer ? "answer" : String(describing: loop.observe(observation))
                 if observation.answer { loop.finish() }
-            } catch is LookupTimedOut {
-                step.status = "timeout"
+            } catch let error where error is LookupFailure || error is LookupTimedOut {
+                if error is LookupTimedOut { step.status = "timeout" }
+                // Mirror TurnPreparation's bounded recovery, keeping its
+                // effects separate from the rejected model proposal.
+                try policy.validate(await latest())
+                if loop.beginFallback() {
+                    let prior = turn.reads
+                    try await turn.fallback(latest:latest)
+                    step.fallbackReads = turn.reads - prior
+                }
             } catch {
                 if step.status == "started" { step.status = "observerError " + String(describing: type(of: error)) }
             }
