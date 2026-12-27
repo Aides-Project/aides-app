@@ -152,7 +152,7 @@ struct ChatView: View {
                 VStack(spacing: 12) {
                     Text(L10n.text("Review sources after a model or permission change."))
                     Button(L10n.text("Cancel")) { contextRequest = nil }.buttonStyle(.desktopFlat).keyboardShortcut(.cancelAction)
-                }.padding(20)
+                }.padding(20).modalBackdropDismiss()
             }
         }
         .sheet(item: $settingRequest, onDismiss: editor.restore) { request in

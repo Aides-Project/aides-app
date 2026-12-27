@@ -38,9 +38,8 @@ struct SelectionSheet: View {
                         .desktopUIFont(.body,weight:.semibold)
                         .accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Button(L10n.text("Close")) {
-                        if dirty { pendingClose = true } else { dismiss() }
-                    }.keyboardShortcut(.cancelAction).disabled(blocked).buttonStyle(.desktopFlat)
+                    Button(L10n.text("Close"), action: close)
+                        .keyboardShortcut(.cancelAction).disabled(blocked || attaching).buttonStyle(.desktopFlat)
                 }
                 Divider()
                 ScrollView {
@@ -84,6 +83,7 @@ struct SelectionSheet: View {
         .desktopUIFont(.body).padding(20)
         .reviewSheetSize(width: 700, height: 640)
         .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $pendingClose) { _ in dismiss() }
+        .modalBackdropDismiss(disabled: blocked || attaching || pendingClose != nil) { close() }
         .privacySensitive().accessibilityIdentifier("selection-review")
         .environment(\.openURL,OpenURLAction { _ in .discarded })
         .task {
@@ -168,6 +168,13 @@ struct SelectionSheet: View {
                 selected = target
             } catch { if !Task.isCancelled { fail(error) } }
         }
+    }
+
+    private var attaching: Bool { busy && request.command == .ask }
+
+    private func close() {
+        guard !blocked, !attaching, pendingClose == nil else { return }
+        if dirty { pendingClose = true } else { dismiss() }
     }
 
     private func attach() {

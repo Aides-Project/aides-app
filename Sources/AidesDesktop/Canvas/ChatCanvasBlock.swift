@@ -57,6 +57,7 @@ struct ChatCanvasBlock: View {
                     .buttonStyle(.desktopFlat)
                     .padding(16)
                     .managementSheetSize()
+                    .modalBackdropDismiss { expanded = false }
             }
         }
         .onChange(of: context.isCurrent) { _, current in if !current { clear() } }

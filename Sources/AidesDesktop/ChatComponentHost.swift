@@ -223,6 +223,7 @@ private struct ChatComponentDestination: View {
     let request: ChatCardOpen
     @ViewState private var client: ComponentClient
     @ViewState private var history = [ComponentJSON]()
+    @ViewState private var exit = ChatSheetExit()
     @ViewState private var daySelection: WidgetDaySelection?
     @ViewState private var positions = [ScrollPosition(edge:.top)]
     @ViewState private var openedEpoch: UUID?
@@ -275,6 +276,7 @@ private struct ChatComponentDestination: View {
             }
         }
         .desktopUIFont(.body).padding(16)
+        .chatSheetExit($exit)
         .onChange(of:active) { if !active { dismiss() } }
         .onChange(of:client.epoch) {
             // Do not carry data or page-specific actions onto a new lease.
@@ -295,7 +297,7 @@ private struct ChatComponentDestination: View {
         let title = history.last.map { client.entryTitle($0) } ?? L10n.text("Components")
         let back: (() -> Void)? = canGoBack ? { goBack() } : nil
         return ReadingHeader(title:title, symbol:ComponentSymbol.fallback,
-                             identifier:"chat-component-reader", back:back) { dismiss() }
+                             identifier:"chat-component-reader", back:back, busy:exit.blocked) { exit.request(dismiss) }
     }
 
     private var canGoBack: Bool { history.count > (request.locator == nil ? 0 : 1) }

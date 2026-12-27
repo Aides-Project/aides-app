@@ -266,6 +266,7 @@ struct ChatJUnitImportSheet: View {
         .privacySensitive()
         .padding(20)
         .managementSheetSize(SourcePanel.size(width: 460, height: 375))
+        .modalBackdropDismiss(disabled: panel != nil)
         .task(id: selection) {
             guard let selection else { return }
             let value = try? await Self.load(selection)

@@ -1,6 +1,47 @@
 import AidesCore
 import SwiftUI
 
+/// A chat sheet may have its own edit and receive draft or busy preferences
+/// from embedded component forms. Only explicit discard abandons either edit.
+struct ChatSheetExit {
+    var dirty = false
+    var blocked = false
+    var pending: Bool?
+
+    @MainActor mutating func request(_ dismiss: DismissAction) {
+        guard !blocked, pending == nil else { return }
+        if dirty { pending = true } else { dismiss() }
+    }
+}
+
+private struct ChatSheetGuard: ViewModifier {
+    @Binding var exit: ChatSheetExit
+    let dirty: Bool
+    let blocked: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                Color.clear
+                    .preference(key: SettingsDraftKey.self, value: dirty)
+                    .preference(key: SettingsBusyKey.self, value: blocked)
+            }
+            .managementDraftGuard(dirty: $exit.dirty, blocked: $exit.blocked, pending: $exit.pending) { _ in
+                if !blocked && !exit.blocked { dismiss() }
+            }
+            .modalBackdropDismiss(disabled: blocked || exit.blocked || exit.pending != nil) {
+                exit.request(dismiss)
+            }
+    }
+}
+
+extension View {
+    func chatSheetExit(_ exit: Binding<ChatSheetExit>, dirty: Bool = false, blocked: Bool = false) -> some View {
+        modifier(ChatSheetGuard(exit: exit, dirty: dirty, blocked: blocked))
+    }
+}
+
 /// One scroll owner and persistent actions for short edits initiated from a chat.
 struct ChatEditSheet<Content: View>: View {
     let title: String
@@ -42,10 +83,7 @@ struct ChatEditSheet<Content: View>: View {
             .scrollBounceBehavior(.basedOnSize)
             Divider()
             SettingsActions(alignment: .trailing) {
-                Button(L10n.text("Cancel")) {
-                    guard !busy, !composing else { return }
-                    if dirty { closing = true } else { dismiss() }
-                }
+                Button(L10n.text("Cancel"), action: cancel)
                 .buttonStyle(.desktopFlat).keyboardShortcut(.cancelAction)
                 Button(action) {
                     if canSubmit && !busy && !composing { submit() }
@@ -65,7 +103,13 @@ struct ChatEditSheet<Content: View>: View {
         .managementDraftGuard(dirty: $hasDraft, blocked: $blocked, pending: $closing) { _ in
             if !busy { dismiss() }
         }
+        .modalBackdropDismiss(disabled: busy || blocked || closing != nil) { cancel() }
         .managementSheetSize(preferred)
+    }
+
+    private func cancel() {
+        guard !busy, !blocked, !composing, closing == nil else { return }
+        if dirty || hasDraft { closing = true } else { dismiss() }
     }
 
     private var composing: Bool { (NSApp?.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true }
