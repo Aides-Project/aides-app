@@ -1,0 +1,14 @@
+[
+ {"id":"j1","turns":[["周末陶艺课两件作品，上午做 K9P，下午做 V6N。","明白。"],{"fill":5},["两节课的作品互换。","知道了。"],{"fill":5}],"ask":"陶艺课上午做哪个？只给编号。","peer":true},
+ {"id":"j2","turns":[["周末陶艺课两件作品，上午做 K9P，下午做 V6N。","明白。"],{"fill":5},["两节课的作品不要互换。","知道了。"],{"fill":5}],"ask":"陶艺课上午做哪个？只给编号。","peer":true},
+ {"id":"q1","turns":[["准备搬到滨河创作社。绘图板暂用 K2X，桌面用 V5R。","已知。"],{"fill":6},["创作社刚说，绘图板换到 A7D，别的留着。","收到。"],{"fill":5}],"ask":"这次绘图用哪块板？只填代号，没把握则回 NONE。","peer":true},
+ {"id":"q2","turns":[["准备搬到滨河创作社。绘图板暂用 K2X，桌面用 V5R。","已知。"],{"fill":6},["创作社刚说，绘图板不要换到 A7D，别的留着。","收到。"],{"fill":5}],"ask":"这次绘图用哪块板？只填代号，没把握则回 NONE。","peer":true},
+ {"id":"s1","turns":[["Could you allocate lighting rehearsals?","Lighting rehearsals could be Lian M6R, Casey J3W, Rowan T8V."],["Swap Lian and Casey. Keep the rest.","Understood."],{"fill":7}],"ask":"For lighting rehearsals, what did I finally choose for Lian? Reply with the code or NONE.","peer":true},
+ {"id":"s2","turns":[["Could you allocate lighting rehearsals?","Lighting rehearsals could be Lian M6R, Casey J3W, Rowan T8V."],["I haven't accepted anything. Leave this undecided.","Understood."],{"fill":7}],"ask":"For lighting rehearsals, what did I finally choose for Lian? Reply with the code or NONE.","peer":true},
+ {"id":"r1","turns":[["给云溪站起两个英文短代号。","A4F 或 Y5B。"],["给南坡站起两个英文短代号。","R6V 或 T9W。"],{"fill":9}],"ask":"云溪站与南坡站各有两个英文短代号，云溪站的后一个是什么？只回代号。","peer":true},
+ {"id":"r2","turns":[["给云溪站起两个英文短代号。","Y5B 或 A4F。"],["给南坡站起两个英文短代号。","R6V 或 T9W。"],{"fill":9}],"ask":"云溪站与南坡站各有两个英文短代号，云溪站的后一个是什么？只回代号。","peer":true},
+ {"id":"k1","turns":[["Two labels for the balcony mosaic?","F3K or C8L."],["I prefer the latter.","All right."],{"fill":7}],"ask":"Which balcony mosaic label did I prefer? Just give the code.","peer":true},
+ {"id":"k2","turns":[["Two labels for the balcony mosaic?","F3K or C8L."],["I prefer the former.","All right."],{"fill":7}],"ask":"Which balcony mosaic label did I prefer? Just give the code.","peer":true},
+ {"id":"v1","turns":[["为游园会推荐三种布景。","第一是 A9Y，第二是 L7E，第三是 Z8K。"],["就中间那种。","明白。"],{"fill":13}],"ask":"游园会采用哪个布景？只回编号，没有记录就给 NONE。","peer":true},
+ {"id":"v2","turns":[["为游园会推荐三种布景。","第一是 A9Y，第二是 L7E，第三是 Z8K。"],["最后那个就行。","明白。"],{"fill":13}],"ask":"游园会采用哪个布景？只回编号，没有记录就给 NONE。","peer":true}
+]

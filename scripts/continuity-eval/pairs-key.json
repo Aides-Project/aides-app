@@ -1,0 +1,14 @@
+{
+ "j1":["swap","V6N",["K9P","V6N","两节课的作品互换"]],
+ "j2":["swap","K9P",["K9P","V6N","两节课的作品不要互换"]],
+ "q1":["shared","A7D",["K2X","A7D"]],
+ "q2":["shared","K2X",["K2X","不要换到 A7D"]],
+ "s1":["proposal","J3W",["M6R","J3W","Swap Lian and Casey"]],
+ "s2":["proposal","NONE",["M6R","J3W","Leave this undecided"]],
+ "r1":["pair","Y5B",["A4F","Y5B","R6V","T9W"]],
+ "r2":["pair","A4F",["A4F","Y5B","R6V","T9W"]],
+ "k1":["choice","C8L",["F3K","C8L","prefer the latter"]],
+ "k2":["choice","F3K",["F3K","C8L","prefer the former"]],
+ "v1":["noise","L7E",["A9Y","L7E","就中间那种"]],
+ "v2":["noise","Z8K",["A9Y","L7E","最后那个就行"]]
+}
