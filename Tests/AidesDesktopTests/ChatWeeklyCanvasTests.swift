@@ -1,5 +1,6 @@
 import AidesCore
 import Foundation
+import SwiftUI
 import Testing
 @testable import AidesDesktop
 
@@ -73,5 +74,27 @@ import Testing
             try await Task.sleep(for: .milliseconds(3))
         }
         Issue.record("Canvas timed out")
+    }
+}
+
+extension ChatWeeklyCanvasTests {
+    @Test func narrowPreviewWrapsWithoutStarting() throws {
+        let plan = try #require(WeeklyCanvasPlan(weekday: 35, saturday: 60, sunday: 45))
+        var events = 0
+        func measured(_ width: CGFloat) -> CGSize {
+            let content = VStack {
+                ChatWeeklyCanvasTitle(plan: plan)
+                ChatWeeklyCanvas(plan: plan, active: false) { _, _ in events += 1 }
+            }
+            .environment(\.desktopTypography, DesktopTypography(ui: 20, content: 28))
+            .frame(width: width)
+            .fixedSize(horizontal: false, vertical: true)
+            return NSHostingView(rootView: content).fittingSize
+        }
+        let wide = measured(700)
+        let narrow = measured(220)
+        #expect(wide.height > 0 && narrow.height > wide.height)
+        #expect(narrow.width == 220)
+        #expect(events == 0)
     }
 }
