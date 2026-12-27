@@ -194,8 +194,17 @@ extension ServerState {
     mutating func maintainMemory(_ work: Run) {
         guard let turn = context.summaries[work.id], context.forgotten[turn.user] == nil,
               let request = context.requests[work.id], context.notes[work.id] == nil,
-              automaticAllowed(for: request),
-              let message = app.chats.first(where: { $0.id == turn.chatID })?.messages.first(where: { $0.id == turn.user }),
+              automaticAllowed(for: request) else { return }
+        // The idle pass only runs for the latest eligible completion. A busy
+        // chat can interrupt it indefinitely. Bound its scratch excerpts to
+        // one per chat, without touching legacy summaries or pending reviews.
+        if request.basis?.refiner != nil && context.summaries.count > 1 {
+            for (id, old) in context.summaries where old.chatID == turn.chatID && old.revision < turn.revision &&
+                context.requests[id]?.basis?.refiner != nil {
+                context.summaries[id] = nil
+            }
+        }
+        guard let message = app.chats.first(where: { $0.id == turn.chatID })?.messages.first(where: { $0.id == turn.user }),
               Self.requestsMemory(message.text), message.text.count <= 2000,
               message.text.utf8.count <= 8000, Self.safeNote(message.text) else { return }
         // A summary is not a user-approved value. Never discard the exception
