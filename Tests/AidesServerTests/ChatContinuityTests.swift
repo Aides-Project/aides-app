@@ -6,7 +6,7 @@ import Testing
 
 /// The mock provider echoes the question. Inspect the dispatched context and
 /// durable identities, never the quality of the synthetic answer.
-private struct Conversation {
+struct ContinuityConversation {
     let fixture: OperationFixture
     var service: AidesService { fixture.service }
     var registry: ComponentRegistry { .init(workspace: service.host.directory) }
@@ -29,11 +29,12 @@ private struct Conversation {
         return try session.plan(.reply, model: fixture.model)
     }
 
-    func complete(_ claim: ClaimedReply, _ plan: ContextPlan) async throws {
+    func complete(_ claim: ClaimedReply, _ plan: ContextPlan, answer: String? = nil) async throws {
         let policy = DispatchPolicy(claim: claim, model: fixture.model, plan: plan, registry: registry)
         let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: ModelClient())
-        let result = try await gateway.invoke(policy)
+        let sent = try await gateway.invoke(policy)
+        let result = answer.map { CallResult(id: sent.id, output: .init(text: $0, inputTokens: nil, outputTokens: nil)) } ?? sent
         try await service.store.update { state in
             try policy.validate(state, verifyFiles: false)
             try state.completeReply(claim, model: policy.model, result: result, trace: plan.trace)
@@ -42,10 +43,10 @@ private struct Conversation {
 
     @discardableResult
     func reply(_ question: String, peer: Bool = false, selection: TurnSelection? = nil,
-               file: ChatFileAttachment? = nil) async throws -> DispatchPolicy {
+               file: ChatFileAttachment? = nil, answer: String? = nil) async throws -> DispatchPolicy {
         let claim = try await submit(question, peer: peer, selection: selection, file: file)
         let plan = try await plan(claim)
-        try await complete(claim, plan)
+        try await complete(claim, plan, answer: answer)
         return DispatchPolicy(claim: claim, model: fixture.model, plan: plan, registry: registry)
     }
 }
@@ -85,7 +86,7 @@ struct ChatContinuityTests {
     func acrossWindow(_ scenario: Scenario) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let chat = Conversation(fixture: f)
+        let chat = ContinuityConversation(fixture: f)
         var ids = [UUID: String]()
         var pairs = [[UUID]]()
         let start = ContinuousClock.now
@@ -142,7 +143,7 @@ struct ChatContinuityTests {
     @Test func templateTrimForgetsDiscardedMatches() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let chat = Conversation(fixture: f)
+        let chat = ContinuityConversation(fixture: f)
         let seed = Scenario.match.questions
         let first = try await chat.reply(seed[0])
         for text in seed[1...5] { try await chat.reply(text) }
@@ -167,7 +168,7 @@ struct ChatContinuityTests {
     @Test func cancellationSelectionAndArchive() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let chat = Conversation(fixture: f)
+        let chat = ContinuityConversation(fixture: f)
         let first = try await chat.reply("Alder")
         let cancelled = try await chat.submit("Skipped")
         _ = try await chat.service.cancelTask(cancelled.run.id, deviceID: f.owner)
@@ -190,7 +191,7 @@ extension ChatContinuityTests {
     @Test func rollingWindowTracksDirectDependencies() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let chat = Conversation(fixture: f)
+        let chat = ContinuityConversation(fixture: f)
         let seed = Array(Scenario.match.questions.prefix(7))
         let follow = (101...140).map { String(repeating: "w\($0) ", count: 160) + "." }
         let start = ContinuousClock.now
@@ -241,7 +242,7 @@ extension ChatContinuityTests {
     @Test func revokedOrChangedRootBreaksDescendantsButUnrelatedEditsDoNot() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let chat = Conversation(fixture: f)
+        let chat = ContinuityConversation(fixture: f)
         let questions = Scenario.english.questions
         let first = try await chat.reply(questions[0], peer: true)
         let unrelated = try await chat.reply(questions[1])
@@ -301,7 +302,7 @@ extension ChatContinuityTests {
     @Test func incompleteParentSetCannotKeepOnlyTheStillVisibleCitation() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let chat = Conversation(fixture: f)
+        let chat = ContinuityConversation(fixture: f)
         let questions = Scenario.english.questions
         for text in questions.prefix(8) { try await chat.reply(text) }
         let previous = try await chat.reply(questions[8])
@@ -320,7 +321,7 @@ extension ChatContinuityTests {
     @Test func standingRulesAreStillRequiredThroughIndirectReplay() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let chat = Conversation(fixture: f)
+        let chat = ContinuityConversation(fixture: f)
         let rule = ContextNote(scope: .project(f.project.id), type: .instruction, value: "Be concise.")
         try await chat.service.store.update { state in
             try state.editMemory(.init(state.contextRevision ?? 0, .save(rule)), device: f.owner)
@@ -351,7 +352,7 @@ extension ChatContinuityTests {
     @Test func explicitHistoryLookupRemainsOneTurnAfterAllOptionalContentIsRemoved() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let chat = Conversation(fixture: f)
+        let chat = ContinuityConversation(fixture: f)
         for text in Scenario.match.questions.prefix(6) { try await chat.reply(text) }
         let claim = try await chat.submit("Recall 蓝杉")
         let state = await chat.service.store.snapshot()
