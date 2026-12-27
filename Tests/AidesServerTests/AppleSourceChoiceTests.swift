@@ -156,6 +156,31 @@ struct AppleSourceChoiceTests {
         #expect(throws: (any Error).self) { try fixture.save(raw, ticket: ticket, in: &state) }
     }
 
+    @Test func migrationInvalidatesPreBindingChoiceEvenWithUnchangedRevision() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let fixture = try await AppleSourceFixture(f)
+        var state = await f.service.store.snapshot()
+        let choice = try fixture.choose(fixture.scope, state: &state)
+        let ticket = choice.invocation.id
+        try choice.check(state)
+        #expect(state.bindings?.isEmpty != false)
+        let revision = state.contextRevision
+        state.components.memberPauses = [fixture.area:[
+            fixture.instance.uuidString:.init(paused:true,epoch:UUID())]]
+        try state.migratePausedComponents(registry:fixture.registry)
+        #expect(state.contextRevision == revision)
+        #expect(state.context.appleChoices[ticket] == nil)
+        #expect(throws:(any Error).self) { try choice.check(state) }
+        // Reinserting an old transient record does not grant its selected source.
+        state.context.appleChoices[ticket] = choice
+        #expect(throws:(any Error).self) { try fixture.save(fixture.scope, ticket:ticket, in:&state) }
+        let fresh = try fixture.choose(fixture.scope, state:&state)
+        #expect(fresh.areaEpoch != choice.areaEpoch)
+        let source = try fixture.save(fixture.scope, ticket:fresh.invocation.id, in:&state)
+        #expect(source.id == fresh.invocation.binding)
+    }
+
     @Test func malformedOrOverbroadTargetRepliesCannotBecomeGrants() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

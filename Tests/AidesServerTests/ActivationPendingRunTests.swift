@@ -24,8 +24,24 @@ struct ActivationPendingRunTests {
         }
         switch mode {
         case .wholeArea, .member:
-            fields["action"] = .string(mode == .member ? "componentEnabled" : "areaEnabled")
-            fields["enabled"] = .bool(false)
+            // Exercise the same revocation and post-commit prompt invalidation
+            // as host startup without storing obsolete switches in the live schema.
+            let revoked = try await f.service.store.update { current -> Set<UUID> in
+                if mode == .member {
+                    current.components.memberPauses = [f.binding.area:[
+                        package.storageKey:.init(paused:true,epoch:UUID())]]
+                } else {
+                    current.components.pausedAreas = [f.binding.area]
+                }
+                var operations = Set<UUID>()
+                try current.migratePausedComponents(registry: gateway.registry, revoke: { operations = $0 })
+                current.contextRevision = (current.contextRevision ?? 0) + 1
+                current.context.replyRevision = nil
+                current.revise()
+                return operations
+            }
+            if !revoked.isEmpty { await ServiceApprovals.shared.invalidate(f.service.store, operations: revoked) }
+            return
         case .leave, .uninstall:
             fields["action"] = .string(mode == .leave ? "leave" : "uninstall")
         case .legacyUninstall, .legacyRemove:

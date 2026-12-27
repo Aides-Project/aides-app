@@ -66,6 +66,40 @@ struct FileCopyGrantTests {
         }
     }
 
+    @Test func migrationRetiresBothCopyEndpointsWithoutRetryingDispatchedWrites() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await FileSaveFixture.make(root, grants:["list","read","transfer"])
+        let plan = try await f.copyPlan()
+        let reply = try await f.service.fileCopy(.prepare(plan), device:f.second)
+        let id = try #require(reply.id)
+        let registry = ComponentRegistry(workspace:f.service.host.directory)
+        var state = await f.service.store.snapshot()
+        let grant = try #require(state.lookupCopy(id))
+        let approval = try grant.review(for:f.first).approval
+        var changedEpochOnly = state
+        changedEpochOnly.rotateComponentEpoch(f.page.component, in:f.page.area)
+        #expect(throws:(any Error).self) { try grant.scope.source.check(in:changedEpochOnly, device:f.second) }
+        #expect(throws:(any Error).self) { try grant.scope.target.check(in:changedEpochOnly, device:f.second) }
+        for expected in [FileCopyStatus.expired,.denied,.unknown] {
+            if expected == .denied { try state.authorizeCopy(grant,device:f.first,approval:approval) }
+            if expected == .unknown { try state.startCopyWrite(grant,approver:f.first) }
+            var migrated = state
+            migrated.components.memberPauses = [f.page.area:[
+                f.page.component:.init(paused:true,epoch:UUID())]]
+            try migrated.migratePausedComponents(registry:registry)
+            #expect(migrated.components.fileCopies?[id]?.status == expected)
+            #expect(migrated.components.fileCopies?[id]?.step == nil)
+            #expect(migrated.context.fileLocationTickets.isEmpty && migrated.lookupCopy(id) == nil)
+            #expect(migrated.pendingCopies(area:f.page.area, project:nil).isEmpty)
+            #expect(throws:(any Error).self) { try migrated.authorizeCopy(grant,device:f.first,approval:approval) }
+            #expect(throws:(any Error).self) { try migrated.startCopyWrite(grant,approver:f.first) }
+            #expect(try !migrated.migratePausedComponents(registry:registry))
+            #expect(migrated.components.fileCopies?[id]?.status == expected)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath:f.output.path).isEmpty)
+    }
+
     @Test func accountWithdrawalClearsPendingAndDispatchedProposals() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }

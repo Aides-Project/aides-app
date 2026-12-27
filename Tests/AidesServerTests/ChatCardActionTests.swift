@@ -50,7 +50,7 @@ struct ChatCardActionTests {
     #if DEBUG
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TASKS_ZIP"] != nil),
           arguments: ["confirm", "deny", "rename", "complete", "disable", "revoke", "peer", "wire",
-                      "pauseAndResume", "removeSource", "leaveAndRejoin", "uninstall"])
+                      "migrateLegacyPause", "removeSource", "leaveAndRejoin", "uninstall"])
     func installedTaskRow(_ scenario: String) async throws {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_TASKS_ZIP"])
         let archive = try Data(contentsOf: URL(fileURLWithPath: path))
@@ -173,7 +173,7 @@ struct ChatCardActionTests {
         #expect(projectFeed["items"]?.list.first?["id"] == .id(key))
         let completed = Self.row("B", status: "done", version: 2)
         switch scenario {
-        case "pauseAndResume", "removeSource", "leaveAndRejoin", "uninstall":
+        case "migrateLegacyPause", "removeSource", "leaveAndRejoin", "uninstall":
             let gateway = OperationGateway(registry: registry)
             let workspace = try #require(state.workspaceID)
             func change(_ action: String, _ fields: [String: CJ]) async throws {
@@ -183,14 +183,17 @@ struct ChatCardActionTests {
                 _ = try await gateway.manage(.object(request), device: f.owner, service: service)
             }
             switch scenario {
-            case "pauseAndResume":
-                for enabled in [false, true] {
-                    try await change("areaEnabled", ["area": .id(area), "workspaceID": .id(workspace),
-                                                     "enabled": .bool(enabled)])
-                    let snapshot = await latest()
-                    #expect(snapshot.componentsEnabled(area) == enabled && snapshot.componentsEnabled(other.id))
-                    #expect(throws: (any Error).self) { try snapshot.chatCard(task: task, id: id, device: f.peer) }
+            case "migrateLegacyPause":
+                try await service.store.update { current in
+                    current.components.pausedAreas = [area]
+                    try current.migratePausedComponents(registry: registry)
+                    current.contextRevision = (current.contextRevision ?? 0) + 1
+                    current.revise()
                 }
+                let snapshot = await latest()
+                #expect(throws: (any Error).self) { try snapshot.activeBinding(binding) }
+                #expect(snapshot.bindings?.contains { $0.area == other.id && $0.enabled } == true)
+                #expect(throws: (any Error).self) { try snapshot.chatCard(task: task, id: id, device: f.peer) }
             case "leaveAndRejoin":
                 let generation = try #require(state.installed?[card.installation.uuidString]?.generation)
                 for action in ["leave", "join"] {
