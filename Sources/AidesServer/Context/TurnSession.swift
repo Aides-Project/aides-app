@@ -254,10 +254,18 @@ struct TurnSession: Sendable {
         let asks = question.range(of: "核对|查阅|对照|规范|参考|检索|根据|要求|标准|review|compare|check|verify|according to|look up|[?？]",
                                   options: [.regularExpression, .caseInsensitive]) != nil
         if workspaceAvailable {
-            let personal = question.range(of: #"工作区|领域|报销|账单|发票|日程|安排|会议|待办|计划|记录|资料|查找|搜索|搜一下|有哪些|\b(workspace|my|our|find|meeting|calendar|schedule|reimbursements?|expenses?|records?|tasks?)\b"#,
+            // A personal noun or pronoun may simply introduce a progress
+            // update. Require retrieval intent or a question as well. Keep
+            // explicit scopes, approved cloud discovery and active reads.
+            let personal = question.range(of: #"报销|账单|发票|日程|安排|会议|待办|计划|记录|资料|\b(my|our|meeting|calendar|schedule|reimbursements?|expenses?|records?|tasks?)\b"#,
                                           options: [.regularExpression, .caseInsensitive]) != nil
+            let explicit = question.range(of: #"工作区|领域|查找|搜索|搜一下|有哪些|\b(workspace|find)\b"#,
+                                          options: [.regularExpression, .caseInsensitive]) != nil
+            let inquiry = personal && (!local || asks || question.range(
+                of: #"什么|哪[些个天]|多少|几[个点场]|有没有|列出|查看|找一下|\b(what|where|which|when|show|list|search|how many|do I|are there)\b"#,
+                options: [.regularExpression, .caseInsensitive]) != nil)
             if !workspaceHandles.isEmpty || namedAreas.contains(where: { $0.id != request.scope.areaID }) ||
-                recalls || personal { return true }
+                recalls || explicit || inquiry { return true }
         }
         if hasSources && (recalls || asks || !base.attachments.isEmpty) { return true }
         let relevant = (available && catalog.operations.contains { rank($0.searchable) > 0 })
