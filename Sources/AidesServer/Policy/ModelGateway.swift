@@ -67,6 +67,14 @@ struct ModelGateway: Sendable {
                 try state.reserveCall(id, for: policy.claim, purpose: purpose, modelID: model.id,
                                       reviewing: purpose == .review ? policy.plan.purpose : nil)
                 state.context.calls[id]?.dispatchedAt = .now
+                // Only an in-flight plain local reply may be replaced by
+                // a single combined reply. Never infer this on recovery.
+                if purpose == .reply, model.kind.isLocal, policy.plan.sideQuestionID == nil,
+                   policy.plan.presentationOffer == nil, policy.plan.chartClarification == nil,
+                   !policy.plan.checksPlainTotal, policy.plan.canvasInput == nil,
+                   !policy.plan.dependencies.mail, !policy.plan.dependencies.deviceOperation {
+                    state.context.calls[id]?.allowsCombinedQuestion = true
+                }
             }
         }
         let output: ModelOutput
