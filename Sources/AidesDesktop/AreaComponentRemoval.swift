@@ -57,10 +57,22 @@ struct AreaComponentRemoval {
             let bindings = client.bindings.filter { $0.text("installation") == item.fieldID }
             let grants = Set(bindings.map(\.fieldID))
             let rules = client.rules.filter { grants.contains($0.text("binding")) }
-            let names = Set(bindings.map { client.entryTitle($0) }.filter { !$0.isEmpty }).sorted()
-            if !names.isEmpty {
-                lines.append(ccText("Access to remove: ", "将移除的访问权限：") +
-                    names.formatted(.list(type: .and).locale(L10n.locale)))
+            if !bindings.isEmpty {
+                lines.append(ccText("Access to remove (\(bindings.count))", "将移除 \(bindings.count) 项访问权限"))
+                for binding in bindings {
+                    let entry = client.entryTitle(binding)
+                    let selected = Set(binding.strings("operations"))
+                    let definitions = item["connectors"]?[binding.text("entry")]?.items("operations") ?? []
+                    let actions = definitions.compactMap { operation -> String? in
+                        guard selected.contains(operation.fieldID), !operation.text("name").isEmpty else { return nil }
+                        return item.componentCopy.resolve(operation.fieldName)
+                    }
+                    let permissions = actions.count == selected.count
+                        ? actions.formatted(.list(type: .and).locale(L10n.locale))
+                        : ccText("All \(selected.count) configured actions", "全部 \(selected.count) 项已配置操作")
+                    let label = [entry, permissions].filter { !$0.isEmpty }.joined(separator: ccText(": ", "："))
+                    if !label.isEmpty { lines.append(label) }
+                }
             }
             if !rules.isEmpty {
                 let titles = rules.map { $0.text("name") }.filter { !$0.isEmpty }.sorted()

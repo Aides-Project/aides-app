@@ -28,15 +28,21 @@ private final class RemovalFixture {
                 let item: ComponentJSON = .object([
                     "id": .string(installation), "generation": .string(generation),
                     "manifest": .object(["name": .string("Mail")]), "invalid": .bool(true),
-                    "memberAreas": .array(areas.map { .string($0.uuidString) })
+                    "memberAreas": .array(areas.map { .string($0.uuidString) }),
+                    "connectors": .object(["mail": .object(["operations": .array([
+                        .object(["id": .string("read"), "name": .string("Read messages")]),
+                        .object(["id": .string("send"), "name": .string("Send messages")])
+                    ])])])
                 ])
                 let grant: ComponentJSON = .object(["id": .string(binding), "installation": .string(installation),
-                                                    "area": .string(area.id.uuidString)])
+                                                    "area": .string(area.id.uuidString), "entry": .string("mail"),
+                                                    "name": .string("Fixture inbox"), "operations": .array([.string("read")])])
                 return .object([
                     "revision": .number(Double(revision)), "workspaceID": .string(workspace.uuidString),
                     "memberships": .bool(true), "areaEnabled": .bool(false), "installations": .array([item]),
                     "bindings": .array(joined ? [grant] : []),
-                    "rules": .array([.object(["binding": .string(binding)]), .object(["binding": .string("other")])])
+                    "rules": .array([.object(["binding": .string(binding), "name": .string("Morning digest")]),
+                                     .object(["binding": .string("other"), "name": .string("Other rule")])])
                 ])
             }
             writes.append(payload)
@@ -68,7 +74,12 @@ private final class RemovalFixture {
         #expect(request.summary.contains("Design"))
         #expect(request.summary.contains("Mail"))
         #expect(request.summary.contains("Test Mac"))
-        #expect(request.summary.contains("1"))
+        #expect(request.summary.contains("Fixture inbox"))
+        #expect(request.summary.contains("Read messages"))
+        #expect(!request.summary.contains("Send messages"))
+        #expect(request.summary.contains("Morning digest"))
+        #expect(!request.summary.contains("Other rule"))
+        #expect(AreaComponentRemoval.label(area: f.area.name).contains("Design"))
         #expect(!request.summary.contains("·"))
         #expect(f.writes.isEmpty)
         try await request.perform(client: client, area: f.area, host: f.host)
