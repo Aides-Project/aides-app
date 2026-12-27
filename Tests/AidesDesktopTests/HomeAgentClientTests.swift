@@ -391,6 +391,26 @@ struct HomeAgentClientTests {
         #expect(peer.claims == 0)
     }
 
+    @Test func overviewTurnsCannotOutliveAnyOfTheirReferencedItems() async throws {
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
+        peer.state.settings.notifications = false
+        let item = peer.state.items[0]
+        var reply = HomeAgentConversation.Turn(question: "What needs me?", answer: "A protected overview")
+        // Empty positions refer to standalone tasks, not missing items.
+        reply.itemVersions = ["", item.version]
+        var overview = HomeAgentConversation()
+        overview.turns = [reply]
+        let ordinary = HomeAgentConversation()
+        peer.state.conversations = [overview, ordinary]
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { home.snapshot?.conversations == [overview, ordinary] }
+        peer.state.items[0].expiresAt = .distantPast
+        peer.advance()
+        await home.refresh()
+        #expect(home.snapshot?.conversations == [ordinary])
+    }
+
     @Test func malformedWorkspaceIsRejectedAndLoadCanRecover() async throws {
         let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         let valid = peer.state
