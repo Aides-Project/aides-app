@@ -145,6 +145,17 @@ struct WorkspaceOriginalReadTests {
         }
         let agentSource = try await search("Voucher", .run(request))
         #expect(agentSource == source && agentSource.binding == binding)
+        // Even a valid signed page reference must stay outside the named
+        // original. Neither broadening the query nor reading an old hit works.
+        let all = WorkspaceSearchRequest(workspace:workspace,draft:draft,query:".txt")
+        let listing = try await gateway.searchWorkspace(all, caller:.run(request), in:state,
+                                                         host:service.host,store:service.store)
+        #expect(listing.hits.map(\.source) == [source])
+        await #expect(throws:(any Error).self) {
+            try await gateway.readWorkspace(blocked,caller:.run(request),in:state,
+                                            host:service.host,store:service.store)
+        }
+        #expect(request.basis?.operationGrants == nil && request.basis?.documents.isEmpty == true)
         let summary = try await gateway.readWorkspace(agentSource, caller: .run(request), in: state,
                                                        host: service.host, store: service.store)
         #expect(summary.contains("Voucher.txt") && !summary.contains("private preview"))
