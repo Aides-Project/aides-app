@@ -170,4 +170,57 @@ struct QueuedProjectEditTests {
         #expect(state.runs.count == 1 && state.app.chats.first?.messages.count == 1)
         #expect(state.chatState(for: f.peer).chatFollowUps.isEmpty)
     }
+
+    @Test func steeringAWaitingDirectoryRequiresANewReviewBeforeAnyWrite() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await bind(f)
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        let parent = try await chat.submit("Suggest a title.")
+        let queued = try await submit(queue(f, after: parent), in: f)
+        let id = try #require(queued.chatFollowUps.first?.queuedTaskID)
+        try await chat.complete(parent, chat.plan(parent), answer: "Summer")
+        let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
+                                   localModels: f.service.localModels, client: ModelClient())
+        func advance() async throws -> ClaimedReply {
+            let claim = try #require(try await store.claimQueuedReply())
+            try #require(claim.run.id == id)
+            let status = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                                            registry: chat.registry, useLoop: true).run()
+            let result = await store.snapshot()
+            try #require(status == .waiting && result.runs.last?.error == "projectEditApproval")
+            return claim
+        }
+        func approval(_ path: String) async throws -> ProjectEditReviewRequest {
+            let pending = try await store.routedEditResult(id, device: f.owner).summary
+            try #require(pending.reviews.count == 1)
+            let review = try #require(pending.reviews.first)
+            let row = try #require(pending.files.first { review.selected.contains($0.id) })
+            try #require(row.directoryPaths == ["reading", "reading/" + path])
+            return .init(revision: pending.revision, id: review.id,
+                         fingerprint: review.fingerprint, sequence: review.sequence, selected: review.selected)
+        }
+        let first = try await advance()
+        let stale = try await approval("weekly")
+        let note = try await ChatProjection.$projectEditEnabled.withValue(true) {
+            try await f.sendFollowUp(to: first, mode: .steer, "改为创建 reading/monthly", by: f.owner)
+        }
+        #expect(note.taskID == id)
+        await #expect(throws: (any Error).self) {
+            try await store.routedEditResult(id, device: f.peer, command: .decide(stale))
+        }
+        let root = f.folder.appending(path: "reading")
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+        _ = try await advance()
+        let fresh = try await approval("monthly")
+        #expect(fresh.fingerprint != stale.fingerprint)
+        await #expect(throws: (any Error).self) {
+            try await store.routedEditResult(id, device: f.peer, command: .decide(stale))
+        }
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+        let result = try await store.routedEditResult(id, device: f.peer, command: .decide(fresh)).summary
+        #expect(result.files.filter { $0.status == .verified }.map(\.name) == ["reading/monthly"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == ["monthly"])
+    }
 }
