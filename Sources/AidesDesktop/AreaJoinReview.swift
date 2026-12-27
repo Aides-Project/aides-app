@@ -24,6 +24,7 @@ struct AreaJoinReview: View {
     @ViewState private var dirty = false
     @ViewState private var blocked = false
     @ViewState private var discard: Bool?
+    @ViewState private var visible = false
     @ViewState private var completed = false
     @ViewState private var access: Access?
 
@@ -57,7 +58,7 @@ struct AreaJoinReview: View {
 
     private var completion: AreaJoinCompletion {
         AreaJoinCompletion { receipt, target in
-            guard !completed, action?.verified(receipt, for: target) == true else { return }
+            guard visible, !completed, action?.verified(receipt, for: target) == true else { return }
             completed = true
             added()
         }
@@ -114,6 +115,8 @@ struct AreaJoinReview: View {
             .padding(16)
         }
         .buttonStyle(.desktopFlat)
+        .onAppear { visible = true }
+        .onDisappear { visible = false }
         .onPreferenceChange(ActivationFooterKey.self) { primary = $0 }
         .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $discard) { _ in close() }
         .task(id: stamp) {

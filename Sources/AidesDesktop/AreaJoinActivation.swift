@@ -89,6 +89,7 @@ struct AreaComponentActivation {
     /// bindings and datasets against the freshly read catalog.
     func verified(_ receipt: ComponentJSON, for target: ComponentSetupTarget) -> Bool {
         guard self.target == target, let item = current, client.isMember(item),
+              receipt["activationVersion"] == .number(1), UUID(uuidString: receipt.text("requestID")) != nil,
               receipt["workspaceID"] == host, receipt["area"] == .string(areaID.uuidString),
               receipt["installation"] == item["id"], receipt["generation"] == item["generation"],
               let revision = receipt["revision"]?.intValue, let latest = client.revision,
