@@ -19,11 +19,48 @@ protocol WorkspaceSearchAdapter: Sendable {
     func allows(_ source: WorkspaceSource, frozen: [String: String], in state: ServerState) -> Bool
 }
 
+/// Keep the original byte representation for issued fingerprints, model
+/// evidence and matching. Only the authenticated page sees separate lines.
+/// Never infer field boundaries from punctuation in user or service text.
+struct WorkspaceSearchFields: Sendable {
+    let canonical: String
+    let lines: String
+
+    init(_ values: [String]) {
+        canonical = values.joined(separator: " · ")
+        lines = values.joined(separator: "\n")
+    }
+
+    init(verbatim text: String) {
+        canonical = text
+        lines = text
+    }
+}
+
 struct WorkspaceCandidate: Sendable {
     let source: WorkspaceSource
     let title: String
-    let excerpt: String
+    let fields: WorkspaceSearchFields
     var score: Int = 0
+    var excerpt: String { fields.canonical }
+    var pageExcerpt: String { fields.lines }
+}
+
+extension WorkspaceCandidate {
+    init(source: WorkspaceSource, title: String, excerpt: String, score: Int = 0) {
+        self.init(source: source, title: title, fields: .init(verbatim: excerpt), score: score)
+    }
+
+    func preview(forPage: Bool) throws -> String {
+        func content(_ value: String) -> String {
+            [title, value].filter { !$0.isEmpty }.joined(separator: "\n")
+        }
+        let original = content(excerpt)
+        guard forPage, pageExcerpt != excerpt else { return original }
+        // The gateway will check the displayed text too.
+        try CloudBoundary.validate(original, local: true)
+        return content(pageExcerpt)
+    }
 }
 
 struct WorkspaceCandidates: Sendable {

@@ -206,10 +206,14 @@ private enum WorkspaceResults {
                 guard let frozen = request.basis?.workspaceRead?.frozen(for: adapter),
                       adapter.allows(source, frozen: frozen, in: state) else { continue }
             }
-            let level = CloudBoundary.classify(candidate.title + "\n" + candidate.excerpt)
+            let excerpt = reader.request == nil ? candidate.pageExcerpt : candidate.excerpt
+            var level = CloudBoundary.classify(candidate.title + "\n" + candidate.excerpt)
+            if excerpt != candidate.excerpt {
+                level = CloudBoundary.classify(candidate.title + "\n" + excerpt, inherited: level)
+            }
             guard level != .credential, level == .ordinary || (reader.local && source.localOnly) else { continue }
             let hit = WorkspaceSearchHit(source: try auth.issue(source), title: prefix(candidate.title, bytes: 256),
-                                         excerpt: reader.handoff == nil ? prefix(candidate.excerpt, bytes: 1024) : "")
+                                         excerpt: reader.handoff == nil ? prefix(excerpt, bytes: 1024) : "")
             let rank = Ranked(priority: priority(source, in: reader.scope), score: candidate.score, hit: hit)
             if let prior = visible[source], !Ranked.ordered(rank, prior) { continue }
             visible[source] = rank

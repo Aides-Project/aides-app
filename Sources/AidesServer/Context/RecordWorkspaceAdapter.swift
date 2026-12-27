@@ -23,14 +23,14 @@ struct RecordWorkspaceAdapter: WorkspaceSearchAdapter {
         guard level != .credential else { return nil }
         // automationProjection without a device deliberately excludes private
         // results. Allowlist again: schedule, input and targets are not summaries.
-        let body = "\(status) · \(rule.spent)/\(rule.budget)"
+        let fields = WorkspaceSearchFields([status, "\(rule.spent)/\(rule.budget)"])
         let epoch = state.componentEpoch(binding)?.uuidString ?? ""
-        guard let fingerprint = try? TaskBasis.fingerprint([rule.name, body, rule.lock, epoch,
+        guard let fingerprint = try? TaskBasis.fingerprint([rule.name, fields.canonical, rule.lock, epoch,
             String(rule.version), TaskBasis.fingerprint(binding)]) else { return nil }
         let source = WorkspaceSource(workspace: rule.workspace, area: binding.area, kind: .rule,
             id: id, version: rule.version, fingerprint: fingerprint, binding: binding.id,
             generation: binding.generation, localOnly: level != .ordinary)
-        return WorkspaceCandidate(source: source, title: rule.name, excerpt: body)
+        return WorkspaceCandidate(source: source, title: rule.name, fields: fields)
     }
 
     private func run(_ task: Run, chat: Chat, in state: ServerState) -> WorkspaceCandidate? {
@@ -44,14 +44,14 @@ struct RecordWorkspaceAdapter: WorkspaceSearchAdapter {
         // The public summary supplies a fixed title and safe failure text even
         // if the provider's original error contained credentials.
         let summary = task.summary()
-        let body = [summary.status.rawValue, summary.error].compactMap { $0 }.joined(separator: " · ")
-        guard let fingerprint = try? TaskBasis.fingerprint([summary.title, body, task.id.uuidString,
+        let fields = WorkspaceSearchFields([summary.status.rawValue, summary.error].compactMap { $0 })
+        guard let fingerprint = try? TaskBasis.fingerprint([summary.title, fields.canonical, task.id.uuidString,
             chat.id.uuidString, scope.areaID?.uuidString ?? "", scope.projectID?.uuidString ?? "",
             TaskBasis.fingerprint(summary.updatedAt)]) else { return nil }
         let source = WorkspaceSource(workspace: scope.workspaceID, area: scope.areaID, project: scope.projectID,
             chat: chat.id, kind: .run, id: task.id, version: state.context.traces[task.id]?.completedAtRevision ?? 0,
             fingerprint: fingerprint, localOnly: true)
-        return WorkspaceCandidate(source: source, title: summary.title, excerpt: body)
+        return WorkspaceCandidate(source: source, title: summary.title, fields: fields)
     }
 
     private func summary(_ source: WorkspaceSource, in state: ServerState) -> WorkspaceCandidate? {
@@ -151,14 +151,14 @@ struct RecordWorkspaceAdapter: WorkspaceSearchAdapter {
         return result
     }
 
-    private func resolve(_ source: WorkspaceSource, in state: ServerState) throws -> String {
+    private func resolve(_ source: WorkspaceSource, in state: ServerState, forPage: Bool = false) throws -> String {
         if source.kind == .record {
             return try RecordDatasetSearch(source.id, in: state).resolve(source).body
         }
         guard let found = summary(source, in: state), found.source == source.unsigned else {
             throw RecordDatasetSearch.stale
         }
-        return found.title + "\n" + found.excerpt
+        return try found.preview(forPage: forPage)
     }
 
     func read(_ source: WorkspaceSource, access: WorkspaceReadAccess) async throws -> String {
@@ -169,7 +169,7 @@ struct RecordWorkspaceAdapter: WorkspaceSearchAdapter {
         if let frozen = access.frozen, !allows(source, frozen: frozen, in: access.state) {
             throw RecordDatasetSearch.stale
         }
-        return try resolve(source, in: access.state)
+        return try resolve(source, in: access.state, forPage: access.request == nil)
     }
 
     func validate(_ source: WorkspaceSource, in state: ServerState) throws {

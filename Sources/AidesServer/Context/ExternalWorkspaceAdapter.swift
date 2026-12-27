@@ -124,7 +124,7 @@ struct ExternalWorkspaceAdapter: WorkspaceSearchAdapter {
                 try? grant.project($0, index: index, resource: resource)
             }.filter { $0.source.id == source.id }
             guard rows.count == 1, let hit = rows.first, hit.source == source.unsigned else { break }
-            return [hit.title, hit.excerpt].filter { !$0.isEmpty }.joined(separator: "\n")
+            return try hit.preview(forPage: access.request == nil)
         }
         throw StorageError("The external item changed. Search again.")
     }
@@ -196,7 +196,7 @@ extension ExternalWorkspaceGrant {
         }
         guard !object.isEmpty, !revision.isEmpty, !title.isEmpty else { throw ComponentAdapterError.invalid }
         let details = fields.compactMap { row[$0]?.stringValue }.filter { !$0.isEmpty }
-        let excerpt = details.joined(separator: " · ")
+        let summary = WorkspaceSearchFields(details)
         var level: CloudBoundary.Level = canForward ? .ordinary : .localOnly
         for (key, field) in row.objectValue ?? [:] {
             // Authenticated transport pins are never content or displayed.
@@ -204,17 +204,17 @@ extension ExternalWorkspaceGrant {
                   let value = field.stringValue else { continue }
             level = CloudBoundary.classify(value, field: key, inherited: level)
         }
-        guard level != .credential, [title, excerpt].allSatisfy({
+        guard level != .credential, ([title] + details).allSatisfy({
             !$0.hasPrefix("/") && !$0.hasPrefix("~/") && !$0.localizedCaseInsensitiveContains("file://") &&
             !$0.contains("/Users/") && !$0.contains("/private/") && !$0.contains("\n")
         }) else { throw ComponentAdapterError.denied }
         let key = try identity(object: object, revision: revision, resource: resource)
-        let digest = profile.mail ? key.digest : try TaskBasis.fingerprint([key.digest, title, excerpt])
+        let digest = profile.mail ? key.digest : try TaskBasis.fingerprint([key.digest, title, summary.canonical])
         let source = WorkspaceSource(workspace: workspace, area: binding.area, project: page.projects.first,
             kind: .external, id: key.id, version: key.version,
             position: try position(resource, unread: row["unread"] == .bool(true)), fingerprint: digest,
             binding: binding.id, generation: binding.generation, account: account, device: device,
             localOnly: level != .ordinary)
-        return WorkspaceCandidate(source: source, title: title, excerpt: excerpt)
+        return WorkspaceCandidate(source: source, title: title, fields: summary)
     }
 }
