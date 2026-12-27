@@ -63,7 +63,7 @@ struct WorkspaceSync {
                 if event.sequence - 1 > previous {
                     for item in repairs[event.taskID] ?? [] where item.sequence > previous && item.sequence < event.sequence {
                         guard item.taskID == event.taskID else { throw Repair.bootstrap }
-                        try next.record(item)
+                        try next.record(item, in: state)
                         events.append(item)
                     }
                     let after = next.progress[event.taskID]?.sequence ?? 0
@@ -71,7 +71,7 @@ struct WorkspaceSync {
                         throw Repair.gap(task: event.taskID, after: after, through: event.sequence - 1)
                     }
                 }
-                try next.record(event)
+                try next.record(event, in: state)
                 events.append(event)
             }
         }
@@ -82,7 +82,7 @@ struct WorkspaceSync {
         return Merge(sync: next, state: state.revision > current.revision ? state : nil, events: events)
     }
 
-    private mutating func record(_ item: TaskProgress) throws {
+    private mutating func record(_ item: TaskProgress, in state: AppState) throws {
         guard item.workspaceID == cursor.workspaceID, item.sequence > 0,
               item.sequence - 1 == (progress[item.taskID]?.sequence ?? 0) else { throw Repair.bootstrap }
         if let previous = progress[item.taskID] {
@@ -91,8 +91,8 @@ struct WorkspaceSync {
             if previous.status == .running && item.attemptID != previous.attemptID { throw Repair.bootstrap }
         }
         progress[item.taskID] = item
-        if item.status == .completed && item.sequence <= 3 {
-            // A direct queued → started → completed reply has no steps to inspect.
+        if !item.needsProgressRow(hasOperations: false),
+           !state.tasks.contains(where: { $0.id == item.taskID && $0.hasOperations == true }) {
             origins[item.taskID] = nil
         } else if origins[item.taskID] == nil {
             origins[item.taskID] = item.originMessageID

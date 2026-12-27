@@ -15,12 +15,13 @@ extension AidesService {
                 return item
             }
             var archived: [UUID: UUID] = [:]
-            let visible = Dictionary(uniqueKeysWithValues: state.runs.filter { $0.status.isTerminal }.map { ($0.id, $0.inputMessageID) })
+            let visible = Dictionary(uniqueKeysWithValues: state.runs.filter { $0.status.isTerminal }.map { ($0.id, $0) })
             if !visible.isEmpty {
                 for bytes in try tx.rows("SELECT payload FROM sync_v1_summary") {
                     let item = try ledger.decoder.decode(TaskSummary.self, from: bytes).display
-                    if visible[item.taskID] == item.originMessageID, item.workspaceID == cursor.workspaceID,
-                       item.status != .completed || item.sequence > 3 {
+                    if let run = visible[item.taskID], run.inputMessageID == item.originMessageID,
+                       run.chatID == item.chatID, run.status == item.status, item.workspaceID == cursor.workspaceID,
+                       item.needsProgressRow(hasOperations: run.summary().hasOperations == true) {
                         archived[item.taskID] = item.originMessageID
                     }
                 }
