@@ -216,4 +216,34 @@ struct ProjectEditRecoveryTests {
         let recovery = f.folder.appending(path: "Projects/.aides-edit-recovery")
         #expect(!FileManager.default.fileExists(atPath: recovery.path))
     }
+
+    @Test func periodicJournalCleanupChecksIndexIntegrityBeforeDeleting() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let id = UUID(), origin = Date.now.addingTimeInterval(-90_000)
+        let folder = try f.vault.reserve(operation: UUID(), item: id, root: f.project, bytes: 1, now: origin)
+        let pin = try f.install(Data([65]), id, in: folder)
+        _ = try f.vault.verify(item: id, saved: pin, at: origin)
+        let gateway = OperationGateway(registry: .init(workspace: f.folder))
+        try ProjectEditJournal.access(directory: f.folder, workspace: f.workspace, create: true) { journal in
+            let name = "retention-v1.index"
+            let original = try ProjectEditJournal.access(
+                directory: f.folder, workspace: f.workspace, create: false, section: .recovery
+            ) { index in
+                let bytes = try #require(try index.readData(name))
+                var corrupt = bytes
+                corrupt[corrupt.count - 1] ^= 1
+                try index.saveData(corrupt, name: name, inserting: false)
+                return bytes
+            }
+            #expect(throws: (any Error).self) { try journal.purgeExpired(using: gateway) }
+            #expect(try pin.chunk(0..<1, recovery: true) == Data([65]))
+            try ProjectEditJournal.access(directory: f.folder, workspace: f.workspace,
+                                          create: false, section: .recovery) { index in
+                try index.saveData(try #require(original), name: name, inserting: false)
+            }
+            try journal.purgeExpired(using: gateway)
+            #expect(!FileManager.default.fileExists(atPath: folder.root.path))
+        }
+    }
 }

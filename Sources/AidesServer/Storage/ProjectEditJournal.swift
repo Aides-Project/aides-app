@@ -218,5 +218,11 @@ struct ProjectEditJournal {
                 _ = unlinkat(folder, entry.name, 0)
             } catch { continue }
         }
+        // The same exclusive lease protects reconciliation, inverse swaps
+        // and both expiry indexes. A failed dispatch-ledger read must never
+        // look like an empty set of in-flight operations.
+        let vault = ProjectEditRecovery(directory: gateway.registry.workspace, workspace: workspace)
+        try vault.purgeExpired(now: now, holding: unresolvedEditItems())
+        try purgeBatches(now: now)
     }
 }

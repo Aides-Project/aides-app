@@ -13,7 +13,7 @@ struct ProjectEditRecovery {
     private let headroom: UInt64
     private static let lifetime: TimeInterval = 24 * 60 * 60
     private static let itemLimit = 2_048
-    private static let indexName = "retention-v1.json"
+    private static let indexName = "retention-v1.index"
     private static let invalid = StorageError("Project edit recovery cannot be verified.")
     private static let full = StorageError("Not enough space to retain the project edit.")
 
@@ -57,7 +57,16 @@ struct ProjectEditRecovery {
         try ProjectEditJournal.access(directory: directory, workspace: workspace, create: create,
                                       section: .recovery) { journal in
             let bytes = try journal.readData(Self.indexName, limit: 8 << 20)
-            let current = try bytes.map { try JSONDecoder().decode(Index.self, from: $0) } ?? Index(workspace: workspace)
+            let current: Index
+            if let bytes {
+                let payload = bytes.dropLast(SHA256.Digest.byteCount)
+                guard bytes.suffix(SHA256.Digest.byteCount).elementsEqual(SHA256.hash(data: payload)) else {
+                    throw Self.invalid
+                }
+                current = try JSONDecoder().decode(Index.self, from: payload)
+            } else {
+                current = Index(workspace: workspace)
+            }
             guard current.format == 1, current.workspace == workspace, current.entries.count <= Self.itemLimit,
                   current.entries.values.allSatisfy({
                       (0...ProjectEditBudget.hardTotalBytes).contains($0.bytes) &&
@@ -66,8 +75,9 @@ struct ProjectEditRecovery {
             var updated = current
             let result = try body(&updated)
             if current != updated {
-                try journal.saveData(JSONEncoder().encode(updated), name: Self.indexName,
-                                     inserting: bytes == nil, limit: 8 << 20)
+                var payload = try JSONEncoder().encode(updated)
+                payload.append(contentsOf: SHA256.hash(data: payload))
+                try journal.saveData(payload, name: Self.indexName, inserting: bytes == nil, limit: 8 << 20)
             }
             return result
         }
