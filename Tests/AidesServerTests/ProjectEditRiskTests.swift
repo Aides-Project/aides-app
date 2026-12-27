@@ -52,4 +52,46 @@ struct ProjectEditRiskTests {
             try ProjectEditChoice.validate([.init(kind: .create, name: "large.txt", text: over)])
         }
     }
+
+    @Test func buildInputsAndCredentialVariantsAreNotOrdinaryProjectFiles() {
+        let summary = item(nil, "ready", name: "README.md")
+        for path in ["Directory.Build.targets", "Directory.Build.props", "Directory.Packages.props",
+                     "src/Tool.csproj", "CMakePresets.json", "CMakeUserPresets.json", "composer.json",
+                     "build.xml", "BUILD.bazel", "WORKSPACE", "sub/defs.bzl", "meson.build", "build.ninja",
+                     "makefile.local", "buildSrc/src/Main.kt", "settings.gradle.kts", "AGENTS.override.md",
+                     "dev/Review.instructions.md", "tools/ＢＵＩＬＤ.bazel"] {
+            #expect(ProjectEditRiskPolicy.target(path) == .review, "\(path)")
+            #expect(ProjectEditRiskPolicy.risk([summary, item(nil, "{}", name: path)]) == .review, "\(path)")
+        }
+        for path in ["client-secrets.json", "client_secret_123.apps.googleusercontent.com.json",
+                     "auth/CLIENT.SECRETS.test.json", "clientSecrets.json", "client-ｓｅｃｒｅｔｓ.json",
+                     "server-credentials.json", "serviceAccountKey.json", "keys/Api-Keys.prod.json",
+                     "access-token.dev.json", "private_key.pem.backup", "AuthKey_Test.p8", "signing.jks",
+                     "hooks/client-secrets.json", "client-secrets/report.md"] {
+            #expect(ProjectEditRiskPolicy.target(path) == .blocked, "\(path)")
+            #expect(ProjectEditRiskPolicy.risk([summary, item(nil, "{}", name: path)]) == .blocked, "\(path)")
+        }
+        for path in ["src/Tokenizer.swift", "docs/secretary.md", "reading/weekly.py", "tests/test_weekly.py"] {
+            #expect(ProjectEditRiskPolicy.target(path) == .ordinary, "\(path)")
+        }
+    }
+
+    @Test func directGrantStillWaitsBeforeCreatingBuildInputs() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let names = ["Directory.Build.targets", "Directory.Build.props", "CMakePresets.json", "composer.json",
+                     "build.xml", "BUILD.bazel"]
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create " + names.joined(separator: ", "))
+        let commands = try names.map { try tool.edit($0, "{}", new: true) }
+        await #expect(throws: ApprovalWait.self) { try await tool.execute(commands) }
+        let waiting = try await tool.batch()
+        #expect(waiting.selected == nil && waiting.receipts.isEmpty)
+        #expect(waiting.plan.items.map(\.name) == names)
+        let denied = try await tool.batch(.init(id: waiting.plan.id, fingerprint: waiting.plan.fingerprint,
+                                                sequence: 1, selected: []))
+        #expect(denied.receipts.isEmpty && denied.plan.items.allSatisfy { $0.status == .denied })
+        for name in names {
+            #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: name).path))
+        }
+    }
 }

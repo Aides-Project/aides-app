@@ -12,35 +12,54 @@ enum ProjectEditRiskPolicy {
     }
 
     private static let reviewFiles: Set<String> = [
-        "agents.md", "claude.md", "gemini.md", "copilot-instructions.md", "skill.md",
+        "agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md",
+        "copilot-instructions.md", "skill.md",
         "makefile", "gnumakefile", "justfile", "rakefile", "procfile", "dockerfile", "jenkinsfile",
-        "cmakelists.txt", "package.swift", "package.resolved", "package.json", "package-lock.json",
-        "cargo.toml", "cargo.lock", "build.rs", "build.gradle", "build.gradle.kts", "pom.xml",
+        "cmakelists.txt", "cmakepresets.json", "cmakeuserpresets.json", "build", "workspace", "buck",
+        "build.xml", "meson.build", "build.ninja", "configure", "configure.ac", "sconstruct", "sconscript",
+        "package.swift", "package.resolved", "package.json", "package-lock.json", "npm-shrinkwrap.json",
+        "composer.json", "deno.json", "deno.jsonc", "gruntfile.js", "gulpfile.js", "binding.gyp",
+        "cargo.toml", "cargo.lock", "build.rs", "build.gradle", "pom.xml", "gradlew", "mvnw",
         "requirements.txt", "pyproject.toml", "setup.py", "setup.cfg", "conftest.py", "sitecustomize.py",
-        "usercustomize.py", "podfile", "gemfile", "go.mod", "go.sum", "yarn.lock", "bun.lock"
+        "usercustomize.py", "pipfile", "podfile", "gemfile", "go.mod", "go.sum", "go.work", "yarn.lock", "bun.lock"
     ]
     private static let reviewExtensions: Set<String> = [
         "sh", "bat", "bash", "zsh", "fish", "ksh", "ps1", "cmd", "command", "applescript",
         "xcscheme", "pbxproj", "entitlements", "plist", "toml", "yaml", "yml", "ini", "cfg", "conf",
-        "xcconfig", "config", "env", "gradle", "cmake", "lock", "sql", "service", "desktop", "pth"
+        "xcconfig", "config", "env", "gradle", "kts", "cmake", "lock", "sql", "service", "desktop", "pth",
+        "targets", "props", "proj", "csproj", "vcxproj", "vbproj", "fsproj", "wixproj", "sln",
+        "bazel", "bzl", "ninja", "mk", "sbt", "gyp", "gypi", "podspec", "gemspec", "rake"
     ]
+
+    // Include compound names, environment suffixes and provider-issued
+    // filenames such as client_secret_<id>.apps.googleusercontent.com.json.
+    // Inspect every segment before allowing even a preview of its contents.
+    private static let credentialName = try! NSRegularExpression(pattern: [
+        #"(?:^|[^a-z0-9])(?:client|consumer|app)?[\W_]*(?:secrets?|credentials?|passwords?|passwd|passcodes?)(?:$|[^a-z0-9])"#,
+        #"(?:^|[^a-z0-9])(?:(?:access|refresh|id|auth)[\W_]*)?tokens?(?:$|[^a-z0-9])"#,
+        #"(?:^|[^a-z0-9])(?:service[\W_]*account(?:[\W_]*keys?)?|(?:private|signing|api)[\W_]*keys?)(?:$|[^a-z0-9])"#,
+        #"(?:^|\.)(?:p8|pkcs8|ppk|jks|keystore|kdbx|pem|p12|pfx|keychain-db)(?:$|\.)"#
+    ].joined(separator: "|"))
 
     static func target(_ path: String) -> ProjectEditRisk {
         guard let checked = try? ProjectRelativePath(path) else { return .blocked }
+        var risk = ProjectEditRisk.ordinary
         for part in checked.components {
             let name = part.precomposedStringWithCompatibilityMapping.lowercased()
             let stem = (name as NSString).deletingPathExtension
-            guard ModelContent.classify(name, field: stem) == .ordinary else { return .blocked }
+            guard credentialName.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) == nil,
+                  ModelContent.classify(name, field: stem) == .ordinary else { return .blocked }
+            if ["hooks", "launchagents", "launchdaemons", "buildsrc"].contains(name) { risk = .review }
         }
         let name = checked.leaf.precomposedStringWithCompatibilityMapping.lowercased()
         let stem = (name as NSString).deletingPathExtension
         if reviewFiles.contains(name) || reviewExtensions.contains((name as NSString).pathExtension) ||
             ["settings", "config", "permissions", "policy", "access", "roles", "security"].contains(stem) ||
-            stem.hasSuffix(".config") || name.hasPrefix("dockerfile.") ||
-            checked.components.contains(where: { ["hooks", "launchagents", "launchdaemons"].contains($0.lowercased()) }) {
+            stem.hasSuffix(".config") || name.hasSuffix(".instructions.md") ||
+            name.hasPrefix("dockerfile.") || name.hasPrefix("makefile.") || name.hasPrefix("package@swift-") {
             return .review
         }
-        return .ordinary
+        return risk
     }
 
     static func risk(_ items: [ProjectEditItem], prior: [ProjectEditItem] = []) -> ProjectEditRisk {
