@@ -1,5 +1,14 @@
 import Foundation
 
+extension TaskProgress {
+    // A resumed item has no worker yet. Its old attempt still owns the
+    // checkpoint and approval, but not new user submissions.
+    package func matchesFollowUpTarget(_ target: UUID?) -> Bool {
+        if status == .queued && phase == .resumed { return attemptID == nil && target != nil }
+        return attemptID == target
+    }
+}
+
 package enum ChatFollowUpMode: String, Sendable, Codable, CaseIterable {
     case queue, steer
 }

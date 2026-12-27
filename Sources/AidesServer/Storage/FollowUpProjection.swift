@@ -8,15 +8,6 @@ extension ContextRequest {
     var followUpTarget: UUID? { pendingFollowUpAttemptID ?? attemptID }
 }
 
-extension TaskProgress {
-    // A resumed item has no worker yet. Its old attempt still owns the
-    // checkpoint and approval, but not new user submissions.
-    func matchesFollowUpTarget(_ target: UUID?) -> Bool {
-        if status == .queued && phase == .resumed { return attemptID == nil && target != nil }
-        return attemptID == target
-    }
-}
-
 extension ServerState {
     /// Rebuild the links in append order at startup. A missing predecessor,
     /// reassigned child or changed queue position cannot broaden replay.
