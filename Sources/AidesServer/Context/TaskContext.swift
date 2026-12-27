@@ -312,10 +312,11 @@ extension TaskContext {
             keep(user)
             let acknowledgement = ServerState.isAcknowledgement(answer.text)
             if !acknowledgement { keep(answer, position: "task/pair") }
-            // Only skip a short run of repeated, low-information headings.
+            // Stop at the first substantive reply in this bounded suffix.
+            // Repeated headings already classified above cannot mask it.
             // Unlike a direct response to a proposal, a separated statement
             // must have an object in common with the original user text.
-            if let j = ((i + 1)..<min(i + 5, window.endIndex)).first(where: { !noise.contains($0) }) {
+            if let j = ((i + 1)..<window.endIndex).first(where: { !noise.contains($0) }) {
                 let next = window[j][0]
                 guard history.order[answer.id].map({ $0 + 2 * (j - i) - 1 }) == history.order[next.id],
                       Self.adjacentResponse(answer, reply: next) else { continue }
