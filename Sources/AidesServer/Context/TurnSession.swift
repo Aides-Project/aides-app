@@ -10,17 +10,49 @@ private struct ReadConditions: Sendable {
     var forbidden = false
     var prior = false
     var method = false
+    var readOnly = false
+    var scope: Set<UUID>?
 
-    init(_ text: String) {
+    init(_ text: String, operations: [ComponentContextRead]) {
         func matches(_ pattern: String) -> Bool {
             text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
         }
-        forbidden = matches(#"\b(?:do not|don['’]t|never|without)\s+(?:(?:use|call|invoke|using|calling)\s+(?:(?:any|the)\s+)?tools?\b|(?:open|read|check|access|fetch|inspect)(?:ing)?\b)|\bno tools?\b|(?:不要|禁止|请勿|别|不得|不准)(?:再|去|实际)?(?:查[看阅询]?|读取?|打开|访问|(?:使用|调用)(?:任何)?工具)"#)
-        let conditional = matches(#"\b(?:ask|unless|only if|if missing|otherwise stop)\b|先问|询问|确认后|才(?:能|可)|否则|就停"#)
+        let negative = #"(?:\b(?:do not|don['’]t|never|without)\s+|(?:不要|禁止|请勿|别|不得|不准|不)(?:再|去|实际)?)"#
+        let noRead = negative + #"(?:\b(?:open|read|check|access|fetch|inspect)(?:ing)?\b|查[看阅询]?|读取?|打开|访问)"#
+        forbidden = matches(#"\bno tools?\b"#) || matches(negative + #"(?:run\b|execute\b|(?:use|call|invoke|using|calling)\s+(?:(?:any|the)\s+)?tools?\b|执行|运行|(?:使用|调用)(?:任何)?工具)"#)
+        readOnly = matches(#"\bread[ -]only\b|只读|仅查"#) || matches(negative + #"(?:modify|change|write|修改|更改|写入)"#)
+        let conditional = matches(#"\b(?:ask|unless|only if|if missing|otherwise stop)\b|先问|问我|询问|确认后|才(?:能|可)|否则|就停"#)
         prior = matches(#"\b(?:agreed|corrected|chosen|previously selected)\b|约定的|说好的|更正(?:后)?的|刚选的"#) ||
             (conditional && matches(#"\b(?:previous|earlier|last time|updated|that (?:list|number))\b|上[次轮]|刚才|之前|前面|更正"#))
         method = matches(#"(?:\b(?:follow|consult|apply|use|using|according to|based on)\b|按|依照|根据|遵循|使用|参照)[^。！？.!?\n]{0,64}(?:\b(?:guide|skill|method|procedure)\b|指南|技能|方法|规程)"#) ||
             (conditional && matches(#"\b(?:guide|skill|method)\b|指南|技能|方法"#))
+
+        // A positive clause can narrow a veto to a separate named binding.
+        // Never infer a grant or disambiguate accounts from their names.
+        let veto = matches(noRead)
+        guard !forbidden, veto || matches(#"\bonly\b|[只仅](?:读|查|看)"#) else { return }
+        let clauses = text.split(whereSeparator: { "，,。.!！？?；;\n".contains($0) })
+        guard clauses.count <= 32, text.utf8.count <= 2048 else { forbidden = veto; return }
+        let labels = Dictionary(grouping: operations, by: \.component)
+        var allowed = Set<UUID>(), excludedIDs = Set<UUID>()
+        for clause in clauses {
+            let excluded = clause.range(of: noRead, options: [.regularExpression,.caseInsensitive]) != nil
+            let named = labels.filter { !$0.key.isEmpty && clause.localizedCaseInsensitiveContains($0.key) }
+            if excluded {
+                if named.isEmpty { forbidden = true; return }
+                excludedIDs.formUnion(named.values.joined().map { $0.binding.id })
+            } else if clause.range(of: #"\b(?:check|read|inspect|open)\b|[读查看]"#,
+                                   options: [.regularExpression,.caseInsensitive]) != nil {
+                allowed.formUnion(named.values.joined().map { $0.binding.id })
+            }
+        }
+        allowed.subtract(excludedIDs)
+        if !allowed.isEmpty { scope = allowed }
+        else if veto { forbidden = true }
+    }
+
+    func blocks(_ action: ComponentContextRead) -> Bool {
+        (readOnly && action.mutatingAction) || scope?.contains(action.binding.id) == false
     }
 }
 
@@ -153,7 +185,7 @@ struct TurnSession: Sendable {
         let access = try TurnAccess(request, state: state, registry: registry, local: local, discover: discover)
         catalog = access.catalog
         conditions = componentStore != nil && !access.catalog.operations.isEmpty
-            ? ReadConditions(base.currentMessage.text) : nil
+            ? ReadConditions(base.currentMessage.text, operations: access.catalog.operations) : nil
         self.registry = registry
         guard let history = access.history, request.taskID == work.id else { throw StorageError("Missing message.") }
         self.history = history
@@ -218,7 +250,7 @@ struct TurnSession: Sendable {
                     use: .attachmentStatus(last))
             }
         }
-        if needsLookup && !recovering && readBarrier == .ready {
+        if needsLookup && !recovering && readBarrier == .ready && conditions?.scope == nil {
             // Leave room for a full batch of directed lookups after bounded automatic recall.
             for resource in catalog.resources.prefix(8)
                 where reads < LookupLimits.prefetchReads && rank(resource.document.name) > 0 {
@@ -322,7 +354,8 @@ struct TurnSession: Sendable {
     private mutating func expose(_ op: ComponentContextRead) {
         if issued.insert(op.handle).inserted {
             displayed.insert(op.directory)
-            let status = !catalog.unambiguous(op) ? " (blocked: select a single binding)" : op.explicit ? " (selected)" : ""
+            let status = conditions?.blocks(op) == true ? " (blocked by user scope)" :
+                !catalog.unambiguous(op) ? " (blocked: select a single binding)" : op.explicit ? " (selected)" : ""
             directory.append(op.handle + actionSuffix + " " + op.title + " [" + op.effects + "] input {" + op.parameters + "}" + status)
         }
     }
@@ -737,6 +770,7 @@ struct TurnSession: Sendable {
             }
         case .read_operation, .describe_operation, .invoke_operation:
             guard componentStore != nil, let action = catalog.operations.first(where:{ $0.handle + actionSuffix == handle }) else { throw invalid }
+            if op.op != .describe_operation && conditions?.blocks(action) == true { throw invalid }
             if op.op == .read_operation && action.mutatingAction { throw invalid }
             return action.location
         case .search_skills:
@@ -1180,7 +1214,7 @@ struct TurnSession: Sendable {
 
     mutating func fallback(latest: @Sendable () async -> ServerState) async throws {
         omissions.append("Lookup incomplete. Used available evidence.")
-        guard readBarrier == .ready else { return }
+        guard readBarrier == .ready, conditions?.scope == nil else { return }
         guard mailSources.isEmpty, calls > 0, now() < deadline, LookupLimits.permitsRead(after: reads) else { return }
         let current = try currentAccess(await latest(), verifyFiles: true).catalog
         if let method = current.skills.first(where: { !$0.binding.manual && !loaded.contains($0.binding.id) && rank($0.entry.searchable) > 0 }) {
