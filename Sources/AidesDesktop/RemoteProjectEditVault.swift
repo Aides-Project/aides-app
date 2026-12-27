@@ -60,6 +60,15 @@ actor RemoteProjectEditVault {
         let scoped: Bool
         let bookmark: Data
 
+        // macOS bookmarks may expand /var and /tmp to /private/... .
+        // Recognize only the same system aliases as withDirectory, never
+        // resolve a user-supplied link or follow a moved bookmark.
+        private func physicalPath(_ url: URL) -> String {
+            let path = url.path
+            if ["/var/", "/tmp/", "/etc/"].contains(where: path.hasPrefix) { return "/private" + path }
+            return path
+        }
+
         func open(_ scope: Scope, selection: UUID) throws -> URL? {
             guard self.selection == selection, workspace == scope.workspace, target == scope.target
             else { throw ServerError.invalidResponse }
@@ -68,7 +77,7 @@ actor RemoteProjectEditVault {
             if scoped { options.insert(.withSecurityScope) }
             let url = try URL(resolvingBookmarkData: bookmark, options: options, relativeTo: nil,
                               bookmarkDataIsStale: &stale)
-            guard !stale, url.path.utf8.elementsEqual(root.root.path.utf8),
+            guard !stale, physicalPath(url).utf8.elementsEqual(physicalPath(root.root).utf8),
                   !scoped || url.startAccessingSecurityScopedResource() else { throw ServerError.invalidResponse }
             do {
                 let chain = try AppleFileChain(root: url, protected: scope.privatePaths)
