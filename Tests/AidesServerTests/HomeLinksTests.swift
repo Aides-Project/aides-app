@@ -56,6 +56,10 @@ struct HomeLinksTests {
                             "entry": .string("calendar"), "eligible": .bool(!localOnly),
                             "operations": .array(["list", "commit"].map(CJ.string)), "slots": .object(["calendar": grant])
                         ]), registry: f.registry, device: f.base.owner)
+                        _ = try state.saveBinding(.object([
+                            "installation": installation, "area": .id(area.id), "kind": .string("view"),
+                            "entry": .string("calendar"), "connector": .id(connector)
+                        ]), registry: f.registry, device: f.base.owner)
                         state.components.datasets[dataset]?.records["events"] = [
                             Self.event("other", time: "16:00"), Self.event("pinned", time: "17:00")
                         ]
@@ -158,7 +162,27 @@ struct HomeLinksTests {
         let f = try await Fixture(archive: ComponentArchive.unpack(bytes))
         defer { f.approval.base.cleanup() }
         _ = try await f.service.linkHomeEvent(.init(target: f.target, change: .link(f.selected.source)), device: f.owner)
-        try await f.move("pinned", time: "14:00")
+        // Submit the actual Calendar view's edit as the other paired device.
+        // A proposal is not yet a reschedule. Only approval changes the fact.
+        let state = await f.service.store.snapshot()
+        let page = try #require(state.bindings?.first { $0.kind == .view && $0.entry == "calendar" })
+        let data = try #require(state.components.datasets[f.dataset])
+        let common: [String: CJ] = ["area": .id(page.area), "binding": .id(page.id), "version": .int(page.version),
+            "presentationVersion": .int(4), "workspaceID": .id(f.target.workspace)]
+        let input = CJ.object(["revision": .int(data.revision), "records": .array([Fixture.event("pinned", time: "14:00")])])
+        let request = common.merging(["action": .string("invoke"), "requestID": .id(UUID()), "source": .string("edit"),
+            "operation": .string("commit"), "readOnly": .bool(false), "input": input]) { _, fresh in fresh }
+        let proposal = try await f.service.invokePage(.object(request), device: f.peer)
+        let approval = try #require(proposal["approval"])
+        let pending = try await f.service.homeSnapshot(f.owner)
+        #expect(pending.items.first(where: { $0.taskID == f.target.task })?.kind == .approval)
+        let decision = common.merging(["action": .string("approve"), "approval": approval]) { _, fresh in fresh }
+        let inspect = decision.merging(["inspect": .bool(true)]) { _, fresh in fresh }
+        let review = try await f.service.invokePage(.object(inspect), device: f.owner)
+        let proof = try #require(review["reviewDigest"])
+        let accept = decision.merging(["allow": .bool(true), "reviewDigest": proof]) { _, fresh in fresh }
+        let receipt = try await f.service.invokePage(.object(accept), device: f.owner)
+        #expect(receipt["status"] == .string("ok"))
         let received = try await f.service.homeSnapshot(f.peer)
         #expect(received.items.count == 1 && received.items.first?.kind == .meeting)
         #expect(received.items.first?.eventDate == f.selected.startsAt.addingTimeInterval(-10800))
