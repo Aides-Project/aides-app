@@ -100,8 +100,10 @@ struct ReadConditions: Sendable {
     // Only the built-in storage list has this known first-page contract.
     // No arbitrary tool parameter is inferred from a number in a prompt.
     mutating func restrictPage(_ text: String, operations: [ComponentContextRead]) {
-        guard text.utf8.count <= 2048, operations.contains(where: Self.pagedList) else { return }
-        let sizes = text.lowercased().matches(of: /\b([a-z]+|[0-9]+)\s+(?:rows?|records?|samples?)\b|([0-9]+|[一二三四五六七八九十]+)\s*[行条]/)
+        guard operations.contains(where: Self.pagedList) else { return }
+        // The cap can occur anywhere in the user's message. Bound the
+        // candidate tokens, not the message (or the position of the cap).
+        let sizes = text.lowercased().matches(of: /\b([a-z]{1,12}|[0-9]{1,18})\s+(?:rows?|records?|samples?|entry|entries)\b|([0-9]{1,18}|[一二两三四五六七八九十]{1,3})\s*[行条笔]/)
         for match in sizes {
             guard let token = match.output.1 ?? match.output.2,
                   let limit = Int(token) ?? Self.smallCounts[String(token)] else { continue }
@@ -119,6 +121,7 @@ struct ReadConditions: Sendable {
                 if let word = formatter.string(from: NSNumber(value: n)) { values[word] = n }
             }
         }
+        values["两"] = values["二"]
         return values
     }()
 
