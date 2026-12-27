@@ -1,0 +1,143 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct HomeDependencyTests {
+    /// Exercise the actual agent request, owner approval and operation commit.
+    /// A delivered message or a human approval alone cannot stand in for a result.
+    @Test func pauseReceiptIsRecheckedOnReadAndRestart() async throws {
+        let f = try await AutomationAuthorizationTests.Fixture()
+        defer { f.dispose() }
+        let service = f.service, store = service.store
+        let registry = ComponentRegistry(workspace: service.host.directory)
+        let model = ModelProfile(name: "Synthetic", kind: .mock, endpoint: "", model: "fixture")
+        let area = Area(name: "旅行", icon: .airplane, sortOrder: 1)
+        let chat = Chat(title: "Travel plans", role: .task, areaID: area.id)
+        let rule = try await store.update { state in
+            var payload = f.request
+            payload["name"] = .string("每日提醒")
+            try state.editAutomation(.object(payload), device: f.host.id)
+            state.app.areas.append(area)
+            state.app.chats.append(chat)
+            state.app.models = [model]
+            state.app.settings.defaultModelID = model.id
+            state.revise()
+            return try #require(state.components.rules.keys.first)
+        }
+        let gateway = ModelGateway(host: service.host, store: store, chatGPT: service.chatGPT,
+                                   localModels: service.localModels, client: .init())
+        let input = NewMessage(text: "暂停Test领域的自动化规则每日提醒", modelID: model.id, approveCloud: false,
+                               cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                               toolkitResourceID: nil, toolkitMailAccountID: nil)
+        _ = try await service.message(in: chat.id, input: input, deviceID: f.creator.id)
+        let origin = try #require(try await store.claimQueuedReply())
+        let agent = AgentRuntime(origin, gateway: gateway, notifications: ReplyNotifications(), registry: registry)
+        try #require(await agent.run() == .completed)
+        let target = try #require(try await store.claimQueuedReply())
+        try #require(await AreaHandoffExecution.run(target, gateway: gateway, registry: registry) == .waiting)
+        let waiting = await store.snapshot()
+        #expect(waiting.homeDependencyFacts(for: f.creator.id, now: .now).isEmpty)
+        let details = try await service.operationDetails(target.run.id, device: f.manager.id)
+        let review = try #require(details.componentReview)
+        let decision = OperationDecision(id: try review.identifier("operationID"), fingerprint: try review.field("digest"),
+                                         sequence: try #require(details.sequence), approve: true)
+        _ = try await service.decide(target.run.id, input: decision, device: f.manager.id)
+        let resumed = try #require(try await store.claimQueuedReply())
+        let approved = await store.snapshot()
+        #expect(approved.homeDependencyFacts(for: f.creator.id, now: .now).isEmpty)
+        try #require(await AreaHandoffExecution.run(resumed, gateway: gateway, registry: registry) == .completed)
+
+        let completed = await store.snapshot()
+        let record = try #require(completed.handoffs?.records.values.first)
+        let now = record.updatedAt.addingTimeInterval(1)
+        #expect(completed.context.homeDependencyIDs == [record.id])
+        let candidates = completed.homeDependencyFacts(for: f.creator.id, now: now)
+        let item = try #require(candidates.first)
+        #expect(candidates.count == 1 && item.kind == .dependency)
+        #expect(item.chatID == chat.id && item.taskID == origin.run.id && item.areaID == area.id)
+        #expect(item.receiptID == nil && item.sourceNames == ["每日提醒"])
+        #expect(item.evidence.count >= 2 && !item.evidence.joined().contains("每日提醒"))
+        #expect(!item.evidence.joined().contains(origin.run.id.uuidString))
+        #expect(completed.homeDependencyFacts(for: UUID(), now: now).isEmpty)
+        let peer = completed.homeDependencyFacts(for: f.manager.id, now: now)
+        #expect(peer == (record.proposal.source.localOnly ? [] : candidates))
+        let projection = try completed.homeSnapshot(for: f.creator.id, now: now)
+        #expect(!projection.items.contains { $0.kind == .dependency })
+        #expect(completed.runs.count == 2 && completed.context.calls.isEmpty)
+        var restored = try #require(try StateStore<ServerState>.readExisting(directory: service.host.directory))
+        restored.maintainHomeDependencies(now: now)
+        #expect(restored.context.homeDependencyIDs == [record.id])
+        #expect(restored.homeDependencyFacts(for: f.creator.id, now: now) == candidates)
+        let expiry = try #require(item.expiresAt)
+        #expect(restored.homeDependencyFacts(for: f.creator.id, now: expiry).isEmpty)
+        restored.maintainHomeDependencies(now: expiry)
+        #expect(restored.context.homeDependencyIDs?.isEmpty == true)
+
+        func removed(_ change: (inout ServerState) throws -> Void) rethrows -> Bool {
+            var current = completed
+            try change(&current)
+            return current.homeDependencyFacts(for: f.creator.id, now: now).isEmpty
+        }
+        #expect(removed { $0.components.receipts[decision.id] = nil })
+        #expect(removed { $0.handoffs?.records[record.id]?.status = .unknown })
+        #expect(removed { $0.app.devices.removeAll { $0.id == f.manager.id } })
+        #expect(removed { $0.bindings?[0].generation = UUID() })
+        #expect(removed { $0.context.forgotten[record.sourceMessageID] = true })
+        #expect(removed { $0.context.forgotten[record.targetMessageID] = true })
+        #expect(removed { $0.app.chats.removeAll { $0.id == record.targetChatID } })
+        #expect(removed { $0.workspaceID = UUID() })
+        #expect(try removed { state in
+            var fields = try #require(state.components.receipts[decision.id]?.objectValue)
+            fields["ruleVersion"] = .int(1)
+            state.components.receipts[decision.id] = .object(fields)
+        })
+        #expect(try removed { state in
+            try state.editAutomation(.object(["action": .string("pauseRule"), "rule": .id(rule),
+                                               "enabled": .bool(true), "ruleVersion": .int(2)]), device: f.manager.id)
+        })
+        #expect(try removed { state in
+            try state.editAutomation(.object(["action": .string("removeRule"), "rule": .id(rule)]), device: f.manager.id)
+            var sameName = f.request
+            sameName["name"] = .string("每日提醒")
+            try state.editAutomation(.object(sameName), device: f.host.id)
+        })
+
+        // Continuing the source conversation on another device withdraws the
+        // suggestion for everyone without executing anything on their behalf.
+        _ = try await service.message(in: chat.id, input: input, deviceID: f.manager.id)
+        let continued = await store.snapshot()
+        #expect(continued.homeDependencyFacts(for: f.creator.id, now: now).isEmpty)
+        #expect(continued.components.rules[rule] == completed.components.rules[rule])
+    }
+
+    @Test func countOnlyLinkedUnstartedFollowUpsOfWaitingTask() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let parent = try await ContinuityConversation(fixture: f).submit("Draft an outline")
+        let first = try await f.sendFollowUp(to: parent, mode: .queue, "Expand section two")
+        let next = try await f.sendFollowUp(to: parent, mode: .queue, "Prepare a summary", by: f.owner)
+        let initial = await f.service.store.snapshot()
+        #expect(initial.homeBlockedQueueCount(parent.run, for: f.owner) == 0)
+        let reopened = try await AidesService(host: f.service.host)
+        let waiting = await reopened.store.snapshot()
+        let head = try #require(waiting.runs.first)
+        #expect(head.status == .waiting && waiting.claimableReply == nil)
+        #expect(waiting.homeBlockedQueueCount(head, for: f.owner) == 2)
+        #expect(waiting.homeBlockedQueueCount(head, for: UUID()) == 0)
+        var unlinked = waiting
+        let child = try #require(first.queuedTaskID)
+        unlinked.context.requests[child]?.queuedAfter = UUID()
+        #expect(unlinked.homeBlockedQueueCount(head, for: f.owner) == 1)
+        unlinked.context.forgotten[next.id] = true
+        #expect(unlinked.homeBlockedQueueCount(head, for: f.owner) == 0)
+        let withdraw = ChatFollowUpWithdrawal(workspaceID: parent.owner.workspaceID, chatID: parent.chatID,
+                                              taskID: head.id, id: first.id, queuedTaskID: child)
+        _ = try await reopened.withdrawFollowUp(in: parent.chatID, input: withdraw, deviceID: f.peer)
+        let remaining = await reopened.store.snapshot()
+        #expect(remaining.homeBlockedQueueCount(head, for: f.owner) == 1)
+        _ = try await reopened.cancelTask(head.id, deviceID: f.owner)
+        let cancelled = await reopened.store.snapshot()
+        #expect(cancelled.homeBlockedQueueCount(head, for: f.owner) == 0)
+    }
+}
