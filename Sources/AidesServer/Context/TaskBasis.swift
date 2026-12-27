@@ -65,7 +65,7 @@ struct TaskBasis: Codable, Sendable {
     var lookupScope: LookupScope?
 
     var blocksDiscovery: Bool { recall == .selectedOnly || lookupScope?.canDiscover == false }
-    var isolated: Bool { recall == .selectedOnly || lookupScope == .messageOnly }
+    var isolated: Bool { recall == .selectedOnly || lookupScope == .messageOnly || lookupScope == .namedDocument }
     var displayWidgetStamp: String?
 
     static func fingerprint(_ value: some Encodable) throws -> String {
@@ -118,8 +118,24 @@ extension ContextRequest {
               work.chatID == chat.id, work.matches(message) else {
             throw StorageError("The original request could not be verified.")
         }
-        let lookup = LookupScope(message.text)
-        let messageOnly = lookup == .messageOnly
+        var lookup = LookupScope(message.text)
+        let local = model.kind.isLocal
+        // Resolve a restrictive request against names only. Never use the
+        // forbidden clause, an index hit, or a model proposal to expand it.
+        var namedID: UUID?
+        if lookup == .standard, selection == nil, let label = LookupScope.fileSubject(message.text) {
+            let matches = (state.documents ?? []).filter { document in
+                let stem = (document.name.lowercased() as NSString).deletingPathExtension
+                return (document.name.lowercased() == label || stem == label) &&
+                    state.bindings?.contains(where:{ $0.id == document.binding && $0.area == scope.areaID &&
+                        ($0.projects.isEmpty || $0.projects.contains(where: { $0 == scope.projectID })) }) == true
+            }
+            if !matches.isEmpty || label.range(of:#"(?:报告|文档|文件)|\b(?:file|document|report)\b|\.[a-z0-9]{1,6}$"#,options:.regularExpression) != nil {
+                lookup = .namedDocument
+                if local, matches.count == 1 { namedID = matches[0].id }
+            }
+        }
+        let messageOnly = lookup == .messageOnly || lookup == .namedDocument
         let recall: RecallPolicy = selection?.selectedOnly == true ? .selectedOnly :
             (messageOnly ? .excluded : RecallPolicy(message.text))
         if recall.excludesHistory, selection?.reference != nil ||
@@ -127,12 +143,11 @@ extension ContextRequest {
             throw Abort(.badRequest, reason:"Remove the prior source or clarify which material to use.")
         }
         let approved = Set(selection?.approved ?? [])
-        let local = model.kind.isLocal
         let report = selection?.analysisConnector != nil || selection?.reportCanvas != nil
         let exclusive = recall == .selectedOnly
         let sources = selection?.workspaceSources ?? []
         let copies = Set(selection?.documents ?? [])
-        if !lookup.canDiscover {
+        if !lookup.canDiscover || lookup == .namedDocument {
             guard sensitiveReply == nil, work.handoffID == nil, projectWork == nil, editIntent == nil,
                   selection?.record == nil, selection?.analysisDocuments == nil, selection?.analysisConnector == nil,
                   selection?.canvasSummary == nil, selection?.canvasRevision == nil, selection?.reportCanvas == nil,
@@ -181,7 +196,11 @@ extension ContextRequest {
             // A method may need a connector installed. Its presence grants
             // neither operation access nor permission to search sibling copies.
             if binding.kind == .skill && !lookup.permitsMethod { continue }
-            if exclusive || !lookup.canDiscover {
+            if lookup == .namedDocument {
+                guard let namedID, binding.kind == .connector, state.documents?.contains(where:{
+                    $0.id == namedID && $0.binding == binding.id
+                }) == true else { continue }
+            } else if exclusive || !lookup.canDiscover {
                 switch binding.kind {
                 case .skill: guard selection?.skill == binding.id else { continue }
                 case .connector:
@@ -196,7 +215,7 @@ extension ContextRequest {
                 packages[binding.component] = try TaskBasis.fingerprint(package)
             }
             bindings[binding.id.uuidString] = try TaskBasis.fingerprint(binding)
-            if !exclusive, lookup.canDiscover, !report, binding.kind == .connector, let settings = state.components.settings[binding.id],
+            if !exclusive, lookup.canDiscover, lookup != .namedDocument, !report, binding.kind == .connector, let settings = state.components.settings[binding.id],
                local || (binding.eligible && selection?.lookup == true && approved.contains(binding.id)) {
                 if approved.contains(binding.id) { selected.append(binding.id) }
                 grants[binding.id.uuidString] = try state.agentGrant(binding, settings)
@@ -207,6 +226,7 @@ extension ContextRequest {
         }.map(\.id))
         for binding in state.bindings ?? [] where connectors.contains(binding.id) {
             for doc in state.contextDocuments(binding,local:local) where (!report && local) || approved.contains(doc.id) {
+                if lookup == .namedDocument && doc.id != namedID { continue }
                 if (exclusive || !lookup.canDiscover) && !copies.contains(doc.id) { continue }
                 documents[doc.id.uuidString] = try TaskBasis.fingerprint(doc)
             }
@@ -244,7 +264,7 @@ extension ContextRequest {
         basis?.lookupScope = lookup
         basis?.recall = recall
         basis?.scopedRecall = true
-        if !skipCatalog, !report, (!exclusive && lookup.canDiscover) || !sources.isEmpty, sensitiveReply == nil, work.handoffID == nil, projectWork == nil,
+        if !skipCatalog, !report, lookup != .namedDocument, (!exclusive && lookup.canDiscover) || !sources.isEmpty, sensitiveReply == nil, work.handoffID == nil, projectWork == nil,
            selection?.analysisDocuments == nil, selection?.canvasSummary == nil, selection?.canvasRevision == nil,
            local || selection?.lookup == true || selection?.workspaceSources != nil ||
             (try? AreaHandoffIntent.parse(message.text, areas: state.app.areas)) != nil {
@@ -259,6 +279,11 @@ extension ContextRequest {
     }
 
     func validateFormat() throws {
+        if let basis, basis.lookupScope == .namedDocument {
+            guard basis.recall == .excluded, basis.notes.isEmpty, basis.operationGrants == nil, basis.selectedConnectors == nil,
+                  basis.reference == nil, basis.workspaceRead == nil, selection == nil, basis.documents.count <= 1
+            else { throw StorageError("Invalid document restriction.") }
+        }
         if let basis, basis.lookupScope?.canDiscover == false {
             guard basis.operationGrants == nil, basis.selectedConnectors == nil,
                   basis.workspaceRead?.hasSearchTargets != true,

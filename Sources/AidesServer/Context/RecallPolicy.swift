@@ -48,29 +48,45 @@ enum RecallPolicy: String, Codable, Sendable {
 /// User constraints narrow the frozen turn. An explicitly selected method
 /// is static guidance, so a ban on tool execution does not itself remove it.
 enum LookupScope: String, Codable, Sendable {
-    case standard, noMethods, noDiscovery, noDocuments, noTools, noToolsOrMethods, messageOnly
+    case standard, noMethods, noDiscovery, noDocuments, noTools, noToolsOrMethods, messageOnly, namedDocument
 
-    var canDiscover: Bool { self == .standard || self == .noMethods }
-    var permitsMethod: Bool { self != .noMethods && self != .noToolsOrMethods && self != .messageOnly }
+    var canDiscover: Bool { self == .standard || self == .noMethods || self == .namedDocument }
+    var permitsMethod: Bool { self != .noMethods && self != .noToolsOrMethods && self != .messageOnly && self != .namedDocument }
+
+    /// A named file selection can narrow an existing local document grant.
+    /// Never pick a file by eliminating the ones a user prohibited.
+    static func fileSubject(_ text: String) -> String? {
+        let direct = RecallPolicy.direct(text).lowercased()
+        let pattern = #"(?:^|[，,。；;!！?？\n]|\.\s+)\s*(?:请|please )?(?:(?:只|仅)(?:查看|读取?|打开)|(?:only (?:read|open)|(?:read|open) only) (?:the )?)\s*"#
+        guard let start = direct.range(of:pattern,options:.regularExpression) else { return nil }
+        let subject = direct[start.upperBound...].prefix { !"，,。；;!！?？\n".contains($0) }
+        return String(subject.prefix(128)).components(separatedBy:". ")[0].trimmingCharacters(in:.whitespaces)
+    }
 
     init(_ original: String) {
         let direct = RecallPolicy.direct(original)
         let text = direct.lowercased()
-        let veto = #"(?:禁止|不(?:允许|要|可|准|得|用|必|希望)|请勿|别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
+        let veto = #"(?:禁止|不(?:允许|要|可|准|得|用|必|希望|需要|是让)|没有让|请勿|别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
         let exclusive = #"(?:只|仅)(?:用|以|使用|根据|按|看|基于)我?(?:发的?|这|本)(?:一?条|则)(?:消息|信息|提供|内容)|\b(?:use only|only use|based (?:solely|only) on|using only) (?:this|the current) message\b"#
         let lookup = #"(?:查[询找阅看]?|核对|对照|检索|搜索|打开|读取?|访问|\b(?:look(?:ing)?|search(?:ing)?|check(?:ing)?|verif(?:y|ying)|open(?:ing)?|read(?:ing)?|access(?:ing)?)\b)"#
         let use = #"(?:使用|用|调(?:用)?|执行|\b(?:us(?:e|ing)|call(?:ing)?|invok(?:e|ing)|run(?:ning)?)\b)"#
-        let assets = #"(?:资料库|知识库|文件|文档|材料|\b(?:library|files?|documents?)\b)"#
+        let assets = #"(?:资料库|知识库|文件|文档|材料|附件|\b(?:library|files?|documents?|attachments?)\b)"#
         let method = #"(?:技能|\bskills?\b)"#
         let tools = #"(?:工具|组件|\b(?:tools?|components?)\b)"#
         func has(_ s: String, _ pattern: String) -> Bool {
             s.range(of:pattern,options:.regularExpression) != nil
         }
+        // Separate what the user supplies from positive instructions to
+        // consult another source. A question mark in quoted input is inert.
+        let supplied = #"(?:当前|这|本|下|以[下上])(?:一?段|一?条)?(?:文字|文本|段落|内容|消息)|本段|\b(?:this|these|current|following|below) (?:message|facts?|passage|text|line)|\b(?:text|passage|line) (?:below|above)\b"#
+        let limited = #"(?:只|仅|按本|根据本|\b(?:only|solely|nothing else)\b)"#
         var read = false, files = false, methods = false, toolsOff = false
+        var vetoedSource = false
         let clauses = text.replacingOccurrences(of:#"\.(?=\s)"#,with:"。",options:.regularExpression)
         for part in clauses.split(whereSeparator:{ "。！？,，;；!?\n".contains($0) }) {
             let clause = String(part)
-            if has(clause, exclusive), !has(clause,veto + #"(?:只|仅|use only|only use)"#) {
+            if has(clause, exclusive) || (has(clause,supplied) && has(clause,limited)),
+               !has(clause,veto + #"(?:只|仅|use only|only use)"#) {
                 self = .messageOnly
                 return
             }
@@ -81,16 +97,23 @@ enum LookupScope: String, Codable, Sendable {
                 if has(object,#"^(?:只|仅|(?:use )?only\b)"#) { continue }
                 if has(object,tools) { toolsOff = true }
                 if has(object,method) { methods = true }
+                if !has(object,#"记忆|\b(?:memory|memories|notes?)\b"#),
+                   has(object,lookup) || (has(object,assets) && has(object,#"其他|其它|别的|\bother\b"#)) ||
+                    has(object,#"资料|记录|聊天|\b(?:find|chats?|conversations?|records?)\b"#) { vetoedSource = true }
                 if has(object,assets) && (has(object,lookup) || has(object,use) || object.hasPrefix("去")) {
                     files = true
                 }
                 if has(object,lookup) && has(object,#"(?:任何(?:东西)?|\banything\b)"#) { toolsOff = true }
-            } else if has(clause,lookup) || has(clause,use) {
+            } else if has(clause,lookup) || (has(clause,use) && has(clause,"(?:\(assets)|\(method)|\(tools))")) {
                 read = true
             }
         }
         if toolsOff && methods { self = .noToolsOrMethods }
         else if toolsOff { self = .noTools }
+        else if !read && (vetoedSource || has(text,#"^\s*(?:假设|假如|想象|imagine\b|suppose\b)|\bas plain text\b"#) ||
+            (direct != original && has(text,#"润色|译|解释|改写|原文|\b(?:rewrite|summarize|edit|translate|rephrase|quote)\b"#))) {
+            self = .messageOnly
+        }
         else if files { self = .noDocuments }
         else if methods { self = .noMethods }
         else if has(text,#"^\s*(?:如何|怎么|怎样|how (?:can|do|would) (?:i|we) )\s*"# + use + ".{0,14}(?:" + method + "|" + tools + ")") ||

@@ -385,7 +385,7 @@ struct TurnSession: Sendable {
         }
         if needsLookup && !recovering && readBarrier == .ready && conditions?.scope == nil {
             // Leave room for a full batch of directed lookups after bounded automatic recall.
-            let pair = comparesLibraryPair
+            let pair = comparesLibraryPair || request.basis?.lookupScope == .namedDocument
             let direct = RecallPolicy.direct(question)
             let query = HistoryQuery(direct)
             let terms = libraryQuestion(direct) ? query.searchTerms : []
@@ -487,7 +487,7 @@ struct TurnSession: Sendable {
         guard !Self.isGreeting(question) else { return false }
         if base.attachments.isEmpty && short.range(of: "^(只检查|仅限|限于|只看|only (check|consider)|scope:|limit to)\\s*[a-z0-9 ._-]+$",
             options: .regularExpression) != nil { return false }
-        let asks = question.range(of: "核对|查阅|对照|规范|参考|检索|根据|要求|标准|review|compare|check|verify|according to|look up|[?？]",
+        let asks = RecallPolicy.direct(question).range(of: "核对|核实|打开|查阅|对照|规范|参考|检索|根据|要求|标准|review|compare|check|verify|according to|look up|[?？]",
                                   options: [.regularExpression, .caseInsensitive]) != nil
         if workspaceAvailable {
             // A personal noun or pronoun may simply introduce a progress
@@ -503,7 +503,8 @@ struct TurnSession: Sendable {
             if !workspaceHandles.isEmpty || namedAreas.contains(where: { $0.id != request.scope.areaID }) ||
                 recalls || explicit || inquiry { return true }
         }
-        if hasSources && (recalls || asks || !base.attachments.isEmpty || comparesLibraryPair) { return true }
+        if hasSources && (recalls || asks || !base.attachments.isEmpty || comparesLibraryPair ||
+                          request.basis?.lookupScope == .namedDocument) { return true }
         let relevant = (available && catalog.operations.contains { rank($0.searchable) > 0 })
             || (available && (conditions?.rowCeiling != nil || conditions?.scope != nil ||
                 question.range(of:#"所选|选中|\bselected\b"#,options:[.caseInsensitive,.regularExpression]) != nil) &&
@@ -530,7 +531,7 @@ struct TurnSession: Sendable {
     // A conformance question by itself is not authority to open files.
     // Require a direct instruction naming one available automatic method.
     private func checksWithMethod(_ direct: String) -> Bool {
-        direct.range(of:#"是否符合|\b(?:whether|if)\b[^.!?\n]{1,96}\b(?:meets?|satisf(?:y|ies)|complies with)\b"#,
+        direct.range(of:#"是否(?:符合|一致)|\b(?:whether|if)\b[^.!?\n]{1,96}\b(?:meets?|satisf(?:y|ies)|complies with)\b"#,
                      options:[.regularExpression,.caseInsensitive]) != nil && namedLibraryMethod(direct) != nil
     }
 
@@ -547,12 +548,11 @@ struct TurnSession: Sendable {
     }
 
     private func namedLibraryMethod(_ direct: String) -> TurnCatalog.Skill? {
-        guard request.basis?.lookupScope?.permitsMethod != false,
-              direct.range(of:#"(?:用|按|遵循|依照|\b(?:use|using|follow|apply)\b)[^。！？.!?\n]{0,64}(?:技能|方法|\bskill\b)"#,
-                           options:[.regularExpression,.caseInsensitive]) != nil else { return nil }
+        guard request.basis?.lookupScope?.permitsMethod != false else { return nil }
+        let apply = #"(?:用|按|遵循|依照|\b(?:use|using|follow|apply)\b)\s*(?:the\s+)?(?:(?:技能|方法|\bskill\b)\s*)?"#
         let named = catalog.skills.filter { skill in
             let id = NSRegularExpression.escapedPattern(for:skill.entry.id)
-            return direct.range(of:"(?<![a-z0-9_-])" + id + "(?![a-z0-9_-])",
+            return direct.range(of:apply + "(?<![a-z0-9_-])" + id + "(?![a-z0-9_-])",
                                 options:[.regularExpression,.caseInsensitive]) != nil
         }
         return named.count == 1 && named.first?.binding.manual == false ? named.first : nil
