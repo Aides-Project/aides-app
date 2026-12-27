@@ -260,20 +260,56 @@ struct ActivationFeatureSwitchTests {
         #expect(resumed.components.settings[original.id]?["operations"] == .array([.string("list")]))
     }
 
-    @Test func switchingAnOperationCannotUnpauseItsParentComponent() async throws {
+    @Test func retiredPauseCannotUndoMigratedChoicesAndRepairCannotReopenThePage() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let w = try await Review(f)
-        try await w.save()
-        var state = await f.service.store.snapshot()
-        let source = try #require(state.bindings?.first { $0.kind == .connector })
+        let initial = try await w.save()
+        let before = await f.service.store.snapshot()
+        let source = try #require(before.bindings?.first { $0.kind == .connector })
+        let page = try #require(before.bindings?.first { $0.kind == .view })
+        try await f.service.store.update { state in
+            let retired = try state.disablePausedFeatures(in: source.area, installation: source.component)
+            _ = state.suspendComponentWork(Set(retired.keys), retired: retired)
+            state.contextRevision = (state.contextRevision ?? 0) + 1
+            state.revise()
+        }
+        let off = try #require(try StateStore<ServerState>.readExisting(directory: w.registry.workspace))
+        let requestID = try initial.identifier("requestID")
+        #expect(off.components.activationReceipts?[requestID] == nil)
+        #expect(off.components.settings[source.id]?["slots"] == before.components.settings[source.id]?["slots"])
+        #expect(off.components.settings[source.id]?["operations"] == .array([]))
+        #expect(try w.connector(off)["selected"] == .array([]))
+        #expect(try w.connector(off)["canResume"] == .bool(true))
+        let stale = w.request(off, operations: ["list"], binding: source)
+        #expect(throws: (any Error).self) {
+            try off.activationPreview(stale, registry: w.registry, device: f.peer)
+        }
         var pause = w.base.filter { ["workspaceID", "area", "installation", "generation"].contains($0.key) }
         pause["action"] = .string("componentEnabled")
-        pause["enabled"] = .bool(false)
-        try state.editAreaComponents(.object(pause), registry: w.registry)
-        #expect(throws: (any Error).self) { try w.connector(state, operations: ["list"]) }
-        #expect(state.componentPaused(source.component, in: source.area))
-        #expect(state.components.settings[source.id]?["operations"]?.strings == ["list", "save", "summary"])
+        pause["revision"] = .int(try #require(off.contextRevision))
+        let gateway = OperationGateway(registry: w.registry)
+        for enabled in [false, true] {
+            pause["enabled"] = .bool(enabled)
+            await #expect(throws: (any Error).self) {
+                try await gateway.manage(.object(pause), device: f.peer, service: f.service)
+            }
+        }
+        let unchanged = await f.service.store.snapshot()
+        #expect(unchanged.contextRevision == off.contextRevision)
+        try await w.save()
+        let repaired = await f.service.store.snapshot()
+        #expect(repaired.bindings?.allSatisfy { !$0.enabled } == true)
+        try await w.save(["list"], device: f.owner)
+        let partial = await f.service.store.snapshot()
+        #expect(try partial.activeBinding(source.id).version == source.version + 2)
+        #expect(partial.components.settings[source.id]?["operations"] == .array([.string("list")]))
+        #expect(throws: (any Error).self) { try partial.activeBinding(page.id) }
+        try await w.save(panel: true, device: f.peer)
+        let restored = await f.service.store.snapshot()
+        #expect(try restored.pageConnector(restored.activeBinding(page.id)).id == source.id)
+        #expect(restored.components.settings[source.id]?["operations"] == .array([.string("list")]))
+        #expect(restored.components.datasets.count == 1)
     }
 
     @Test func editingOneFeatureCannotOptIntoUnrelatedLegacyPages() async throws {
