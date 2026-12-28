@@ -158,6 +158,33 @@ extension HomeScopeUpdateTests {
         #expect(steps[6].plan?.shown == 0 && steps[6].plan?.permitsGeneration == false)
     }
 
+    @Test func liftingAnOriginKeepsTheNewStateAfterRestartAndDistinguishesZero() async throws {
+        let story = """
+        {"id":"status","fixture":"tasks","tasks":[
+          {"id":"a","title":"Plate","device":"peer","target":"owner"},
+          {"id":"b","title":"Clock","device":"owner","status":"failed"},
+          {"id":"c","title":"Box","device":"owner","status":"failed"}],"events":[
+          {"op":"ask","conversation":"q","text":"List queued jobs from MacBook","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"Same device, failed instead.","inspectPlan":true},
+          {"op":"restart"},
+          {"op":"ask","conversation":"q","text":"Across both devices, how many?","inspectPlan":true},
+          {"op":"restart"},
+          {"op":"ask","conversation":"q","text":"How many in total?","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"只查 Studio 发起的排队任务","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"不分设备了，一共多少？","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"Only from Studio","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"Across both devices last week?","inspectPlan":true}
+        ]}
+        """
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        for (index, expected) in [(0, 1), (1, 0), (3, 2), (5, 2), (6, 0), (7, 1), (8, 0)] {
+            #expect(steps[index].plan?.totalMatches == expected, "\(index)")
+            #expect(steps[index].plan?.permitsGeneration == false)
+        }
+        let last = try #require(steps[9].plan)
+        #expect(last.totalMatches == nil && !last.pendingDevice && !last.permitsGeneration)
+    }
+
     @Test func qualifiersMayConfirmButCannotSubstituteAnotherObject() async throws {
         let story = """
         {"id":"reference","fixture":"tasks","tasks":[

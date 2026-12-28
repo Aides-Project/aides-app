@@ -376,6 +376,7 @@ struct HomeOverviewQuery {
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 
     static let chineseGrammar = (HomeWorkspaceLanguage.scopeWords + [
+        "只查", "任务中", "哪几项", "发出",
         "自动化", "连接", "一共", "共有", "总共", "多少项", "多少", "几项", "几个", "数量", "总数", "最紧急", "紧急", "最急", "最早", "所有", "全部",
         "要我", "等待", "需要处理", "需处理", "哪些事", "处理过", "任何", "过去 24 小时", "过去24小时", "有哪些", "有哪", "有没有", "哪些", "哪个",
         "解释一下", "解释", "说明", "原因", "影响", "建议", "哪一个", "什么", "怎么", "为什么", "怎么样", "下一步", "等我", "等待我", "等待中", "需要我", "该做什么",
@@ -626,11 +627,25 @@ extension ServerState {
             addedFilter = cursor.originFilter
             statusFilter = conversation.turns.count
         }
+        if baseSearch == nil, turn.update == .removeOrigin,
+           intent.language.refersToList || !intent.language.workspace, let cursor = saved {
+            guard !awaitingDevice, let source = originalHomeSearch(cursor, in: conversation, device: device),
+                  source.focus == .progress, source.deviceRole == .origin, !cursor.exceptions,
+                  let amended = turn.removingOrigin(from: source) else {
+                var unavailable = HomeOverviewPage(.choose)
+                unavailable.issue = .uncertainFilter
+                return unavailable
+            }
+            query = amended
+            baseSearch = cursor.search
+            addedFilter = conversation.turns.count
+            statusFilter = cursor.statusFilter
+        }
         if let roleAnswer, let pending = record?.pendingOrigin, let selected = pending.awaitingRole {
             let cursor = pending.cursor
             guard conversation.turns.indices.contains(selected.turn),
                   let source = originalHomeSearch(cursor, in: conversation, device: device),
-                  source.focus == .progress, !source.replyCheck,
+                  source.focus == .progress, !source.replyCheck, source.assignedTarget == nil,
                   let name = homeDeviceAnswer(HomeListIntent(conversation.turns[selected.turn].question), caller: device) else {
                 return .init(.choose)
             }
@@ -695,7 +710,6 @@ extension ServerState {
         let useOrigin = !independentSearch && baseSearch == nil && coverage == nil && !explicitRole && !intent.devicePopulation &&
             (!intent.quoted || awaitingDevice && directAnswer) && !intent.wholeWorkspace && (directAnswer || correction != nil || namedRefinement || intent.amendsOrigin ||
                 referringToHomeOrigin(intent, query: query) ||
-                (update == .removeOrigin && !intent.language.workspace && saved != nil) ||
                 (update == .replaceOrigin && saved != nil && !intent.language.workspace &&
                  (intent.originCorrection != nil || intent.sourceArgument != nil)))
         if useOrigin && query.focus != .more && query.focus != .change && !query.retryAdvice && query.positions.isEmpty && query.absolutePosition == nil {

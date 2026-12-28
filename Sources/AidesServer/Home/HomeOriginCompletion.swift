@@ -2,6 +2,25 @@ import AidesCore
 import Foundation
 
 extension HomeTurnIntent {
+    /// Removing an origin changes a verified search. It is never a
+    /// missing name and never permission to discard an unknown filter.
+    func removingOrigin(from prior: HomeOverviewQuery) -> HomeOverviewQuery? {
+        let language = request.language
+        guard update == .removeOrigin, !language.unsupportedFilter, !language.negatesStatus,
+              language.states.count <= 1, !request.groupsByOrigin, !request.quoted,
+              !request.originClause.blocked, request.originClause.name == nil,
+              prior.assignedTarget == nil, !query.replyCheck, !query.recent || prior.recent else { return nil }
+        let remaining = request.withoutDeviceQuantifier
+            .replacing(/\b(?:the\s+)?same\s+(?:results|tasks|jobs)\b|这些|那些/, with: " ")
+        guard HomeListIntent.containsOnlyPredicates(remaining) else { return nil }
+        var result = prior
+        result.deviceRole = nil
+        result.participant = nil
+        if !language.states.isEmpty { result.statuses = language.states }
+        result.countOnly = query.countOnly
+        return result
+    }
+
     /// Preview and apply the same edit to the same private question. A
     /// turn index is sufficient to replay it on restart. Never store a
     /// proposed alias as a grant or reuse the earlier list of results.
@@ -64,7 +83,7 @@ extension HomeListIntent {
     static func containsOnlyPredicates(_ raw: String) -> Bool {
         var text = raw
         if text.contains(where: { !$0.isASCII }) {
-            for token in ["只查", "只看", "任务中", "哪几项", "提交", "发出"] + HomeOverviewQuery.chineseGrammar {
+            for token in HomeOverviewQuery.chineseGrammar {
                 text = text.replacingOccurrences(of: token, with: " ")
             }
         }

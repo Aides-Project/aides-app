@@ -356,16 +356,7 @@ extension ServerState {
         let intent = turn.request
         guard !intent.originClause.blocked else { return nil }
         let update = answer != nil && intent.deviceAnswerOnly ? HomeScopeUpdate.replaceOrigin : turn.update
-        if update == .removeOrigin {
-            guard intent.language.states.count <= 1, source.terms.isEmpty, !intent.language.unsupportedFilter,
-                  !intent.language.negatesStatus, !intent.groupsByOrigin, !intent.quoted else { return nil }
-            var result = prior
-            result.deviceRole = nil
-            result.participant = nil
-            if !intent.language.states.isEmpty { result.statuses = intent.language.states }
-            result.countOnly = source.countOnly
-            return result
-        }
+        if update == .removeOrigin { return turn.removingOrigin(from: prior) }
         if let answer { source.participant = answer }
         else if let name = intent.sourceArgument { source.participant = .named(name) }
         else if intent.localDevice { source.participant = .caller }
@@ -432,6 +423,18 @@ extension ServerState {
             guard cursor.originFilter == nil, cursor.statusFilter == nil, base.deviceRole == nil else { return nil }
             return base
         }
+        // Replay independent edits in their original order. Removing an
+        // origin after changing the state must not require the device to
+        // still be selected at the end of the replay.
+        let statusFirst = (cursor.statusFilter ?? .max) < (cursor.originFilter ?? .min)
+        func applyStatus() -> Bool {
+            guard let index = cursor.statusFilter, conversation.turns.indices.contains(index),
+                  let replacement = HomeListIntent(conversation.turns[index].question).sameOriginStatus else { return true }
+            guard !base.exact, base.deviceRole == .origin || (statusFirst && base.deviceRole == nil) else { return false }
+            base.statuses = [replacement]
+            return true
+        }
+        if statusFirst && !applyStatus() { return nil }
         if let index = cursor.originFilter {
             guard conversation.turns.indices.contains(index) else { return nil }
             let amendment = conversation.turns[index].question
@@ -448,11 +451,7 @@ extension ServerState {
                 base = amended
             } else { return nil }
         }
-        if let index = cursor.statusFilter, conversation.turns.indices.contains(index),
-           let replacement = HomeListIntent(conversation.turns[index].question).sameOriginStatus {
-            guard base.deviceRole == .origin, !base.exact else { return nil }
-            base.statuses = [replacement]
-        }
+        if !statusFirst && !applyStatus() { return nil }
         guard base.assignedTarget == restrictions.assignedTarget else { return nil }
         if let assigned = base.assignedTarget, (try? requirePairedDevice(assigned)) == nil { return nil }
         let states = Set(restrictions.states)

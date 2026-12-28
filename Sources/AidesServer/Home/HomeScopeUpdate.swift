@@ -163,7 +163,7 @@ extension HomeListIntent {
     /// still be parsed as part of the task predicate or left unresolved.
     var withoutDeviceQuantifier: String {
         language.text
-            .replacing(/\b(?:(?:across|counting|including|on|from)\s+)?(?:both|all|every)\s+(?:macs?|computers?|devices?)\b/, with: " ")
+            .replacing(/\b(?:(?:across|counting|including|on|from)\s+)?(?:both|all|every)\s+(?:macs?|computers?|devices?)\b(?:\s+together\b)?/, with: " ")
             .replacing(/(?:两|二|所有|全部|各)(?:个|台)?(?:设备|电脑)(?:一起算|一起|合并|合计|都)?|(?:不用|不再|不要|不)(?:按|区)?分设备了?/, with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
     }
