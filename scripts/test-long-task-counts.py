@@ -38,7 +38,7 @@ class Counts(unittest.TestCase):
                         dict(independentQuestion=True, sideDispatchID="side", sideReplyID="side",
                              display=dict(mode="steer", status="applied", answer="7", continued=True))])
                 else:
-                    pin.update(queuedAfter="p")
+                    pin.update(queuedAfter="p", queueHistoryRevision=4)
                 put("request:" + task, pin)
                 if task == failed:
                     run.update(status="failed", error="The model output exceeds the response size limit."
@@ -82,6 +82,7 @@ class Counts(unittest.TestCase):
         child = out["runs"]["queueTask"]
         self.assertEqual((child["status"], child["reason"], child["window"]), ("failed", "outputLimit", 8192))
         self.assertEqual(child["trace"], "unknown")
+        self.assertTrue(child["queueHistoryFrozen"])
         self.assertEqual(out["queueTask"][0]["outputTokens"], 2048)
         self.assertEqual(out["side"]["outputTokens"], 3)
         self.assertEqual(out["deliveryMS"], 1234)
@@ -114,6 +115,16 @@ class Counts(unittest.TestCase):
         self.assertEqual(trace["attachments"], 1)
         self.assertEqual(trace["firstTextMS"], "unknown")
         self.assertNotIn(sentinel, json.dumps(trace))
+
+    def test_no_citation_does_not_mean_no_replay_dependency(self):
+        for links, expected in [(["p", sentinel, "q", sentinel], 1), ({"q": sentinel}, 0),
+                                (None, "unknown"), ([sentinel], "unknown")]:
+            trace = probe["committed_trace"](dict(completedAtRevision=5, sources=[], localHistory=links,
+                                                   candidateCount=11, estimatedBytes=470), {"p"})
+            self.assertEqual(trace["parentHistorySources"], 0)
+            self.assertEqual(trace["parentReplayDependencies"], expected)
+            self.assertEqual((trace["candidateCount"], trace["estimatedBytes"]), (11, 470))
+            self.assertNotIn(sentinel, json.dumps(trace))
 
     def test_early_failure_preserves_exit_status_and_redacts_exception(self):
         def broken(server, root, seconds, log, *args):

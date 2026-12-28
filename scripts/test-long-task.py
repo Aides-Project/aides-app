@@ -163,8 +163,23 @@ def committed_trace(row, previous):
     history = [s for s in sources if s.get("kind") == "history"] if isinstance(sources, list) else None
     linked = (sum((s.get("location") or {}).get("id") in previous for s in history)
               if history is not None and previous else "unknown")
+    # Local replay dependencies are not an inventory of recent messages.
+    # Count matches only, never save IDs or fingerprints. Swift may encode
+    # a UUID-keyed dictionary as alternating key/value elements.
+    links = row.get("localHistory")
+    if isinstance(links, list) and len(links) % 2 == 0:
+        links = links[::2]
+    elif isinstance(links, dict):
+        links = list(links)
+    else:
+        links = None
+    match = (sum(link in previous for link in links) if links is not None and previous
+             and all(isinstance(link, str) for link in links) else "unknown")
     omissions = row.get("omissions")
-    return dict(sources=len(sources) if isinstance(sources, list) else "unknown",
+    return dict(parentReplayDependencies=match,
+                candidateCount=number(row.get("candidateCount")),
+                estimatedBytes=number(row.get("estimatedBytes")),
+                sources=len(sources) if isinstance(sources, list) else "unknown",
                 historySources=len(history) if history is not None else "unknown", parentHistorySources=linked,
                 attachments=len(row.get("attachmentLabels") or []),
                 gap=any("previous exchange was withheld" in s for s in omissions) if omissions is not None else "unknown",
@@ -242,6 +257,8 @@ def count_snapshot(server, parent, counts):
                 reason=reason if reason and reason != "other" else "unknown", calls=metrics, trace=trace,
                 window=number(pin.get("contextLength") or target.get("window")), modelMatches=matches,
                 attachmentSubmitted=bool(basis.get("attachmentDigest")) if basis else "unknown",
+                queueHistoryFrozen=type(pin.get("queueHistoryRevision")) is int
+                    if role == "queueTask" and pin.get("queuedAfter") == parent else "unknown",
                 recall=recall if recall in ("standard", "compare", "selectedOnly", "excluded") else "unknown")
             if status != "completed":
                 continue
