@@ -39,15 +39,13 @@ struct HomeHistoryExcerpt: Sendable {
             layout = numbers >= 2 ? shape : nil
         }
 
-        func protects(_ query: HistoryQuery, terms: Set<String>) -> Bool {
+        var exception: Bool {
             guard text.utf8.count <= 384, !text.isEmpty, family != nil else { return true }
             // Never collapse an exception, correction or condition into
             // a run of routine entries with the same record prefix.
             let line = text.lowercased()
             if line.contains(/\b(?:except|unless|if|only|not|never|no longer|instead|wrong|invalid|withdraw\w*|retract\w*|cancel\w*|revok\w*|correct\w*|chang\w*|amend\w*|replac\w*|supersed\w*|reject\w*|void\w*)\b|例外|除外|条件|如果|不|仅|只限|改为|更正|改成|调整|作废|撤|取消|拒绝|无效|有误/) { return true }
-            var hits: [String] = []
-            _ = query.score(line, matches: &hits)
-            return !terms.isDisjoint(with: hits)
+            return false
         }
     }
 
@@ -88,32 +86,56 @@ struct HomeHistoryExcerpt: Sendable {
         guard sheets.contains(where: { $0 != nil }) else { return nil }
         try CloudBoundary.validate(full, local: true)
         let question = full.currentMessage.text.lowercased()
-        let focus = String(question.prefix { $0 != "?" && $0 != "？" })
+        let clauses = question.split { $0 == "?" || $0 == "？" }
         // An extract cannot prove an exhaustive claim or reconstruct
         // prior context the host has already removed.
         guard positions == Array(positions.indices), !HomeReplyHistory.needsWholeThread(question),
-              !focus.contains(/\b(?:total\w*|sum|average|count|each|every|all|entire|fewest|most|highest|lowest|least|largest|smallest|median|rank\w*|rows?|sort\w*)\b|合计|总共|一共|全部|所有|逐[条项行]|最大|最小|最多|最少|平均|排序|统计/) else {
+              !question.contains(/\b(?:leave out|do not include|excluding|word for word|exact wording)\b|扣除|不算|不计|不要包含|除去|一字不差/),
+              !question.contains(/\b(?:total\w*|sum|average|count|each|every|all|entire|fewest|most|highest|lowest|least|largest|smallest|median|rank\w*|rows?|sort\w*|verbatim|quot[ei]\w*|compar\w*|exclud\w*|except\w*|omit\w*)\b|合计|总共|一共|全部|所有|逐[条项行字]|最大|最小|最多|最少|平均|排序|统计|引用|原样|原话|比较|对比|排除|不含|不包括|剔除|整表/) else {
             throw HomeInferenceError.insufficientEvidence
         }
-        let query = HistoryQuery(focus)
+        let query = HistoryQuery(question)
         var terms: [String] = []
-        _ = query.score(focus, matches: &terms)
-        let requested = HomeHistoryEvidence.subjectTerms(focus, terms: terms)
-            .union(query.identifiers).union(terms.filter { $0.contains(where: \.isNumber) })
+        _ = query.score(question, matches: &terms)
+        var requested = query.identifiers.union(terms.filter { $0.contains(where: \.isNumber) })
+        for clause in clauses {
+            requested.formUnion(HomeHistoryEvidence.subjectTerms(String(clause), terms: terms))
+        }
         guard !requested.isEmpty else { throw HomeInferenceError.insufficientEvidence }
 
         // Follow references across sheets. A duplicate key may denote
         // a later disposition, so preserve every occurrence of it.
-        var seen = Set<String>(), referenced = query.identifiers
+        var seen = Set<String>(), referenced = query.identifiers, cited = Set<String>(), records = Set<String>()
         for index in users.indices {
             guard let sheet = sheets[index] else {
-                referenced.formUnion(Line(users[index].text[...]).ids)
+                cited.formUnion(Line(users[index].text[...]).ids)
                 continue
             }
             for line in sheet.lines {
+                if line.layout == nil { cited.formUnion(line.ids) }
+                else if let family = line.family, sheet.families.contains(family) { records.formUnion(line.ids) }
                 for id in line.ids where !seen.insert(id).inserted { referenced.insert(id) }
             }
         }
+        referenced.formUnion(cited)
+        // Only a direct lookup or a unique cross-reference can make a
+        // column repeated in every regular row non-discriminating. Never
+        // ignore an exception or use row frequency as evidence of identity.
+        let keyed = !query.identifiers.isDisjoint(with: records) || cited.intersection(records).count == 1
+        var columns = keyed ? requested.subtracting(query.identifiers) : []
+        var matches = [String: Set<String>]()
+        for sheet in sheets.compactMap({ $0 }) {
+            for line in sheet.lines {
+                guard let family = line.family, sheet.families.contains(family),
+                      let layout = line.layout, (sheet.layouts[family]?[layout] ?? 0) >= 3,
+                      let id = line.ids.first, !line.exception else { continue }
+                var hits: [String] = []
+                _ = query.score(line.text, matches: &hits)
+                columns.formIntersection(hits)
+                matches[id] = requested.intersection(hits)
+            }
+        }
+        let anchors = requested.subtracting(columns)
         var output = full.history
         var rows: [Rows] = []
         var supported = false
@@ -125,9 +147,8 @@ struct HomeHistoryExcerpt: Sendable {
             var encountered = Set<String>()
             for (offset, line) in sheet.lines.enumerated() {
                 if let family = line.family, sheet.families.contains(family),
-                   !encountered.insert(family).inserted, let layout = line.layout,
-                   (sheet.layouts[family]?[layout] ?? 0) >= 3, referenced.isDisjoint(with: line.ids),
-                   !line.protects(query, terms: requested) { continue }
+                   !encountered.insert(family).inserted, let id = line.ids.first, !referenced.contains(id),
+                   let hits = matches[id], anchors.isDisjoint(with: hits) { continue }
                 if (kept.last ?? -1) + 1 < offset { parts.append("[…]") }
                 kept.append(offset)
                 parts.append(line.text)
@@ -137,7 +158,7 @@ struct HomeHistoryExcerpt: Sendable {
             let text = parts.joined(separator: "\n")
             var hits: [String] = []
             _ = query.score(text, matches: &hits)
-            if !requested.isDisjoint(with: hits) { supported = true }
+            if !anchors.isDisjoint(with: hits) { supported = true }
             guard kept.count < sheet.lines.count else { continue }
             rows.append(Rows(position: positions[index], lines: kept))
             output[index * 2] = ModelMessage(role: .user, text: text, localOnly: user.localOnly,

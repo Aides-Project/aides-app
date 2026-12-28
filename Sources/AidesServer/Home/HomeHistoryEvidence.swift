@@ -357,7 +357,12 @@ struct HomeHistoryEvidence {
         for index in seeds.sorted() { note(.position, index) }
         if !identifiers.isEmpty {
             guard identifiers.isSubset(of: Set(subjects.joined())) else {
-                return recall || (incomplete && earlier) ? refuse(.missingIdentifier) : []
+                // A direct record lookup may have no pronoun or past tense.
+                // Unknown keys must not fall through to ordinary recency.
+                let lookup = identifiers.contains { $0.contains(/^[a-z]+-?[0-9]+$/) } &&
+                    users.contains { $0.dense || !$0.keys.isEmpty } &&
+                    text.contains(/\b(?:how many|how much|which|where|when|look up|find|check|what (?:is|was|are|were|date|time|quantity))\b|多少|几[个号件份箱]|哪[一张个笔里条]|查询|查找|核对/)
+                return recall || lookup || (incomplete && earlier) ? refuse(.missingIdentifier) : []
             }
             for key in identifiers.sorted() {
                 let matches = users.indices.filter { subjects[$0].contains(key) }

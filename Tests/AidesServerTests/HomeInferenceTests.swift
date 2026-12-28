@@ -500,6 +500,33 @@ struct HomeInferenceTests {
 
 #if DEBUG
 extension HomeInferenceTests {
+    @Test func aSecondClauseCanRequireTheCompleteLedgerAndAKeyMustActuallyExist() throws {
+        let entries = (100..<156).map { "PX-\($0) | \($0 + 1) | bottles on shelf" }
+        let note = "The harbor order is PX-126."
+        let record = ([note] + entries + ["PX-180 | 33 | earlier count withdrawn"]).joined(separator: "\n")
+        func extract(_ question: String) throws -> HomeHistoryExcerpt? {
+            let messages = [ModelMessage(role: .user, text: record, localOnly: true, sourceMessageID: UUID()),
+                            ModelMessage(role: .assistant, text: "Unverified.", localOnly: true)]
+            let full = ModelContext(applicationInstructions: "Synthetic", history: messages,
+                                    currentMessage: .init(role: .user, text: question, localOnly: true))
+                .including([], localOnly: true, removalOrder: [])
+            return try HomeHistoryExcerpt.make(full, positions: [0])
+        }
+        let question = "How many bottles are on PX-126?"
+        let excerpt = try #require(try extract(question))
+        #expect(excerpt.context.history[0].text.contains("PX-126 | 127"))
+        #expect(excerpt.context.history[0].text.contains("PX-180"))
+        #expect(!excerpt.context.history[0].text.contains("PX-125"))
+        for suffix in [" Quote the source verbatim.", " Compare the two lists.", " Exclude damaged units.",
+                       " Also give the total.", "请逐字列出。", "再比较整表。", "不包括损坏的。", "合计多少？"] {
+            #expect(throws: HomeInferenceError.insufficientEvidence) { try extract(question + suffix) }
+        }
+        #expect(HomeReplyHistory.required("How many bottles are on PB-700?", users: [record]) == nil)
+        #expect(HomeReplyHistory.required("请查一下 PB-700 的数量是多少？", users: [record]) == nil)
+        #expect(HomeReplyHistory.required("New question: what is PX-701?", users: [record]) == [])
+        #expect(HomeReplyHistory.required("What is 48 plus 9?", users: [record]) == [])
+    }
+
     @Test func beforeDispatchMixedLedgersPreserveNaturalLinesAndTheirReferencedRows() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
