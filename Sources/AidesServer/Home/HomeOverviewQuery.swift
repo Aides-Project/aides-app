@@ -799,7 +799,9 @@ extension ServerState {
         // An alias alone cannot distinguish the initiator from the
         // execution target. Preserve the cursor, but expose no rows until
         // a following message supplies the role and the search is rechecked.
-        if !newTopic, !awaitingDevice, query.focus == .general, intent.topicClarification != nil {
+        let dual = saved?.restrictions?.role == .origin && saved?.restrictions?.assignedTarget != nil
+        if !newTopic, !awaitingDevice, query.focus == .general,
+           intent.topicClarification != nil || (dual && intent.bareDeviceAnswer(directDevice)) {
             guard let cursor = saved, let scope = record?.overviewScope,
                   let selection = homeDeviceAnswer(intent, caller: device),
                   let source = originalHomeSearch(cursor, in: conversation, device: device),

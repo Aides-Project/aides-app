@@ -188,7 +188,7 @@ extension HomeOriginClause {
                     let end = predicate?.range.upperBound ?? recipient?.range.upperBound ?? nameRange.upperBound
                     let remaining = text[end...].trimmingCharacters(in: .whitespaces)
                     guard remaining.isEmpty ||
-                        remaining.contains(/^(?:[,;，、；的吗呢]|并|且|和|由|从|(?:from|submitted|started|created|launched|and|that|which|but|are|were|is|was)\b)/) else { continue }
+                        remaining.contains(/^(?:[,;，、；的吗呢]|并|且|和|由|从|(?:from|submitted|started|created|launched|and|that|which|but|are|were|is|was|instead)\b)/) else { continue }
                     candidates.append((device.id, marker.range.lowerBound..<end, false))
                 } else {
                     if let c = before.last, c.isASCII && (c.isLetter || c.isNumber || "-_".contains(c)) { continue }
@@ -221,7 +221,7 @@ extension HomeOriginClause {
                   let range = remainder.range(of: sender.name.lowercased(), options: .literal) else { return .invalid }
             predicate.replaceSubrange(range, with: " ")
         } else if hasOrigin { return .invalid }
-        predicate = predicate.replacing(/^(?:check\s+|核对|查一下|查看)/, with: " ")
+        predicate = predicate.replacing(/^(?:check\s+|核对|查一下|查看|改(?:查|看|为))|\binstead\b/, with: " ")
             .replacing(/并且|且|其中|任务里|那一项|这一项|哪一项|反过来|重新|安排/, with: " ")
         guard HomeListIntent.containsOnlyPredicates(predicate) else { return .invalid }
         return .resolved(source, id)

@@ -78,9 +78,11 @@ extension HomeOverviewQuery {
 extension HomeTurnIntent {
     /// Only a complete directive can release a constraint. Parse the
     /// remaining query normally, without treating a filter as a name.
-    static func releaseClause(_ text: String) -> (role: HomeOverviewQuery.DeviceRole, rest: String)? {
-        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func releaseClause(_ text: String) -> (role: HomeOverviewQuery.DeviceRole?, rest: String)? {
+        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = raw.replacing(/(?i)^(?:(?:do not|don['’]t|never)\s+|不要|别|无需|不必)/, with: "")
         guard let part = words.prefixMatch(of: /(?i)^(?:(?:(?:now|please|can you)\s+)?(?:(?:drop|remove|ignore|clear)\s+(?:the\s+)?(?:target|origin)(?:\s+(?:device|filter|restriction))?|leave\s+(?:the\s+)?(?:target|origin)\s+open)|(?:先|这次|请)?(?:不限|取消|解除)(?:目标|发起)(?:设备|端)?(?:限制)?)(?:\s*[,，。.!?？！;；]\s*|$)/) else { return nil }
+        if raw != words { return (nil, text) }
         let origin = part.output.lowercased().contains("origin") || part.output.contains("发起")
         return (origin ? .origin : .target, String(words[part.range.upperBound...]))
     }

@@ -228,6 +228,11 @@ struct HomeListIntent {
 
     /// When asked for a device, a short nominal answer is an attempted
     /// lookup even if it is unknown. Keep it out of free-form inference.
+    func bareDeviceAnswer(_ selection: HomeOverviewQuery.Participant?) -> Bool {
+        guard case .named(let key) = selection else { return false }
+        return HomeOverviewQuery.key(subject.label ?? language.text) == key
+    }
+
     var deviceAnswerOnly: Bool { deviceFragment(whileWaiting: false) }
 
     func deviceFragment(whileWaiting: Bool) -> Bool {
@@ -513,18 +518,20 @@ extension ServerState {
         if let index = cursor.targetFilter {
             guard conversation.turns.indices.contains(index) else { return nil }
             let update = homeTurn(conversation.turns[index].question, initial: false)
+            let answer = homeDeviceAnswer(update.request, caller: device)
             if update.releasedRole != nil {
                 guard let amended = update.editing(.target, of: base, in: self, caller: device) else { return nil }
                 base = amended
-            } else if update.request.topicClarification != nil {
-                guard let answer = homeDeviceAnswer(update.request, caller: device),
+            } else if update.request.topicClarification != nil ||
+                        (base.assignedTarget != nil && update.request.bareDeviceAnswer(answer)) {
+                guard let answer,
                       let amended = HomeMissingDevice(role: .target, base: base).choosing(answer, in: self, caller: device)
                 else { return nil }
                 base = amended
             } else if let amended = update.addingTarget(to: base) {
                 base = amended
             } else {
-                guard let answer = homeDeviceAnswer(update.request, caller: device),
+                guard let answer,
                       let amended = HomeMissingDevice(role: .target, base: base).applying(answer, reply: update, in: self, caller: device)
                 else { return nil }
                 base = amended

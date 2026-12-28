@@ -5,6 +5,30 @@ import Testing
 @testable import AidesServer
 
 struct HomeScopeUpdateTests {
+    @Test func aDeviceNameWithoutARoleCannotChangeTheWrongEndOfAPair() async throws {
+        let input = """
+        {"id":"roles","fixture":"tasks","tasks":[
+          {"id":"a","title":"Oak","status":"failed","device":"owner","target":"peer"},
+          {"id":"b","title":"Birch","status":"failed","device":"owner","target":"owner"},
+          {"id":"c","title":"Cedar","status":"failed","device":"peer","target":"peer"}],"events":[
+          {"op":"ask","conversation":"q","text":"List failed tasks from Studio assigned to MacBook","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"Studio","inspectPlan":true},
+          {"op":"restart"},
+          {"op":"ask","conversation":"q","text":"target","inspectPlan":true},
+          {"op":"restart"},
+          {"op":"ask","conversation":"q","text":"How many in total?","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"Do not remove the origin.","inspectPlan":true}
+        ]}
+        """
+        let s = try await HomeReplay.run(Data(input.utf8)).steps
+        #expect(s[1].plan?.shown == 0 && s[1].plan?.permitsGeneration == false)
+        for i in [3,5] {
+            let answer = try #require(s[i].snapshot?.conversations.first?.turns.last?.answer)
+            #expect(s[i].plan?.totalMatches == 1 && answer.contains("Birch"), "\(i)")
+        }
+        #expect(s[6].plan?.permitsGeneration == false && s[6].plan?.shown == 0)
+    }
+
     @Test func aReleasedRolePreservesTheOtherConditionsAndRestartsFromTheSameSearch() async throws {
         for (edit, expected) in [
             ("Drop the target filter.", "Birch"),

@@ -54,6 +54,7 @@ struct HomeTurnIntent {
         let intent = HomeListIntent(body, devices: devices)
         request = intent
         var selection = HomeOverviewQuery(body, initial: initial, parsed: intent)
+        if edit != nil && releasedRole == nil { selection.focus = .choose }
         let reply = intent.singleReplyInquiry && !HomeCoverageIntent.hasGroupSubject(intent.language)
         if reply {
             selection.focus = .detail

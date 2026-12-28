@@ -318,7 +318,8 @@ extension HomeOriginClause {
             let label = description.output.lowercased()
             if label.contains(/\b(?:source|originating)\b|来源|发起/) { direction = .origin }
             else if label.contains(/\btarget\b|目标/) { direction = .target }
-            else if after.contains("的"), HomeWorkspaceLanguage.subject(String(after)).label != nil {
+            else if !prefix.contains(targetPrefix), after.contains("的"),
+                    HomeWorkspaceLanguage.subject(String(after)).label != nil {
                 // A device modifies a named task but its direction is
                 // unknown. The title alone cannot identify that task.
                 return (nil, text)
@@ -328,6 +329,9 @@ extension HomeOriginClause {
         // Excluding, comparing, or combining devices cannot be completed
         // safely by providing just one name.
         let rest = text.replacingCharacters(in: range, with: " ")
+        // When the noun is itself the term being defined, leave it for
+        // the ordinary definition classifier rather than creating a gap.
+        if rest.lowercased().wholeMatch(of: /\s*what\s+is[\s?!.]*/) != nil { return nil }
         guard !rest.lowercased().contains(/\b(?:not|except|without|excluding|neither|either|or)\b|不含|并非|不是|排除|或者|还是/) else { return nil }
         return (direction, rest)
     }
