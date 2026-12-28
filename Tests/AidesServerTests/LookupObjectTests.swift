@@ -205,6 +205,29 @@ extension AgentScaleTests {
         try await checkObject(ask, ["Finch register"], false, allowed, testCeiling: true)
     }
 
+    @Test(arguments: [
+        ("Show me the first two rows of Marlin.", true),
+        ("Just show me the first two rows of Marlin.", true),
+        ("No writes. Just show me the first two rows of Marlin.", true),
+        ("Please just inspect the first two records in Marlin. Do not edit records.", true),
+        ("Just inspect Marlin for the first two entries.", true),
+        ("Just show me the first two rows of Marlin register.", true),
+        ("No writes. Just show me the first two rows of Marlin North.", false),
+        ("Just show me the first two rows of Marlin register Archives.", false),
+        ("Do not read Marlin. Just show me the first two rows of Marlin.", false),
+        ("If approved, just show me the first two rows of Marlin.", false),
+        ("Rewrite ‘Just show me the first two rows of Marlin.’", false)
+    ])
+    func boundedFirstPageKeepsItsAddressAcrossModifiers(_ ask: String, _ allowed: Bool) async throws {
+        try await checkObject(ask, ["Marlin register"], false, allowed, testCeiling: true)
+    }
+
+    @Test(arguments: ["No writes.", "Do not edit any records.", "请不要修改。"])
+    func writeRestrictionSurvivesAReadRequest(_ clause: String) {
+        let limits = ReadConditions(clause + " Just show me the first two entries of Marlin.", operations: [])
+        #expect(limits.readOnly && !limits.forbidden && limits.rowCeiling == 2)
+    }
+
     // Separate opt-in diagnostic. Each pair differs only in the unpicked
     // title. The requested target and two-row ceiling stay the same.
     @Test(arguments: ["en", "zh"], ["en", "zh"])
