@@ -509,7 +509,11 @@ extension TaskContext {
         for i in stride(from:recent.count-2,through:max(0,recent.count-2*limit),by:-2) {
             let user = recent[i]
             guard user.role == .user, recent[i+1].role == .assistant else { break }
-            if endsScope(user.text) && !historical(question) { break }
+            if endsScope(user.text) && !historical(question) {
+                // A specific retraction refers to the preceding edit. A
+                // scope switch still cuts off every preceding candidate.
+                guard case .undo? = DecisionResponse(user.text) else { break }
+            }
             let cost = user.text.utf8.count + recent[i+1].text.utf8.count
             guard cost <= budget else { continue }
             var words = [String]()
@@ -563,11 +567,11 @@ extension TaskContext {
         return ids
     }
 
-    static func adjacentResponse(_ answer: Message, reply: Message) -> Bool {
+    static func adjacentResponse(_ answer: Message, reply: Message, allowingRollback: Bool = false) -> Bool {
         let interval = reply.createdAt.timeIntervalSince(answer.createdAt)
         guard answer.role == .assistant, reply.role == .user, (0...86400).contains(interval),
               answer.text.utf8.count <= 768, reply.text.utf8.count <= 240,
-              !endsScope(reply.text), !reply.text.contains("?"), !reply.text.contains("？"),
+              (allowingRollback || !endsScope(reply.text)), !reply.text.contains("?"), !reply.text.contains("？"),
               !lines(reply.text).contains(where: { if case .boundary = $0.0 { true } else { false } })
         else { return false }
         return true

@@ -75,7 +75,7 @@ extension TaskContext {
             _ = subject.score(text, matches: &hits)
             return Set(hits)
         }
-        func eligible(_ pair: [Message]) -> Bool {
+        func eligible(_ pair: [Message], rollback: Bool = false) -> Bool {
             guard let grant = history.localPairs[pair[0].id], grant.reply == pair[1].id,
                   !grant.derived, !history.restrictedIDs.contains(grant.reply),
                   pair[0].text.utf8.count <= 512, pair[1].text.utf8.count <= 768 else { return false }
@@ -83,7 +83,7 @@ extension TaskContext {
                 guard !recent.contains(pair[0].id), !recent.contains(pair[1].id),
                       history.original(forSelectedReply: pair[1].id)?.id == pair[0].id else { return false }
             } else if !recent.contains(pair[0].id) || !recent.contains(pair[1].id) { return false }
-            return !startsScope(pair[0].text) && RecallPolicy.direct(pair[0].text) == pair[0].text
+            return (rollback || !startsScope(pair[0].text)) && RecallPolicy.direct(pair[0].text) == pair[0].text
         }
         // A selected acknowledgement can end a short thread. Check at
         // most two preceding turns for the user's original question.
@@ -108,13 +108,20 @@ extension TaskContext {
                 let pair = turns[i], previous = turns[i - 1][1]
                 let user = pair[0].text
                 bytes += user.utf8.count + pair[1].text.utf8.count
-                guard bytes <= budget, eligible(pair), adjacentResponse(previous, reply: pair[0]),
+                // Only keep an undo with its immediate change. This is
+                // priority among recent originals, not a computed state.
+                let response = DecisionResponse(user)
+                var rollback = false
+                if !earlier, i == root + 2, case .undo(1)? = response,
+                   amendment(turns[i - 1][0].text) { rollback = true }
+                guard bytes <= budget, eligible(pair, rollback: rollback),
+                      adjacentResponse(previous, reply: pair[0], allowingRollback: rollback),
                       let offset = history.order[previous.id], history.order[pair[0].id] == offset + 1 else { break }
                 terse = terse && pair[1].text.utf8.count <= 96
                 let matches = terms(user)
                 let shared = theme.intersection(matches)
                 let answers = previous.text.contains(where: { "?？".contains($0) })
-                let direct = amendment(user) || DecisionResponse(user) != nil || hasChoice(user)
+                let direct = amendment(user) || response != nil || hasChoice(user)
                 var hits = [String]()
                 _ = original.score(user, matches: &hits)
                 // A shared preposition must not turn one incidental noun
@@ -126,6 +133,15 @@ extension TaskContext {
                 let echo = theme.intersection(terms(RecallPolicy.direct(pair[1].text)))
                 let linked = direct || (!shared.isEmpty && (overlap.count >= 2 || answers)) ||
                     (echo.count >= 3 && selected.contains(pair[0].id))
+                if terse, i == root + 2, weakJoin {
+                    // Two terse, explicit changes may omit the subject.
+                    // One reply on its own cannot establish that relation.
+                    let change = turns[i - 1][0].text
+                    if change.contains(/改|(?i:\bchang(?:e|ed)\b)/),
+                       direct || user.contains(/(?i:\b(?:undo|scratch|revert)\b)|撤[回销]|作废/) {
+                        detail = true
+                    }
+                }
                 if !linked {
                     // Later details can be split between two short
                     // statements. Do not give an isolated weak hit priority.
