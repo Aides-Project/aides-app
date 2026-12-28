@@ -1,4 +1,5 @@
 import AidesCore
+import AidesExecution
 import Darwin
 import Foundation
 import Testing
@@ -25,7 +26,7 @@ struct IntegratedStorageTests {
     }
 
     // Matches HomeStorageTests. Supply the pre-Home, pre-AboutMe executable explicitly.
-    private func legacyInspection(_ f: OperationFixture, reason: String) throws {
+    private func legacyInspection(_ f: OperationFixture, reason: String?) throws {
         guard let binary = ProcessInfo.processInfo.environment["AIDES_HOME_LEGACY_HOST"] else { return }
         let path = try #require(realpath(f.service.host.directory.path, nil))
         defer { free(path) }
@@ -41,8 +42,52 @@ struct IntegratedStorageTests {
         try old.run()
         let message = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         old.waitUntilExit()
+        guard let reason else {
+            #expect(old.terminationStatus == 0, "Legacy inspection of an untouched workspace failed")
+            return
+        }
         #expect(old.terminationStatus != 0)
         #expect(message.contains(reason), "Prior host inspection: \(message.prefix(200))")
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func oldReaderAndPairedReopen(_ personal: Bool, _ home: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let id = try #require(await f.service.store.snapshot().workspaceID)
+        if personal {
+            let edit = AboutMeEdit(workspace: id, field: .preferredName, revision: 0, action: .set("OrchidPrivate"))
+            try await f.service.store.update { try $0.editAboutMe(edit, device: f.peer) }
+        }
+        if home {
+            var pause = HomeAgentAction(workspaceID: id, action: .settings)
+            pause.settings = try await f.service.homeSnapshot(f.owner).settings
+            pause.settings?.enabled = false
+            _ = try await f.service.homeAction(pause, device: f.owner)
+        }
+        let before = await f.service.store.snapshot()
+        try legacyInspection(f, reason: home ? "Update Aides" : personal ? "Unsupported context schema" : nil)
+        let fresh = try await AidesService(host: f.service.host)
+        let reopened = await fresh.store.snapshot()
+        #expect(reopened.workspaceID == id && reopened.schemaVersion == before.schemaVersion)
+        #expect(reopened.homeAgent?.settings.enabled == (home ? false : nil))
+        #expect(try reopened.aboutMe(workspace: id, device: f.owner).preferredName.value == (personal ? "OrchidPrivate" : nil))
+        #expect((reopened.context.details != nil) == personal)
+        let chat = try #require(reopened.app.chats.first { $0.id == f.chat.id })
+        #expect(chat.messages.isEmpty)
+        let input = NewMessage(text: "Summarize the agenda.", modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil)
+        _ = try await fresh.message(in: chat.id, input: input, deviceID: f.peer)
+        let reply = try #require(try await fresh.store.claimQueuedReply())
+        let current = await fresh.store.snapshot()
+        let base = try ChatContextPreparation.prepare(work: reply.run, model: f.model, snapshot: current)
+        let pin = try #require(current.context.requests[reply.run.id])
+        var session = try await TurnSession(pin, latest: fixedState(current), work: reply.run, model: f.model,
+            registry: ComponentRegistry(workspace: fresh.host.directory), base: base)
+        let context = try session.plan(.reply, model: f.model).input
+        #expect(try !context.reviewableText().contains("OrchidPrivate"))
+        #expect(context.currentMessage.text == input.text)
     }
 
     @Test(arguments: Clear.allCases)

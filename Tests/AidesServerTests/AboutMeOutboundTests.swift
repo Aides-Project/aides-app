@@ -47,6 +47,11 @@ struct AboutMeOutboundTests {
         let waiting = try #require(pending.app.chats.first { $0.id == f.chat.id })
         #expect(pending.homeFactGrant(claim.run, in: waiting) == nil)
         #expect(pending.homeFactScope(claim.run, in: waiting) == nil)
+        // The selection is restrictive even if its separate policy snapshot is missing.
+        var partial = pending
+        partial.context.requests[claim.run.id]?.basis = nil
+        partial.context.requests[claim.run.id]?.basisVersion = nil
+        #expect(partial.homeFactGrant(claim.run, in: waiting) == nil)
         let calls = Mutex(0)
         let result = await ModelClient.$stubReceiver.withValue({ request in
             calls.withLock { $0 += 1 }
