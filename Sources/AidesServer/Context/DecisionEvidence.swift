@@ -92,6 +92,9 @@ extension TaskContext {
                 group = users.enumerated().map { offset, user in
                     (user, offset == index ? .requested : (offset > index ? .withdrawn : .earlier))
                 }
+                if let key = history.keyed, !key.statesInitialValue(users[0].text, for: question) {
+                    group[0].1 = nil
+                }
                 group.append((decision, .rollback))
             }
             // No competing later change or scope transition can be ignored.

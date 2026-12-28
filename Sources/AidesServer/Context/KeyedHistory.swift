@@ -128,6 +128,20 @@ extension KeyedHistory {
         return versions(hits)
     }
 
+    /// Two identifiers establish a link, not a previous choice. Only a
+    /// direct assignment with no extra qualifiers names a rollback target.
+    /// Otherwise the original constraint or description stays unlabeled.
+    func statesInitialValue(_ text: String, for question: String) -> Bool {
+        let line = text.lowercased()
+        guard let declaration = line.wholeMatch(of: /(?:([a-z-]+) )?([a-z0-9-]+)(?: is | (?:uses|has) (?:([a-z-]+) )?|\s*(?:的?(\p{Han}{1,12}))?(?:是|为|采用|使用)\s*)([a-z0-9-]+)[.。]?/),
+              query.identifiers.contains(String(declaration.2)),
+              declaration.2 != declaration.5,
+              HistoryQuery(line).identifiers.contains(String(declaration.5)) else { return false }
+        if let field = declaration.4, !question.contains(String(field)) { return false }
+        let subject = query.searchTerms
+        return [declaration.1, declaration.3].compactMap { $0 }.allSatisfy { subject.contains(String($0)) }
+    }
+
     private func versions(_ hits: [Hit]) -> [Message]? {
         guard query.identifiers.count == 1, hits.count >= 2,
               zip(hits, hits.dropFirst()).allSatisfy({ $0.position + 2 == $1.position }),

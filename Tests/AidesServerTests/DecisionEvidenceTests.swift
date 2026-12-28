@@ -345,7 +345,8 @@ extension DecisionEvidenceTests {
         let edit = try await chat.reply("KV73 改成 AR25。", answer: "OK.")
         let undo = try await chat.reply("Undo the last change.", answer: "Restored LK62.")
         try await advance(chat)
-        let plan = try await chat.plan(chat.submit("What is the current backdrop for exhibit KV73?", peer: true))
+        let question = restriction.contains("背景") ? "KV73 展品当前背景是什么？" : "What is the current backdrop for exhibit KV73?"
+        let plan = try await chat.plan(chat.submit(question, peer: true))
         let ids = [first.claim.origin, edit.claim.origin, undo.claim.origin]
         #expect(plan.trace.sources.map(\.location.id).filter(ids.contains) == ids)
         #expect(plan.input.blocks.contains { $0.kind == .history && $0.text == restriction })
@@ -353,7 +354,6 @@ extension DecisionEvidenceTests {
         #expect(plan.verifiedIDs.isEmpty)
     }
 }
-
 
 extension DecisionEvidenceTests {
     @Test func affirmativeOriginalInChineseSupportsAnEnglishRollback() async throws {
