@@ -146,6 +146,71 @@ struct ChatContextPicker: View {
         }
     }
 
+    private var cloudReview: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: $selection.lookup)
+                    .accessibilityIdentifier("chat-context-lookup")
+                    .disabled(selection.canvasSummary != nil || selection.selectedOnly == true)
+                Text(selection.lookup
+                     ? L10n.text("Lookups may send this cloud model permitted results beyond your selection, including other areas and projects. Local-only content is excluded.")
+                     : L10n.text("Expand sources to review them before allowing this cloud model to use them. Additional lookups are off."))
+                    .desktopUIFont(.callout)
+                    .foregroundStyle(selection.lookup ? AnyShapeStyle(DesktopWarning()) : AnyShapeStyle(DesktopSecondary()))
+                    .fixedSize(horizontal: false, vertical: true)
+                if selection.selectedOnly != true && selection.canvasSummary == nil {
+                    Text(ccText("An ordinary follow-up can also include eligible recent messages from this chat with the same model.",
+                                "普通追问还可能包含本对话中使用同一模型、符合条件的近期问答。"))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if !preference.isEmpty && selection.selectedOnly != true {
+                VStack(alignment: .leading, spacing: 6) {
+                    let safe = ModelContent.classify(preference) != .credential
+                    Toggle(L10n.text("Global reply preference"), isOn: Binding(
+                        get: { selection.approvePreference == true }, set: { selection.approvePreference = $0 }))
+                        .disabled(!safe && selection.approvePreference != true)
+                    Text(verbatim: safe ? preference : ccText("Remove credentials in Reply preferences first.",
+                                                               "请先在回复偏好中移除凭据。"))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                }
+            }
+        } header: {
+            DesktopSectionHeader(L10n.text("Cloud approval"))
+        }
+    }
+
+    private func catalog(_ options: ContextOptions) -> some View {
+        let limited = selection.selectedOnly == true
+        let items = limited ? options.items.filter { $0.kind == .reference || $0.kind == .skill } : options.items
+        let visible = ChatReviewOptions.visible(items, search: search, requested: requested?.id, approved: selection.approved)
+        return Section {
+            if !limited && items.contains(where: { $0.kind == .memory || $0.kind == .instruction }) {
+                Text(ccText("These are available sources. Memories depend on relevance and space. On the same issue, your message comes first, then project instructions, then area instructions.",
+                            "这里列出可用来源。记忆按相关性和可用空间选取。同一事项以本条消息为先，其次是项目指令，再是领域指令。"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !search.trimmed.isEmpty && !visible.contains(where: { $0.displayTitle.localizedStandardContains(search.trimmed) }) {
+                Text(visible.isEmpty ? L10n.text("No matching sources.") :
+                    ccText("No matches. Selected sources remain visible.", "没有匹配项，仍显示已选来源。"))
+            }
+            ForEach(visible) { item in optionRow(item) }
+            ForEach(options.unavailableAccounts ?? []) { issue in
+                if issue.workspace == workspace.currentWorkspaceID {
+                    AccountAccessNotice(workspace:workspace,issue:issue,inSheet:true)
+                }
+            }
+            if items.isEmpty && options.unavailableAccounts?.isEmpty != false && selection.workspaceSources == nil &&
+                (limited || !model.kind.isLocal || options.replyWidgets.isEmpty) {
+                Text(L10n.text("No additional sources available."))
+            }
+        } header: {
+            DesktopSectionHeader(L10n.text("Skills and references"))
+        }
+    }
+
     var body: some View {
         let names = ChatReferenceNames(workspace.state)
         VStack(alignment: .leading, spacing: 10) {
@@ -190,47 +255,8 @@ struct ChatContextPicker: View {
                                 DesktopSectionHeader(L10n.text("Workspace references"))
                             }
                         }
-                        if !model.kind.isLocal {
-                            Section {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: $selection.lookup)
-                                        .disabled(selection.canvasSummary != nil || selection.selectedOnly == true)
-                                    Text(selection.lookup
-                                         ? L10n.text("Lookups may send this cloud model permitted results beyond your selection, including other areas and projects. Local-only content is excluded.")
-                                         : L10n.text("Expand sources to review them before allowing this cloud model to use them. Additional lookups are off."))
-                                        .desktopUIFont(.callout)
-                                        .foregroundStyle(selection.lookup ? AnyShapeStyle(DesktopWarning()) : AnyShapeStyle(DesktopSecondary()))
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                if !preference.isEmpty {
-                                    Toggle(preference, isOn: Binding(get: { selection.approvePreference == true },
-                                                                     set: { selection.approvePreference = $0 }))
-                                        .disabled(selection.selectedOnly == true)
-                                }
-                            } header: {
-                                DesktopSectionHeader(L10n.text("Cloud approval"))
-                            }
-                        }
-                        Section {
-                            let visible = ChatReviewOptions.visible(options.items, search: search, requested: requested?.id,
-                                                                    approved: selection.approved)
-                            if !search.trimmed.isEmpty && !visible.contains(where: { $0.displayTitle.localizedStandardContains(search.trimmed) }) {
-                                Text(visible.isEmpty ? L10n.text("No matching sources.") :
-                                    ccText("No matches. Selected sources remain visible.", "没有匹配项，仍显示已选来源。"))
-                            }
-                            ForEach(visible) { item in optionRow(item) }
-                            ForEach(options.unavailableAccounts ?? []) { issue in
-                                if issue.workspace == workspace.currentWorkspaceID {
-                                    AccountAccessNotice(workspace:workspace,issue:issue,inSheet:true)
-                                }
-                            }
-                            if options.items.isEmpty && options.unavailableAccounts?.isEmpty != false && selection.workspaceSources == nil &&
-                                (!model.kind.isLocal || options.replyWidgets.isEmpty) {
-                                Text(L10n.text("No additional sources available."))
-                            }
-                        } header: {
-                            DesktopSectionHeader(L10n.text("Skills and references"))
-                        }
+                        if !model.kind.isLocal { cloudReview }
+                        catalog(options)
                         if selection.selectedOnly != true && model.kind.isLocal && !options.replyWidgets.isEmpty {
                             Section {
                                 ChatReplyWidgetPicker(selection: $selection, options: options)
@@ -418,9 +444,16 @@ struct ChatContextPicker: View {
                 Text(item.displayTitle)
             } else {
                 Toggle(item.displayTitle, isOn: chosen(item))
+                    .accessibilityIdentifier("select-" + item.id.uuidString)
                     .disabled(selection.canvasSummary.map { $0.documentID != item.id } ?? false)
                     .disabled(!item.canChoose(local: model.kind.isLocal, preview: previews[item.id],
                                               selection: selection))
+            }
+            if let owner = item.displayScope {
+                let version = item.version.map { ccText(" · Version \($0)", " · 第 \($0) 版") } ?? ""
+                Text(verbatim: owner.scopeTitle(in: workspace.state) + version)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if !model.kind.isLocal && selection.approved.contains(item.id) &&
                 (item.kind == .reference || item.kind == .skill) {
@@ -456,7 +489,9 @@ struct ChatContextPicker: View {
                 .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             if !item.eligible && !model.kind.isLocal { Text(L10n.text("Local only")).desktopUIFont(.caption) }
-            if !item.preview.isEmpty { Text(item.preview).desktopUIFont(.caption).foregroundStyle(DesktopSecondary()) }
+            if !item.preview.isEmpty && ModelContent.classify(item.preview) != .credential {
+                Text(verbatim: item.preview).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            }
             Button {
                 togglePreview(item)
             } label: {
@@ -494,7 +529,12 @@ struct ChatContextPicker: View {
                 let result: ContextEvidence = try await workspace.authenticated().post(
                     ["context", "preview", item.id.uuidString, String(selection.revision)], body: OptionsRequest(chat))
                 guard live, !Task.isCancelled, expanded.contains(item.id) else { return }
-                previews[item.id] = result.text
+                if ModelContent.classify(result.text) == .credential {
+                    expanded.remove(item.id)
+                    previewErrors[item.id] = ccText("Cannot preview content containing credentials.", "含有凭据，无法预览。")
+                } else {
+                    previews[item.id] = result.text
+                }
             } catch {
                 guard live, !Task.isCancelled else { return }
                 expanded.remove(item.id)
@@ -561,7 +601,8 @@ struct ChatReferenceNames {
 
     func title(_ chat: Chat) -> String {
         if chat.title.trimmed.isEmpty { return L10n.text("New Chat") }
-        return titles[chat.id] ?? chatTitle(chat)
+        let title = titles[chat.id] ?? chatTitle(chat)
+        return ModelContent.classify(title) == .credential ? L10n.text("Chat") : title
     }
 }
 
@@ -626,6 +667,11 @@ struct UsedContext: View {
                 DisclosureGroup(title, isExpanded: $expanded) {
                     if let trace, let index {
                         VStack(alignment: .leading, spacing: 8) {
+                            if trace.calls > 0 && !index.entries.isEmpty {
+                                Text(ccText("These sources were provided to the model. The list cannot tell which ones shaped the reply.",
+                                            "以下来源已提供给模型。清单无法说明模型实际采纳了哪些内容。"))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                             ForEach(Array(trace.omissions.enumerated()), id: \.offset) { Text(L10n.lookup($0.element)) }
                             ForEach(index.entries) { entry in
                                 ChatSourceButton(workspace: workspace, messageID: message.id, entry: entry) {
@@ -633,6 +679,12 @@ struct UsedContext: View {
                                         .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                                 }
                                 .accessibilityIdentifier("chat-source-list-item")
+                                if let owner = entry.displayScope {
+                                    Text(verbatim: owner.scopeTitle(in: workspace.state))
+                                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                                } else if let source = entry.source.location.workspaceSource {
+                                    WorkspaceSourceCaption(details: .init(source, in: workspace.state), readOnly: true)
+                                }
                                 if entry.source.kind == .memory || entry.source.kind == .instruction {
                                     Button(ccText("Review or correct", "查看或更正")) {
                                         guard scope == ChatSourceScope(workspace, message.id),
@@ -721,6 +773,7 @@ extension TurnOption {
     var displayTitle: String {
         if kind == .instruction { return L10n.text("Standing instructions") }
         if kind == .memory && label == "latest" { return L10n.text("Latest chat goal") }
+        if ModelContent.classify(label) == .credential { return L10n.text("Source") }
         return label.isEmpty ? L10n.text("Memory") : label
     }
 }

@@ -28,6 +28,7 @@ struct WorkspaceSourceDetails {
         let owner = source.area == nil ? L10n.text("Home") : state.areas.first { $0.id == source.area }?.name
         let project = state.projects.first { $0.id == source.project && $0.areaID == source.area }?.name
         let path = [areaFilter == nil ? owner : nil, project].compactMap { $0 }
+            .filter { ModelContent.classify($0) != .credential }
         location = path.isEmpty ? nil : path.joined(separator: " › ")
         kind = source.kind == kindFilter ? nil : source.kind.lookupTitle
         localOnly = source.localOnly

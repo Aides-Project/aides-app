@@ -210,7 +210,8 @@ final class ChatTurnSources {
     }
 
     static func mayReference(_ message: Message) -> Bool {
-        message.role != .system && message.privateReplyExpiry == nil && message.handoff == nil
+        message.role != .system && message.privateReplyExpiry == nil && message.handoff == nil &&
+            ModelContent.classify(message.text) != .credential
     }
 
     static func availableReference(_ id: UUID?, in state: AppState) -> Bool {

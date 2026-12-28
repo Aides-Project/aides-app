@@ -29,7 +29,8 @@ struct ChatCitation: Equatable {
     /// operation digests, skill paths, filter strings or record IDs.
     static func caption(_ source: ContextCitation, chinese: Bool) -> String {
         let location = source.location.position
-        let label = ComponentContentText.safe(source.label, multiline: false) && !source.label.isEmpty
+        let label = ComponentContentText.safe(source.label, multiline: false) && !source.label.isEmpty &&
+            ModelContent.classify(source.label) != .credential
             ? source.label : (chinese ? "来源" : "Source")
         switch source.kind {
         case .memory, .instruction:

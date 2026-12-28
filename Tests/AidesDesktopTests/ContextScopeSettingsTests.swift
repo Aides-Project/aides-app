@@ -5,6 +5,21 @@ import Testing
 
 @MainActor
 struct ContextScopeSettingsTests {
+    @Test func credentialLabelsNeverBecomeSearchMatchesOrManualMessagePreviews() {
+        let raw = "token=synthetic-only"
+        let choice = TurnOption(UUID(), .reference, raw, "", eligible: false)
+        let source = ContextCitation(id: "R1", kind: .reference, location: .init(choice.id), label: raw)
+        #expect(!ChatCitation.caption(source, chinese: true).contains("synthetic"))
+        #expect(ChatReviewOptions.visible([choice], search: "synthetic", requested: nil, approved: []).isEmpty)
+        #expect(!ChatTurnSources.mayReference(Message(raw, role: .user)))
+        let area = Area(name: raw, icon: .book, sortOrder: 0)
+        let chat = Chat(title: raw, role: .task, areaID: area.id)
+        var state = AppState()
+        state.areas = [area]
+        state.chats = [chat]
+        #expect(!ChatReferenceNames(state).title(chat).contains("synthetic"))
+    }
+
     @Test func hierarchyFollowsActualOwnerAndNeverBorrowsAnAreaForLegacyProjects() {
         let area = Area(name: "Print", icon: .book, sortOrder: 0)
         let other = Area(name: "Print", icon: .book, sortOrder: 1)
