@@ -29,7 +29,8 @@ extension ChatHistory {
             // Keep it unless this is a status poll with a substantive report.
             guard observation, reply.utf8.count <= 768, HistoryQuery(reply).searchTerms.count >= 2 else { return false }
         } else if !observation {
-            guard query.contains(/^(?:how|what|why|which|where|who|when|should (?:i|we))\b/)
+            // A contraction such as “what’s” has no Unicode word break before its apostrophe.
+            guard query.contains(/^(?:how|what|why|which|where|who|when|should (?:i|we))(?:['’]s)?\s/)
                 || query.contains(/怎么|多少|哪|几|(?:有|要).+吗[?？]$/) else { return false }
         }
         return RecallPolicy.direct(text) == text && !TaskContext.startsScope(text)
