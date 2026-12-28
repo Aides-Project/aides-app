@@ -60,7 +60,7 @@ extension TaskContext {
             let slots = selected.compactMap { history.localPairs[$0]?.slot }.sorted()
             let turns = history.taskTurns
             guard slots.count == 2, slots.allSatisfy(turns.indices.contains) else { return }
-            if let missing = trialEvidence(subject, in: history, recent: recent, slots: slots) {
+            if let missing = priorToEdit(subject, in: history, recent: recent, slots: slots) {
                 selected.insert(missing)
                 return
             }
@@ -73,75 +73,47 @@ extension TaskContext {
         }
     }
 
-    /// Two different attempts can use the same subject. Keep a third
-    /// short pair only when it completes the later attempt or supplies
-    /// the original for a qualified retraction. No new search or excerpts.
-    private static func trialEvidence(_ subject: HistoryQuery, in history: ChatHistory,
-                                      recent: Set<UUID>, slots: [Int]) -> UUID? {
-        let turns = history.taskTurns, first = slots[0], last = slots[1]
-        let revision = last == first + 1
-        let pivot = revision ? first : last
-        guard !subject.hasIdentifier, turns.indices.contains(pivot + 1) else { return nil }
-        if revision {
-            guard revisitsEdit(turns[first][0].text, turns[last][0].text),
-                  turns[last][0].text.contains(/^(?:请)?撤[回销]/),
-                  turns[last][0].text.contains(/仍|保留|不变|照旧/),
-                  history.currentTopic(follows: last) else { return nil }
-        }
-        func terms(_ i: Int) -> Set<String> {
-            var hits = [String]()
-            _ = subject.score(turns[i][0].text, matches: &hits)
-            return Set(hits)
-        }
-        let theme = terms(pivot)
+    /// For an explicit field-only retraction, preserve the original when
+    /// it is unique in the already admitted suffix. Never infer the result.
+    private static func priorToEdit(_ subject: HistoryQuery, in history: ChatHistory,
+                                    recent: Set<UUID>, slots: [Int]) -> UUID? {
+        let turns = history.taskTurns, edit = slots[0], last = slots[1]
+        let undo = turns[last][0].text
+        guard last == edit + 1, !subject.hasIdentifier, history.currentTopic(follows: last),
+              revisitsEdit(turns[edit][0].text, undo), undo.contains(/仍|保留|不变|照旧/),
+              adjacentResponse(turns[edit][1], reply: turns[last][0], allowingRollback: true),
+              let offset = history.order[turns[edit][1].id], history.order[turns[last][0].id] == offset + 1
+        else { return nil }
+        var theme = [String]()
+        _ = subject.score(turns[edit][0].text, matches: &theme)
         guard subject.strongTopic(in: theme) else { return nil }
-        let start: Int
-        if revision {
-            // Only back a field-specific change with a unique earlier
-            // original. A task boundary or an unavailable turn ends the walk.
-            let before = turns[..<pivot].suffix(nearbyTurns)
-            var match: Int?
-            for i in before.indices.reversed() {
-                let text = turns[i][0].text
-                guard recent.contains(turns[i][0].id), recent.contains(turns[i][1].id), !startsScope(text),
-                      history.localPairs[turns[i][0].id]?.updatedUserText == nil,
-                      let offset = history.order[turns[i][1].id],
-                      history.order[turns[i + 1][0].id] == offset + 1 else { break }
-                if text.utf8.count <= 512, subject.strongTopic(in: terms(i).intersection(theme)) {
-                    guard match == nil else { return nil }
-                    match = i
-                }
+        var match: Int?
+        for i in turns[..<edit].suffix(nearbyTurns).indices.reversed() {
+            let pair = turns[i], text = pair[0].text
+            guard recent.contains(pair[0].id), recent.contains(pair[1].id), !startsScope(text),
+                  history.localPairs[pair[0].id]?.updatedUserText == nil,
+                  let prior = history.order[pair[1].id], history.order[turns[i + 1][0].id] == prior + 1 else { break }
+            if text.utf8.count > 512 { continue }
+            var terms = [String]()
+            _ = subject.score(text, matches: &terms)
+            if subject.strongTopic(in: Set(terms).intersection(theme)) {
+                guard match == nil else { return nil }
+                match = i
             }
-            guard let match else { return nil }
-            start = match
-        } else {
-            guard subject.strongTopic(in: terms(first).intersection(theme)) else { return nil }
-            let follow = turns[pivot + 1][0].text
-            let field = terms(pivot + 1).intersection(subject.searchTerms).subtracting(theme)
-            // An omitted subject needs corroboration from the question
-            // or a direct reference in the result of a repeated attempt.
-            let repeated = turns[pivot][0].text.contains(/重新|再次|(?i:\b(?:again|another)\b)/)
-            let refers = repeated && follow.contains(/(?i:\bit\b)|它/) && !HistoryQuery(follow).hasIdentifier
-            guard subject.strongTopic(in: field) || refers else { return nil }
-            start = first
         }
-        let indices = [start, pivot, pivot + 1]
-        guard adjacentResponse(turns[pivot][1], reply: turns[pivot + 1][0], allowingRollback: revision),
-              let offset = history.order[turns[pivot][1].id], history.order[turns[pivot+1][0].id] == offset + 1 else { return nil }
+        guard let match else { return nil }
         var bytes = 0
-        for i in indices {
+        for i in [match, edit, last] {
             let pair = turns[i], user = pair[0]
             guard recent.contains(user.id), recent.contains(pair[1].id),
                   let grant = history.localPairs[user.id], grant.reply == pair[1].id,
                   !grant.derived, !history.restrictedIDs.contains(grant.reply),
                   grant.updatedUserText == nil, grant.updatedAssistantText == nil,
                   user.text.utf8.count <= 512, pair[1].text.utf8.count <= 768,
-                  revision || history.original(forSelectedReply: pair[1].id)?.id == user.id,
-                  (revision && i == last) || !startsScope(user.text),
                   !user.text.contains(/[?？]/), RecallPolicy.direct(user.text) == user.text else { return nil }
             bytes += user.text.utf8.count + pair[1].text.utf8.count
         }
-        return bytes <= budget ? turns[revision ? start : pivot + 1][0].id : nil
+        return bytes <= budget ? turns[match][0].id : nil
     }
 
     /// After these turns leave the recent transcript, only a user original
@@ -277,7 +249,10 @@ extension TaskContext {
                 // attempt. Keep the roles and both complete originals.
                 let refersBack = !earlier && specific && keys.isEmpty && i == root + 1 && !answers &&
                     pair[1].text.utf8.count <= 240 && selected.contains(anchor[0].id) &&
-                    user.contains(/^(?:这[次回]|(?i:it|that|this)\b)/)
+                    (user.contains(/^(?:这[次回]|(?i:it|that|this)\b)/) ||
+                     (anchor[0].text.contains(/重新|再次|(?i:\b(?:again|another)\b)/) &&
+                      !HistoryQuery(user).hasIdentifier &&
+                      (user.contains(/(?i:\bit\b)|它/) || subject.strongTopic(in: matches.subtracting(theme)))))
                 let linked = direct || refersBack || (!shared.isEmpty && (overlap.count >= 2 || answers)) ||
                     (echo.count >= 3 && selected.contains(pair[0].id))
                 if !keys.isEmpty, !linked || reversal || rollback {

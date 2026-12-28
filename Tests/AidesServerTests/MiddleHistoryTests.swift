@@ -87,7 +87,7 @@ struct MiddleHistoryTests {
         }
     }
 
-    @Test(arguments: [0,1,2,3,4])
+    @Test(arguments: [0,1,2,3,4,5])
     func completeShortEvidenceBeforeOptionalBackground(_ variant: Int) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -103,11 +103,11 @@ struct MiddleHistoryTests {
              "A copy editor wrote ‘The committee accepted it with no changes.’", "Was the later submission of the bronze sculpture successful?"),
             ("泉水自动采样首次检查时，管路没有进水。", "我重新检查了泉水自动采样的管道，装了新阀门。",
              "另一台机器的试机记录也出来了。", "泉水自动采样最后试机怎么样，有过哪些处理？")
-        ][variant]
+        ][variant == 5 ? 2 : variant]
         let original = try await chat.reply(initial, answer: "OK.")
         func notes(_ start: Int) async throws {
             for i in start..<(start + 11) {
-                let body = String(repeating: "野外清晨光线柔和，拍摄树木和山景要注意高光和远近层次。", count: 7)
+                let body = String(repeating: "野外清晨光线柔和，拍摄树木和山景要注意高光和远近层次。", count: variant == 5 ? 16 : 7)
                 try await chat.reply("摄影日志 \(i)\n" + body, answer: "Noted.")
             }
         }
@@ -132,9 +132,13 @@ struct MiddleHistoryTests {
             }
             let users = plan.input.history.filter { $0.role == .user }.compactMap(\.sourceMessageID)
             #expect(Set(users).isSubset(of: admitted))
-            #expect(users.contains(original.claim.origin))
+            if variant == 5 {
+                #expect(plan.trace.sources.contains { $0.location.id == original.claim.origin })
+            } else {
+                #expect(users.contains(original.claim.origin))
+            }
             #expect(users.contains(next.claim.origin))
-            #expect(users.contains(end.claim.origin) == (variant < 3))
+            #expect(users.contains(end.claim.origin) == (variant < 3 || variant == 5))
             try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
         }
     }
