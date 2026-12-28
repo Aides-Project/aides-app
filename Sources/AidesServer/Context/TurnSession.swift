@@ -61,8 +61,14 @@ struct ReadConditions: Sendable {
         if !methodLists, text.contains("-"), operations.contains(where: Self.pagedList) {
             let intent = LookupIntent(raw)
             if intent.methods, let id = intent.namedMethod {
-                methodID = id
-                method = true
+                // An adjective before a noun is not a method identifier.
+                // Accept a complete object, an explicit method or an ID
+                // introducing the requested action.
+                let name = NSRegularExpression.escapedPattern(for: id)
+                if method || matches(#"(?<![a-z0-9_-])\#(name)(?=\s*(?:$|[,.!?;:，。！？；：]|\bto\b|查|读|看|核对))"#) {
+                    methodID = id
+                    method = true
+                }
             }
         }
         if method && TaskContext.recalls(text) { prior = true }
@@ -322,11 +328,15 @@ struct ReadConditions: Sendable {
 
         // Separate counts need complete commands naming the visible menu
         // entries. A shared limit or ambiguous title can never raise a cap.
-        guard page, !forbidden, !method, !prior, !methodLists, text.contains(" · "),
-              selectedIDs.count == 1, let id = selectedIDs.first,
-              scope == nil || scope == [id] else { return }
+        let choices = scope ?? selectedIDs
+        guard !forbidden, text.contains(" · "),
+              choices.count == 1, let id = choices.first else { return }
         let lists = operations.filter { $0.binding.id == id && Self.pagedList($0) }
         guard lists.count > 1 else { return }
+        // A prerequisite never makes every table of this account eligible.
+        // Leave unresolved addresses closed even after loading a guide.
+        guard page, !prior, !methodLists, !method || (methodID != nil && clauses.count == 1)
+        else { forbidden = true; return }
         var pages: [SourceLocation: PageGoal] = [:]
         for (sentence, quotes) in clauses {
             let named = lists.filter { sentence.contains($0.title.lowercased()) }
@@ -335,7 +345,7 @@ struct ReadConditions: Sendable {
                   action.revision != nil, action.descriptor["input"]?["properties"]?.objectValue?.count == 1,
                   action.title.hasPrefix(action.component + " · "),
                   action.title.dropFirst(action.component.count + 3).wholeMatch(of: /[\p{L}\p{N} _-]{1,80}/) != nil,
-                  let goal = Self.firstPageGoal(sentence, action: action, method: nil, selected: false,
+                  let goal = Self.firstPageGoal(sentence, action: action, method: methodID, selected: false,
                                                  returned: 0, menuTitle: true),
                   pages.updateValue(goal, forKey: action.location) == nil else { forbidden = true; return }
         }
