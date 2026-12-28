@@ -147,11 +147,15 @@ struct ApprovalMenu: View {
                         Text(L10n.text("Choose a check folder in Project Settings."))
                     } else if model?.kind.isLocal != true {
                         Text(L10n.text("Choose a local model for a project check."))
+                    } else if workspace.turnSelections[chat.id]?.excludesProjectCheck == true {
+                        Text(L10n.text("Turn off the one-message source limit before adding a project check."))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                            .fixedSize(horizontal: false, vertical: true)
                     } else if let model {
                         Button(L10n.text("Project check for next message…")) {
                             choosing = false
                             proposal = ProjectCheckReview(workspace: workspace, chat: current, model: model)
-                        }.desktopLink().disabled(workspace.turnSelections[chat.id]?.messageOnly == true)
+                        }.desktopLink()
                     }
                 }
             }
@@ -234,7 +238,8 @@ struct ProjectCheckReview: Identifiable {
     let host: UUID?
 
     init?(workspace: Workspace, chat: Chat, model: ModelProfile) {
-        guard let approval = ApprovalModeTarget(chat, workspace: workspace),
+        guard workspace.turnSelections[chat.id]?.excludesProjectCheck != true,
+              let approval = ApprovalModeTarget(chat, workspace: workspace),
               let area = chat.areaID, let project = workspace.project(for: chat), let binding = project.checkBinding,
               model.kind.isLocal, let route = ChatModelRoute(model, in: workspace.state) else { return nil }
         self.approval = approval
@@ -274,7 +279,8 @@ private struct ProjectCheckForm: View {
     @ViewState private var report = "report.md"
 
     private var choice: ProjectSelection? {
-        review.choice(run: runCheck, report: runCheck && write ? report : nil)
+        guard workspace.turnSelections[chat.id]?.excludesProjectCheck != true else { return nil }
+        return review.choice(run: runCheck, report: runCheck && write ? report : nil)
     }
 
     var body: some View {
@@ -284,6 +290,10 @@ private struct ProjectCheckForm: View {
             Label(projectName, systemImage: "folder").desktopUIFont(.body, weight: .semibold)
             Text(workspace.workspaceHostLabel).desktopUIFont(.callout)
             SettingsDetail(L10n.text("Chat"), value: chatTitle(chat))
+            if workspace.turnSelections[chat.id]?.excludesProjectCheck == true {
+                Text(L10n.text("Turn off the one-message source limit before adding a project check."))
+                    .foregroundStyle(DesktopWarning())
+            }
             Text(L10n.text("Inspect check.sh in the selected project folder for this message only."))
             Text(L10n.text(binding.platform.label)).foregroundStyle(DesktopSecondary())
             if binding.platform != .untrustedMac {
@@ -309,7 +319,7 @@ private struct ProjectCheckForm: View {
     }
 
     private func add() {
-        guard !workspace.isWorking, workspace.turnSelections[chat.id]?.messageOnly != true,
+        guard !workspace.isWorking,
               review.available(in: workspace, chat: chat), let choice else { return }
         workspace.projectSelections[chat.id] = choice
         dismiss()

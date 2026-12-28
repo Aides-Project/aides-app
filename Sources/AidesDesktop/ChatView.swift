@@ -50,11 +50,13 @@ struct ChatView: View {
 
     private var messageOnly: Bool { workspace.turnSelections[chat.id]?.messageOnly == true }
 
+    private var materialIssue: String? {
+        workspace.selectedMaterialIssue(workspace.turnSelections[chat.id], in: chat.id, attached: !draftAttachments.isEmpty)
+    }
+
     private var contextReady: Bool {
         (!messageOnly || workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty)) &&
-        documentRequest.wrappedValue?.chatID != chat.id &&
-            (workspace.turnSelections[chat.id]?.selectedOnly != true ||
-             workspace.turnSelections[chat.id]?.hasSelectedMaterial(attachments:!draftAttachments.isEmpty) == true) &&
+            documentRequest.wrappedValue?.chatID != chat.id && materialIssue == nil &&
             sources.checked(workspace.turnSelections[chat.id], for: turnTarget, in: workspace.state)
     }
 
@@ -466,6 +468,11 @@ struct ChatView: View {
                             editor: editor, document: documentRequest) { target in
                     reviewContext(review: target)
                 }
+            }
+            if let materialIssue {
+                Text(verbatim: materialIssue).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-material-issue")
             }
             if let target = workspace.files.targets[chat.id] {
                 Button { workspace.files.targets[chat.id] = nil } label: {

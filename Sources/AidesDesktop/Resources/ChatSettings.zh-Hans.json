@@ -1,4 +1,10 @@
 {
+  "Clear the project check or turn off “Use only selected material”.": "请清除项目检查，或关闭“仅使用所选资料”。",
+  "Add a document or attachment, or turn off “Use only selected material”.": "请添加文档或附件，或关闭“仅使用所选资料”。",
+  "Turn off the one-message source limit before adding a project check.": "请先在本轮来源中关闭“仅本条消息”或“仅使用所选资料”，再添加项目检查。",
+  "Clear the project check in the composer to use only selected material.": "请先在输入框中清除项目检查，再开启“仅使用所选资料”。",
+  "Lookups may send this cloud model permitted results beyond your selection, including other areas and projects. Local-only content is excluded.": "检索可将所选范围以外的获准结果发送给此云端模型，包括其他领域和项目的资料。仅限本地的内容不会发往云端。",
+  "Expand sources to review them before allowing this cloud model to use them. Additional lookups are off.": "请先展开来源核对内容，再允许此云端模型使用。已关闭额外检索。",
   "This preference applies to future replies in every chat on all workspace devices.": "更改后，工作区所有设备、所有对话的后续回复都会使用此偏好。",
   "Shorten this text to at most [[1]] characters.": "请将内容缩短至最多 [[1]] 个字符。",
   "This chat’s sources changed in another window. Close and review them again.": "另一个窗口更改了本对话的来源。请关闭后重新核对。",

@@ -29,6 +29,8 @@ struct ContextScopeSettingsTests {
         #expect(ProjectCheckReview(workspace: workspace, chat: chat, model: local) == nil)
         // A second window still had the check sheet open when the scope changed.
         workspace.projectSelections[chat.id] = check
+        #expect(workspace.selectedMaterialIssue(selection, in: chat.id, attached: true) != nil)
+        #expect(workspace.selectedMaterialIssue(selection, in: UUID(), attached: false) == nil)
         #expect(await !workspace.send("Review", in: chat.id, modelID: local.id, approveCloud: false))
         #expect(workspace.projectSelections[chat.id] == check)
         #expect(ChatReviewBaseline(selection).matches(workspace.turnSelections[chat.id]))
@@ -36,6 +38,8 @@ struct ContextScopeSettingsTests {
         // Removing the final document cannot silently widen the evidence set.
         selection.remove(document.id)
         workspace.turnSelections[chat.id] = selection
+        #expect(workspace.selectedMaterialIssue(selection, in: chat.id, attached: true) == nil)
+        #expect(workspace.selectedMaterialIssue(selection, in: chat.id, attached: false) != nil)
         #expect(await !workspace.send("Review", in: chat.id, modelID: local.id, approveCloud: false))
         #expect(workspace.turnSelections[chat.id]?.selectedOnly == true)
         #expect(workspace.state.chats.first?.messages.isEmpty == true)

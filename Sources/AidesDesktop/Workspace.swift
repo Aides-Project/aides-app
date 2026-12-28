@@ -1438,6 +1438,9 @@ final class Workspace {
                 throw ChatModelProblem.changed
             }
             let selection = turnSelections[source]
+            if let issue = selectedMaterialIssue(selection, in: source, attached: !attachments.isEmpty) {
+                throw ServerError.response(status: 400, message: issue)
+            }
             if let selection, selection.messageOnly == true {
                 guard !isPreview else {
                     throw ServerError.response(status: 409, message: L10n.text("This host cannot guarantee a reply limited to this message."))
@@ -1457,17 +1460,16 @@ final class Workspace {
             let seen = approval ?? ChatSubmissionApproval(
                 version: state.chats.first { $0.id == chatID }?.approval?.version, draft: draftApprovals[source])
             let baseline = ChatReviewBaseline(selection)
-            if let selection, selection.selectedOnly == true {
-                guard selection.hasSelectedMaterial(attachments:!attachments.isEmpty), selection.compatibleWithSelectedOnly
-                else { throw ServerError.response(status:400,message:L10n.text("Review the selected materials before sending.")) }
-            }
             let consent = try SensitiveMessageReview.confirm(message, chatID: chatID, route: route,
                                                              selected: turnSelections[source] != nil)
             try await files.prepareMessage()
             let (operation, version) = try await prepareOperation(chatID: chatID, draftID: source, modelID: modelID,
                                                                   approveCloud: approveCloud, approval: seen)
             guard route.available(in: state), baseline.matches(turnSelections[source]) else { throw ChatModelProblem.changed }
-            if selection?.messageOnly == true, operation != nil || files.targets[source] != nil {
+            if selection?.excludesProjectCheck == true, operation != nil || projectSelections[source] != nil {
+                throw ChatModelProblem.changed
+            }
+            if selection?.messageOnly == true, files.targets[source] != nil {
                 throw ChatModelProblem.changed
             }
             try await submitMessage(in: chatID, from: source,

@@ -55,7 +55,7 @@ struct ChatContextPicker: View {
     private var canUse: Bool {
         guard live, !workspace.isWorking, let options else { return false }
         return (selection.messageOnly != true || workspace.canUseMessageOnly(in: chat.id, attached: attached)) &&
-            (selection.selectedOnly != true || selection.hasSelectedMaterial(attachments:attached)) &&
+            workspace.selectedMaterialIssue(selection, in: chat.id, attached: attached) == nil &&
             ChatTurnSources.availableReference(selection.reference, in: workspace.state) &&
             target.accepts(selection, in: options) &&
             WorkspaceLookup.available(selection, from: target.area, in: workspace.state)
@@ -89,19 +89,23 @@ struct ChatContextPicker: View {
     }
 
     private func selectedMaterialSection(_ options: ContextOptions) -> some View {
-        Section {
+        let checking = workspace.projectSelections[chat.id] != nil
+        return Section {
             if options.supportsSelectedOnly == true {
                 Toggle(L10n.text("Use only selected material"), isOn: Binding(
                     get: { selection.selectedOnly == true },
                     set: { on in
+                        guard !on || workspace.projectSelections[chat.id] == nil else { return }
                         selection.useOnlyMaterial(on)
                         if on { fromChat = nil }
                     }))
+                    .disabled(checking && selection.selectedOnly != true)
                     .accessibilityIdentifier("chat-selected-only")
-                if !selection.hasSelectedMaterial(attachments:attached) {
-                    Text(L10n.text("Select a document or attach the material to use for this message."))
-                } else if !selection.compatibleWithSelectedOnly {
-                    Text(L10n.text("Review the selected material separately from other sources and actions."))
+                if let issue = workspace.selectedMaterialIssue(selection, in: chat.id, attached: attached) {
+                    Text(verbatim: issue).foregroundStyle(DesktopWarning())
+                } else if checking {
+                    Text(L10n.text("Clear the project check in the composer to use only selected material."))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 } else {
                     Text(L10n.text("For this reply, use only attached files and selected documents. Skip history, saved preferences and additional lookups. A selected skill may guide formatting."))
                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
@@ -188,9 +192,14 @@ struct ChatContextPicker: View {
                         if !model.kind.isLocal {
                             Section {
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text(L10n.text("Only selected sources may be sent with this message. Expand a source to review it."))
                                     Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: $selection.lookup)
                                         .disabled(selection.canvasSummary != nil || selection.selectedOnly == true)
+                                    Text(selection.lookup
+                                         ? L10n.text("Lookups may send this cloud model permitted results beyond your selection, including other areas and projects. Local-only content is excluded.")
+                                         : L10n.text("Expand sources to review them before allowing this cloud model to use them. Additional lookups are off."))
+                                        .desktopUIFont(.callout)
+                                        .foregroundStyle(selection.lookup ? AnyShapeStyle(DesktopWarning()) : AnyShapeStyle(DesktopSecondary()))
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                                 if !preference.isEmpty {
                                     Toggle(preference, isOn: Binding(get: { selection.approvePreference == true },

@@ -56,7 +56,25 @@ enum ChatApprovalChoice: Hashable {
     }
 }
 
+extension TurnSelection {
+    var excludesProjectCheck: Bool { messageOnly == true || selectedOnly == true }
+}
+
 extension Workspace {
+    /// A project check and composer attachments live outside TurnSelection.
+    /// Check both against the live draft, including changes from another window.
+    func selectedMaterialIssue(_ selection: TurnSelection?, in draft: UUID, attached: Bool) -> String? {
+        guard let selection, selection.selectedOnly == true else { return nil }
+        if projectSelections[draft] != nil {
+            return L10n.text("Clear the project check or turn off “Use only selected material”.")
+        }
+        guard selection.hasSelectedMaterial(attachments: attached) else {
+            return L10n.text("Add a document or attachment, or turn off “Use only selected material”.")
+        }
+        return selection.compatibleWithSelectedOnly ? nil :
+            L10n.text("Review the selected material separately from other sources and actions.")
+    }
+
     func project(for chat: Chat) -> Project? {
         guard let area = chat.areaID else { return nil }
         return state.projects.first { $0.id == chat.projectID && $0.areaID == area }
