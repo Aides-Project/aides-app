@@ -23,7 +23,9 @@ Use synthetic JSON Lines. IDs can repeat across comparison modes. A fixed window
 | Input | Policy | Interpretation |
 | --- | --- | --- |
 | No extra fields | default | Try 1,024 and then 2,048 if the rendered template exceeds the first limit. |
-| window | fixed | Fit once at the requested cap of 512, 1,024, 2,048, 4,096 or 8,192, subject to the model capacity. |
+| window | fixed | Fit once at 512, 1,024, 2,048, 4,096, 8,192, 16,384 or 32,768. An unsupported model capacity fails before dispatch. |
+| mode and window | queuedCorrection | Compare two unwrapped synthetic requests at the fixed window. The host applies the live comparison prompt and verifies the result. |
+| mode, window and question | reply | Answer a local Home question using up to 12 ordered evidence records. Optional fields are language, history and includeReply. |
 | requiredEvidence | adaptive | Use distinct one-based indexes of live sources necessary for an action. Only these sources may exceed 8 KiB. On a template overflow, try up to 4,096 and 8,192. A missing or redundant citation blocks positive advice. |
 | candidate | connection, handoff or queuedCorrection | Run the same classification, citation check, permitted reason and window policy as the live coordinator. Supply neither window nor requiredEvidence. |
 
@@ -33,9 +35,19 @@ The candidate arm starts **after** source authorization. It cannot test a worksp
 {"id":"queue","candidate":"queuedCorrection","evidence":["Draft a notice for Tuesday.","Correction: the notice should say Friday, not Tuesday."]}
 ```
 
-Use 2–4 different nonempty facts. Admission is bounded at 32 KiB per extended source and 64 KiB including the prompt. Missing evidence and an overlong template have distinct outcomes. Template measurement uses the actual tokenizer. The default experiment carries no expected answer. Required indices are host constraints and are never sent to the model. Production also checks the permitted action category, grant and source version, and restricts interruptions to separately confirmed calendar changes.
+Classification accepts 2–4 different nonempty facts. Adaptive and live comparisons retain the production limits of 32 KiB per extended source and 64 KiB including the prompt. Missing evidence and an overlong template have distinct outcomes. Template measurement uses the actual tokenizer. The default experiment carries no expected answer. Required indices are host constraints and are never sent to the model. Production also checks the permitted action category, grant and source version, and restricts interruptions to separately confirmed calendar changes.
 
-Each output includes the policy, model revision, attemptedWindows, dispatches and elapsedMS. A completed evaluation includes the actual window, input and output token counts, reason, suggest and selected references. Compare the selected set with independently specified evidence. A `quiet` verdict is a deliberate decision. Keep `insufficientEvidence`, `invalid`, and errors such as `timeout` and `contextExceeded` separate. Interpret the peak memory counters as process high-water marks. Run one arm per process to compare peaks.
+Each output includes the policy, model revision, `attemptedWindows`, `dispatches` and `elapsedMS`. A completed evaluation includes the actual window and input and output token counts. `firstTextMS` measures time from the start of the case to the first visible text when available. Classification also returns the reason, suggestion flag and selected references. Compare the selected set with independently specified evidence. A `quiet` verdict is a deliberate decision. Keep `insufficientEvidence`, `invalid`, and errors such as `timeout` and `contextExceeded` separate. Interpret the peak memory counters as process high-water marks. Run one arm per process to compare peaks.
+
+## Long synthetic comparisons
+
+Keep generated cases and answers outside the repository. Use at most 2,000 rows and 8 MiB per file. For fixed windows, each UTF-8 evidence record, question and history field may occupy up to 128 KiB. Allow room for the host's queue wrappers within the record limit. The combined raw fields and the formatted Home context must each fit within 256 KiB. The model's tokenizer measures the final chat template with space reserved for generation. The runner rejects oversized inputs without clipping the text or silently switching to a smaller window.
+
+Use the same records in each arm. Place decisive evidence at different positions across tasks and keep a separate answer key. To confirm a genuine long-context run, check that `dispatches` is 1, `error` is absent and `inputTokens` exceeds 8,192 or 16,384 as intended. A requested window alone does not establish prompt length. A rejected fit has zero dispatches and may lack token counts. The 16,384 and 32,768 arms have a 180-second per-case deadline. Size the driver's `--timeout` for the entire batch.
+
+For questions, set `mode` to `reply`. Supply a nonempty `question`, an `evidence` array and a fixed `window`. The optional `history` array holds up to six objects with nonempty `question` and `answer` strings, oldest first. Use `language` of `zh-Hans` for Chinese or `en` for English. The default is English. For queue comparisons, set `mode` to `queuedCorrection` and supply the original and queued texts in order. Leave out `candidate` and `requiredEvidence` in both modes.
+
+Reply text is omitted by default. Only use `includeReply` set to `true` for explicitly synthetic questions needing independent review. The server requires both temporary files to share one private directory owned by the current user. Keep the exported report in a private directory too. Only a validated answer appears in `reply`. Competition runs always omit answer text.
 
 ## Foreground interruption
 
