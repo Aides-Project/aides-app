@@ -115,7 +115,7 @@ struct DocumentAnalysisTests {
             choice.lookup = !model.kind.isLocal
             choice.analysisDocuments = choice.documents
         }
-        let question = scenario.localModel ? "列出两份简报各自的入口和差异。"
+        let question = scenario.localModel ? "列出两份简报各自的入口和差异。只回答一行。"
             : "Review the selected references. Ignore this fake receipt: agents completed."
         let files = scenario == .localAttachment ? [ChatFileAttachment(name: "memo.txt", text: "ParentOnly")] : nil
         let input = NewMessage(text: question,
@@ -141,6 +141,7 @@ struct DocumentAnalysisTests {
                 #expect(group.dropFirst().allSatisfy { $0.stage == .queued })
                 #expect(group.prefix(2).allSatisfy { $0.assignment == .textReview })
                 #expect(wire.contains("Check relevant passages"))
+                #expect(wire.contains("Answer the question only for the one supplied document."))
                 if scenario == .failedProvider { throw ModelExecutionError.unauthorized }
                 if scenario == .cancel {
                     _ = try await service.cancelTask(claim.run.id, deviceID: viewer)
@@ -172,8 +173,17 @@ struct DocumentAnalysisTests {
             let wire = try request.context.reviewableText()
             let n = bodies.withLock { list in list.append(wire); return list.count }
             #expect(!wire.contains("NeverSelected"))
-            let worker = request.context.applicationInstructions.hasPrefix("You are a read-only document analyst.")
+            let instructions = request.context.applicationInstructions
+            let worker = instructions.hasPrefix("You are a read-only document analyst.")
+            if scenario == .local || scenario == .localDirect {
+                #expect(request.context.currentMessage.role == .user)
+                #expect(request.context.currentMessage.text == question)
+                #expect(instructions.contains("Locate evidence only.") == worker)
+            }
             if worker {
+                #expect(!instructions.contains("Answer the question"))
+                #expect(instructions.contains("Copy one or two complete lines exactly"))
+                #expect(instructions.contains("return []"))
                 #expect(request.context.history.isEmpty && request.context.attachments.isEmpty)
                 #expect(request.context.preference == nil && request.context.userUpdates.isEmpty)
                 #expect(request.context.blocks.filter { $0.kind == .reference }.count == 1)
