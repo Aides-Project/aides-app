@@ -13,6 +13,7 @@ struct ReadConditions: Sendable {
     var readOnly = false
     var scope: Set<UUID>?
     var rowCeiling: Int?
+    private(set) var restatedPage = false
     // No positive page can satisfy zero or an unresolved explicit count.
     var needsCount: Bool { rowCeiling == 0 }
 
@@ -93,7 +94,6 @@ struct ReadConditions: Sendable {
         var allowed = Set<UUID>(), excludedIDs = Set<UUID>()
         let start = #"(?:(?<![\w-])|(?:[只仅请]|\#(negative)|^\s*)(?:查[看阅询]?|读取?|看|打开|访问))"#
         let end = #"(?:(?![\w-]|\s+\d)|(?=的?(?:前|最多|至多)?[零一二两三四五六七八九十百千万几0-9]+(?:行|条|笔|项记录)))"#
-        var independent = false
         for (index, clause) in clauses.enumerated() {
             let (body, quotations) = clause
             let stopping = stop && body.contains(/\b(?:if|unless)\b|若|如果/) &&
@@ -114,9 +114,9 @@ struct ReadConditions: Sendable {
             }
             if needsDirectAction, pinnedList, !stopping, !excluded, sizes.count == 1, let size = sizes.first,
                size.1 > 0, let choice = selectedIDs.first, let action = bindings[choice],
-               Self.requestsPage(body, size: size.0, of: action) {
+               Self.requestsPage(body, quotations: quotations, size: size.0, of: action) {
                 allowed.insert(choice)
-                independent = true
+                restatedPage = true
                 continue
             }
             let instruction = excluded || asksToRead(body) || (page && count)
@@ -199,7 +199,7 @@ struct ReadConditions: Sendable {
                 allowed.insert(choice)
             }
         }
-        if needsDirectAction && !independent { forbidden = true; return }
+        if needsDirectAction && (!restatedPage || LookupIntent(raw).supplied) { forbidden = true; return }
         allowed.subtract(excludedIDs)
         if !allowed.isEmpty {
             // A name can narrow the selection, never switch it to another
@@ -211,12 +211,22 @@ struct ReadConditions: Sendable {
 
     // Only a complete restatement outside the quotation can select the
     // already pinned list. Neither its name nor its cap comes from the quote.
-    private static func requestsPage(_ body: String, size: Range<String.Index>, of action: ComponentContextRead) -> Bool {
+    private static func requestsPage(_ body: String, quotations: Set<String>, size: Range<String.Index>,
+                                     of action: ComponentContextRead) -> Bool {
         guard !action.component.isEmpty, action.component.wholeMatch(of: /[\p{L}\p{N} _-]{1,80}/) != nil else { return false }
         var command = body.replacingCharacters(in:size, with:"#").trimmingCharacters(in:.whitespaces)
-        if command.contains("\u{fffc}") {
-            guard let prefix = command.prefixMatch(of: /^(?:i|we) (?:adopt|choose|accept) (?:only )?(?:this |the )?(?:part of )?\u{fffc}:\s*/) else { return false }
-            command.removeSubrange(prefix.range)
+        if let boundary = command.firstIndex(of: "\u{fffc}") {
+            let lead = command[..<boundary]
+            let tail = command[command.index(after: boundary)...]
+            // A closing sentence mark may be inside the quotation. It can
+            // separate sentences, but supplies no part of the next command.
+            if quotations.count == 1, quotations.first?.last.map({ ".!。！".contains($0) }) == true,
+               !lead.contains(/[:：]|\b(?:if|unless|not|never|without)\b|如果|若|别|不要/),
+               tail.first?.isWhitespace == true {
+                command = tail.trimmingCharacters(in: .whitespaces)
+            } else if let adoption = command.prefixMatch(of: /^(?:i|we) (?:adopt|choose|accept) (?:only )?(?:this |the )?(?:part of )?\u{fffc}:\s*/) {
+                command.removeSubrange(adoption.range)
+            } else { return false }
         }
         let label = NSRegularExpression.escapedPattern(for: action.component.lowercased())
         let en = #"^(?:please )?(?:get|pull|take) (?:only )?(?:(?:up to|at most) )?# from (?:the )?\#(label)$"#

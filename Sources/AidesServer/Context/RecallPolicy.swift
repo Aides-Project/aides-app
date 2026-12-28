@@ -632,7 +632,8 @@ enum LookupScope: String, Codable, Sendable {
     }
 
     init(_ original: String, limitedToNames: Bool = false, selectedMethod: Bool = false, selectedOnly: Bool = false,
-         timeLimitedMaterial: Bool = false, hasMaterial: Bool = false, attachmentsOnly: Bool = false) {
+         timeLimitedMaterial: Bool = false, hasMaterial: Bool = false, attachmentsOnly: Bool = false,
+         explicitListRead: Bool = false) {
         let direct = RecallPolicy.direct(original)
         let text = direct.lowercased()
         let veto = Self.veto
@@ -782,14 +783,14 @@ enum LookupScope: String, Codable, Sendable {
         else if !read && (vetoedSource || has(text,#"^\s*(?:假设|假如|想象|imagine\b|suppose\b)|\bas plain text\b"#)) {
             self = .messageOnly
         }
-        else if !read, quotedTask {
+        else if !read, quotedTask, !explicitListRead {
             if hasMaterial && has(text,RecallPolicy.picked) { self = .noDiscovery }
             else { self = past != nil ? .noToolsOrMethods : .messageOnly }
         }
         else if files { self = .noDocuments }
         else if methods { self = .noMethods }
         else if has(text,#"^\s*(?:如何|怎么|怎样|how (?:can|do|would) (?:i|we) )\s*"# + use + ".{0,14}(?:" + method + "|" + tools + ")") ||
-            (direct != original && !read && !limitedToNames &&
+            (direct != original && !read && !limitedToNames && !explicitListRead &&
                 has(text,#"\b(?:translate|rephrase|paraphrase|example|repeat|quote)\b|翻译|复述|示例|引文"#)) {
             self = .noDiscovery
         } else { self = .standard }

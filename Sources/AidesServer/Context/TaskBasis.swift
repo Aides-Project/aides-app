@@ -219,6 +219,29 @@ extension ContextRequest {
                                  selectedMethod:selection?.skill != nil, selectedOnly:selection?.selectedOnly == true,
                                  timeLimitedMaterial:temporary != nil, hasMaterial:supplied,
                                  attachmentsOnly:attached && copies.isEmpty && selection?.workspaceSources?.isEmpty != false)
+        // An explicit bounded request for the one selected local list can
+        // stand apart from a quotation. Recheck the whole source policy
+        // and keep all unrelated discovery closed.
+        var listOnly = false
+        if lookup == .messageOnly || lookup == .noDiscovery, fileLookup, !literal, local, !work.approvedCloud,
+           selection?.lookup == true, selection?.limitedToMessage != true, selection?.selectedOnly != true,
+           requestedRecall == .standard, !intent.supplied, !intent.documents, !intent.methods,
+           !intent.unparsedTitle, !intent.suspended, intent.excluded.isEmpty,
+           approved.count == 1, let id = approved.first,
+           let binding = state.bindings?.first(where: { $0.id == id && $0.area == scope.areaID && $0.enabled }),
+           state.componentsAllowed(binding), state.bindingInTime(id),
+           binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID }),
+           let package = state.installed?[binding.component], state.components.settings[id]?["connection"] == nil,
+           let available = try? ComponentContextRead.available(binding, package: package, state: state, basis: nil, offset: 0),
+           available.count == 1, let action = available.first, action.effects == "read", !action.mutatingAction,
+           ReadConditions.pagedList(action) {
+            let bounds = ReadConditions(instruction, operations: available)
+            if bounds.restatedPage, !bounds.forbidden, !bounds.prior, !bounds.method, bounds.scope == approved,
+               LookupScope(instruction, explicitListRead:true) == .standard {
+                listOnly = true
+                lookup = .noMethods
+            }
+        }
         if !intent.excluded.isEmpty || intent.unparsedTitle {
             // Required material cannot be silently removed. A provider
             // approval never overrides the user's current exclusion.
@@ -312,7 +335,7 @@ extension ContextRequest {
             }
         }
         let pickedFolders = namedFile != nil
-        let messageOnly = lookup == .messageOnly || lookup.named
+        let messageOnly = lookup == .messageOnly || lookup.named || listOnly
         let recall: RecallPolicy = selection?.selectedOnly == true ? .selectedOnly :
             (messageOnly ? .excluded : requestedRecall)
         if recall.excludesHistory, selection?.reference != nil ||
@@ -327,7 +350,7 @@ extension ContextRequest {
         if selectedRead, literal, !resolvedSelection {
             throw Abort(.badRequest, reason:"Remove conflicting sources or clarify which materials to use.")
         }
-        let allowDocuments = intent.documents || lookup.named || selection?.lookup == true
+        let allowDocuments = !listOnly && (intent.documents || lookup.named || selection?.lookup == true)
         if !lookup.canDiscover || lookup.named {
             guard sensitiveReply == nil, work.handoffID == nil, projectWork == nil, editIntent == nil,
                   selection?.record == nil, selection?.analysisDocuments == nil, selection?.analysisConnector == nil,
@@ -375,6 +398,7 @@ extension ContextRequest {
         let skipCatalog = lookup == .messageOnly || (selection == nil && TurnSession.isGreeting(message.text))
         for binding in skipCatalog ? [] : state.bindings ?? [] where binding.enabled && state.componentsAllowed(binding) && state.bindingInTime(binding.id) && binding.area == scope.areaID &&
             (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID })) {
+            if listOnly && !approved.contains(binding.id) { continue }
             // A method may need a connector installed. Its presence grants
             // neither operation access nor permission to search sibling copies.
             if binding.kind == .skill && !lookup.permitsMethod { continue }
@@ -471,7 +495,7 @@ extension ContextRequest {
         if !allowDocuments { basis?.suppressAutomaticDocuments = true }
         basis?.recall = recall
         basis?.scopedRecall = true
-        if !skipCatalog, !report, !lookup.named, (!exclusive && lookup.canDiscover) || !sources.isEmpty, sensitiveReply == nil, work.handoffID == nil, projectWork == nil,
+        if !skipCatalog, !listOnly, !report, !lookup.named, (!exclusive && lookup.canDiscover) || !sources.isEmpty, sensitiveReply == nil, work.handoffID == nil, projectWork == nil,
            selection?.analysisDocuments == nil, selection?.canvasSummary == nil, selection?.canvasRevision == nil,
            local || selection?.lookup == true || selection?.workspaceSources != nil ||
             (try? AreaHandoffIntent.parse(message.text, areas: state.app.areas)) != nil {
