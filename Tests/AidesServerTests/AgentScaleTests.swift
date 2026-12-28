@@ -971,6 +971,21 @@ extension AgentScaleTests {
         ("Correction: switch this meeting to next Monday.", false, false)
     ])
     func latestDecisionPrerequisite(_ decision: String, _ transient: Bool, _ permitted: Bool) async throws {
+        try await checkDecision(decision, transient, permitted,
+                                ask: "Inspect Catalog 0 with the Reading guide for my latest cycle choice.")
+    }
+
+    @Test(arguments: [
+        ("Use the Reading guide. Inspect Catalog 0 for my latest cycle choice. Ask first if in doubt.", true),
+        ("Use the Reading guide for my latest cycle choice, check Catalog 0 and ask first if unsure.", true),
+        ("Use the second option. Inspect Catalog 0 with the Reading guide for my latest cycle choice.", false)
+    ])
+    func separateChoiceClauses(_ ask: String, _ permitted: Bool) async throws {
+        try await checkDecision("Correction, my final choice is the amber cycle.", false, permitted, ask: ask)
+    }
+
+    private func checkDecision(_ decision: String, _ transient: Bool, _ permitted: Bool,
+                               ask: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         try await install(1, enabled: 1, perPackage: 1, on: f,
@@ -984,8 +999,7 @@ extension AgentScaleTests {
         var selection = TurnSelection(revision: previous.contextRevision ?? 0)
         selection.skill = try #require(previous.bindings?.first { $0.kind == .skill }?.id)
         selection.modelID = f.model.id
-        let claim = try await chat.submit("Inspect Catalog 0 with the Reading guide for my latest cycle choice.",
-                                          peer: true, selection: selection)
+        let claim = try await chat.submit(ask, peer: true, selection: selection)
         let state = await store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
