@@ -29,6 +29,13 @@ struct HomeCostTests {
         let now = Date.now
         snapshot.reconcileHome(now: now, force: true)
         #expect(snapshot.homeAgent?.entries.count == 1)
+        let device = f.base.owner
+        let origin = try snapshot.homeSnapshot(for: device, now: now)
+        var ask = HomeAgentAction(workspaceID: origin.workspaceID, action: .ask)
+        ask.question = "Which tasks need my attention?"
+        ask.conversationID = UUID()
+        let plan = try HomeReplyPlan(ask, in: snapshot, device: device, now: now)
+        try #require(!plan.items.isEmpty)
         func run(_ label: String, _ operation: (inout ServerState) throws -> Void) rethrows {
             var trial = snapshot
             var samples = [Double]()
@@ -41,6 +48,7 @@ struct HomeCostTests {
             samples.sort()
             print("HomeCost \(label) n=\(samples.count) p50_ms=\(samples[14]) p95_ms=\(samples[28])")
         }
+        try run("replyRevalidation") { try plan.check($0, now: now) }
         run("unchanged") { $0.reconcileHome(now: now) }
         run("reconcile") { $0.reconcileHome(now: now, force: true) }
         try run("workspaceWithoutHome") {

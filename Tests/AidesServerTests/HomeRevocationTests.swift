@@ -36,9 +36,16 @@ struct HomeRevocationTests {
             throw CancellationError()
         }, localGenerate: { _, _, _ in
             called.withLock { $0 += 1 }
-            try await store.update { state in
-                if revoking { state.context.forgotten[active.origin] = true }
-                state.revise()
+            // The write stream may coalesce progress. A final revocation
+            // must still cancel the worker and prevent a late save.
+            for _ in 0..<100 {
+                try await store.update { state in state.revise() }
+            }
+            if revoking {
+                try await store.update { state in
+                    state.context.forgotten[active.origin] = true
+                    state.revise()
+                }
             }
             do {
                 try await Task.sleep(for: revoking ? .seconds(3) : .milliseconds(60))
