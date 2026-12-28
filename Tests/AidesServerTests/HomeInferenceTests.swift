@@ -500,6 +500,68 @@ struct HomeInferenceTests {
 
 #if DEBUG
 extension HomeInferenceTests {
+    @Test func beforeDispatchMixedLedgersPreserveNaturalLinesAndTheirReferencedRows() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try await Fixture(root: root)
+        for value in ["42", "79"] {
+            let notes = ["My quartz folder belongs to the silver set.", "The silver set uses form BB-118.",
+                         "Correction: the silver file now has a violet cover.", "A later proof was unsigned."]
+            let history = ["AA", "BB", "CC", "DD"].enumerated().map { index, prefix in
+                var rows = (100..<148).map { "\($0) / \(prefix)-\($0) / printing stock / copies recorded at reception" }
+                rows[18] = "\(value) / \(prefix)-118 / printing stock / copies recorded at reception"
+                rows[19] = "\(prefix)-119 / temporary custody belongs to the assistant manager"
+                rows[20] = "76 / ZZ-380 / replacement address supplied"
+                rows[25] = "\(prefix)-125 / cancelled by the issuer"
+                rows[32] = "\(prefix)-132 / quartz folder / original package"
+                rows.insert(notes[index], at: 6 + index)
+                return (question: (["Form / section"] + rows).joined(separator: "\n"), answer: "Possibly wrong \(index).")
+            }
+            let trace = HomeInferenceBenchmark.HistoryTrace(preflightBytes: 6_000)
+            let result = try await HomeInferenceBenchmark.tracingHistory(trace) {
+                try await fixture.inference().reply(model: fixture.model, question: "What label did I give my quartz folder?",
+                                                    evidence: [], history: history, language: "en") {}
+            }
+            #expect(result.retainedIndices == [0, 1, 2, 3])
+            let call = try #require(fixture.calls.withLock { $0.last })
+            let excerpts = try #require(trace.fits.last?.excerpts)
+            #expect(excerpts.map(\.position) == [0, 1, 2, 3])
+            #expect(trace.fits.first?.excerpts == nil)
+            for index in history.indices {
+                let user = call.context.history[2 * index]
+                #expect(user.text.contains(notes[index]))
+                #expect(user.text.contains("Form / section") && user.text.contains("cancelled by the issuer"))
+                #expect(user.text.contains("quartz folder / original package"))
+                #expect(user.text.contains("temporary custody") && user.text.contains("ZZ-380"))
+                #expect(excerpts[index].lines.contains(1) && !excerpts[index].lines.contains(2))
+                #expect(excerpts[index].lines.contains(index + 7))
+                #expect(call.context.history[2 * index + 1].text == history[index].answer)
+            }
+            #expect(call.context.history[2].text.contains("\(value) / BB-118 / printing stock"))
+            let audit = String(decoding: try JSONEncoder().encode(trace.fits), as: UTF8.self)
+            #expect(!audit.contains("BB-118") && !audit.contains("quartz"))
+        }
+        #expect(fixture.calls.withLock { $0.count } == 2)
+    }
+
+    @Test func mixedLedgerCannotAnswerAnExhaustiveQuestionOrInventContinuity() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try await Fixture(root: root)
+        let rows = (100..<176).map { "MR-\($0) | 原料已入架 | 分配 19 件，剩余 2 件" }
+        let records = [(["青瓷档案编号在蓝册。"] + rows).joined(separator: "\n"), "蓝册已更正。"]
+        for (question, indices) in [("我之前说的青瓷档案编号是多少？", [0, 2]), ("我之前青瓷档案里的材料合计多少？", [0, 1])] {
+            let trace = HomeInferenceBenchmark.HistoryTrace(preflightBytes: 2_048)
+            await #expect(throws: HomeInferenceError.insufficientEvidence) {
+                try await HomeInferenceBenchmark.tracingHistory(trace) {
+                    try await fixture.inference().reply(model: fixture.model, question: question, evidence: [],
+                        history: records.map { ($0, "记下了。") }, historyIndices: indices, language: "zh") {}
+                }
+            }
+        }
+        #expect(fixture.calls.withLock { $0.isEmpty })
+    }
+
     /// Uses the benchmark's reply schema and host admission, with a mock
     /// local client. It measures pair selection and the raw input byte
     /// bound only. No tokenizer, weights or generated prose are involved.
@@ -518,6 +580,12 @@ extension HomeInferenceTests {
         let source = URL(filePath: try #require(env["AIDES_HOME_HISTORY_INPUT"]))
         let destination = URL(filePath: try #require(env["AIDES_HOME_HISTORY_OUTPUT"]))
         let samples = try HomeInferenceBenchmark.cases(Data(contentsOf: source))
+        var preflightBytes: Int?
+        if let input = env["AIDES_HOME_HISTORY_PREFLIGHT_BYTES"] {
+            let bytes = try #require(Int(input))
+            try #require((512...65_536).contains(bytes))
+            preflightBytes = bytes
+        }
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let test = try await Fixture(root: root)
@@ -526,7 +594,7 @@ extension HomeInferenceTests {
         var output = Data()
         for sample in samples {
             try #require(sample.mode == .reply && sample.window == nil && sample.foreground == nil)
-            let trace = HomeInferenceBenchmark.HistoryTrace()
+            let trace = HomeInferenceBenchmark.HistoryTrace(preflightBytes: preflightBytes)
             var failure: String?
             do {
                 _ = try await HomeInferenceBenchmark.tracingHistory(trace) {
@@ -537,6 +605,7 @@ extension HomeInferenceTests {
                 }
             } catch HomeInferenceError.insufficientEvidence { failure = "insufficientEvidence" }
               catch ModelExecutionError.inputLimit { failure = "inputLimit" }
+              catch MLXRuntimeError.contextExceeded { failure = "contextExceeded" }
             let calls = test.calls.withLock { calls in
                 defer { calls.removeAll() }
                 return calls

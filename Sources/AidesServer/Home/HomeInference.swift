@@ -301,11 +301,11 @@ struct HomeInference: Sendable {
         #endif
         let selected = history.suffix(fresh ? 0 : 6)
         let ids = selected.map { _ in UUID() }
+        let positions = Array((historyIndices ?? Array(history.indices)).suffix(selected.count))
         let required: Set<Int>
         if preserveAll || (selected.isEmpty && !blocks.isEmpty) {
             required = Set(ids.indices)
         } else {
-            let positions = Array((historyIndices ?? Array(history.indices)).suffix(selected.count))
             guard historyIndices == nil || historyIndices?.count == history.count,
                   let needed = HomeReplyHistory.required(question, users: selected.map(\.question), positions: positions) else {
                 throw HomeInferenceError.insufficientEvidence
@@ -313,8 +313,7 @@ struct HomeInference: Sendable {
             required = needed
         }
         #if DEBUG
-        HomeInferenceBenchmark.historyTrace?.bind(ids: ids,
-            positions: Array((historyIndices ?? Array(history.indices)).suffix(selected.count)), required: required)
+        HomeInferenceBenchmark.historyTrace?.bind(ids: ids, positions: positions, required: required)
         #endif
         let messages = selected.enumerated().flatMap { index, turn in
             [ModelMessage(role: .user, text: turn.question, localOnly: true, sourceMessageID: ids[index]),
@@ -331,7 +330,8 @@ struct HomeInference: Sendable {
         // Both sizes preserve the full reply allowance. Only the tokenizer
         // may request the second fit, before a single generation is started.
         let result = try await generate(model: model, purpose: .conversation, context: context,
-                                        windows: [4_096, 8_192], requiredPairs: required.count, validate: validate)
+                                        windows: [4_096, 8_192], requiredPairs: required.count,
+                                        excerptPositions: preserveAll || required.isEmpty ? nil : positions, validate: validate)
         // A template that emitted internal reasoning as visible text cannot
         // supply the answer, even if a second part looks like a normal reply.
         let markers = ["<think>", "</think>", "<|im_start|>", "<|im_end|>", "<tool_call>", "</tool_call>"]
@@ -359,7 +359,8 @@ struct HomeInference: Sendable {
     }
 
     private func generate(model: ModelProfile, purpose: HomeInferencePurpose, context: ModelContext,
-                          windows: [Int], requiredPairs: Int = 0, validate: @escaping Validation)
+                          windows: [Int], requiredPairs: Int = 0, excerptPositions: [Int]? = nil,
+                          validate: @escaping Validation)
         async throws -> (output: ModelOutput, window: Int, retained: Set<UUID>) {
         let background = purpose == .observation
         let started = ContinuousClock.now
@@ -371,8 +372,13 @@ struct HomeInference: Sendable {
         let deadline = started + plan.timeout
         guard capacity >= 512 else { throw ModelExecutionError.inputLimit }
         var admitted = context
+        let excerpt: HomeHistoryExcerpt?
+        if let excerptPositions, try context.inputBytes() > plan.inputBytes {
+            excerpt = try HomeHistoryExcerpt.make(context, positions: excerptPositions)
+            if let excerpt { admitted = excerpt.context }
+        } else { excerpt = nil }
         while try admitted.inputBytes() > plan.inputBytes {
-            guard !background else { throw ModelExecutionError.inputLimit }
+            guard !background, excerpt == nil else { throw ModelExecutionError.inputLimit }
             admitted = try HomeReplyHistory.reducing(admitted, requiredPairs: requiredPairs)
         }
         let initial = admitted
@@ -399,6 +405,7 @@ struct HomeInference: Sendable {
             let output = try await Self.beforeDeadline(deadline) {
                 try await library.withModel(profile) { location in
                     var candidate = initial
+                    var rows = excerpt?.rows
                     while true {
                         var request = ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
                             context: candidate, maxOutputTokens: limit, localModel: location,
@@ -406,7 +413,7 @@ struct HomeInference: Sendable {
                         request.homePurpose = purpose
                         do {
                             #if DEBUG
-                            HomeInferenceBenchmark.historyTrace?.attempt(window: window, history: candidate.history)
+                            try HomeInferenceBenchmark.historyTrace?.attempt(window: window, context: candidate, excerpts: rows)
                             #endif
                             let output = try await guarded.generate(request)
                             retained.withLock { $0 = Set(candidate.history.compactMap(\.sourceMessageID)) }
@@ -414,10 +421,18 @@ struct HomeInference: Sendable {
                         } catch MLXRuntimeError.contextExceeded {
                             // Only template fit can fail over. Stay inside the
                             // same model lease and deadline, with no redispatch.
-                            guard window == maximum, !background, candidate.history.count > 2 * requiredPairs,
+                            guard window == maximum, !background, rows == nil,
                                   !started.withLock({ $0 }) else { throw MLXRuntimeError.contextExceeded }
                             try await check()
-                            candidate = try HomeReplyHistory.reducing(candidate, requiredPairs: requiredPairs)
+                            if let excerptPositions, candidate.history.count == context.history.count,
+                               let clipped = try HomeHistoryExcerpt.make(candidate, positions: excerptPositions) {
+                                candidate = clipped.context
+                                rows = clipped.rows
+                                guard try candidate.inputBytes() <= plan.inputBytes else { throw ModelExecutionError.inputLimit }
+                            } else {
+                                guard candidate.history.count > 2 * requiredPairs else { throw MLXRuntimeError.contextExceeded }
+                                candidate = try HomeReplyHistory.reducing(candidate, requiredPairs: requiredPairs)
+                            }
                             try CloudBoundary.validate(candidate, local: true)
                         }
                     }

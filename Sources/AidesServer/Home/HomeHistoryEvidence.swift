@@ -121,7 +121,7 @@ struct HomeHistoryEvidence {
     /// Strip the field and question framing before making Han bigrams.
     /// Otherwise a pair spanning the object and field can outscore a
     /// second mention of the same object with a different field.
-    private static func subjectTerms(_ question: String, terms: [String]) -> Set<String> {
+    static func subjectTerms(_ question: String, terms: [String]) -> Set<String> {
         var topic = String(question.prefix { $0 != "?" && $0 != "？" })
         for term in terms where term.first?.unicodeScalars.first?.properties.isIdeographic == true &&
             (generic.contains(term) || fields.contains(term)) {
@@ -244,14 +244,25 @@ struct HomeHistoryEvidence {
         requestedFields = fields
         let names = Self.subjectTerms(text, terms: terms)
         self.names = names
-        identifiers = query.identifiers
+        // A numeric format instruction after the actual question is not
+        // a product identifier. Keep every code in the question itself,
+        // including a quantity or time used as a lookup condition.
+        var keys = query.identifiers
+        if !keys.isEmpty, let end = text.firstIndex(where: { $0 == "?" || $0 == "？" }) {
+            let output = text[text.index(after: end)...]
+            for format in output.matches(of: /\b(?:reply|respond|return|write|give|use|print|answer)\s+(?:with\s+)?(?:the\s+)?([0-9]+-[a-z]+)\s+(?:time|clock|format|notation)\b/) {
+                let key = String(format.1)
+                if !text[..<end].contains(key) { keys.remove(key) }
+            }
+        }
+        identifiers = keys
         qualification = Self.owner(text, names: names, fields: fields)
         let hits = users.map { turn -> Set<String> in
             var matches = [String]()
             _ = query.score(turn, matches: &matches)
             return Set(matches)
         }
-        let anchors = names.union(query.identifiers)
+        let anchors = names.union(keys)
         let subjects = hits.map { $0.intersection(anchors) }
         self.subjects = subjects
         let declarations = turns.indices.map { index -> Set<String> in

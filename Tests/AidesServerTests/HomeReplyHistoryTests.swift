@@ -6,6 +6,16 @@ import Testing
 @testable import AidesServer
 
 struct HomeReplyHistoryTests {
+    @Test func aClockFormatAfterTheQuestionIsNotAnIdentifierButARequestedDurationStillIs() {
+        let users = ["The linen workshop meets at 16:10."]
+        #expect(HomeReplyHistory.required("What time did I give the linen workshop? Reply with the 24-hour time.",
+                                          users: users) == [0])
+        #expect(HomeReplyHistory.required("What time did I give the 12-hour linen workshop? Use the 24-hour clock.",
+                                          users: users) == nil)
+        #expect(HomeReplyHistory.required("What time did I give the linen workshop? Check MX-3.",
+                                          users: users) == nil)
+    }
+
     @Test func repeatedModelNumbersAndTableProseDoNotJoinDistinctRecords() {
         let rows = String(repeating: "\nZX9 visitors: this is not the approved count. 9 visitors per entry.", count: 48)
         let sheet = String(repeating: "\nZX9 这个摊位的编号不是实际编号，条件未确认。", count: 48)
