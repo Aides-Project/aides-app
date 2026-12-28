@@ -100,11 +100,13 @@ struct PlanProgress {
     let verified: Int
     let total: Int
     let current: OperationPlan.Step?
+    let finalReplyLimited: Bool
 
     init(_ plan: OperationPlan) {
         let prefix = plan.steps.prefix { $0.status == .verified }
         verified = prefix.count
         total = plan.steps.count
+        finalReplyLimited = plan.status == .failed && plan.finalReplyLimited == true && total > 0 && verified == total
         current = plan.status.isTerminal ? nil : plan.steps.dropFirst(prefix.count).first
     }
 }
@@ -136,6 +138,11 @@ struct TaskOperationPlan: View {
             .accessibilityValue(ccText("\(progress.verified) of \(progress.total) steps verified",
                                        "已核验 \(progress.verified) 项，共 \(progress.total) 项"))
             .accessibilityHint(expanded ? L10n.text("Hide steps") : L10n.text("Show steps"))
+            if progress.finalReplyLimited {
+                Text(ccText("All operation results are verified. The final reply reached its length limit. Review the results in Task operation details. No need to repeat the actions.",
+                            "所有操作结果均已核验，最终答复达到了长度上限。可在“任务操作详情”中查看结果，无需重复执行。"))
+                    .accessibilityIdentifier("verified-operations-reply-limited")
+            }
             if expanded {
                 ForEach(plan.steps) { step in
                     row(step, current: step.id == progress.current?.id)

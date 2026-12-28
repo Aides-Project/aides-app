@@ -294,7 +294,8 @@ struct ProjectOperationRow: View {
                 controls(details, at: tick.date, pause: pause)
             }
             .disabled(workspace.isWorking || workspace.isConnectionBusy)
-        } else if task.status == .failed && !details.entries.isEmpty {
+        } else if task.status == .failed && !details.entries.isEmpty,
+                  details.plan.map({ PlanProgress($0).finalReplyLimited }) != true {
             Text(L10n.text("Review the project settings before sending a new request."))
         }
     }

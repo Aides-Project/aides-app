@@ -33,6 +33,19 @@ struct ChatPlanProgressTests {
         #expect(complete.current == nil)
     }
 
+    @Test func missingReplyNoticeRequiresTheHostFlagAndEveryVerifiedReceipt() {
+        var complete = plan(.failed, [.verified, .verified])
+        #expect(!PlanProgress(complete).finalReplyLimited)
+        complete.finalReplyLimited = true
+        #expect(PlanProgress(complete).finalReplyLimited)
+        for var other in [plan(.failed, []), plan(.failed, [.verified, nil]),
+                          plan(.failed, [.verified, .unknown]), plan(.failed, [.verified, .failed]),
+                          plan(.cancelled, [.verified]), plan(.completed, [.verified]), plan(.waiting, [.verified])] {
+            other.finalReplyLimited = true
+            #expect(!PlanProgress(other).finalReplyLimited)
+        }
+    }
+
     @MainActor @Test func narrowPlanExpandsForTheInterfaceFontInBothAppearances() throws {
         let waiting = plan(.waiting, [.verified, .pending, nil])
         for scheme in [ColorScheme.light, .dark] {
