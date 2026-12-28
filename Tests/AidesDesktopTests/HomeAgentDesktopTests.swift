@@ -4,6 +4,59 @@ import Testing
 @testable import AidesDesktop
 
 struct HomeAgentDesktopTests {
+    #if DEBUG
+    @Test(arguments: [false, true])
+    @MainActor func homeEditKeepsBothDraftsSeparateAndRequiresTheSameLiveCitation(_ cloud: Bool) throws {
+        let peer = try FollowWindowPeer(cloud: cloud)
+        defer { peer.close() }
+        let workspace = peer.workspace
+        let reference = HomeAgentTaskReference(chatID: peer.chat.id, taskID: peer.task.id,
+                                               messageID: peer.origin.id, version: "current")
+        let conversation = UUID()
+        var snapshot = HomeAgentSnapshot(workspaceID: peer.cursor.workspaceID, revision: 1)
+        let source = HomeTaskContinuation(conversationID: conversation, task: reference, viewer: peer.device,
+                                          origin: peer.device, attemptID: try #require(peer.task.followUpAttemptID))
+        let reading = HomeAgentReading()
+        reading.draft = "Private Home question"
+        workspace.home.preview(snapshot)
+        func resolve() -> ChatFollowUpTarget? {
+            ChatFollowUpTarget.fromHome(reference, conversation: conversation, in: workspace)
+        }
+        #expect(resolve() == nil)
+        snapshot.continuations = [source]
+        workspace.home.preview(snapshot)
+        let target = try #require(resolve())
+        let edit = HomeTaskDraft(target)
+        #expect(edit.text.isEmpty && peer.attempts.isEmpty && peer.initialSubmissions.isEmpty)
+        edit.binding.wrappedValue = "Only check the dates."
+        let request = target.request(UUID(), mode: .steer, text: edit.text)
+        #expect(request.homeTask == source && request.text == edit.text && !request.approveCloud)
+        if cloud {
+            let session = try #require(ChatSession(workspace))
+            let reviewed = try #require(ChatFollowUpReview(target: target, mode: .steer, text: edit.text, session: session))
+            #expect(!target.request(UUID(), mode: .queue, text: edit.text, review: reviewed).approveCloud)
+            #expect(!target.request(UUID(), mode: .steer, text: reading.draft, review: reviewed).approveCloud)
+            let consent = target.request(UUID(), mode: .steer, text: edit.text, review: reviewed)
+            #expect(consent.approveCloud && consent.homeTask == source)
+        }
+        #expect(reading.draft == "Private Home question")
+        #expect(ChatFollowUpTarget.fromHome(reference, conversation: UUID(), in: workspace) == nil)
+        snapshot.continuations = nil
+        workspace.home.preview(snapshot)
+        #expect(!target.current(in: workspace))
+        snapshot.continuations = [source]
+        workspace.home.preview(snapshot)
+        peer.state.tasks[0].followUpModes = [.queue]
+        peer.publish()
+        #expect(resolve() == nil)
+        peer.state.tasks[0].followUpModes = nil
+        peer.state.tasks[0].followUpAttemptID = UUID()
+        peer.publish()
+        #expect(resolve() == nil && !target.current(in: workspace))
+        #expect(edit.text == "Only check the dates." && peer.initialSubmissions.isEmpty)
+    }
+    #endif
+
     @Test @MainActor func queueHeadingUsesOnlyALiveShortChatTitleAndKeepsOtherQueueCountsDistinct() {
         var chat = Chat(title: "Plan the week", role: .task)
         var state = AppState()
@@ -285,6 +338,16 @@ extension HomeAgentDesktopTests {
 }
 
 extension HomeAgentDesktopTests {
+    @Test @MainActor func compactDeadlineNamesTheReminder() {
+        let end = Date(timeIntervalSince1970: 1_800_000_000)
+        let date = HomeAgentCopy.date(end)
+        for kind in [HomeAgentItem.Kind.meeting, .approval] {
+            var item = HomeAgentItem(id: "pending", version: "active", kind: kind)
+            item.expiresAt = end
+            #expect(HomeAgentRow.compactDeadline(for: item) == L10n.text("Reminder ends \(date)"))
+        }
+    }
+
     @Test @MainActor func snoozeOnlyOffersTimesBeforeTheFirstDeadline() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         var item = HomeAgentItem(id: "timed", version: "active", kind: .meeting)

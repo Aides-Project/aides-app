@@ -144,6 +144,14 @@ private extension ServerState {
               let basis = pin.basis, basis.target == TaskBasis.Model(model),
               pin.needsNewApproval != true, runs[index].error != "componentUnknown",
               (try? validateRequest(runs[index], model:model)) != nil else { throw FollowUpError.changed }
+        // Revalidate the exact Home citation in the same transaction as
+        // acceptance. A previous open or an unchanged task ID is insufficient.
+        if let home = input.homeTask {
+            guard home.viewer == device, home.task.taskID == task, home.task.chatID == input.chatID,
+                  home.task.messageID == input.originMessageID, home.attemptID == input.attemptID,
+                  let fresh = try? homeSnapshot(for: device, now: .now, conversationID: home.conversationID),
+                  fresh.continuations?.contains(home) == true else { throw FollowUpError.changed }
+        }
         let text = try AidesService.required(input.text,max:4000)
         guard CloudBoundary.classify(text) == .ordinary else { throw FollowUpError.unsupported }
         if pin.followUpModes(in: self)?.contains(input.mode) == false {

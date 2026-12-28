@@ -1404,6 +1404,7 @@ final class Workspace {
                 }
             }
             guard pendingFollowUps[chatID]?.id == delivery.id else { return }
+            delivery.editor?.recover(delivery)
             pendingFollowUps[chatID] = nil
             confirmed = true
         }
@@ -1428,6 +1429,7 @@ final class Workspace {
     /// A subsequent explicit retry reuses the same request ID after readback.
     func sendFollowUp(_ text: String, to target: ChatFollowUpTarget, mode: ChatFollowUpMode,
                       review: ChatFollowUpReview? = nil, retryID: UUID? = nil,
+                      homeDraft: HomeTaskDraft? = nil,
                       offer: ((FollowUpAlternative) -> Void)? = nil) async -> Bool {
         var sent = false
         await perform {
@@ -1439,7 +1441,7 @@ final class Workspace {
                   !message.isEmpty, let device = session.credential?.deviceID,
                   let chat = state.chats.first(where: { $0.id == id }),
                   !nameDrafts.contains(id), turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
-                  target.current(in:state,workspace:currentWorkspaceID) else { throw changed }
+                  target.current(in: self) else { throw changed }
             guard ModelContent.classify(message) == .ordinary else {
                 throw ServerError.response(status:400, message:L10n.text("Follow-ups are unavailable for this task or message."))
             }
@@ -1449,21 +1451,28 @@ final class Workspace {
             guard reviewed else {
                 throw ServerError.response(status:403, message:L10n.text("Review this message and the receiving model again."))
             }
-            let attempt: ChatFollowUpDelivery
+            if target.homeTask != nil {
+                guard let homeDraft, homeDraft.target == target, homeDraft.text.utf8.elementsEqual(text.utf8)
+                else { throw changed }
+            }
+            var attempt: ChatFollowUpDelivery
             if let previous = pendingFollowUps[id] {
                 guard previous.target == target, previous.device == device, previous.mode == mode,
+                      previous.editor === homeDraft, homeDraft == nil || homeDraft?.pending == previous.id,
                       previous.matches(message, in: chat) else { throw changed }
                 if try await readFollowUp(previous, session: session) {
                     pendingFollowUps[id] = nil
                     sent = true
                     return
                 }
-                guard target.current(in:state, workspace:currentWorkspaceID),
+                guard target.current(in: self),
                       !nameDrafts.contains(id), turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
                       pendingFollowUps[id]?.id == retryID else { throw changed }
                 attempt = previous
             } else {
                 attempt = try ChatFollowUpDelivery(target:target, mode:mode, text:message, device:device, chat:chat)
+                attempt.editor = homeDraft
+                homeDraft?.pending = attempt.id
             }
             let body = target.request(attempt.id, mode:mode, text:message, review:review)
             pendingFollowUps[id] = attempt

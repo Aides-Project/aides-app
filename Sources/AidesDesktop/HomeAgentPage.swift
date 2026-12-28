@@ -7,6 +7,7 @@ struct HomeAgentPage: View {
     let covered: Bool
     let settings: () -> Void
     let open: (HomeAgentItem, Bool) -> Void
+    var editTask: ((ChatFollowUpTarget) -> Void)? = nil
     @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopTypography) private var type
     @Environment(\.appearsActive) private var active
@@ -527,17 +528,39 @@ struct HomeAgentPage: View {
             }
             .desktopLink()
             .accessibilityIdentifier("home-agent-task-source")
+            if !updated, editTask != nil,
+               let target = ChatFollowUpTarget.fromHome(task, conversation: conversation, in: workspace) {
+                Button {
+                    openCitation(task, in: conversation, turn: turn, edit: target)
+                } label: {
+                    Label(L10n.text("Edit in the original chat"), systemImage: "arrow.up.right")
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .desktopLink()
+                .accessibilityValue(chatTitle(chat))
+                .accessibilityIdentifier("home-agent-edit-task")
+            }
         } else {
             Text(L10n.text("This item is no longer available."))
                 .foregroundStyle(palette.secondary.color)
         }
     }
 
-    private func openCitation(_ task: HomeAgentTaskReference, in id: UUID, turn index: Int) {
+    private func openCitation(_ task: HomeAgentTaskReference, in id: UUID, turn index: Int,
+                              edit: ChatFollowUpTarget? = nil) {
         guard let current = workspace.home.snapshot,
               let request = reading.openTask(task, conversation: id, turn: index, in: current) else { return }
         perform(request) { updated in
             guard mounted, !covered, reading.openTask(task, conversation: id, turn: index, in: updated) != nil else { return }
+            if let edit {
+                guard let editTask, edit == ChatFollowUpTarget.fromHome(task, conversation: id, in: workspace) else {
+                    reading.failure = L10n.text("Home has changed. Check the latest items and try again.")
+                    return
+                }
+                editTask(edit)
+                return
+            }
             guard let link = task.link(in: workspace.state), let chatNavigation else {
                 reading.failure = L10n.text("This item is no longer available.")
                 return
@@ -583,7 +606,7 @@ struct HomeAgentPage: View {
             if !singleRow {
                 HStack(spacing: 10) {
                     Label {
-                        Text(snapshot.modelAvailable ? local : L10n.text("No model · Workspace status only"))
+                        Text(snapshot.modelAvailable ? local : L10n.text("Without a model, Home can only check workspace status."))
                             .fixedSize(horizontal: false, vertical: true)
                     } icon: { Image(systemName: "desktopcomputer") }
                     .desktopUIFont(.callout)

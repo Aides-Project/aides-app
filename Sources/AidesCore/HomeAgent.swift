@@ -69,6 +69,24 @@ package struct HomeAgentTaskReference: Codable, Equatable, Sendable, Identifiabl
     }
 }
 
+/// Ephemeral, device-scoped navigation metadata. Neither the Home prompt
+/// nor its answer is part of a follow-up submission.
+package struct HomeTaskContinuation: Codable, Equatable, Sendable {
+    package let conversationID: UUID
+    package let task: HomeAgentTaskReference
+    package let viewer: UUID
+    package let origin: UUID
+    package let attemptID: UUID
+
+    package init(conversationID: UUID, task: HomeAgentTaskReference, viewer: UUID, origin: UUID, attemptID: UUID) {
+        self.conversationID = conversationID
+        self.task = task
+        self.viewer = viewer
+        self.origin = origin
+        self.attemptID = attemptID
+    }
+}
+
 /// Dedicated local conversations are separate from ordinary chat and its
 /// history. A bound conversation is visible only while its exact source is.
 package struct HomeAgentConversation: Codable, Equatable, Sendable, Identifiable {
@@ -147,6 +165,7 @@ package struct HomeAgentSnapshot: Codable, Equatable, Sendable {
     package var conversations: [HomeAgentConversation] = []
     package var modelAvailable = false
     package var scopeCorrections: [UUID: HomeScopeCorrection]?
+    package var continuations: [HomeTaskContinuation]?
     package init(workspaceID: UUID, revision: Int) {
         self.workspaceID = workspaceID
         self.revision = revision

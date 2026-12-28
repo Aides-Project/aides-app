@@ -100,10 +100,17 @@ struct HomeAgentRow: View {
         }
     }
 
+    static func compactDeadline(for item: HomeAgentItem) -> String? {
+        guard let expires = item.expiresAt else { return nil }
+        let date = HomeAgentCopy.date(expires)
+        if item.kind == .meeting || item.kind == .approval { return L10n.text("Reminder ends \(date)") }
+        return L10n.text("Expires \(date)")
+    }
+
     @ViewBuilder private var metadata: some View {
         let deadlineInSummary = (primary || expanded) && (item.kind == .meeting || item.kind == .approval)
-        if let expires = item.expiresAt, !deadlineInSummary {
-            Text(L10n.text("Expires \(HomeAgentCopy.date(expires))")).fixedSize(horizontal: false, vertical: true)
+        if !deadlineInSummary, let deadline = Self.compactDeadline(for: item) {
+            Text(verbatim: deadline).fixedSize(horizontal: false, vertical: true)
         }
         if !expanded, item.snoozedUntil == nil, let end = item.followUntil {
             Text(L10n.text("Following changes until \(HomeAgentCopy.when(end))"))

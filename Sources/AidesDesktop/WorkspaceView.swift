@@ -24,6 +24,9 @@ struct WorkspaceView: View {
     @ViewState private var navigation = WorkspaceNavigation()
     @ViewState private var homeReading = HomeAgentReading()
     @ViewState private var homeReview = HomeAgentReview()
+    // Each window keeps the explicit continuation separate from both
+    // the private Home question and any unsent ordinary chat text.
+    @ViewState private var homeEdits: [UUID: HomeTaskDraft] = [:]
     @ViewState private var homeProject: ProjectSidebarActivity?
     @ViewState private var scrollPositions = [WorkspaceLocation: ScrollPosition]()
     @ViewState private var areaSession: AreaSession?
@@ -220,6 +223,7 @@ struct WorkspaceView: View {
             guard let current = unsentChats[location] else { return }
             id = current.id
         }
+        guard homeEdits[id] == nil else { return }
         let before = drafts[id] ?? ""
         if before.trimmed.isEmpty {
             draftDestinations[id] = .init(ChatFollowUpTarget.firstUnfinished(in: id, state: workspace.state))
@@ -278,6 +282,7 @@ struct WorkspaceView: View {
                 homeReview.clear()
                 if old.device != nil && (old.device != routeLease.device || old.workspace != routeLease.workspace) {
                     homeReading = HomeAgentReading()
+                    homeEdits.removeAll()
                 }
                 noticeRequest = UUID()
                 pendingNotice = nil
@@ -647,6 +652,7 @@ struct WorkspaceView: View {
         }
         .onChange(of: workspace.workspaceResetRevision) {
             drafts.removeAll()
+            homeEdits.removeAll()
             homeReading = HomeAgentReading()
             homeProject = nil
             homeReview.clear()
@@ -781,6 +787,24 @@ struct WorkspaceView: View {
         homeReview.clear()
         homeReading.overview()
         navigation.openHome()
+    }
+
+    private func editHomeTask(_ target: ChatFollowUpTarget) {
+        let id = target.chatID
+        guard navigation.page == .homeAgent, homeSelectionReady, target.homeTask != nil,
+              target.current(in: workspace),
+              let destination = WorkspaceLocation.searchDestination(chat: id, in: workspace.state) else { return }
+        guard workspace.pendingFollowUps[id] == nil, workspace.pendingSubmission(in: id) == nil,
+              workspace.turnSelections[id] == nil, workspace.projectSelections[id] == nil,
+              workspace.files.targets[id] == nil, !workspace.nameDrafts.contains(id),
+              documentRequest?.chatID != id, homeEdits[id].map({ $0.target == target || $0.text.isEmpty }) ?? true else {
+            homeReading.failure = L10n.text("Review the unsent draft or selections in the original chat first.")
+            return
+        }
+        if homeEdits[id]?.target != target || homeEdits[id]?.recovered == true { homeEdits[id] = HomeTaskDraft(target) }
+        navigate(to: destination)
+        selectChat(id)
+        chatJump = ChatMessageJump(link: .init(chat: id, message: target.originMessageID))
     }
 
     private func openHomeSource(_ item: HomeAgentItem, queued: Bool) {
@@ -1076,7 +1100,7 @@ struct WorkspaceView: View {
            navigation.page == .homeAgent || (navigation.page == nil && (offersHome || !workspace.isConnected)) {
             HomeAgentPage(workspace: workspace, reading: homeReading,
                           covered: showsSettings || showsChatSearch || errorBlocked,
-                          settings: { openSettings(.homeAgent) }, open: openHomeSource)
+                          settings: { openSettings(.homeAgent) }, open: openHomeSource, editTask: editHomeTask)
         } else if workspace.isConnected, let id = navigation.page?.chatID,
            let current = scopedChats.first(where: { $0.id == id }) {
             chatView(current)
@@ -1139,6 +1163,7 @@ struct WorkspaceView: View {
 
     private func chatSelection(_ chat: Chat, destination: DraftChatLocation?) -> SelectionContext {
         let valid = { @MainActor in
+            guard homeEdits[chat.id] == nil else { return false }
             if let destination {
                 return navigation.page == .compose(destination) && unsentChats[destination]?.id == chat.id
             }
@@ -1170,17 +1195,25 @@ struct WorkspaceView: View {
                 }
             )
         }
+        let edit = homeEdits[chat.id]
+        let text = Binding<String>(get: { drafts[chat.id, default: ""] }, set: {
+            drafts[chat.id] = $0
+            if $0.isEmpty { draftDestinations[chat.id] = nil }
+        })
         return ChatView(
             workspace: workspace, chat: chat,
-            draft: Binding(get: { drafts[chat.id, default: ""] }, set: {
-                drafts[chat.id] = $0
-                if $0.isEmpty { draftDestinations[chat.id] = nil }
-            }),
-            draftAttachments: Binding(
+            draft: edit?.binding ?? text,
+            draftAttachments: edit == nil ? Binding(
                 get: { draftAttachments[chat.id, default: []] }, set: { draftAttachments[chat.id] = $0 }
-            ),
+            ) : .constant([]),
             composition: composition,
-            draftDestination: Binding(get: { draftDestinations[chat.id] }, set: { draftDestinations[chat.id] = $0 }),
+            draftDestination: edit == nil ? Binding(get: { draftDestinations[chat.id] }, set: { draftDestinations[chat.id] = $0 }) : nil,
+            homeDraft: edit,
+            finishHomeEdit: { sent in
+                guard let edit, homeEdits[chat.id] === edit else { return }
+                homeEdits[chat.id] = nil
+                if !sent, navigation.page == .chat(chat.id) { navigation.openHome() }
+            },
             manageModels: { setup in
                 guard !showsSettings, ChatSession(workspace) != nil else { return }
                 openSettings(.models)
@@ -1193,8 +1226,8 @@ struct WorkspaceView: View {
             },
             documentRequest: $documentRequest, chatJump: $chatJump
         )
-        .id(chat.id)
-        .environment(\.homeChatPosition, navigation.location == .home && offersHome
+        .id(edit?.id ?? chat.id)
+        .environment(\.homeChatPosition, edit == nil && navigation.location == .home && offersHome
                      ? homeReading.ordinaryPosition(for: chat.id) : nil)
         .environment(\.selectionContext, chatSelection(chat,destination:destination))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1247,7 +1280,8 @@ extension WorkspaceView {
         page: WorkspacePage?,
         settings: SettingsPane?,
         search: Bool,
-        home: HomeAgentReading? = nil
+        home: HomeAgentReading? = nil,
+        chatDrafts: [UUID: String] = [:]
     ) {
         self.init(workspace: canvasWorkspace, updates: updates)
         var initialNavigation = WorkspaceNavigation()
@@ -1260,6 +1294,7 @@ extension WorkspaceView {
         _settingsPane = ViewState(initialValue: settings ?? .models)
         _showsChatSearch = ViewState(initialValue: search)
         if let home { _homeReading = ViewState(initialValue: home) }
+        if !chatDrafts.isEmpty { _drafts = ViewState(initialValue: chatDrafts) }
     }
 }
 

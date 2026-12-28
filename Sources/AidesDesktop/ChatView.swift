@@ -9,6 +9,9 @@ struct ChatView: View {
     @Binding var draftAttachments: [ChatFileAttachment]
     let composition: Composition?
     var draftDestination: Binding<DraftDestination?>? = nil
+    var homeDraft: HomeTaskDraft? = nil
+    private var homeEdit: ChatFollowUpTarget? { homeDraft?.target }
+    var finishHomeEdit: (Bool) -> Void = { _ in }
     @ViewState private var localDestination: DraftDestination?
     var manageModels: (ChatModelSetup) -> Void = { _ in }
     var documentRequest: Binding<ChatDocumentRequest?> = .constant(nil)
@@ -126,6 +129,7 @@ struct ChatView: View {
     private var destination: Binding<DraftDestination?> { draftDestination ?? $localDestination }
 
     private var draftNeedsReview: Bool {
+        if let homeEdit { return !homeEdit.current(in: workspace) }
         guard let intended = destination.wrappedValue, !draft.trimmed.isEmpty else { return false }
         return intended != DraftDestination(pendingReply)
     }
@@ -171,6 +175,9 @@ struct ChatView: View {
             }
         }
         .onAppear { homeChatPosition?.restoreSelection(editor) }
+        .onChange(of: homeDraft?.recovered, initial: true) {
+            if homeDraft?.recovered == true { finishHomeEdit(true) }
+        }
         .onDisappear {
             homeChatPosition?.saveSelection(editor)
             workspace.invalidateName(in: chat.id)
@@ -451,6 +458,11 @@ struct ChatView: View {
 
     private func followUpTarget(_ task: RunSummary) -> ChatFollowUpTarget? {
         guard plainTextOnly, modelPrompt == .ready else { return nil }
+        if let homeEdit {
+            guard homeEdit.chatID == chat.id, homeEdit.taskID == task.id, homeEdit.route == route,
+                  homeEdit.current(in: workspace) else { return nil }
+            return homeEdit
+        }
         return ChatFollowUpTarget(task: task, chat: chat, state: workspace.state,
                                   workspaceID: workspace.currentWorkspaceID, route: route)
     }
@@ -467,7 +479,7 @@ struct ChatView: View {
         let available = target?.allows(mode) == false ? mode.other : mode
         let submit: (ChatFollowUpMode) -> Void = { choice in
             if active != nil { sendFollowUp(to: target, mode: choice) }
-            else if idle { sendDraft(approval) }
+            else if idle && homeEdit == nil { sendDraft(approval) }
         }
         return ChatComposerCard(focused: editor.isFocused) {
             if workspace.approvalMode(for: chat) == .delegate { ReviewerNotice(workspace: workspace) }
@@ -520,10 +532,13 @@ struct ChatView: View {
                     .foregroundStyle(DesktopSecondary())
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if let homeEdit { homeTaskNotice(homeEdit, current: target == homeEdit) }
             if let delivery = workspace.pendingFollowUps[chat.id], !sendingFollowUp {
                 recovery(for: delivery, target: target)
             } else if let initial = interruptedSubmission {
                 initialMessageNotice(request: initial.request, receipt: initial.receipt)
+            } else if homeEdit != nil && target == nil {
+                EmptyView()
             } else if draftNeedsReview && (idle || active != nil) {
                 changedDestination(DraftDestination(active))
             } else {
@@ -551,14 +566,15 @@ struct ChatView: View {
                 text: composerText, placeholder: target == nil ? L10n.text("Message Aides ...") : available.placeholder,
                 fontSize: typography.contentSize, send: { submit(mode) },
                 sendAlternate: { submit(mode.other) }, focus: editor,
-                sources: active == nil && turnTarget != nil && !messageOnly ? sources : nil,
+                sources: homeEdit == nil && active == nil && turnTarget != nil && !messageOnly ? sources : nil,
                 presentSelection: { editor.save(); textRequest = $0 }
             )
                 .sheet(item: $textRequest, onDismiss: editor.restore) { SelectionSheet(request: $0) }
                 .onChange(of: draft) { textRequest = nil; rejectedFollowUp = nil }
                 .padding(.vertical, 4)
                 .padding(.horizontal, 3)
-            if modelPrompt == .ready, let selectedModel, !selectedModel.kind.isLocal || !workspace.isLocalMode {
+            if modelPrompt == .ready, let selectedModel, homeEdit == nil || target != nil,
+               homeEdit != nil || !selectedModel.kind.isLocal || !workspace.isLocalMode {
                 let destination = selectedModel.kind.isLocal ? ModelHost.label(workspace) :
                     workspace.state.billingLabel(for: selectedModel)
                 Label {
@@ -574,17 +590,23 @@ struct ChatView: View {
             }
             ChatComposerToolbar(minimumModelWidth: typography.uiSize * 7.5) {
                 HStack(spacing: 2) {
-                    attachmentMenu
-                    contextButton
-                    ApprovalMenu(workspace: workspace, chat: chat, model: selectedModel)
+                    if homeEdit == nil {
+                        attachmentMenu
+                        contextButton
+                        ApprovalMenu(workspace: workspace, chat: chat, model: selectedModel)
+                    }
                 }
                 if modelPrompt.showsPicker {
-                    modelPicker
+                    modelPicker.disabled(homeEdit != nil)
                 } else {
                     // Preserve the three layout slots while setup owns the only model actions.
                     Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
                 }
-                sendButton(approval, active: active, mode: mode, target: target)
+                if homeEdit == nil || target != nil {
+                    sendButton(approval, active: active, mode: mode, target: target)
+                } else {
+                    Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+                }
             }
         }
     }
@@ -656,13 +678,15 @@ struct ChatView: View {
 
     private func recovery(for delivery: ChatFollowUpDelivery, target: ChatFollowUpTarget?) -> some View {
         let connected = ChatSession(workspace) != nil
-        let same = delivery.matches(draft, in: chat)
+        let owner = delivery.editor === homeDraft
+        let same = owner && (homeDraft == nil || homeDraft?.pending == delivery.id) &&
+            delivery.target.homeTask == homeEdit?.homeTask && delivery.matches(draft, in: chat)
         return VStack(alignment: .leading, spacing: 6) {
             Text(L10n.text("Check the previous follow-up before sending again."))
             HStack(spacing: 12) {
                 Button(L10n.text("Check delivery")) {
                     Task {
-                        if await workspace.checkFollowUp(delivery) {
+                        if await workspace.checkFollowUp(delivery), delivery.target.homeTask == nil {
                             clearAttempt(delivery)
                         }
                     }
@@ -676,11 +700,13 @@ struct ChatView: View {
                     .disabled(!connected)
                     .accessibilityIdentifier("chat-follow-up-retry")
                 }
-                Button(same ? L10n.text("Discard draft") : L10n.text("Dismiss check")) {
-                    if workspace.discardFollowUp(delivery) { clearAttempt(delivery) }
+                if owner {
+                    Button(same ? L10n.text("Discard draft") : L10n.text("Dismiss check")) {
+                        if workspace.discardFollowUp(delivery), same { clearAttempt(delivery) }
+                    }
+                    .help(L10n.text("This does not cancel a message the host already received."))
+                    .accessibilityIdentifier("chat-follow-up-discard")
                 }
-                .help(L10n.text("This does not cancel a message the host already received."))
-                .accessibilityIdentifier("chat-follow-up-discard")
             }
             .disabled(workspace.isWorking)
             .desktopLink()
@@ -691,7 +717,28 @@ struct ChatView: View {
 
     private func clearAttempt(_ delivery: ChatFollowUpDelivery) {
         rejectedFollowUp = nil
-        if delivery.matches(draft, in: chat) { draft = "" }
+        if delivery.target.homeTask == homeEdit?.homeTask, delivery.matches(draft, in: chat) { draft = "" }
+    }
+
+    private func homeTaskNotice(_ edit: ChatFollowUpTarget, current: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if current, let source = edit.homeTask {
+                let name = chatTitle(chat)
+                let device = workspace.deviceLabel(source.origin)
+                Text(L10n.text("The task submitted from \(device) is running in “\(name)”."))
+            } else if !sendingFollowUp && workspace.pendingFollowUps[chat.id] == nil {
+                Text(workspace.home.isRechecking ? L10n.text("Checking the workspace…") :
+                        L10n.text("This task changed or is unavailable. Check it again in Home."))
+                    .foregroundStyle(DesktopWarning())
+            }
+            Button(L10n.text("Cancel editing and return to Home")) { finishHomeEdit(false) }
+                .desktopLink()
+                .disabled(sendingFollowUp || workspace.isWorking || workspace.pendingFollowUps[chat.id] != nil)
+                .accessibilityIdentifier("home-task-edit-cancel")
+        }
+        .desktopUIFont(.callout)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func followUpNotice(_ target: ChatFollowUpTarget?, mode: ChatFollowUpMode) -> some View {
@@ -722,7 +769,8 @@ struct ChatView: View {
         if let active {
             let session = ChatSession(workspace)
             ChatFollowUpButtons(mode: mode, canSend: target != nil && canSendFollowUp(retryID: nil),
-                                canStop: session != nil && !workspace.isWorking, allowedModes: active.followUpModes) {
+                                canStop: session != nil && !workspace.isWorking, allowedModes: active.followUpModes,
+                                showMode: homeEdit != nil) {
                 sendFollowUp(to: target, mode: $0)
             } stop: {
                 Task {
@@ -894,7 +942,7 @@ struct ChatView: View {
     }
 
     private var canSendDraft: Bool {
-        workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil &&
+        homeEdit == nil && workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil &&
             workspace.pendingFollowUps[chat.id] == nil && interruptedSubmission == nil && !draftNeedsReview &&
             !workspace.isWorking && pendingReply == nil && !sendingFollowUp && !isPickingFiles && !draft.trimmed.isEmpty &&
             modelPrompt == .ready && contextReady && attachmentWarning == nil && !staleProjectCheck
@@ -907,7 +955,8 @@ struct ChatView: View {
     }
 
     private func sendFollowUp(to target: ChatFollowUpTarget?, mode: ChatFollowUpMode, retryID: UUID? = nil) {
-        guard let target, target.allows(mode), target.current(in: workspace.state, workspace: workspace.currentWorkspaceID),
+        guard let target, target.allows(mode), target.current(in: workspace),
+              target.homeTask == homeEdit?.homeTask,
               canSendFollowUp(retryID: retryID), followUpReview == nil, let session = ChatSession(workspace),
               editor.field?.hasMarkedText() != true else { return }
         if let event = NSApp.currentEvent, event.type == .keyDown && event.isARepeat { return }
@@ -939,12 +988,16 @@ struct ChatView: View {
             defer { sendingFollowUp = false }
             guard session == ChatSession(workspace), plainTextOnly else { return }
             var offer: Workspace.FollowUpAlternative?
-            let accepted = await workspace.sendFollowUp(original, to: target, mode: mode, review: review, retryID: retryID) {
+            let accepted = await workspace.sendFollowUp(original, to: target, mode: mode, review: review,
+                                                        retryID: retryID, homeDraft: homeDraft) {
                 offer = $0
             }
             guard draft == original else { return }
-            if accepted { draft = "" }
-            else if workspace.pendingFollowUps[chat.id] == nil { rejectedFollowUp = (target, offer) }
+            if accepted {
+                guard homeDraft == nil || homeDraft?.pending != nil else { return }
+                draft = ""
+                if homeEdit != nil { finishHomeEdit(true) }
+            } else if workspace.pendingFollowUps[chat.id] == nil { rejectedFollowUp = (target, offer) }
         }
     }
 

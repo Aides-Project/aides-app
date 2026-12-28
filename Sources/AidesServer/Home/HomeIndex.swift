@@ -347,6 +347,7 @@ extension ServerState {
         var cache: [UUID: HomeOverviewTask] = [:]
         var choices: HomeCorrectionDevices?
         var corrections: [UUID: HomeScopeCorrection] = [:]
+        var continuations: [HomeTaskContinuation] = []
         result.conversations = ledger.conversations.compactMap { record in
             guard record.owner == device, conversationID == nil || record.value.id == conversationID,
                   record.sources.isSubset(of: visible),
@@ -358,8 +359,26 @@ extension ServerState {
                let edit = homeScopeCorrection(record, caller: device, choices: &choices) {
                 corrections[record.value.id] = edit
             }
-            return record.projecting(current)
+            let conversation = record.projecting(current)
+            if !conversation.archived {
+                // Only a current, already visible citation can be edited. A
+                // historical status update is a read-only way back to the chat.
+                for task in current.values where task.status == .running {
+                    let ref = task.reference
+                    guard conversation.turns.contains(where: {
+                        $0.tasks?.contains(ref) == true && $0.updatedTaskIDs?.contains(ref.taskID) != true
+                    }), let request = context.requests[ref.taskID], let attempt = request.attemptID,
+                    request.followUpTarget == attempt, request.followUpModes(in: self)?.contains(.steer) != false,
+                    request.basis?.selectedConnectors?.isEmpty != false, request.deviceTurn?.target == nil,
+                    (request.followUps?.count ?? 0) < 24, editInquiryLanguage(runs[task.offset]) == nil
+                    else { continue }
+                    continuations.append(.init(conversationID: conversation.id, task: ref, viewer: device,
+                                               origin: request.deviceID, attemptID: attempt))
+                }
+            }
+            return conversation
         }
+        result.continuations = continuations.isEmpty ? nil : continuations
         result.scopeCorrections = corrections.isEmpty ? nil : corrections
         return result
     }

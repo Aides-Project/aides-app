@@ -58,6 +58,7 @@ struct ChatFollowUpButtons: View {
     let canSend: Bool
     let canStop: Bool
     var allowedModes: [ChatFollowUpMode]? = nil
+    var showMode = false
     let send: (ChatFollowUpMode) -> Void
     let stop: () -> Void
 
@@ -87,6 +88,11 @@ struct ChatFollowUpButtons: View {
             }
 
             if allowedModes?.contains(mode) != false {
+                if showMode {
+                    Text(verbatim: mode.title + " ↩")
+                        .desktopUIFont(.caption, weight: .semibold).fixedSize()
+                        .accessibilityHidden(true)
+                }
                 Button { send(mode) } label: {
                     Image(systemName: "paperplane.fill").desktopUIFont(.title3,weight:.semibold)
                 }
