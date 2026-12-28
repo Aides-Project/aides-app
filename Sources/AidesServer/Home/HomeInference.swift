@@ -52,6 +52,21 @@ struct HomeAssessment: Sendable {
     }
 }
 
+/// A host policy names the single decision permitted for a verified
+/// candidate. The classifier never gets a list of required citations.
+enum HomeDecision: String, Decodable, Sendable {
+    case connection, handoff, queuedCorrection
+
+    var requiredEvidence: Set<Int> { self == .handoff ? [1, 2, 3] : [1, 2] }
+    var expectedReason: HomeAssessment.Reason {
+        switch self {
+        case .connection: .blocked
+        case .handoff: .ready
+        case .queuedCorrection: .conflict
+        }
+    }
+}
+
 /// Local-only part of the model gateway. The coordinator supplies a frozen,
 /// authorized projection and must revalidate it in the final commit as well.
 /// This path has no Run, DispatchPolicy, credential provider or tool gateway.
@@ -109,6 +124,16 @@ struct HomeInference: Sendable {
 
     static func observationWindows(requiredEvidence: Set<Int>, allowExtendedWindow: Bool) -> [Int] {
         allowExtendedWindow && !requiredEvidence.isEmpty ? [1_024, 2_048, 4_096, 8_192] : [1_024, 2_048]
+    }
+
+    func assess(model: ModelProfile, evidence: [String], decision: HomeDecision,
+                validate: @escaping Validation) async throws -> HomeAssessment {
+        let needed = decision.requiredEvidence
+        let extended = decision == .queuedCorrection
+        let windows = Self.observationWindows(requiredEvidence: needed, allowExtendedWindow: extended)
+        return try await assess(model: model, evidence: evidence, windows: windows,
+                                extended: extended ? needed : [], requiredEvidence: needed,
+                                expectedReason: decision.expectedReason, validate: validate)
     }
 
     func assess(model: ModelProfile, evidence: [String], requiredEvidence: Set<Int> = [],

@@ -33,6 +33,20 @@ struct HomeInferenceBenchmarkTests {
         }
     }
 
+    @Test func pinnedCandidateAndManualWindowsAreDistinct() throws {
+        let cases = try HomeInferenceBenchmark.cases(Data("""
+        {"id":"q","candidate":"queuedCorrection","evidence":["A","B"]}
+        {"id":"q","candidate":"handoff","evidence":["A","B","C"]}
+        {"id":"q","candidate":"connection","evidence":["A","B"]}
+        """.utf8))
+        #expect(cases.map(\.policy) == ["queuedCorrection", "handoff", "connection"])
+        #expect(cases.map { $0.candidate?.expectedReason } == [.conflict, .ready, .blocked])
+        for suffix in [#","window":2048"#, #","requiredEvidence":[1,2]"#] {
+            let invalid = #"{"id":"q","candidate":"queuedCorrection","evidence":["A","B"]\#(suffix)}"#
+            #expect(throws: StorageError.self) { try HomeInferenceBenchmark.cases(Data(invalid.utf8)) }
+        }
+    }
+
     @Test func isolatedOutputNeverClobbersExistingFiles() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

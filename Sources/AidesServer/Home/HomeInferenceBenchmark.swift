@@ -17,10 +17,17 @@ enum HomeInferenceBenchmark {
         let window: Int?
         let foreground: String?
         let requiredEvidence: [Int]?
+        let candidate: HomeDecision?
 
-        var policy: String { window != nil ? "fixed" : requiredEvidence == nil ? "default" : "adaptive" }
+        var policy: String {
+            if let candidate { return candidate.rawValue }
+            return window != nil ? "fixed" : requiredEvidence == nil ? "default" : "adaptive"
+        }
 
         var hasValidCoverage: Bool {
+            if let candidate {
+                return requiredEvidence == nil && window == nil && (candidate != .queuedCorrection || evidence.count == 2)
+            }
             guard let indices = requiredEvidence else { return true }
             return window == nil && !indices.isEmpty && Set(indices).count == indices.count &&
                 indices.allSatisfy { $0 > 0 && $0 <= evidence.count }
@@ -123,7 +130,7 @@ enum HomeInferenceBenchmark {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         if let arm {
-            guard samples.count == 1, let sample = samples.first, sample.requiredEvidence == nil else {
+            guard samples.count == 1, let sample = samples.first, sample.requiredEvidence == nil, sample.candidate == nil else {
                 throw StorageError("Run one competition case per process.")
             }
             let result = try await HomeCompetition.run(arm: arm, sample: sample, library: library,
@@ -145,6 +152,12 @@ enum HomeInferenceBenchmark {
             do {
                 result = try await $attempted.withValue({ window in attempts.withLock { $0.append(window) } }) {
                     try await $dispatched.withValue({ dispatches.withLock { $0 += 1 } }) {
+                        if let decision = sample.candidate {
+                            let evidence = decision == .queuedCorrection
+                                ? HomeQueuedCorrection(version: "", original: sample.evidence[0], queued: sample.evidence[1]).evidence
+                                : sample.evidence
+                            return try await inference.assess(model: model, evidence: evidence, decision: decision, validate: {})
+                        }
                         if let required = sample.requiredEvidence {
                             return try await inference.assess(model: model, evidence: sample.evidence,
                                 requiredEvidence: Set(required), allowExtendedWindow: true, validate: {})

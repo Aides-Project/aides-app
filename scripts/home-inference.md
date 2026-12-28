@@ -24,7 +24,14 @@ Use synthetic JSON Lines. IDs can repeat across comparison modes. A fixed window
 | --- | --- | --- |
 | No extra fields | default | Try 1,024 and then 2,048 if the rendered template exceeds the first limit. |
 | window | fixed | Fit once at the requested cap of 512, 1,024, 2,048, 4,096 or 8,192, subject to the model capacity. |
-| requiredEvidence | adaptive | Use distinct one-based indexes of live sources necessary for an action. Only these sources may exceed 8 KiB. On a template overflow, try up to 4,096 and 8,192. A missing required citation blocks positive advice. |
+| requiredEvidence | adaptive | Use distinct one-based indexes of live sources necessary for an action. Only these sources may exceed 8 KiB. On a template overflow, try up to 4,096 and 8,192. A missing or redundant citation blocks positive advice. |
+| candidate | connection, handoff or queuedCorrection | Run the same classification, citation check, permitted reason and window policy as the live coordinator. Supply neither window nor requiredEvidence. |
+
+The candidate arm starts **after** source authorization. It cannot test a workspace grant, submit a decision or deliver a notification. For a connection or handoff, supply the projected records in order. For a queued correction, supply the two synthetic user requests directly. The runner applies the same wrappers as the task comparison. Only this live comparison can expand past 2,048 and only when the complete near-side and far-side requirements do not otherwise fit. The interactive Home answer path has a separate 8,192 limit.
+
+```json
+{"id":"queue","candidate":"queuedCorrection","evidence":["Draft a notice for Tuesday.","Correction: the notice should say Friday, not Tuesday."]}
+```
 
 Use 2–4 different nonempty facts. Admission is bounded at 32 KiB per extended source and 64 KiB including the prompt. Missing evidence and an overlong template have distinct outcomes. Template measurement uses the actual tokenizer. The default experiment carries no expected answer. Required indices are host constraints and are never sent to the model. Production also checks the permitted action category, grant and source version, and restricts interruptions to separately confirmed calendar changes.
 

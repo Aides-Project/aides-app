@@ -61,9 +61,7 @@ actor HomeCoordinator {
                 do {
                     try await Task.sleep(for: .milliseconds(350))
                     let result = try await service.homeInference.assess(
-                        model: model, evidence: work.evidence,
-                        requiredEvidence: work.requiredEvidence, expectedReason: work.expectedReason,
-                        allowExtendedWindow: work.hasComparison
+                        model: model, evidence: work.evidence, decision: work.decision
                     ) {
                         guard await work.valid(in: service.store.snapshot(), now: .now) else { throw CancellationError() }
                     }
@@ -146,11 +144,12 @@ struct HomeObservation: Sendable {
 
     // The host knows which live sources authorize each suggestion. Keep
     // these constraints out of the prompt and independently check the reply.
-    var requiredEvidence: Set<Int> { item.kind == .dependency ? [1, 2, 3] : [1, 2] }
-    var expectedReason: HomeAssessment.Reason {
-        if hasComparison { return .conflict }
-        return item.kind == .dependency ? .ready : .blocked
+    var decision: HomeDecision {
+        if hasComparison { return .queuedCorrection }
+        return item.kind == .dependency ? .handoff : .connection
     }
+    var requiredEvidence: Set<Int> { decision.requiredEvidence }
+    var expectedReason: HomeAssessment.Reason { decision.expectedReason }
 
     func commit(_ result: HomeAssessment, in state: inout ServerState, now: Date) throws {
         guard valid(in: state, now: now) else { throw CancellationError() }
