@@ -704,7 +704,18 @@ extension TaskContext {
                 let incidental = words.count == 1 && shared < 512 && words[0].allSatisfy(\.isASCII) &&
                     match.score(words[0]) == 0 && match.score(next.text) == 0
                 if (j == i + 1 && (!acknowledgement || Self.amendment(next.text))) || paired(i, j) ||
-                    (shared >= 2 && !incidental) || HistoryQuery.repeatsSubject(user.text, in: next.text) { keep(next) }
+                    (shared >= 2 && !incidental) || HistoryQuery.repeatsSubject(user.text, in: next.text) {
+                    keep(next)
+                    // A reply to a question may be split over two turns.
+                    // Reuse the same checked three-turn link as older hits,
+                    // only when the first part was actually retained.
+                    if j == i + 1, j + 1 < window.endIndex, answer.text.contains(where: { "?？".contains($0) }),
+                       ranked.contains(next.id) || quotes.contains(where: { $0.original.id == next.id }),
+                       let group = Self.linkedThread(match, in: history, recent: recent, selected: [user.id], earlier: true),
+                       group.count == 3 {
+                        keep(window[j + 1][0])
+                    }
+                }
             }
         }
         // A later user message may have depended directly on this exchange

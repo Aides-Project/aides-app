@@ -50,7 +50,7 @@ extension TaskContext {
         }
     }
 
-    private static func linkedThread(_ subject: HistoryQuery, in history: ChatHistory,
+    static func linkedThread(_ subject: HistoryQuery, in history: ChatHistory,
                                      recent: Set<UUID>, selected: Set<UUID>, earlier: Bool) -> ArraySlice<[Message]>? {
         let keys = subject.identifiers
         let slots = selected.compactMap { history.localPairs[$0]?.slot }
