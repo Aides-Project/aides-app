@@ -706,3 +706,22 @@ extension BindingAuditTests {
         #expect((await latest()).agentReceipts(claim.run.id).count == 1)
     }
 }
+
+extension BindingAuditTests {
+    @Test(arguments: ["Cedar desk", "Cedar desk archive", "River desk"], [false, true])
+    func titleNeedsMatchingList(_ name: String, _ reversed: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let ask = "Find the record titled Wild Fern in " + name + "."
+        let (session, claim) = try await prepare(f, ask, siblings: true, reversed: reversed, identical: true, titles: true)
+        var turn = session
+        let state = await f.service.store.snapshot()
+        // Two granted lists share the same binding and identical record
+        // titles. Choosing a full account or seeing one sibling cannot
+        // identify the desired table.
+        if case .request = try turn.prepareLookup(model: f.model) {
+            Issue.record("Ambiguous or unavailable source must not offer a substitute")
+        }
+        #expect(state.agentReceipts(claim.run.id).isEmpty)
+    }
+}
