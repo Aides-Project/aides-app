@@ -5,6 +5,78 @@ import Testing
 @testable import AidesServer
 
 struct HomeScopeUpdateTests {
+    @Test func anUnknownTargetCannotWidenTheQuestionOrTriggerAGuess() async throws {
+        let input = """
+        {"id":"clarify-target","fixture":"tasks","tasks":[
+          {"id":"a","title":"Dune","status":"failed","device":"peer","target":"owner"},
+          {"id":"b","title":"Willow","status":"failed","device":"owner","target":"peer"}],"events":[
+          {"op":"ask","conversation":"q","text":"List failed tasks assigned to a certain device.","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"Unknown machine?","inspectPlan":true},
+          {"op":"restart"},
+          {"op":"ask","conversation":"q","text":"Which of the tasks?","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"Studio","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"New topic. Explain what a river delta is.","inspectPlan":true}
+        ]}
+        """
+        let steps = try await HomeReplay.run(Data(input.utf8)).steps
+        for i in [0,1,3] {
+            let plan = try #require(steps[i].plan)
+            #expect(plan.pendingDevice && plan.shown == 0 && !plan.permitsGeneration)
+        }
+        #expect(steps[4].plan?.totalMatches == 1)
+        #expect(steps[4].snapshot?.conversations.first?.turns.last?.answer.contains("Dune") == true)
+        #expect(steps[5].plan?.permitsGeneration == true)
+    }
+
+    @Test func removingTheOriginForACountDoesNotRemoveTheStatusOrTarget() async throws {
+        for (search, count) in [
+            ("List completed tasks from Studio", "How many tasks in total across both devices?"),
+            ("List completed tasks from Studio assigned to Studio", "Count them on both computers.")
+        ] {
+            let story = """
+            {"id":"all-senders","fixture":"tasks","tasks":[
+              {"id":"a","title":"Piano","status":"completed","device":"peer","target":"owner"},
+              {"id":"b","title":"Garden","status":"completed","device":"owner","target":"owner"},
+              {"id":"c","title":"Drawing","status":"completed","device":"peer","target":"peer"},
+              {"id":"d","title":"Water","status":"failed","device":"owner","target":"owner"}],"events":[
+              {"op":"ask","conversation":"t","text":"\(search)","inspectPlan":true},
+              {"op":"ask","conversation":"t","text":"\(count)","inspectPlan":true},
+              {"op":"restart"},
+              {"op":"ask","conversation":"t","text":"How many in total?","inspectPlan":true}
+            ]}
+            """
+            let steps = try await HomeReplay.run(Data(story.utf8)).steps
+            let expected = search.contains("assigned") ? 2 : 3
+            #expect(steps[0].plan?.totalMatches == 1)
+            #expect(steps[1].plan?.totalMatches == expected, "\(search)")
+            #expect(steps[3].plan?.totalMatches == expected, "\(search)")
+        }
+    }
+
+    @Test func afterAClarificationOnlyAVerifiedSelectionCanAnswerAboutAReply() async throws {
+        for (q,receipt) in [("助手回了没？",false),("Has it been answered yet?",false),
+                            ("Is there evidence of delivery?",true), ("有交付凭证吗？",true)] {
+            let story = """
+            {"id":"selection","fixture":"tasks","tasks":[
+              {"id":"a","title":"Stone","status":"completed","device":"peer"},
+              {"id":"b","title":"Lilac","status":"queued","device":"owner"}],"events":[
+              {"op":"ask","conversation":"a","text":"Check the status of “Stone”","inspectPlan":true},
+              {"op":"ask","conversation":"a","text":"Show me the delivery receipt.","inspectPlan":true},
+              {"op":"restart"},
+              {"op":"ask","conversation":"a","text":"\(q)","inspectPlan":true}
+            ]}
+            """
+            let steps = try await HomeReplay.run(Data(story.utf8)).steps
+            #expect(steps[1].plan?.receiptOnly == true)
+            let plan = try #require(steps[3].plan)
+            #expect(!plan.permitsGeneration && plan.receiptOnly == receipt && plan.shown == (receipt ? 0 : 1), "\(q)")
+            if !receipt {
+                let turns = try #require(steps[3].snapshot?.conversations.first?.turns)
+                #expect(turns.last?.tasks == turns.first?.tasks)
+            }
+        }
+    }
+
     @Test func scopeOfThePromptIsTheScopeRestoredAfterABareName() async throws {
         for (request, expected) in [
             ("How many failed tasks were assigned to a particular computer?", 2),

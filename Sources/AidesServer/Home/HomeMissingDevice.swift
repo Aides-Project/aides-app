@@ -275,13 +275,18 @@ extension HomeOriginClause {
     /// Keep the entire original turn for replay, including its draft request.
     static func unfilledOperand(in text: String) -> (role: HomeOverviewQuery.DeviceRole, text: String)? {
         guard text.localizedCaseInsensitiveContains("device") || text.localizedCaseInsensitiveContains("computer") ||
-                text.contains("设备") || text.contains("电脑") else { return nil }
-        let noun = /(?i)\b(?:(?:the |a )?(?:device|computer) (?:I |we )?(?:call|named?|refer to as)\s*[“"「][^”"」\n]{1,64}[”"」]|(?:a|one|the)\s+(?:(?:particular|specific|certain|single)\s+(?:(?:source|originating|target) )?|(?:source|originating|target) )(?:device|computer)\b)|(?:(?:我|我们)?(?:叫作?|称为|叫做)\s*[“"「][^”"」\n]{1,64}[”"」]的那台|其中一台|某一?台)(?:来源|目标)?(?:设备|电脑)/
+                text.contains("设备") || text.contains("电脑") || text.contains("发起端") else { return nil }
+        let noun = /(?i)\b(?:(?:the |a )?(?:device|computer) (?:I |we )?(?:call|named?|refer to as)\s*[“"「][^”"」\n]{1,64}[”"」]|(?:a|one|the)\s+(?:(?:particular|specific|certain|single)\s+(?:(?:source|originating|target) )?|(?:source|originating|target) )(?:device|computer)\b)|(?:(?:我|我们)?(?:叫作?|称为|叫做)\s*[“"「][^”"」\n]{1,64}[”"」]的那台|其中一台|某一?台)(?:来源|目标)?(?:设备|电脑)|(?:发起(?:设备|端)|目标设备)(?=的)/
         let descriptions = text.matches(of: noun)
         guard descriptions.count == 1, let description = descriptions.first else { return nil }
         let before = String(text[..<description.range.lowerBound])
         let after = text[description.range.upperBound...]
         let prefix = before.lowercased()
+        // A bare role can be missing its name. A role governed by a
+        // preceding name (possibly shared by both roles) is not empty.
+        if description.output.hasPrefix("发起") || description.output == "目标设备" {
+            guard HomeListIntent.containsOnlyPredicates(prefix) else { return nil }
+        }
         let direction: HomeOverviewQuery.DeviceRole
         var range = description.range
         if let target = prefix.matches(of: targetPrefix).last, target.range.upperBound == prefix.endIndex {
@@ -296,7 +301,7 @@ extension HomeOriginClause {
             range = text.index(description.range.lowerBound, offsetBy: -(prep?.output.count ?? 0))..<verb.range.upperBound
         } else {
             let label = description.output.lowercased()
-            if label.contains(/\b(?:source|originating)\b|来源/) { direction = .origin }
+            if label.contains(/\b(?:source|originating)\b|来源|发起/) { direction = .origin }
             else if label.contains(/\btarget\b|目标/) { direction = .target }
             else { return nil }
         }

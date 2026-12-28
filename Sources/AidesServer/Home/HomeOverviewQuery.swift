@@ -804,9 +804,7 @@ extension ServerState {
         let answering = awaitingDevice || (saved != nil && intent.deviceAnswerOnly &&
             (query.focus == .general || intent.originCorrection != nil))
         let supplied = answering ? directDevice : nil
-        if let lookup = record?.pendingLookup,
-           supplied != nil || intent.deviceAnswerOnly || intent.language.exceptionsOnly ||
-           intent.language.continuation || intent.language.countOfSelection && !intent.language.workspace {
+        if let lookup = record?.pendingLookup, supplied != nil || turn.continuesPendingLookup {
             guard conversation.turns.indices.contains(lookup) else { return .unverifiedDevice() }
             let original = homeTurn(conversation.turns[lookup].question, initial: lookup == 0)
             let slot: HomeMissingDevice?
@@ -844,8 +842,8 @@ extension ServerState {
             addedFilter = cursor.originFilter
             statusFilter = conversation.turns.count
         }
-        if baseSearch == nil, turn.update == .removeOrigin,
-           intent.language.refersToList || !intent.language.workspace, let cursor = saved {
+        if baseSearch == nil, turn.update == .removeOrigin, let cursor = saved,
+           !general, cursor.restrictions?.role == .origin {
             guard !awaitingDevice, let source = originalHomeSearch(cursor, in: conversation, device: device),
                   source.focus == .progress, source.deviceRole == .origin, !cursor.exceptions,
                   let amended = turn.removingOrigin(from: source) else {
@@ -1066,6 +1064,10 @@ extension ServerState {
                   conversation.turns.indices.contains(cursor.search), cursor.shown >= 0 else { return .init(.choose) }
             guard let search = originalHomeSearch(cursor, in: conversation, device: device) else { return .init(.choose) }
             if whole && requestedCount {
+                guard !intent.combinesDevices || search.deviceRole != .origin,
+                      query.deviceRole == nil || query.deviceRole == search.deviceRole &&
+                        query.resolveDevice(in: self, caller: device) == search.resolveDevice(in: self, caller: device)
+                else { return .unverifiedDevice() }
                 let predicate = intent.language.states
                 if !predicate.isEmpty && predicate != search.statuses { return .init(.choose) }
             }

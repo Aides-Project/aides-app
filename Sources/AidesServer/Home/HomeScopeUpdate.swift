@@ -8,10 +8,12 @@ enum HomeScopeUpdate {
     case keep, subset, replaceOrigin, removeOrigin, independent
 
     init(_ intent: HomeListIntent, query: HomeOverviewQuery) {
-        if intent.quoted || intent.wholeWorkspace {
+        if intent.quoted || intent.language.words.contains("workspace") || intent.language.text.contains("工作区") {
             self = .independent
         } else if intent.combinesDevices {
             self = .removeOrigin
+        } else if intent.wholeWorkspace {
+            self = .independent
         } else if intent.language.refersToList || intent.earlierPopulation ||
                     intent.language.text.contains(/其中|之中|里面|\b(?:within|among|of those|of them)\b/) {
             self = .subset
@@ -85,6 +87,18 @@ struct HomeTurnIntent {
         else if selection.replyCheck || tokens.checksReplies { operation = .replies }
         else if intent.verifiesExternalOutcome { operation = .receipt }
         else { operation = .progress }
+    }
+
+    /// An unfinished device query has no wider list to page, count or
+    /// select from. An independently specified search can replace it.
+    var continuesPendingLookup: Bool {
+        let language = request.language
+        if request.deviceFragment(whileWaiting: true) || language.exceptionsOnly ||
+            language.continuation || language.countOfSelection && !language.workspace { return true }
+        guard operation == .progress, !request.quoted, !request.wholeWorkspace,
+              query.deviceRole == nil, language.states.isEmpty else { return false }
+        return request.earlierPopulation || language.refersToList ||
+            (language.workspace && language.words.isSuperset(of: ["which", "of"]))
     }
 
     /// A single selection can supply an omitted subject, never a missing
@@ -455,12 +469,16 @@ extension HomeTurnIntent {
                 return left.hasSuffix(marker) || next.hasPrefix(marker)
             }
             guard separated || adjacent else { return language.unsupportedFilter ? .unsupported : nil }
-            guard !request.originVerb, !request.containsTargetRestriction, !request.localDevice,
+            guard !left.contains(/\b(?:not|never|don['’]t)\b|不(?:要|用|必)|别|勿/),
+                  !request.originVerb, !request.containsTargetRestriction, !request.localDevice,
                   !request.originClause.blocked, !language.replyPredicate, !language.negatesStatus,
                   !language.wantsComparison, !query.recent else { return .unsupported }
             // Reject other free labels rather than silently dropping them.
             let body = HomeWorkspaceLanguage.exclusions.reduce(language.withoutListReferences) {
-                $0.replacingOccurrences(of: $1, with: " ")
+                // Removing a quoted operand can leave only the operator,
+                // with no trailing whitespace to delimit an English word.
+                if $0.trimmingCharacters(in: trim) == $1.trimmingCharacters(in: trim) { return "" }
+                return $0.replacingOccurrences(of: $1, with: " ")
             }.replacing(/\b(?:leave|out|now|other|others|rest)\b|暂时|暂且|先|其余|其他|剩下/, with: " ")
             return HomeListIntent.containsOnlyPredicates(body) ? .title(title) : .unsupported
         }
@@ -470,7 +488,10 @@ extension HomeTurnIntent {
            language.unsupportedFilter || language.text.contains(/\bleav(?:e|ing)\b.*\bout\b/) {
             guard !request.quoted, !request.originVerb, !request.containsTargetRestriction,
                   !request.localDevice, !language.replyPredicate, !language.negatesStatus,
-                  !query.recent, !language.wantsComparison else { return .unsupported }
+                  !query.recent, !language.wantsComparison, !request.subject.ambiguous,
+                  language.text.contains(/\b(?:previous|prior|same|that|the one|as before)\b|[这那]一?[项条个]|之前|原来|上次|刚才/),
+                  !language.text.contains(/\b(?:yesterday|today|since|between|before noon)\b|昨天|今天|以来|上周|本周|上午/)
+            else { return .unsupported }
             return .refresh
         }
         if let parts = subtraction { return .predicate(parts.subject, parts.predicate) }

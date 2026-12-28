@@ -228,12 +228,14 @@ struct HomeListIntent {
 
     /// When asked for a device, a short nominal answer is an attempted
     /// lookup even if it is unknown. Keep it out of free-form inference.
-    var deviceAnswerOnly: Bool {
+    var deviceAnswerOnly: Bool { deviceFragment(whileWaiting: false) }
+
+    func deviceFragment(whileWaiting: Bool) -> Bool {
         if originCorrection != nil || clarifyingDevice != nil || localDevice { return true }
         let body = language.text
         if quoted { return body.isEmpty }
         guard !language.workspace, language.states.isEmpty, !language.replyPredicate,
-              !endsInQuestion, !HomeReplyHistory.freshTopic(body), !independentReason,
+              whileWaiting || !endsInQuestion, !HomeReplyHistory.freshTopic(body), !independentReason,
               HomeWriting(question: body) == .none else { return false }
         return !body.isEmpty && body.count <= 80 && body.split(whereSeparator: { $0.isWhitespace }).count <= 5 &&
             body.allSatisfy { $0.isLetter || $0.isNumber || $0.isWhitespace || "-_.'’".contains($0) }
@@ -392,13 +394,14 @@ extension ServerState {
 
     func narrowingHomeSearch(_ prior: HomeOverviewQuery, by text: String, device: UUID,
                              answer: HomeOverviewQuery.Participant? = nil, parsed: HomeTurnIntent? = nil) -> HomeOverviewQuery? {
-        guard prior.focus == .progress, prior.assignedTarget == nil, prior.deviceRole == nil || prior.deviceRole == .origin else { return nil }
+        guard prior.focus == .progress, prior.deviceRole == nil || prior.deviceRole == .origin else { return nil }
         let turn = parsed ?? homeTurn(text, initial: false)
         var source = turn.query
         let intent = turn.request
         guard !intent.originClause.blocked else { return nil }
         let update = answer != nil && intent.deviceAnswerOnly ? HomeScopeUpdate.replaceOrigin : turn.update
         if update == .removeOrigin { return turn.removingOrigin(from: prior) }
+        guard prior.assignedTarget == nil else { return nil }
         if let answer { source.participant = answer }
         else if let name = intent.sourceArgument { source.participant = .named(name) }
         else if intent.localDevice { source.participant = .caller }

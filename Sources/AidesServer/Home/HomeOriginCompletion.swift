@@ -9,12 +9,13 @@ extension HomeTurnIntent {
         guard update == .removeOrigin, !language.unsupportedFilter, !language.negatesStatus,
               language.states.count <= 1, !request.groupsByOrigin, !request.quoted,
               !request.originClause.blocked, request.originClause.name == nil,
-              prior.assignedTarget == nil, !query.replyCheck, !query.recent || prior.recent else { return nil }
+              prior.deviceRole == .origin, !query.replyCheck, !query.recent || prior.recent else { return nil }
         let remaining = request.withoutDeviceQuantifier
+            .replacing(/^改(?:查|看|为)/, with: " ")
             .replacing(/\b(?:the\s+)?same\s+(?:results|tasks|jobs)\b|这些|那些/, with: " ")
         guard HomeListIntent.containsOnlyPredicates(remaining) else { return nil }
         var result = prior
-        result.deviceRole = nil
+        result.deviceRole = prior.assignedTarget == nil ? nil : .target
         result.participant = nil
         if !language.states.isEmpty { result.statuses = language.states }
         result.countOnly = query.countOnly
