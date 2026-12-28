@@ -179,6 +179,10 @@ extension TurnSession {
                     let allowed = history.recent.filter { recentIDs.contains($0.id) }
                     retained.formUnion(TaskContext.recentEvidence(question,recent:allowed,related:relatedOriginals))
                 }
+                if !gap, task.quotes.isEmpty, ranked.isEmpty, task.suppressed.isEmpty,
+                   dependencies.authored.isEmpty, !task.clarify {
+                    TaskContext.retainRecentThread(question, in: history, recent: recentIDs, selected: &retained)
+                }
             }
             candidates.removeAll { $0.kind == .history && task.suppressed.contains($0.source.id) }
             if task.clarify {
