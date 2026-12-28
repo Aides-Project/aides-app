@@ -160,6 +160,7 @@ struct OfflineContinuityExport {
                 let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
                 var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run,
                                                    model: model, registry: registry, base: base)
+                // SYNTHETIC SELECTION TRACE
                 let fitted = try session.plan(.reply, model: model)
                 let policy = DispatchPolicy(claim: claim, model: model, plan: fitted, registry: registry)
                 try policy.validate(state)
