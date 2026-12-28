@@ -5,6 +5,26 @@ import Testing
 
 @MainActor
 struct ContextScopeSettingsTests {
+    @Test func selectingACloudComponentCannotGrantBroaderLookupImplicitly() throws {
+        let workspace = Workspace(preview: true)
+        let cloud = try #require(workspace.state.chatModels.first { !$0.kind.isLocal })
+        let chat = Chat(title: "Review", role: .task, areaID: UUID())
+        let target = try #require(ChatTurnTarget(workspace, chat: chat, model: cloud))
+        let tool = TurnOption(UUID(), .progress, "List", "", eligible: true)
+        let offered = ContextOptions(revision: 1, items: [tool])
+        var selection = target.initialSelection(1)
+        #expect(!tool.canChoose(local: false, preview: "Read rows", selection: selection))
+        #expect(tool.canChoose(local: true, preview: nil, selection: selection))
+        selection.lookup = true
+        #expect(tool.canChoose(local: false, preview: "Read rows", selection: selection))
+        selection.approved = [tool.id]
+        #expect(target.accepts(selection, in: offered))
+        selection.lookup = false
+        #expect(!target.accepts(selection, in: offered))
+        selection.remove(tool.id)
+        #expect(target.accepts(selection, in: offered))
+    }
+
     @Test func credentialLabelsNeverBecomeSearchMatchesOrManualMessagePreviews() {
         let raw = "token=synthetic-only"
         let choice = TurnOption(UUID(), .reference, raw, "", eligible: false)
