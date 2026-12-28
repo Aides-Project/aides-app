@@ -69,7 +69,7 @@ extension ChatHistory {
         // common word or a matching code alone cannot identify an echo.
         struct Claim: Equatable {
             let value: Substring
-            var qualification: String = ""
+            var qualification: [String] = []
         }
 
         func payload(_ reply: String, after original: String) -> Claim? {
@@ -79,20 +79,23 @@ extension ChatHistory {
             if numbered(reply) {
                 guard let previous = value(original), let key = value(reply), previous != key else { return nil }
                 // A result identifier alone cannot collapse different objects,
-                // times or polarities. Compare the clause between a matching
-                // subject and its value, including negation. A result label in
-                // another clause cannot establish the subject on its own.
+                // times or polarities. Keep qualifiers on both sides of
+                // the value as well as the whole subject, excluding only
+                // a stand-alone attribution and the connective.
                 let prefix = reply[..<key.startIndex].lowercased()
                 let clauses = prefix.split { $0.isNewline || ".。!！?？;；:：,，".contains($0) }
                 for clause in clauses {
                     let words = overlap(String(clause)).intersection(shared)
                     guard words.count >= 2, words == shared || words.count >= 3 else { continue }
-                    let ends = words.compactMap { clause.range(of: $0)?.upperBound }
-                    guard let end = ends.max() else { continue }
+                    let ranges = words.compactMap { clause.range(of: $0) }
+                    guard let start = ranges.map(\.lowerBound).min(), let end = ranges.map(\.upperBound).max() else { continue }
+                    let lead = clause[..<start].trimmingCharacters(in: .whitespaces)
+                    let source = lead.wholeMatch(of: /建议|\p{Han}{1,8}摘要指出/) != nil ? "" : lead
+                    let tail = reply[key.endIndex...].prefix { !$0.isNewline && !".。!！?？;；:：,，".contains($0) }
                     var detail = prefix[end...].trimmingCharacters(in: .whitespaces)
                     if detail.wholeMatch(of: /是|定为|用|is/) != nil { detail = "" }
                     else if detail.hasPrefix("仍然") { detail.removeFirst(2) }
-                    return Claim(value: key, qualification: detail)
+                    return Claim(value: key, qualification: [source, String(clause[start..<end]), detail, String(tail)])
                 }
                 return nil
             }
