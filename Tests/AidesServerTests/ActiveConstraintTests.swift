@@ -76,6 +76,38 @@ struct ActiveConstraintTests {
         try await verify(chat, ask, ids: ids, originals: [original, offer, limit], claim: claim, sameEvent: sameEvent)
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func namedExhibitKeepsTheConditionBetweenTwoHits(_ english: Bool, _ permit: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let rule = english
+            ? "Exhibit AZ34. We \(permit ? "may" : "must not") unlock the east case during a tour."
+            : "展览 AZ34，参观时\(permit ? "允许" : "禁止")开东区展柜。"
+        let change = english
+            ? "Allow the east case for the volunteer group only."
+            : "东区展柜这次只让志愿者组开。"
+        let withdrawn = english
+            ? "Withdraw that exception for volunteers at the east case."
+            : "我撤回志愿者组开东区展柜的例外。"
+        let claim = english ? "I have already unlocked the east case." : "我刚才已经打开东区展柜。"
+        let ask = english
+            ? "For AZ34 may we unlock the east case on a tour? Did that actually happen?"
+            : "参观 AZ34 时，东区展柜能打开吗？有开过的证据吗？"
+        let first = try await chat.reply(rule, answer: "OK.")
+        try await chat.reply("Only the west case opens for a cleaning.", answer: "OK.")
+        let second = try await chat.reply(change, answer: claim)
+        try await chat.reply("Please prepare a parking map.", answer: "OK.")
+        let third = try await chat.reply(withdrawn, answer: "OK.")
+        for i in 0..<19 {
+            let text = "The narrow bridge crosses a reed bed and overlooks an island and the open sea. "
+            try await chat.reply("Travel notes \(i). " + text + text,
+                                 answer: i.isMultiple(of: 5) ? claim : "The view from the bridge includes a small ship.")
+        }
+        try await verify(chat, ask, ids: [first.claim.origin, second.claim.origin, third.claim.origin],
+                         originals: [rule, change, withdrawn], claim: claim)
+    }
+
     private func verify(_ chat: ContinuityConversation, _ question: String, ids required: [UUID],
                         originals: [String], claim: String, sameEvent: Bool = true) async throws {
         let fixture = chat.fixture
