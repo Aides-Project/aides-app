@@ -264,7 +264,7 @@ struct HomeWorkspaceLanguage {
         if mentions("all statuses", "all states", "regardless of", "irrespective of", "not just", "not only", "whether ",
                     "不论状态", "无论", "不管状态", "不限状态", "所有状态", "各种状态", "不只是", "不只看") { return true }
         if mentions("也算", "也要列", "也要包括", "也要包含", "也包括", "也包含", "也列") {
-            let clauses = text.split(whereSeparator: { ",，。;；".contains($0) })
+            let clauses = text.split(whereSeparator: { ",，。;；?？!！".contains($0) })
             if let first = clauses.first, clauses.count > 1, HomeWorkspaceLanguage(String(first)).states.isEmpty {
                 return true
             }
@@ -318,7 +318,7 @@ struct HomeWorkspaceLanguage {
         "队列中", "队列里", "等待运行", "等待执行", "等待开始", "待执行", "尚未开始", "发出的", "创建", "提交", "下发",
         "一项项", "逐项", "逐个", "依次", "核对", "从头到尾", "过一遍", "全部状态", "所有状态",
         "只列", "只看", "只要", "指定", "我想", "算上", "取消的", "再给", "列", "每一项", "所有任务", "只", "给", "个", "想",
-        "正在排队", "已排入", "我", "把", "将", "并", "及", "与", "或", "也", "中", "里", "下", "全", "吧", "能", "吗"
+        "正在排队", "已排入", "我", "把", "将", "并", "及", "与", "或者", "或", "也", "中", "里", "下", "全", "吧", "能", "吗"
     ]
     static let scopeTokens = Set("""
         refresh again relist d like want please could would may you kindly thanks thank give get fetch find provide return see display list out across

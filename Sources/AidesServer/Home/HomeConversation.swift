@@ -82,6 +82,10 @@ struct HomeReplyPlan: Sendable {
                 material = last
             }
         }
+        // A title, ordinal or bound notification can identify a task,
+        // but the task's status cannot attest to an external side effect.
+        source.needsExternalReceipt = writing == .none && intent.asksForExternalProof &&
+            source.issue == nil && source.replyCount == nil && !source.rows.isEmpty && source.focus != .change
         var used: [UUID] = []
         for row in source.rows {
             if let task = row.task?.reference.taskID ?? row.item?.taskID { used.append(task) }

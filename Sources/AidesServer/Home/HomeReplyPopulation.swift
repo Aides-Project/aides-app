@@ -8,18 +8,6 @@ struct HomeReplyPopulation {
     let count: Int?
     let invalidCount: Bool
 
-    /// An initiation verb may describe how the whole list was
-    /// created. Only a device argument narrows it to one origin.
-    /// Preserve explicit labels, including any unfamiliar qualifiers.
-    static func normalizingInitiator(in line: String) -> String {
-        var value = line
-        let anyDevice = #"\b(?:(?:from|on|across|by|using)\s+)?(?:all|both|any|each|every|different|multiple|various)(?: of)?(?: the| my| our| paired| available| connected)* devices?\b|(?:来自|从|由|在)?(?:所有|全部|各|不同|多)(?:台|个)?(?:已配对的?|配对的?)?设备(?:上)?"#
-        let owner = #"\b(?:i|we)(?: have| had|['’]ve)? (?:initiated|launched|started|created|submitted|sent|requested)(?!\s+(?:on|from|using|by|via)\b)|(?:我|我们)(?:之前|刚才|曾经|已经)?(?:发起|提交|创建|发出)(?:过|了)?的"#
-        value = value.replacingOccurrences(of: anyDevice, with: " all devices ", options: .regularExpression)
-        value = value.replacingOccurrences(of: owner, with: " ", options: .regularExpression)
-        return value
-    }
-
     init(_ language: HomeWorkspaceLanguage) {
         var selector = ""
         var found: Int?
@@ -84,6 +72,24 @@ struct HomeReplyPopulation {
 }
 
 extension HomeWorkspaceLanguage {
+    /// An initiation verb may describe how the whole list was
+    /// created. Only a device argument narrows it to one origin.
+    /// Preserve explicit labels, including any unfamiliar qualifiers.
+    static func normalizingInitiator(in line: String) -> String {
+        var value = line
+        let anyDevice = #"\b(?:(?:from|on|across|by|using)\s+)?(?:all|both|any|each|every|different|multiple|various)(?: of)?(?: the| my| our| paired| available| connected)* devices?\b|(?:来自|从|由|在)?(?:所有|全部|各|不同|多)(?:台|个)?(?:已配对的?|配对的?)?设备(?:上)?"#
+        let owner = #"\b(?:i|we)(?: have| had|['’]ve)? (?:initiated|launched|started|created|submitted|sent|requested)(?!\s+(?:on|from|using|by|via)\b)|(?:我|我们)(?:之前|刚才|曾经|已经)?(?:发起|提交|创建|发出)(?:过|了)?的?(?=(?:全部|所有|哪些|任务|什么|每|这|那|\s|$))"#
+        value = value.replacingOccurrences(of: anyDevice, with: " all devices ", options: .regularExpression)
+        value = value.replacingOccurrences(of: owner, with: " ", options: .regularExpression)
+        // A passive verb without an origin argument is not a name.
+        value = value.replacingOccurrences(
+            of: #"\b(?:submitted|initiated|created|launched|requested)(?=\s*(?:(?:in|within) (?:this|the|my|our) workspace)?$)"#,
+            with: " ", options: .regularExpression)
+        value = value.replacingOccurrences(of: #"(?:在)?(?:这个|当前|本)(?:工作区)(?:里|中)?"#,
+            with: "工作区", options: .regularExpression)
+        return value
+    }
+
     var replyPopulation: HomeReplyPopulation { HomeReplyPopulation(self) }
 
     /// A second clause about what to show or what counts as proof

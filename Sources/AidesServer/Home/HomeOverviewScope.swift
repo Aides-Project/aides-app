@@ -116,7 +116,7 @@ extension HomeOverviewPage {
     enum ScopeIssue: Sendable, Equatable { case changed, ambiguous, narrow, unavailable, uncertainFilter }
 
     var completeForModel: Bool {
-        guard issue == nil, !receiptOnly, replyCount == nil, !retryAdvice, !hasMore, !continuation, !unresolvedDevice,
+        guard issue == nil, !receiptOnly, !needsExternalReceipt, replyCount == nil, !retryAdvice, !hasMore, !continuation, !unresolvedDevice,
               !countOnly, !wantsPriority, relation == nil,
               !rows.contains(where: { $0.connectionMatch != nil }) else { return false }
         return focus == .general || ((focus == .detail || focus == .review || focus == .progress) && !rows.isEmpty)

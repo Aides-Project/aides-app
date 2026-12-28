@@ -146,6 +146,25 @@ struct HomeOverviewScopeTests {
         }
     }
 
+    @Test func theFirstInventoryExplainsItsScopeWithoutTestingForHiddenRows() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(1, in: f)
+        let state = await f.service.store.snapshot()
+        for text in ["List all tasks", "Which are queued?", "这台设备发起的任务有哪些？"] {
+            let inventory = try plan(text, in: state, by: f.owner, id: UUID())
+            #expect(inventory.page.totalMatches == 1)
+            let notice = "仅统计主页可核实的任务"
+            #expect(inventory.page.answer(chinese: true).components(separatedBy: notice).count == 2)
+            #expect(!inventory.page.lines(chinese: true, forModel: true).joined().contains(notice))
+        }
+        let proof = try plan("Explain why “Parcel 0” was delivered", in: state, by: f.owner, id: UUID())
+        #expect(proof.tasks.count == 1 && !proof.supportsGeneration && proof.page.needsExternalReceipt)
+        #expect(proof.answer(interpretation: "Already sent").text.contains("cannot confirm"))
+        let detail = try plan("Show task “Parcel 0”", in: state, by: f.owner, id: UUID())
+        #expect(!detail.page.answer(chinese: false).contains("Home only counts"))
+    }
+
     @Test func waitingRequiresAnActorAndAnOriginRequiresADeviceSubject() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

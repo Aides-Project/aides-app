@@ -27,11 +27,15 @@ extension HomeOverviewPage {
     func answer(chinese zh: Bool, interpretation: String? = nil) -> String {
         var sections = lines(chinese: zh, forModel: false)
         if focus == .progress, !continuation, issue == nil, totalMatches != nil,
-           rows.isEmpty || countOnly || hasMore || (rows.count > 1 && status == nil && deviceRole == nil) {
-            // Same guidance for every inventory, regardless of whether
-            // there is anything beyond the caller's authorized scope.
-            sections.append(zh ? "这里只列主页能核实的任务。可查阅原对话，或到所属领域的“活动”核对处理结果。" :
-                "Home lists only tasks it can verify. Check the original chat or the Area’s Activity for results.")
+           replyCount == nil, !namedLookup || countOnly || rows.isEmpty || hasMore {
+            // A one-row or status-filtered inventory can also be partial.
+            // Never consult the existence or number of hidden sources.
+            sections.append(zh ? "仅统计主页可核实的任务。其他任务请在原对话查看。" :
+                "Home only counts tasks it can verify. Check original chats for other tasks.")
+        }
+        if needsExternalReceipt && !rows.contains(where: { $0.item == nil && $0.task?.status == .completed }) {
+            sections.append(zh ? "任务状态无法证明操作已执行或送达。请到原任务核对回执。" :
+                "Task status cannot confirm execution or delivery. Check the original task’s receipt.")
         }
         let facts = sections.joined(separator: "\n")
         guard completeForModel, let extra = interpretation?.trimmingCharacters(in: .whitespacesAndNewlines),
