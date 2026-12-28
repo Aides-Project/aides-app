@@ -281,12 +281,13 @@ extension ChatHistory {
     /// The suffix already ends at a gap or revocation. Only short statements
     /// in the same task are considered, never an assistant's generated text.
     static func revisionOriginals(in tail: ArraySlice<[Message]>, localPairs: [UUID: LocalPair],
-                                  restricted: Set<UUID>, topicStart: Int) -> [Message] {
+                                  restricted: Set<UUID>, topicStart: Int, question: String) -> [Message] {
         var users = [Message]()
         // A long assistant reply is never itself a revision. Its length
         // must not disqualify the user's own short statement. Keep the
         // short-pair sample and a separate bounded share for checked
         // originals whose answers drew on prior turns.
+        lazy var topic = HistoryQuery(String(question.prefix { !"?？".contains($0) }))
         var compact = 0, dependent = 0
         for i in tail.indices.reversed() {
             let pair = tail[i], user = pair[0]
@@ -306,6 +307,10 @@ extension ChatHistory {
             if compact < TaskContext.nearbyTurns, pair[1].text.utf8.count <= 384 {
                 compact += 1
             } else if dependent < TaskContext.nearbyTurns, grant.parents?.isEmpty == false {
+                // Check the user's own subject before spending a slot.
+                // Repeated background tasks can also have dependent replies.
+                var terms = [String]()
+                guard topic.score(user.text, matches: &terms) >= 6, terms.count >= 3 else { continue }
                 dependent += 1
             } else { continue }
             users.append(user)
