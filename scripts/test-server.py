@@ -269,10 +269,12 @@ def exercise(server):
 
 
 def exercise_titles(client, model_id):
-    fallback = "Provisional fixture title"
+    fallback = "New Chat"
     opening = "Explain why the sky is blue."
-    state = client.post("/chats", {"title": fallback, "role": "task", "automaticallyTitle": True})
-    chat_id = find(state["threads"], title=fallback)["id"]
+    chat_id = str(uuid.uuid4()).upper()
+    state = client.post("/chats", {"id": chat_id, "title": opening, "role": "task", "automaticallyTitle": True})
+    require(find(state["threads"], id=chat_id)["title"] == fallback,
+            "An older client's provisional first line was published before admission")
     path = f"/chats/{chat_id}/messages"
     submitted = client.post(path, {"text": opening, "modelID": model_id})
     require(find(submitted["threads"], id=chat_id)["title"] == fallback,

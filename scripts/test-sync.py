@@ -70,19 +70,23 @@ def catch_up(peer, baseline, head):
     return commits
 
 
-def exercise_replay(server, owner, peer, model):
+def exercise_replay(server, owner, peer, model, *, restricted):
     chat = uid()
-    owner.post("/threads", {"id": chat, "title": "Untitled", "role": "task", "automaticallyTitle": True})
+    text = "Review reconnection." if restricted else "Draft a welcome."
+    owner.post("/threads", {"id": chat, "title": text, "role": "task", "automaticallyTitle": True})
     baseline = peer.request("GET", "/sync/bootstrap")
     cursor = baseline["cursor"]
-    text = "Review reconnection."
+    require(find(baseline["state"]["threads"], id=chat)["title"] == "New Chat",
+            "Pending title exposed the first line to the other device")
     attachment = {"kind": "file", "id": uid(), "name": "sample.txt", "text": "LOCAL-ATTACHMENT-77"}
     with pending(peer, "/sync/bootstrap") as connection, connection.getresponse() as delayed:
         require(delayed.status == 200, "Missing baseline response")
         with parked(server, peer, cursor) as poll:
-            sent = owner.post(f"/threads/{chat}/attachment-messages", {
-                "modelID": model, "text": text, "attachments": [attachment],
-            })
+            body = {"modelID": model, "text": text}
+            if restricted:
+                body["attachments"] = [attachment]
+            route = "attachment-messages" if restricted else "messages"
+            sent = owner.post(f"/threads/{chat}/{route}", body)
             task = sent["tasks"][-1]["id"]
             with poll.getresponse() as unacknowledged:
                 require(unacknowledged.status == 200, "Enqueue did not wake the peer")
@@ -92,8 +96,9 @@ def exercise_replay(server, owner, peer, model):
                 "A delayed baseline mixed revisions")
 
     smoke["wait_for_task"](owner, task, "completed")
-    title = "模拟回复 · " + text
-    wait_for(lambda: find(owner.state()["threads"], id=chat)["title"] == title, "Automatic title never arrived")
+    title = "New Chat" if restricted else "模拟回复 · " + text
+    if not restricted:
+        wait_for(lambda: find(owner.state()["threads"], id=chat)["title"] == title, "Automatic title never arrived")
     old = owner.request("GET", f'/events?after={baseline["state"]["revision"]}')
     thread = find(old["threads"], id=chat)
     origin, answer = thread["messages"]
@@ -110,9 +115,10 @@ def exercise_replay(server, owner, peer, model):
             "A dropped page lost or duplicated a message")
     require(all(p["chatID"] == chat and p["originMessageID"] == origin["id"] for p in patches),
             "Missing insertion anchor")
-    require([p["title"] for p in patches if "title" in p] == [title], "Automatic title not sent exactly once")
+    require(thread["title"] == title and [p["title"] for p in patches if "title" in p] == ([] if restricted else [title]),
+            "Wrong title or duplicate automatic title after reconnect")
     metrics = [commit["metrics"] for commit in commits if "metrics" in commit]
-    require(metrics[-1]["requests"] == old["metrics"]["requests"] == baseline["state"]["metrics"]["requests"] + 2,
+    require(metrics[-1]["requests"] == old["metrics"]["requests"] == baseline["state"]["metrics"]["requests"] + (1 if restricted else 2),
             "Reply or title call was duplicated or unaccounted")
     events = [event for commit in commits for event in commit["events"]]
     require([e["sequence"] for e in events] == list(range(1, len(events) + 1))
@@ -231,7 +237,8 @@ def exercise(server):
     peer = Client(server.port, second["token"])
     model = smoke["add_model"](owner, "Sync", "mock", "context-fixture")
     owner.post("/chats", {"title": "OLDER-CHAT-93", "role": "task"})
-    task = exercise_replay(server, owner, peer, model)
+    exercise_replay(server, owner, peer, model, restricted=False)
+    task = exercise_replay(server, owner, peer, model, restricted=True)
     exercise_running(server, owner, peer, model)
     exercise_access(server, owner, peer, second["deviceID"], task, model)
 
