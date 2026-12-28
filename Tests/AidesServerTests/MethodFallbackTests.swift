@@ -4,7 +4,7 @@ import Testing
 @testable import AidesServer
 
 extension AgentScaleTests {
-    enum GuideFallback: CaseIterable, Sendable { case named, voluntary, alternate, both, initial, revoked }
+    enum GuideFallback: CaseIterable, Sendable { case named, voluntary, alternate, both, initial, revoked, plainRows, layout }
 
     @Test(arguments: GuideFallback.allCases)
     func malformedAfterMethod(_ mode: GuideFallback) async throws {
@@ -20,6 +20,8 @@ extension AgentScaleTests {
         case .named, .revoked: ask = "Use the Reading guide. Inspect Catalog 0."
         case .alternate: ask = "Use the Backup guide. Inspect Catalog 0."
         case .both: ask = "Review the sample with both procedures. Inspect Catalog 0."
+        case .plainRows: ask = "Inspect six rows of Catalog 0."
+        case .layout: ask = "Inspect six rows of Catalog 0. Format the answer in two rows."
         case .voluntary, .initial: ask = "Review the sample. Inspect Catalog 0."
         }
         // Its description overlaps the task, but is not a direction to
@@ -44,6 +46,19 @@ extension AgentScaleTests {
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
         var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
             registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        if mode == .plainRows || mode == .layout {
+            guard case .request = try turn.prepareLookup(model: f.model) else {
+                Issue.record("Expected a genuine list proposal")
+                return
+            }
+            await #expect(throws: LookupFailure.self) { try await turn.evaluate("{", latest: latest) }
+            turn.planningIncomplete = true
+            try await turn.fallback(latest: latest)
+            let attempts = try turn.evidence().checked(for: pin).operations
+            #expect(!attempts.contains { $0.operation == .load_skill })
+            #expect((await latest()).agentReceipts(claim.run.id).isEmpty)
+            return
+        }
         let primary = try #require(turn.catalog.skills.first { $0.entry.id == "guide" })
         let backup = try #require(turn.catalog.skills.first { $0.entry.id == "backup" })
         var loop = AgentLoop()
