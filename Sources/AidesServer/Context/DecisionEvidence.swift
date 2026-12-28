@@ -134,6 +134,9 @@ extension TaskContext {
             return history.taskTurns[pair.slot][1].text.utf8.count > 768
         }) { compactDecision = compact }
         quotes = updated
+        // Mixed groups bridge two forms of history. Priority keeps them
+        // together in a request, but replay also needs the recent decision.
+        if !compact.isEmpty, compact.count < group.count { decisionGroup = ids }
         retained.formUnion(ids.intersection(recent))
         suppressed.formUnion(ids)
     }

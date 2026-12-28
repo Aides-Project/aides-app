@@ -22,6 +22,7 @@ struct TaskContext {
     }
     var quotes = [Quote]()
     var compactDecision = [Quote]()
+    var decisionGroup = Set<UUID>()
     var retained = Set<UUID>()
     var suppressed = Set<UUID>()
     var clarify = false

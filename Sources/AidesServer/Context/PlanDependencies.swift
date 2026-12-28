@@ -56,6 +56,7 @@ struct PlanDependencies: Sendable {
     // proposal retains its role and the original pair dependency.
     typealias CompactEntry = (source: SourceLocation, text: String, label: String, role: MessageRole, choice: UUID?)
     var authored = [CompactEntry]()
+    var decisionGroup = Set<UUID>()
 
     mutating func compactTask(in input: ModelContext, trace: inout ContextTrace,
                               budget: ContextBudget? = nil) -> ModelContext {
@@ -111,6 +112,16 @@ struct PlanDependencies: Sendable {
         let messages = Set(input.history.compactMap(\.sourceMessageID))
         blocks = blocks.filter { keys.contains($0.key) }
         history = history.filter { messages.contains($0.key) }
+        if !decisionGroup.isEmpty {
+            let kept = decisionGroup.filter { id in
+                messages.contains(id) || trace.sources.contains {
+                    $0.kind == .history && $0.location.id == id && keys.contains($0.id)
+                }
+            }
+            // A retry can drop the complete group, never one side of it.
+            guard kept.isEmpty || kept == decisionGroup else { throw ModelExecutionError.inputLimit }
+            decisionGroup = kept
+        }
         let inheritedRestriction = !inherited.isDisjoint(with: messages)
         let oneTurn = explicitReference != nil || !lookup.isEmpty || !input.attachments.isEmpty ||
             mandatory.contains { if case .workspace = $0 { return true }; return false }
@@ -154,6 +165,9 @@ struct PlanDependencies: Sendable {
             if let links = pair.parents { covered.formUnion(links.keys) }
         }
         ids.subtract(covered)
+        // Only a checked cross-window group gives an ordinary recent
+        // turn a direct edge. Never retain the rest of the recent window.
+        ids.formUnion(decisionGroup)
         for key in keys {
             guard let uses = blocks[key], uses.count == 1 else { return nil }
             switch uses.first {
