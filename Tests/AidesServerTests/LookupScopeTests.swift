@@ -90,10 +90,12 @@ struct LookupScopeTests {
         #expect(turn.catalog.resources.isEmpty && f.audit.physicalReads.isEmpty)
     }
 
-    @Test func explicitlySelectedManualMethodKeepsOnlyItsNamedFile() async throws {
+    @Test(arguments:["Use review-spec to check Standard.md.", "请查阅 Standard.md。",
+                     "Use review-spec. Open Standard.md."])
+    func explicitlySelectedManualMethodKeepsOnlyItsNamedFile(_ question: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
-        let f = try LookupFixture(root,question:"Use review-spec to check Standard.md.",manual:true,chooseBoth:true)
+        let f = try LookupFixture(root,question:question,manual:true,chooseBoth:true)
         try f.pin.validateFormat()
         let basis = try #require(f.pin.basis)
         #expect(Set(basis.documents.keys) == [f.first.id.uuidString])
@@ -102,6 +104,16 @@ struct LookupScopeTests {
         let input = try turn.plan(.reply,model:f.model).input.reviewableText()
         #expect(input.contains("Offline evidence") && input.contains("Compare the supplied draft"))
         #expect(!f.audit.physicalReads.contains(f.missing.id))
+    }
+
+    @Test func normalSelectionMayStillCompareWithOtherAuthorizedMaterials() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try LookupFixture(root, question:"不要只看所选资料。请对照资料库的验收标准，查阅验收记录。",
+                                  manual:true, chooseBoth:true)
+        let basis = try #require(f.pin.basis)
+        #expect(!basis.isolated)
+        #expect(Set(basis.documents.keys) == [f.first.id.uuidString, f.missing.id.uuidString])
     }
 
     @Test(arguments: [
