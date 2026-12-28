@@ -50,6 +50,8 @@ struct ChatHistory {
         keyed == nil && taskTurns.indices.contains(slot) && uninterrupted.startIndex == slot + 1
     }
 
+    func inCurrentSegment(_ slot: Int) -> Bool { uninterrupted.indices.contains(slot) }
+
     func original(forSelectedReply id: UUID) -> Message? {
         guard let pair = localPairs[id], pair.reply == id,
               !pair.derived, pair.updatedUserText == nil, pair.updatedAssistantText == nil,

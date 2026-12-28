@@ -213,6 +213,10 @@ extension TurnSession {
                         TaskContext.retainRecentThread(question, in: history, recent: recentIDs, selected: &retained)
                     }
                 }
+                if !gap, dependencies.authored.isEmpty {
+                    task.retainSharedSubject(question, in: history, recent: recentIDs, selected: &retained)
+                    dependencies.decisionGroup = task.decisionGroup
+                }
             }
             candidates.removeAll { $0.kind == .history && task.suppressed.contains($0.source.id) }
             if task.clarify {

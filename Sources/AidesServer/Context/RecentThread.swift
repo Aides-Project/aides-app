@@ -502,3 +502,103 @@ extension ChatHistory {
         return next
     }
 }
+
+extension TaskContext {
+    /// Repeated mentions of an object and a distinct detail by the user
+    /// can be widely separated. Do not let ranking the two strongest hits
+    /// erase a prerequisite, or infer the status of any of these statements.
+    mutating func retainSharedSubject(_ question: String, in history: ChatHistory,
+                                      recent: Set<UUID>, selected: inout Set<UUID>) {
+        let turns = history.taskTurns
+        guard !clarify, !history.previousUnavailable, turns.count > 8, question.utf8.count <= 1024,
+              !Self.continues(question), !Self.startsScope(question), !Self.hasChoice(question),
+              !Self.historical(question), RecallPolicy.direct(question) == question else { return }
+        let topic = Self.recentSubject(question)
+        let identifiers = topic.identifiers
+        let words = Set(topic.searchTerms)
+        guard identifiers.count <= 1, words.count >= 3 else { return }
+        // Each admission needs an independent match. A shared code or
+        // general verb alone is not a field or subject.
+        func sufficient(_ hits: Set<String>) -> Bool {
+            guard identifiers.isSubset(of: hits) else { return false }
+            let detail = hits.subtracting(identifiers)
+            return detail.count >= 3 || detail.lazy.filter { $0.count >= 4 }.prefix(2).count == 2
+        }
+        var shared = words
+        var anchors = [Int]()
+        var bytes = 0
+        for i in turns.indices.reversed() {
+            let user = turns[i][0]
+            guard let index = history.order[user.id] else { return }
+            if let key = history.keyed {
+                if index >= key.range.upperBound { continue }
+                if index < key.range.lowerBound { break }
+            }
+            if history.keyed == nil, !history.inCurrentSegment(i) { break }
+            guard user.text.utf8.count <= 512, !user.text.contains(/[?？]/),
+                  let pair = history.localPairs[user.id], !pair.usesMemory,
+                  pair.updatedUserText == nil, pair.updatedAssistantText == nil,
+                  !history.restrictedIDs.contains(user.id) || pair.parents?.isEmpty == false else { continue }
+            bytes += user.text.utf8.count
+            guard bytes <= Self.nearbyUserBytes else { return }
+            var overlap = [String]()
+            _ = topic.score(user.text, matches: &overlap)
+            guard overlap.count >= 2, sufficient(words.intersection(overlap)),
+                  RecallPolicy.direct(user.text) == user.text,
+                  HistoryQuery(user.text).identifiers == identifiers else { continue }
+            let common = shared.intersection(overlap)
+            // No chain by transitivity. All members, including the initial
+            // condition, must still share the same anchors with the question.
+            guard sufficient(common), anchors.count < 6 else { return }
+            shared = common
+            anchors.append(i)
+        }
+        guard anchors.count >= (topic.hasIdentifier ? 2 : 3),
+              let newest = anchors.first, let oldest = anchors.last, newest - oldest >= anchors.count else { return }
+        // Keep a directly adopted proposal with its actual user response.
+        // Do not extend an older excerpt to a missing or unchecked answer.
+        for i in anchors where turns.indices.contains(i + 1) {
+            let reply = turns[i][1], next = turns[i+1][0]
+            guard case .adopt? = DecisionResponse(next.text) else { continue }
+            guard recent.contains(reply.id), recent.contains(next.id), recent.contains(turns[i+1][1].id),
+                  Self.adjacentResponse(reply, reply: next),
+                  let before = history.order[reply.id], history.order[next.id] == before + 1,
+                  history.localPairs[next.id]?.updatedUserText == nil else { return }
+            anchors.append(i+1)
+        }
+        var group = Set<UUID>()
+        var additions = [Quote]()
+        var cost = 0
+        let existing = Set(quotes.map(\.original.id))
+        for i in Set(anchors).sorted() {
+            let turn = turns[i], user = turn[0], reply = turn[1]
+            if suppressed.contains(user.id), !selected.contains(user.id), !existing.contains(user.id) { return }
+            if recent.contains(user.id) {
+                guard recent.contains(reply.id) else { return }
+                cost += user.text.utf8.count + reply.text.utf8.count
+            } else {
+                guard let pair = history.localPairs[user.id],
+                      history.taskSource(.init(user.id, version: pair.revision, position: "task"))?.message.id == user.id
+                else { return }
+                if !existing.contains(user.id) {
+                    additions.append(.init(original: user, text: user.text, score: 9))
+                }
+            }
+            group.insert(user.id)
+        }
+        for id in selected.subtracting(group) {
+            guard let pair = history.localPairs[id], turns.indices.contains(pair.slot) else { return }
+            cost += turns[pair.slot].reduce(0) { $0 + $1.text.utf8.count }
+        }
+        let total = quotes + additions
+        guard total.count <= 6, total.reduce(cost, { $0 + $1.text.utf8.count }) <= Self.budget else { return }
+        if !group.isSubset(of: recent) {
+            // Existing source locators and the final fitted dependency set
+            // are mandatory for a mixed native-message and excerpt group.
+            if !group.isDisjoint(with: recent) { decisionGroup.formUnion(group) }
+            suppressed.formUnion(group.subtracting(recent))
+            quotes = total
+        }
+        selected.formUnion(group.intersection(recent))
+    }
+}
