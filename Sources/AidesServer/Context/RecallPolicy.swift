@@ -348,7 +348,13 @@ struct LookupIntent {
         let before = text[..<first.lowerBound].trimmingCharacters(in:.whitespacesAndNewlines)
         let intro = directive(before)
         let join = grouped ? "" : text[first.upperBound..<last.lowerBound].trimmingCharacters(in:trim)
-        let after = directive(String(text[last.upperBound...]))
+        var after = directive(String(text[last.upperBound...]))
+        // A reference to this exact pair may introduce the choice. Consume
+        // one whole scope clause only, leaving the action and vetoes intact.
+        if items.count == 2,
+           let pair = after.prefixMatch(of:/(?:在?这两(?:句(?:话)?|[条项](?:指令|请求)?)(?:里|中)?|(?:of|among) these two(?: (?:requests|instructions|items))?);/) {
+            after.removeSubrange(pair.range)
+        }
         let heading = (grouped && (intro == "quote" || intro == "引文")) ||
             items.count == 2 && intro.wholeMatch(of:/(?:here are |the following )?two (?:requests|instructions|files|quotes)|(?:下面是|以下是?)?两(?:[条句](?:请求|指令|引文)|[个份]文件)是?/) != nil
         let numbered = intro.wholeMatch(of:/1|第[一1]条|first/) != nil && join.wholeMatch(of:/2|第[二2]条|second/) != nil
