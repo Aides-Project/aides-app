@@ -90,6 +90,10 @@ private struct DocumentWorker: Sendable {
             return Result(id: progress.id, note: nil, stage: .timedOut, inputTokens: 0)
         } catch let error as URLError where error.code == .timedOut {
             return Result(id: progress.id, note: nil, stage: .timedOut, inputTokens: 0)
+        } catch MLXRuntimeError.contextExceeded {
+            // Native template fitting precedes reservation. Account only the
+            // actual dispatches in the ledger, including any late failure.
+            return Result(id: progress.id, note: nil, stage: .failed, inputTokens: 0)
         } catch let error as ModelExecutionError where [.unexpectedResponse, .outputLimit, .unavailable].contains(error)
                 || (locate && error == .inputLimit) {
             return Result(id: progress.id, note: nil, stage: .failed, inputTokens: 0)
