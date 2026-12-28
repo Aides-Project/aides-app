@@ -14,6 +14,9 @@ struct ReadConditions: Sendable {
     var scope: Set<UUID>?
     private var namedList: UUID?
     var rowCeiling: Int?
+    // A complete single-list command, resolved against the live offers.
+    // The page still needs a checked operation, matching version and rows.
+    private(set) var addressedPage: SourceLocation?
     private(set) var restatedPage = false
     private(set) var excludedLabel: String?
     // No positive page can satisfy zero or an unresolved explicit count.
@@ -36,7 +39,8 @@ struct ReadConditions: Sendable {
         let deferred = matches(Self.deferred)
         let planning = matches(#"\b(?:plan only|only (?:a |the )?plan)\b|只(?:要|需|给|提供)(?:计划|方案)"#)
         if forbidden || deferred || planning { forbidden = true; return }
-        readOnly = matches(#"\bread[ -]only\b|只读|仅查"#) || matches(negative + #"(?:modify|change|write|修改|更改|写入)"#)
+        readOnly = matches(#"\bread[ -]only\b|\bno (?:writes?|edits?)\b|只读|仅查"#) ||
+            matches(negative + #"(?:modify|change|write|edit\b|修改|更改|写入)"#)
         let conditional = matches(#"\b(?:ask|unless|only if|if missing|otherwise stop)\b|先问|问我|询问|确认后|才(?:能|可)|否则|就停"#)
         prior = matches(#"\b(?:agreed|corrected|chosen|previously selected)\b|约定的|说好的|更正(?:后)?的|刚选的"#) ||
             matches(Self.previousLimit) || matches(#"\b(?:latest|most recent|previous) (?:[a-z]{1,24} )?(?:choice|decision|selection)\b"#) ||
@@ -211,13 +215,15 @@ struct ReadConditions: Sendable {
                     var full = body
                     let upper = word.upperBound
                     full.replaceSubrange(body.index(upper, offsetBy: -head.count)..<upper, with: name)
-                    if Self.firstPageGoal(full, action: operations[0], method: nil, selected: false, returned: 0) == sizes[0].1 {
-                        return true
-                    }
                     var command = body
                     command.replaceSubrange(sizes[0].0, with: "#")
-                    return command.range(of: #"^\s*(?:please )?(?:read|inspect|check) \#(head) for (?:the )?first #\s*$"#,
-                                         options: .regularExpression) != nil
+                    let closed = Self.firstPageGoal(full, action: operations[0], method: nil, selected: false, returned: 0) == sizes[0].1 ||
+                        command.range(of: #"^\s*(?:please )?(?:just )?(?:read|inspect|check) \#(head) for (?:the )?first #\s*$"#,
+                                      options: .regularExpression) != nil
+                    if closed, clauses.indices.allSatisfy({ $0 == index || LookupScope.onlyForbidsWrites(clauses[$0].0) }) {
+                        addressedPage = operations[0].location
+                    }
+                    return closed
                 }
                 // Identify conflicting names too. The selected-ID check
                 // below always vetoes an unselected match, even on its own.
@@ -503,7 +509,7 @@ struct ReadConditions: Sendable {
         // an unfinished procedure or a second clause cannot prove this.
         let exact = selected && method == nil && exclusive && returned == counts[0].1
         let optionalFirst = exact ? "?" : ""
-        let en = #"^(?:please )?\#(use)(?:only )?(?:read|inspect|check|show(?: me)?) (?:only )?(?:(?:the )?first )\#(optionalFirst)#(?: (?:of|in|from) \#(english))\#(omitted)(?: only)?$"#
+        let en = #"^(?:please )?\#(use)(?:(?:only|just) )?(?:read|inspect|check|show(?: me)?) (?:only )?(?:(?:the )?first )\#(optionalFirst)#(?: (?:of|in|from) \#(english))\#(omitted)(?: only)?$"#
         let zh = #"^请?\#(using)[仅只]?(?:查[看阅]?|读取?|看) *(?:\#(chinese) *的?)\#(omitted)(?:前 *)\#(optionalFirst)#(?:记录|样本)?$"#
         return text.range(of: en + "|" + zh, options: .regularExpression) != nil ? counts[0].1 : nil
     }
@@ -1047,8 +1053,9 @@ struct TurnSession: Sendable {
             guard try matches(count) || (count == total && count < cap && matches(cap)) else { return }
             if count > (best?.count ?? 0) { best = (count, total, index) }
         }
-        guard let best, ReadConditions.firstPageGoal(question, action: action, method: method?.entry.name,
-                                                     selected: selected, returned: best.count) == cap else { return }
+        guard let best, (method == nil && conditions?.addressedPage == target) ||
+              ReadConditions.firstPageGoal(question, action: action, method: method?.entry.name,
+                                           selected: selected, returned: best.count) == cap else { return }
         if best.count < min(best.total, cap) {
             incompletePageCount = best.count
             return
@@ -1439,8 +1446,11 @@ struct TurnSession: Sendable {
             return "For the requested list use a first page with limit at most \(cap)."
         case .denied: return "The user forbids lookup. No read is permitted. Do not claim a prerequisite was checked."
         case .missing:
-            if methodNeedsTarget || methodNeedsConfirmation {
-                return "Stop before reading. Ask the user to confirm the list and current page size. Do not reuse a prior choice."
+            if methodNeedsTarget {
+                return "Do not read. Ask which list to use. Keep any count the user specified."
+            }
+            if methodNeedsConfirmation {
+                return "Do not read. Ask for the confirmation required by the method. Do not reuse an earlier approval."
             }
             if conditions?.needsCount == true {
                 return "Ask for an exact first-page count between 1 and 500 before reading. Do not use a default."

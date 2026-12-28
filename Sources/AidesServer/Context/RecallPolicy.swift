@@ -618,6 +618,13 @@ enum RecallPolicy: String, Codable, Sendable {
 /// User constraints narrow the frozen turn. An explicitly selected method
 /// is static guidance, so a ban on tool execution does not itself remove it.
 enum LookupScope: String, Codable, Sendable {
+    // Only a complete, standalone prohibition on editing can be set
+    // aside when checking whether a separate read has been requested.
+    static func onlyForbidsWrites(_ clause: String) -> Bool {
+        clause.trimmingCharacters(in: .whitespacesAndNewlines).wholeMatch(of:
+            /(?:please )?(?:no (?:writes?|edits?)|(?:do not|don't|never) (?:write|edit|modify|change)(?: (?:any |the )?records?)?)|请?(?:不要|别|禁止|勿)(?:修改|写入|更改)(?:任何)?(?:记录)?/) != nil
+    }
+
     case standard, noMethods, noDiscovery, noDocuments, noTools, noToolsOrMethods, messageOnly, namedDocument, namedPair, namedList
 
     var named: Bool { self == .namedDocument || self == .namedPair || self == .namedList }
@@ -803,6 +810,8 @@ enum LookupScope: String, Codable, Sendable {
                             has(subject,#"^(?:\#(descriptor)[ -]?){1,2}的?\#(method)$"#) { continue }
                     }
                 }
+                if !quoted, !hasMaterial, Self.onlyForbidsWrites(clause),
+                   text.contains(/\bshow(?: me)? (?:the )?first \S+ (?:rows|entries|records|samples) (?:of|from|in)\s+\S/) { continue }
                 if !has(object,#"记忆|\b(?:memory|memories|notes?)\b"#),
                    has(object,lookup) || (has(object,assets) && has(object,#"其他|其它|别的|\bother\b"#)) ||
                     has(object,#"资料|记录|聊天|\b(?:find|chats?|conversations?|records?)\b"#) { vetoedSource = true }
