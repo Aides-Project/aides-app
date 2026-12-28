@@ -125,7 +125,8 @@ struct LookupIntent {
         // an overlapping denial as uncertainty, never as a positive match.
         conflictingNames = filenames.count > LookupLimits.prefetchReads || filenames.contains { name in
             excluded.contains { denied in
-                denied == name || (denied.hasSuffix(name) && denied.dropLast(name.count).last?.isASCII == false)
+                denied == name || name.hasSuffix(" " + denied) ||
+                    (denied.hasSuffix(name) && denied.dropLast(name.count).last?.isASCII == false)
             }
         }
         if quoted, !unsplitNames.isEmpty {
@@ -166,6 +167,13 @@ struct LookupIntent {
         let list = listing && body.replacing(name,with:"").wholeMatch(of:/[\s、]*(?:(?:and|与|和|及)[\s、]*)?/) != nil
         let veto = denied ? body.range(of:negative,options:.regularExpression) : nil
         var result = Addresses(), previous: String.Index?
+        // Library names are flat. A request for a path must never turn
+        // into a request for its basename or the rest of a partial list.
+        let active = body[..<(veto?.lowerBound ?? body.endIndex)]
+        if (directive || listing), active.contains("/") || active.contains("\\") {
+            result.ambiguous = true
+            return result
+        }
         if raw != body {
             result.unsplit = Set([raw,object].flatMap { $0.matches(of:name).map { String($0.output) } })
                 .subtracting(body.matches(of:name).map { String($0.output) })
@@ -192,7 +200,18 @@ struct LookupIntent {
                     default: result.ambiguous = true
                     }
                 }
-                result.requested.insert(String(item.output))
+                var title = String(item.output)
+                if previous == nil, raw != clause {
+                    // Keep the complete object of a direct read. Only an
+                    // explicit grammatical qualifier can precede a shorter
+                    // title. "Read Project Notes.md" must not open Notes.md.
+                    let lead = body[..<item.range.lowerBound].trimmingCharacters(in:.whitespaces)
+                    if !lead.isEmpty, outer?.contains(lead) == false ||
+                        !lead.contains(/^(?:only|both|the(?: (?:file|document)(?: named)?)?|up)$|\b(?:from|of|in|workspace['’]s)$/) {
+                        title = body[..<item.range.upperBound].trimmingCharacters(in:.whitespaces)
+                    }
+                }
+                result.requested.insert(title)
             }
         }
         return result
@@ -237,7 +256,13 @@ enum RecallPolicy: String, Codable, Sendable {
             let name = !quote.trimmingCharacters(in:.whitespaces).hasPrefix(">") &&
                 value.wholeMatch(of:/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-zA-Z][a-zA-Z0-9]{0,9}/) != nil
             if let quoteMarker {
-                result.replaceCharacters(in:match.range,with:quoteMarker + (name ? String(value) : "") + quoteMarker)
+                // Only retain a compound title immediately addressed by
+                // an outer read. Its words are still masked for intent.
+                let addressed = !name && value.contains(".") &&
+                    value.wholeMatch(of:/[\p{L}\p{N}_. \x2F\\-]+\.[a-zA-Z][a-zA-Z0-9]{0,9}/) != nil &&
+                    String((text as NSString).substring(to:match.range.location).suffix(64))
+                        .range(of:"(?:\(LookupIntent.read)|\(LookupIntent.examine))\\s*$",options:[.caseInsensitive,.regularExpression]) != nil
+                result.replaceCharacters(in:match.range,with:quoteMarker + (name || addressed ? String(value) : "") + quoteMarker)
             } else {
                 result.replaceCharacters(in:match.range,with:name ? " " + String(value) + " " : " ")
             }

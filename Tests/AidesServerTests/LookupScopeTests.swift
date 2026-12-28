@@ -29,6 +29,8 @@ struct LookupScopeTests {
     }
 
     @Test func adjoiningTitlesStillRequireAnExplicitRelationship() {
+        #expect(LookupIntent("Read ‘Only Spring.md’.").filenames == ["only spring.md"])
+        #expect(LookupIntent("Read Morning Sheet.md. Do not open Morning Sheet.md.").conflictingNames)
         #expect(LookupIntent("请对照日报.md与周报.md。").filenames == ["日报.md","周报.md"])
         #expect(LookupIntent("请查看一下这两份文件日报.md以及周报.md。").filenames == ["日报.md","周报.md"])
         #expect(LookupIntent("查阅Alpha.md和周报.md并说明变化。").filenames == ["alpha.md","周报.md"])
