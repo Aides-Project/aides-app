@@ -207,10 +207,13 @@ extension HomeAgentDesktopTests {
             let selection = NSRange(location: 2, length: 3)
             editor.setSelectedRange(selection)
             try await Task.sleep(for: .milliseconds(80))
+            let before = editor.convert(NSPoint.zero, to: nil)
             snapshot.items = sample == .editing ? [linked, grouped] : []
             workspace.home.preview(snapshot)
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(100))
+            let after = editor.convert(NSPoint.zero, to: nil)
+            #expect(abs(before.y - after.y) < 2)
             #expect(composer(in: host) === editor)
             #expect(window.firstResponder === editor)
             #expect(editor.selectedRange() == selection)
