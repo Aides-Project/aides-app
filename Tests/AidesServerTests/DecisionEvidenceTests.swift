@@ -326,3 +326,20 @@ extension DecisionEvidenceTests {
         }
     }
 }
+
+extension DecisionEvidenceTests {
+    @Test(arguments: ["Exhibit KV73 must not use backdrop LK62.", "KV73 展品禁止使用背景 LK62。",
+                      "Exhibit KV73 no longer uses backdrop LK62.", "Avoid backdrop LK62 for exhibit KV73."])
+    func aConstraintIsNotAnEarlierRequestedValue(_ restriction: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply(restriction, answer: "OK.")
+        try await chat.reply("KV73 改成 AR25。", answer: "OK.")
+        try await chat.reply("Undo the last change.", answer: "Restored LK62.")
+        try await advance(chat)
+        let plan = try await chat.plan(chat.submit("What is the current backdrop for exhibit KV73?", peer: true))
+        #expect(!plan.trace.sources.contains { $0.label.contains("requested version") })
+        #expect(plan.verifiedIDs.isEmpty)
+    }
+}
