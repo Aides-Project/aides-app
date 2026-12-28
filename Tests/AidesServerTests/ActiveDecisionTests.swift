@@ -9,7 +9,7 @@ import Testing
 struct ActiveDecisionTests {
     enum Case: CaseIterable {
         case current, archived, history, rejected, independent, quoted
-        case sameField, recollection, namedWithdrawal
+        case sameField, recollection, namedWithdrawal, oneAside, threeAsides
     }
 
     @Test(arguments: Case.allCases)
@@ -29,6 +29,13 @@ struct ActiveDecisionTests {
             }
         } else {
             try await chat.reply("我的瓷杯要印一枝柳叶。", answer: "好。")
+        }
+        if example == .oneAside || example == .threeAsides {
+            let other = ["How tall do the prairie grasses grow?", "Where do martens live?", "Do oaks lose their leaves?"]
+            for (i, prompt) in other.enumerated() {
+                let repeats = i == 0 || example == .threeAsides
+                try await chat.reply(prompt, answer: repeats ? "The market shelter roof covering was tin." : "I am not sure.")
+            }
         }
         let change = "I changed the market shelter roof covering to shingles and the railings to cast iron."
         let text: String = switch example {
