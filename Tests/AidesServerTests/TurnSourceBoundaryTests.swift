@@ -11,10 +11,14 @@ struct TurnSourceBoundaryTests {
 
     @Test(arguments: [("Do not use Brief.md.",false), ("请不要使用 Brief.md。",false),
                       ("Open Brief.md. Actually, do not use Brief.md.",false),
+                      ("Long veto at end",false), ("Long quote at start",true),
                       ("Summarize Brief.md. Do not use Index.md.",true),
                       ("The heading says ‘Do not use Brief.md.’ Summarize the selection.",true)], [false,true])
     func cloudApprovalDoesNotEraseTheCurrentVeto(_ sample: (String,Bool), _ only: Bool) async throws {
-        let (question,allowed) = sample
+        let (label,allowed) = sample
+        let filler = String(repeating:"A record of rehearsal. ", count:370)
+        let question = label == "Long veto at end" ? filler + "请不要使用 Brief.md。" :
+            label == "Long quote at start" ? "The heading says ‘Do not use Brief.md.’ " + filler : label
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let host = try Host(environment:["AIDES_DATA_DIR":root.path])
@@ -173,6 +177,10 @@ struct TurnSourceBoundaryTests {
         "Read the file. Use the attachment only in the current turn.",
         "Review the attached note for this turn alone.",
         "Use the supplied material this turn only.",
+        "Do not ignore the attachment. Only use the attachment.",
+        "请不要忽略 slip.txt。仅按附件回答。",
+        "Ignore “Do not use the attachment.” Only use the attachment.",
+        "仅按附件回答。别查阅其他文件。",
         "Read this for this turn alone.",
         "Use it this turn only. Do not use it later.",
         "For this turn only, inspect the event ticket.",
@@ -207,6 +215,8 @@ struct TurnSourceBoundaryTests {
 
     @Test(arguments:["只根据当前纯消息作答，不要使用任何附件。",
                      "不要使用skip.txt。", "Do not use skip.txt.",
+                     "Do not use the attachment.", "Do not use any files.",
+                     "Ignore the attached file.", "不要看附件。", "请忽略附件。",
                      "For this turn only, use the file. Actually, do not use skip.txt.",
                      "Use only this message. Ignore the attachment.",
                      "For this turn only, ignore the attachment. Use the text above.",
@@ -225,6 +235,24 @@ struct TurnSourceBoundaryTests {
         await #expect(throws:Abort.self) {
             _ = try await chat.submit(text, peer:true, file:.init(name:"skip.txt", text:"Private key DP32"))
         }
+    }
+
+    @Test func longRequestsCheckTheWholeVetoWithoutGrantingPositiveReads() {
+        let body = String(repeating:"Events at the park. ",count:460)
+        for veto in ["Do not use Label.txt.","不要用「Label.txt」。"] {
+            for request in [veto + " " + body, body + veto, body + veto + body] {
+                let intent = LookupIntent(request)
+                #expect(intent.excludes("label.txt") || intent.suspended)
+            }
+        }
+        let stem = body + "Summarize the selection. "
+        for positive in ["Do not ignore Label.txt.", "请勿忽略Label.txt。", "The quote was ‘Do not use Label.txt’.",
+                         "Do not use Other.txt.", "Open Label.txt."] {
+            let intent = LookupIntent(stem + positive)
+            #expect(!intent.excludes("label.txt") && !intent.suspended)
+            #expect(!intent.documents && intent.filenames.isEmpty)
+        }
+        #expect(LookupIntent(String(repeating:"x",count:9000)+" Do not use Label.txt.").suspended)
     }
 
     @Test(arguments: ["请只根据我刚上传的附件回答，报价是多少？", "这次仅看我附的文档。", "仅依据我提供的文件回答。",
