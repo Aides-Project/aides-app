@@ -50,7 +50,6 @@ extension ServerState {
         }
         guard answer.utf8.count <= 128, !TaskContext.startsScope(question) else { return false }
         let refers = ask.contains(/复述|重复|再说|上[轮条]|刚才|\b(?:repeat|(?:last|previous|earlier) (?:reply|answer|message|turn)|say .{1,36} again)\b/)
-        guard refers || question.contains(where: { "?？".contains($0) }) else { return false }
         let statement = answer.trimmingCharacters(in: edges)
         let field = statement.matches(of: /[是叫为:：]|(?i:\bis\s+)/).last
         let value = statement[(field?.range.upperBound ?? statement.startIndex)...].trimmingCharacters(in: edges)
@@ -68,9 +67,20 @@ extension ServerState {
         }
         // The value may have originated in the assistant's proposal.
         // This records a dependency, not adoption or independent evidence.
-        guard containsLabel(reply) || (!user.contains(where: { "?？".contains($0) }) &&
+        let offered = containsLabel(reply)
+        guard offered || (!user.contains(where: { "?？".contains($0) }) &&
             containsLabel(user) && RecallPolicy.direct(user) == user) else { return false }
         if refers { return true }
+        let inquiry = question.contains(where: { "?？".contains($0) })
+        let bareCopy = offered && statement == value
+        guard inquiry || bareCopy else { return false }
+        // A follow-up may be an imperative. In addition to an actual
+        // verbatim answer, require a reference back or shared subject.
+        // A fresh naming task and a coincidental word are not a copy.
+        guard !ask.contains(/另(?:一|外)|其他|新的|\b(?:another|different|new|other)\b/) else { return false }
+        if !inquiry && bareCopy && (ask.contains(/你.{0,10}的|[这那](?:一?[个条项句份]|一?种)|\b(?:that|this|your|it)\b/) ||
+                        TaskContext.recalls(ask)) { return true }
+        guard user.utf8.count <= 512 else { return false }
         var shared = [String]()
         _ = HistoryQuery(ask).score(user, matches: &shared)
         return shared.count >= 2
