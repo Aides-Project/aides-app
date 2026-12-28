@@ -125,6 +125,7 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
               date > now, date.timeIntervalSince(now) <= 3600,
               (item.expiresAt ?? .distantFuture) > now,
               let entry = entries[item.version], !entry.read, entry.delivery == nil else { return false }
+        if let known = item.lastReadDeadline, (item.expiresAt ?? .distantFuture) >= known { return false }
         return (nextDelivery ?? .distantPast) <= now
     }
 }

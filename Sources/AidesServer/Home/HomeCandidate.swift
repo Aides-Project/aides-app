@@ -18,6 +18,7 @@ struct HomeCandidate: Equatable, Sendable {
     var expiresAt: Date?
     var eventDate: Date?
     var previousEventDate: Date?
+    var lastReadDeadline: Date?
     var evidence: [String] = []
     var sourceNames: [String] = []
     var blockedCount = 0
