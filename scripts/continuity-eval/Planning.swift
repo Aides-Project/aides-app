@@ -41,6 +41,11 @@ private extension ModelGateway {
 
 struct OfflinePlanningProbe {
     private struct Sampling: Decodable { let greedy: Bool }
+    struct Method: Decodable, Sendable {
+        let id, name, description, rule: String
+        let manual, enabled: Bool?
+        let supplement: String?
+    }
     struct Row: Decodable, Sendable {
         let id: String
         let ask: String
@@ -52,6 +57,9 @@ struct OfflinePlanningProbe {
         let binding: String?
         let supplement: String?
         let secondList: Bool?
+        let skills: [Method]?
+        let selectedSkill: String?
+        let grants: [String:[String]]?
     }
     struct Step: Encodable {
         var input: String
@@ -68,6 +76,15 @@ struct OfflinePlanningProbe {
         var loaded = false
         var visible = [String:String]()
         var receipts = [ResultRow]()
+        // Only the optional multi-method corpus asks for an audit trail.
+        var methods: [String:String]?
+        var guidanceBefore: [String]?
+        var guidanceAfter: [String]?
+        var confirmed: [Page]?
+    }
+    struct Page: Encodable {
+        let account, list: String
+        let limit: Int
     }
     struct Inference: Encodable {
         let greedy: Bool
@@ -97,6 +114,9 @@ struct OfflinePlanningProbe {
         var calls = 0
         var revisions = [Int]()
         var unavailable: String?
+        var initialGuidance: [String]?
+        var finalGuidance: [String]?
+        var ending: String?
     }
 
     private func milliseconds(_ duration: Duration) -> Int {
@@ -128,14 +148,32 @@ struct OfflinePlanningProbe {
         {"datasets":[{"id":"local","name":"Ledger","version":1,"collections":[\#(schemas)]}],
          "operations":[\#(operations)]}
         """#
-        let skill = "---\nname: sampling\ndescription: Sampling procedure.\n---\n" +
-            "Check the current ledger selection and scope. Do not change any records. Respect the current user's exclusions.\n" +
-            (row.rule ?? "No size specified. Ask first.")
-        var files = [
-            "component.json": Data(manifest.utf8), "connector/ledger.json": Data(definition.utf8),
-            "skills/sampling/SKILL.md": Data(skill.utf8)]
-        if let text = row.supplement {
-            files["skills/sampling/references/details.md"] = Data(text.utf8)
+        let methods = row.skills ?? [Method(id: "sampling", name: "Sampling guide",
+            description: "Determine the sample size for ledger checks.", rule: row.rule ?? "No size specified. Ask first.",
+            manual: row.manual, enabled: true, supplement: row.supplement)]
+        var files = ["component.json": Data(manifest.utf8), "connector/ledger.json": Data(definition.utf8)]
+        if row.skills != nil {
+            guard (2...3).contains(methods.count), Set(methods.map(\.id)).count == methods.count,
+                  methods.allSatisfy({ $0.id.wholeMatch(of: /[a-z][a-z0-9-]{0,30}/) != nil }) else {
+                throw StorageError("Invalid synthetic methods.")
+            }
+            let decoded = try JSONDecoder().decode(CJ.self, from: Data(manifest.utf8))
+            var fields = try #require(decoded.objectValue)
+            fields["skills"] = .array(methods.map { method in
+                .object(["id": .string(method.id), "name": .string(method.name),
+                         "description": .string(method.description), "entry": .string("skills/\(method.id)/SKILL.md"),
+                         "requires": .array([.string("connector:ledger")])])
+            })
+            files["component.json"] = try JSONEncoder.sortedComponent(.object(fields))
+        }
+        for method in methods {
+            let skill = "---\nname: \(method.id)\ndescription: Sampling procedure.\n---\n" +
+                "Check the current ledger selection and scope. Do not change any records. Respect the current user's exclusions.\n" +
+                method.rule
+            files["skills/\(method.id)/SKILL.md"] = Data(skill.utf8)
+            if let text = method.supplement {
+                files["skills/\(method.id)/references/details.md"] = Data(text.utf8)
+            }
         }
         let archive = LocalImport(source: "synthetic", files: files)
         return try await f.service.store.update { state in
@@ -154,14 +192,15 @@ struct OfflinePlanningProbe {
                 state.components.datasets[data.id] = data
                 try state.bind(binding)
                 state.components.settings[binding.id] = .object(["dataset":.id(data.id), "name":.string(account + " ledger"),
-                    "operations":.array(lists.map { .string($0) })])
+                    "operations":.array((row.grants?[account] ?? lists).map { .string($0) })])
             }
             var id: UUID?
-            if row.rule != nil {
-                var method = ComponentBinding(area: area, component: package.storageKey, kind: .skill, entry: "sampling")
-                method.manual = row.manual ?? false
+            for entry in methods where row.skills != nil || row.rule != nil {
+                var method = ComponentBinding(area: area, component: package.storageKey, kind: .skill, entry: entry.id)
+                method.manual = entry.manual ?? false
+                method.enabled = entry.enabled ?? true
                 try state.bind(method)
-                id = method.id
+                if row.skills == nil || entry.id == row.selectedSkill { id = method.id }
             }
             state.revise()
             return id
@@ -199,10 +238,11 @@ struct OfflinePlanningProbe {
             else { try await chat.reply(pair[0], file: file, answer: pair[1]) }
         }
         var selection: TurnSelection?
-        if row.selected == true || row.binding != nil {
+        let selecting = row.selected == true || row.selectedSkill != nil
+        if selecting || row.binding != nil {
             var chosen = TurnSelection(revision: await store.snapshot().contextRevision ?? 0)
             chosen.modelID = model.id
-            if row.selected == true {
+            if selecting {
                 guard let id else { throw StorageError("Missing synthetic skill.") }
                 chosen.skill = id
             }
@@ -236,6 +276,13 @@ struct OfflinePlanningProbe {
             let name = state.components.settings[binding]?["name"]?.text
             return (row.accounts ?? ["Maple"]).first { $0 + " ledger" == name }
         }
+        func guidance(_ source: SourceLocation) -> String? {
+            guard let method = turn.catalog.skills.first(where: { $0.binding.id == source.id }) else { return nil }
+            return method.binding.entry + (source.position.isEmpty ? "" : "/" + source.position)
+        }
+        func loadedGuidance() -> [String] {
+            turn.items.compactMap { guidance($0.source) }
+        }
         func describe(_ plan: ContextPlan) throws -> Step {
             var step = Step(input: try plan.input.reviewableText(), bytes: plan.trace.estimatedBytes)
             step.loaded = turn.items.contains { $0.kind == .skill }
@@ -257,8 +304,26 @@ struct OfflinePlanningProbe {
                     step.visible[operation.id == "cards" ? name + ".cards" : name] = String(menu[range])
                 }
             }
+            if row.skills != nil {
+                // Count only offers surviving this request's actual fit. These
+                // fresh claims never resume with an earlier attempt's handles.
+                let offers = plan.input.blocks.filter { $0.kind == .progress && $0.label.hasSuffix(" · catalog") }
+                    .flatMap { $0.offers ?? [] }
+                var handles = [String:String]()
+                for skill in turn.catalog.skills where offers.contains(where: {
+                    $0.op == "load_skill" && $0.handle == skill.handle
+                }) {
+                    handles["skill:" + skill.binding.entry] = skill.handle
+                }
+                let references = offers.filter { $0.op == "read_resource" }
+                if references.count == 1 { handles["appendix"] = references[0].handle }
+                step.methods = handles
+                step.guidanceBefore = loadedGuidance()
+                step.confirmed = []
+            }
             return step
         }
+        if row.skills != nil { sample.initialGuidance = loadedGuidance() }
         sample.initiallyEligible = turn.needsLookup
         planning: while case let .lookup(deadline) = loop.next(eligible: turn.needsLookup, consumed: turn.calls,
             reads: turn.reads, now: .now, deadline: turn.deadline) {
@@ -293,7 +358,7 @@ struct OfflinePlanningProbe {
                     // Only explicit scripted runs translate a display name to this attempt's handle.
                     let command = try #require(script.dropFirst(sample.steps.count).first)
                     var output = String(decoding: try JSONEncoder.sortedComponent(command), as: UTF8.self)
-                    for (name, handle) in step.visible {
+                    for (name, handle) in step.visible.merging(step.methods ?? [:], uniquingKeysWith: { a, _ in a }) {
                         output = output.replacingOccurrences(of: "\"@" + name + "\"",with:"\"" + handle + "\"")
                     }
                     step.output = output
@@ -388,6 +453,7 @@ struct OfflinePlanningProbe {
                     try #require(step.mlx?.dispatched == true && step.mlx?.received == true)
                 }
             }
+            if row.skills != nil { step.guidanceAfter = loadedGuidance() }
             // A reply may echo a sample identifier from history. Count only
             // newly created host excerpts for this task and exact binding.
             for (id,receipt) in after.components.receipts where !before.contains(id) &&
@@ -398,6 +464,18 @@ struct OfflinePlanningProbe {
                 let preview = try #require(receipt["preview"]?.text)
                 try #require(receipt["resultDigest"]?.text == LocalImport.digest(Data(preview.utf8)))
                 step.receipts.append(ResultRow(account:name,text:preview))
+                // Join the real receipt to an accepted request by operation,
+                // binding, attempt-local handle and the host's input digest.
+                if row.skills != nil, step.accepted, let key = receipt["actionKey"]?.text {
+                    for command in try Lookup.parse(step.output) where command.op == .read_operation {
+                        guard let handle = command.handle, let limit = command.input?["limit"]?.intValue else { continue }
+                        for op in turn.catalog.operations where op.binding.id == binding {
+                            guard step.visible[op.id == "cards" ? name + ".cards" : name] == handle,
+                                  try VerifiedEvidence.Read.key(command, target: op.location) == key else { continue }
+                            step.confirmed?.append(Page(account: name, list: op.id, limit: limit))
+                        }
+                    }
+                }
             }
             step.reads = turn.reads
             sample.steps.append(step)
@@ -407,6 +485,17 @@ struct OfflinePlanningProbe {
         sample.calls = mlx == nil ? turn.calls : end.consumedLookups(for: claim.run.id)
         sample.reads = turn.reads
         sample.completedPageCount = turn.completedPageCount
+        if row.skills != nil {
+            if let stop = sample.hostStop ?? sample.unavailable { sample.ending = stop }
+            else if sample.steps.last?.status == "answer" { sample.ending = "answer" }
+            else if turn.completedPageCount != nil { sample.ending = "pageComplete" }
+            else if let last = sample.steps.last, !last.accepted { sample.ending = "failed" }
+            else if loop.finished { sample.ending = "hostFinished" }
+            else if !LookupLimits.permitsCall(after: turn.calls) { sample.ending = "callLimit" }
+            else if !LookupLimits.permitsRead(after: turn.reads) { sample.ending = "readLimit" }
+            else if ContinuousClock.now >= turn.deadline { sample.ending = "deadline" }
+            else { sample.ending = "ineligible" }
+        }
         sample.revisions = end.components.datasets.values.map(\.revision).sorted()
         #expect(sample.revisions == state.components.datasets.values.map(\.revision).sorted())
         if sample.unavailable != nil { return sample }
@@ -420,6 +509,12 @@ struct OfflinePlanningProbe {
         try delivery.validate(end)
         if mlx != nil { try delivery.validateMaterial(end) }
         sample.reply = try final.input.reviewableText()
+        if row.skills != nil {
+            sample.finalGuidance = final.trace.sources.compactMap { cite in
+                guard final.input.blocks.contains(where: { $0.citation == cite.id }) else { return nil }
+                return guidance(cite.location)
+            }
+        }
         for cite in final.trace.sources where cite.kind == .reference &&
             cite.location.position.hasPrefix("operation/") {
             let binding = try #require(account(cite.location.id))

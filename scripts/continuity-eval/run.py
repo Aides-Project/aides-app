@@ -46,6 +46,39 @@ def expand(row):
     return dict(row, turns=turns)
 
 
+def validate_methods(row):
+    """Keep the legacy single-method corpus unchanged. Never default incomplete grants to full access."""
+    if not {"skills", "selectedSkill", "grants"}.intersection(row):
+        return
+    methods = row.get("skills")
+    if (set(row) - {"id", "ask", "turns", "skills", "selectedSkill", "accounts", "grants", "binding", "secondList"}
+            or not isinstance(methods, list) or not 2 <= len(methods) <= 3):
+        raise SystemExit("Use two or three synthetic skills without legacy fields or scoring data.")
+    names = set()
+    for method in methods:
+        if (not isinstance(method, dict) or set(method) - {"id", "name", "description", "rule", "supplement", "manual", "enabled"}
+                or not all(isinstance(method.get(k), str) and method[k].strip() for k in ("id", "name", "description", "rule"))
+                or not re.fullmatch("[a-z][a-z0-9-]{0,30}", method["id"]) or method["id"] in names
+                or not all(type(method.get(k, False)) is bool for k in ("manual", "enabled"))
+                or "supplement" in method and not isinstance(method["supplement"], str)):
+            raise SystemExit("Invalid synthetic skill or duplicate ID.")
+        names.add(method["id"])
+    accounts = row.get("accounts", ["Maple"])
+    if (not isinstance(accounts, list) or not accounts or not all(
+            isinstance(x, str) and re.fullmatch("[a-zA-Z0-9_]{1,40}", x) for x in accounts)
+            or len(set(accounts)) != len(accounts) or "binding" in row and row["binding"] not in accounts
+            or "selectedSkill" in row and not any(m["id"] == row["selectedSkill"] and m.get("enabled", True)
+                                                  for m in methods)):
+        raise SystemExit("Check the synthetic accounts and active selection.")
+    if "grants" in row:
+        grants = row["grants"]
+        lists = {"samples", "cards"} if row.get("secondList") else {"samples"}
+        if (not isinstance(grants, dict) or set(grants) != set(accounts)
+                or not all(isinstance(g, list) and g and all(isinstance(x, str) for x in g)
+                           and set(g) <= lists and len(set(g)) == len(g) for g in grants.values())):
+            raise SystemExit("Declare the permitted lists for each synthetic account.")
+
+
 def validate_edits(row, fitted_history):
     if "edits" not in row:
         return
@@ -203,6 +236,9 @@ def export(args):
                 raise SystemExit("Missing or changed synthetic fixture.")
     else:
         cases = [expand(row) for row in cases]
+        if planning:
+            for row in cases:
+                validate_methods(row)
         if args.mode == "export":
             for row in cases:
                 validate_edits(row, args.fitted_history)
