@@ -40,7 +40,7 @@ extension HomeReplyPlan {
     var supportsGeneration: Bool {
         guard page.completeForModel && !missingPrior else { return false }
         switch writing {
-        case .none: return page.canAskModel(for: promptBody)
+        case .none: return page.allowsFreeAnswer
         case .compose: return true
         case .revise: return draft != nil
         }
@@ -126,10 +126,7 @@ extension HomeReplyPlan {
             return (clarification, false)
         }
         guard writing != .none, page.completeForModel else {
-            // Keep the rendering boundary as narrow as dispatch. A status
-            // lookup must not acquire prose from a different generation.
-            let allowed = interpretation != nil && writing == .none && page.canAskModel(for: promptBody)
-            return (page.answer(chinese: chinese, interpretation: allowed ? interpretation : nil), false)
+            return (page.answer(chinese: chinese, interpretation: writing == .none ? interpretation : nil), false)
         }
         if writing == .revise && draft == nil {
             return (chinese ? "没有可安全沿用的上一版草稿。请贴入想修改的文字。" :

@@ -2,25 +2,10 @@ import AidesCore
 import Foundation
 
 extension HomeOverviewPage {
-    /// Status lookups are complete without generation. Use inference only
-    /// for a user-requested interpretation, draft, or free-form conversation.
-    func canAskModel(for question: String) -> Bool {
-        guard completeForModel else { return false }
-        switch focus {
-        case .choose, .change, .more: return false
-        case .general: return true
-        case .review, .detail, .progress:
-            guard !rows.isEmpty else { return false }
-            let text = question.lowercased()
-            let interpret = [
-                "why", "how should", "explain", "compare", "difference", "should i", "impact", "recommend",
-                "priority", "which first", "comes first", "draft", "write ", "next step", "what now",
-                "为什么", "原因", "解释", "比较", "区别", "关联", "影响", "建议", "优先", "先做", "先处理",
-                "怎么办", "怎么处理", "下一步", "起草", "写一", "帮我写"
-            ]
-            return interpret.contains { text.contains($0) }
-        }
-    }
+    /// Only an unbound conversation may use unconstrained prose as its
+    /// answer. A request to write or revise a draft is a separate channel.
+    /// Task state, wait reasons and receipts belong to the host.
+    var allowsFreeAnswer: Bool { focus == .general && rows.isEmpty && completeForModel }
 
     /// Keep source order and wording under host control even when the model
     /// omits or reorders an item. The model has no authority to change a pin.
@@ -38,13 +23,9 @@ extension HomeOverviewPage {
                 "Task status cannot confirm execution or delivery. Check the original task’s receipt.")
         }
         let facts = sections.joined(separator: "\n")
-        guard completeForModel, let extra = interpretation?.trimmingCharacters(in: .whitespacesAndNewlines),
+        guard allowsFreeAnswer, let extra = interpretation?.trimmingCharacters(in: .whitespacesAndNewlines),
               !extra.isEmpty else { return facts }
-        if focus == .general { return extra }
-        guard !rows.isEmpty, focus != .change, extra != facts, facts.utf8.count + extra.utf8.count < 16_320
-        else { return facts }
-        let heading = zh ? "本地分析" : "Local interpretation"
-        return facts + "\n\n" + heading + "\n" + extra
+        return extra
     }
 
     func lines(chinese zh: Bool, forModel: Bool) -> [String] {
@@ -233,6 +214,19 @@ extension HomeOverviewPage {
             if !text.isEmpty { text += " · " }
             let heading = index == 0 ? context.map { $0 + "\n" } ?? "" : ""
             lines.append(heading + prefix + text + details)
+        }
+        if !forModel, !needsExternalReceipt, !retryAdvice, replyCount == nil, issue == nil,
+           !countOnly, rows.count == 1, let row = rows.first, row.item == nil,
+           let state = row.task?.status {
+            switch state {
+            case .queued, .scheduled:
+                lines.append(zh ? "可在原任务查看安排，暂时无需重新提交。" :
+                    "Check the original task for scheduling details. No need to submit it again.")
+            case .running:
+                lines.append(zh ? "可在原任务查看最新进展。" :
+                    "Open the original task for the latest progress.")
+            default: break
+            }
         }
         if replyCount != nil && !forModel {
             lines.append(zh ? "外部操作请到原任务核对回执。" : "Check the original receipts for external actions.")

@@ -121,7 +121,7 @@ struct HomeAdviceEvidenceTests {
         #expect(facts.contains("needs your decision") && facts.contains("Open its approval"))
         let claim = "I already paused it."
         let interpreted = why.answer(interpretation: claim).text
-        #expect(interpreted.hasPrefix(facts))
+        #expect(!why.supportsGeneration && interpreted == facts && !interpreted.contains(claim))
         print("HomeAdviceEvidence waiting generationEligible=\(why.supportsGeneration) unverifiedTextVisible=\(interpreted.contains(claim))")
         let details = try await service.operationDetails(target.run.id, device: f.manager.id)
         let review = try #require(details.componentReview)

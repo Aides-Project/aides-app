@@ -137,8 +137,10 @@ struct HomeOverviewScopeTests {
             #expect(!noImplicitList.supportsGeneration)
             let named = try plan("Explain the status of “Parcel 0”", in: state, by: f.owner, id: id)
             #expect(named.tasks.map(\.chatID) == [chats[0]] && named.page.totalMatches == 1)
-            #expect(named.supportsGeneration)
-            let small = named.answer(interpretation: nil, capacityExceeded: true)
+            #expect(!named.supportsGeneration && named.answer(interpretation: "Executed").text.contains("Queued"))
+            let writing = try plan("Draft an update for “Parcel 0”", in: state, by: f.owner, id: id)
+            #expect(writing.supportsGeneration && writing.tasks == named.tasks)
+            let small = writing.answer(interpretation: nil, capacityExceeded: true)
             #expect(small.text.contains("narrow") && !small.isDraft)
             let broad = try plan("Draft an update on all queued tasks", in: state, by: f.owner, id: UUID())
             #expect(!broad.supportsGeneration && broad.page.totalMatches == 17)
@@ -195,7 +197,7 @@ struct HomeOverviewScopeTests {
             let id = UUID()
             let first = try plan(text, in: state, by: f.owner, id: id, zh: zh)
             let general = kind == "general"
-            let literal = kind == "status" || kind == "proof"
+            let literal = kind == "status" || kind == "proof" || kind == "interpretation"
             #expect(first.supportsGeneration == !literal, "\(kind) \(zh)")
             #expect(first.tasks.count == (general ? 0 : 1) && first.items.allSatisfy(\.isEmpty), "\(kind) \(zh)")
             let result = first.answer(interpretation: claim)

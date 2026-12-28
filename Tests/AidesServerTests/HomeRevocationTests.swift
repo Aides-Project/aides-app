@@ -24,6 +24,9 @@ struct HomeRevocationTests {
         var ask = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .ask)
         ask.conversationID = UUID()
         ask.question = "Explain which tasks are running and why."
+        let status = try await HomeReplyPlan(ask, in: store.snapshot(), device: f.owner, now: .now)
+        #expect(!status.supportsGeneration && status.tasks.map(\.taskID) == [active.run.id])
+        ask.question = "Draft a status update for the running tasks."
         let plan = try await HomeReplyPlan(ask, in: store.snapshot(), device: f.owner, now: .now)
         try #require(plan.supportsGeneration && plan.tasks.map(\.taskID) == [active.run.id])
         let called = Mutex(0)

@@ -246,11 +246,10 @@ struct HomeOverviewTests {
         let page = state.homeOverviewPage(question: "Compare them", snapshot: snapshot, conversation: conversation,
                                            device: f.owner, now: .now)
         #expect(page.rows.compactMap { $0.task?.reference } == compared.tasks)
-        #expect(!page.canAskModel(for: "Which tasks are queued?"))
-        #expect(page.canAskModel(for: "Compare them"))
+        #expect(!page.allowsFreeAnswer)
         let lines = page.lines(chinese: false, forModel: false)
         let answer = page.answer(chinese: false, interpretation: "Local explanation")
-        #expect(answer.hasPrefix(lines.joined(separator: "\n")) && answer.hasSuffix("Local explanation"))
+        #expect(answer == lines.joined(separator: "\n") && !answer.contains("Local explanation"))
         #expect(page.lines(chinese: false, forModel: true).count == 2)
     }
 }

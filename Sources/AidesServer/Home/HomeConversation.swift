@@ -15,7 +15,6 @@ struct HomeReplyPlan: Sendable {
     let sourceEpochs: [ContextScope: UUID]
     let model: ModelProfile?
     let chinese: Bool
-    let promptBody: String
     let requested: HomeTurnIntent
     var standaloneExplanation: Bool { requested.operation == .explanation }
     let writing: HomeWriting
@@ -65,7 +64,6 @@ struct HomeReplyPlan: Sendable {
         let turn = state.homeTurn(question, initial: conversation.turns.isEmpty)
         let intent = turn.request
         requested = turn
-        promptBody = intent.subject.body
         let candidate = state.homeOverviewPage(question: question, snapshot: snapshot, conversation: conversation,
                                                device: device, now: now, parsed: turn)
         writing = candidate.focus == .change || intent.subject.ambiguous || turn.operation == .explanation ? .none : turn.writing
