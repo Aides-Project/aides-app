@@ -267,6 +267,17 @@ struct ReadConditions: Sendable {
                 allowed.insert(source.binding.id)
             } else if !bindings.isEmpty, body.contains(/\bonly\s+\S|\b(?:read|check|inspect|open|show|fetch|access)\s+\S.*\bonly\b|[只仅](?:读|查|看)\s*\S/) ||
                         (page && body.contains(/\b(?:of|from|in)\s+\S/)) {
+                // A second bounded clause can further restrict the single
+                // list already named in this request. It cannot select one.
+                if onlyList, !veto, !method, let first = operations.first,
+                   allowed == [first.binding.id], quotations.isEmpty,
+                   sizes.count == 1, sizes[0].1 > 0 {
+                    var refinement = body
+                    refinement.replaceSubrange(sizes[0].0, with: "#")
+                    if refinement.wholeMatch(of: /\s*(?:(?:read|inspect|check) only #|(?:实际)?只(?:读|读取|查|查看) *#)\s*/) != nil {
+                        continue
+                    }
+                }
                 // A missing name must not resolve to whichever account is
                 // available. An omitted name can refer to a sole selection.
                 guard selectedIDs.count == 1, let choice = selectedIDs.first else { forbidden = true; return }
@@ -447,6 +458,24 @@ struct ReadConditions: Sendable {
         }
     }
 
+    // Only an independent layout clause can describe lines in the
+    // response. Leave bare caps, source selection and mixed clauses intact.
+    private static func outputRows(_ range: Range<String.Index>, in text: String) -> Bool {
+        let boundaries = "。！？.!?，,；;\n"
+        let left = text[..<range.lowerBound].suffix(80)
+        let right = text[range.upperBound...].prefix(80)
+        let start = left.lastIndex(where: { boundaries.contains($0) }).map { text.index(after: $0) } ?? text.startIndex
+        let end = right.firstIndex(where: { boundaries.contains($0) }) ?? text.endIndex
+        guard start >= left.startIndex, end <= right.endIndex else { return false }
+        let clause = (String(text[start..<range.lowerBound]) + "#" + String(text[range.upperBound..<end]))
+            .trimmingCharacters(in: .whitespaces)
+        if text[range].last == "行" {
+            return clause.wholeMatch(of: /请?(?:(?:回答|回复|答复|正文)(?:只|仅)?(?:用|分|限|最多|控制在) *#(?:以内)?|(?:用|分) *# *(?:回答|回复|概括|总结|排版))/) != nil
+        }
+        guard text[range].contains(/\brows?$/) else { return false }
+        return clause.wholeMatch(of: /(?:please )?(?:(?:format|write) (?:the |your )?(?:answer|response|reply) (?:in|as) #|(?:the |your )?(?:answer|response|reply) (?:should have|in) #|use # for (?:the |your )?(?:answer|response|reply))/) != nil
+    }
+
     private static func pageCounts(_ text: String) -> [(Range<String.Index>, Int)] {
         // The cap can occur anywhere in the user's message. Bound the
         // candidate tokens, not the message (or the position of the cap).
@@ -462,6 +491,7 @@ struct ReadConditions: Sendable {
             // An ordinary adjective in "the latest records" is not a count.
             // Explicit but unrepresentable bounds must not default to 100.
             guard limit != nil || match.1 != nil || match.4 != nil || token.first?.isNumber == true else { return nil }
+            if match.1 == nil, let limit, limit > 0, outputRows(match.range, in: text) { return nil }
             let cap = limit.flatMap { (1...500).contains($0) ? $0 : nil } ?? 0
             return (token.startIndex..<match.range.upperBound, cap)
         }
