@@ -120,9 +120,11 @@ extension ServerState {
     /// input is an index into a private turn, never a cached device grant.
     func referringToHomeOrigin(_ intent: HomeListIntent, query: HomeOverviewQuery) -> Bool {
         let phrase = intent.language
+        let deviceSubject = query.deviceRole == nil && query.countOnly && !phrase.states.isEmpty &&
+            phrase.words.contains("did") && !phrase.words.isDisjoint(with: ["start", "put", "queue", "enqueue", "send"])
         guard !intent.quoted, !intent.groupsByOrigin, !phrase.allDevices,
               !phrase.continuation, !HomeReplyHistory.freshTopic(phrase.text),
-              phrase.refersToList || !phrase.workspace,
+              phrase.refersToList || !phrase.workspace || deviceSubject,
               phrase.refersToList || query.countOnly || phrase.words.contains("ones") || phrase.words.contains("one") ||
                 phrase.words.contains("list") || phrase.words.contains("origin") ||
                 (query.deviceRole == .origin && phrase.words.contains("which")) else { return false }
@@ -152,7 +154,7 @@ extension ServerState {
                 let syntax = HomeWorkspaceLanguage.scopeTokens.union(HomeOverviewQuery.grammar).union([
                     "mean", "meant", "m", "asking", "two", "within", "among", "them", "entry", "launch", "initiate",
                     "raised", "requested", "originated", "start", "whose", "specifically", "subset", "filter",
-                    "narrow", "create", "we", "entries", "originally", "belong", "submissions", "mac", "put"])
+                    "narrow", "create", "we", "entries", "originally", "belong", "submissions", "mac", "put", "enqueue"])
                 guard words.allSatisfy({ syntax.contains(String($0)) }) else { return nil }
                 return name
             }
@@ -219,7 +221,7 @@ extension HomeListIntent {
               let action = language.text.range(of: #"(?:正在|还在|仍在|在)(?:执行|运行|处理|进行|干活|做|跑)|运行中?|进行中|在跑"#,
                                                 options: .regularExpression) else { return nil }
         let residual = language.text.replacingCharacters(in: action, with: "")
-            .replacingOccurrences(of: #"(?:其中|现在|目前|当前|哪些|哪个|几个|几项|几条|多少|谁|什么|一[下个项]|是|有|着|那|还|仍|的|请|列|看|呢|吗|[，, ])"#,
+            .replacingOccurrences(of: #"(?:其中|现在|目前|当前|哪(?:几|一)?[些个项条件]|几[个项条件]|多少|谁|什么|一[下个项]|是|有|着|那|还|仍|的|请|列|看|呢|吗|[，, ])"#,
                                   with: "", options: .regularExpression)
         return residual.isEmpty ? .running : nil
     }
@@ -227,7 +229,7 @@ extension HomeListIntent {
     var unresolvedProgress: Bool {
         guard !quoted, !independentScenario, !HomeReplyHistory.freshTopic(language.text),
               HomeWriting(question: language.text) == .none else { return false }
-        return has("还在", "仍在", "正在", "还没", "刚才那", "执行过", "已经执行", "送达", "delivered", "actually run", "executed") ||
+        return has("还在", "仍在", "正在", "在执行", "还没", "刚才那", "执行过", "已经执行", "送达", "delivered", "actually run", "executed") ||
             (!language.words.isDisjoint(with: ["count", "many", "which"]) && !language.words.isDisjoint(with: ["of", "ones", "list", "entries"]))
     }
 }

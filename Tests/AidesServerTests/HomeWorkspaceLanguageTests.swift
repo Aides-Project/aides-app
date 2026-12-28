@@ -52,6 +52,15 @@ struct HomeWorkspaceLanguageTests {
         #expect(HomeOverviewQuery("新图书馆有两项验收。照明尚未通过。现在能开馆吗？").focus == .general)
     }
 
+    @Test func aspectAndClassifierDoNotImplyAGeneralQuestion() {
+        for question in ["现在在执行的是哪几个？", "还在做的有几件？", "目前正在进行的是哪一项？"] {
+            #expect(HomeListIntent(question).statusFollowUp == .running, "\(question)")
+        }
+        for question in ["还没有跑完的是什么？", "换个话题，什么是进行时？", "帮我写一份执行报告。"] {
+            #expect(HomeListIntent(question).statusFollowUp == nil)
+        }
+    }
+
     @Test func explicitPageAndEntryAreIndependent() {
         for text in ["the third entry on the first page", "第二页的第四项", "page 2, the second result"] {
             let query = HomeOverviewQuery(text)
