@@ -1101,8 +1101,14 @@ struct TurnSession: Sendable {
 
     var readConstraint: String? {
         if let count = completedPageCount, let cap = conditions?.rowCeiling {
-            guard count < cap else { return nil }
-            return "The collection had only \(count) of the requested \(cap) rows. Report the actual count."
+            // The planning menu does not accompany the final reply. Only
+            // attest to an explicit choice when the obligatory page matches
+            // that exact binding. No labels or handles enter host instructions.
+            let selected = checked.last?.target.map { request.basis?.selectedConnectors == [$0.id] } == true
+            let receipt = selected ? "The first page was read from the user's selected source." : nil
+            guard count < cap else { return receipt }
+            let short = "The collection had only \(count) of the requested \(cap) rows. Report the actual count."
+            return receipt.map { $0 + " " + short } ?? short
         }
         switch readBarrier {
         case .ready: return conditions?.rowCeiling.map { "For the requested list use a first page with limit at most \($0)." }
