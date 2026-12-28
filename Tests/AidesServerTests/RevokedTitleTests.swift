@@ -94,9 +94,25 @@ struct RevokedTitleTests {
         _ = try turn.plan(.lookup, model: f.model)
         _ = try await turn.evaluate(#"{"requests":[{"op":"search_workspace","query":"Glassfin"}]}"#,
                                     latest: fixedState(state))
-        let directory = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        let lookup = try turn.plan(.lookup, model: f.model)
+        let directory = try lookup.input.reviewableText()
         #expect(directory.contains("Glassfin opens"))
         #expect(directory.contains(marker) == (mode == "visible" || mode == "independent"))
+        if mode == "visible" {
+            // A title may be in a prepared directory when another device
+            // withdraws the first exchange. Revalidate before dispatch.
+            let prepared = DispatchPolicy(claim: claim, model: f.model, plan: lookup, registry: registry)
+            try prepared.validate(state)
+            var withdrawn = state
+            try withdrawn.editMemory(.init(withdrawn.memorySettings.revision, .exclude(origin, true)), device: f.owner)
+            #expect(throws: ApprovalExpired.self) { try prepared.validate(withdrawn) }
+            // A missing old title receipt is not proof of a manual name.
+            withdrawn.context.calls = withdrawn.context.calls.filter { $0.value.purpose != .title }
+            let updated = try await gateway.searchWorkspace(search, caller: page, in: withdrawn)
+            let fresh = try #require(updated.hits.first { $0.source.id == second.claim.origin })
+            #expect(!fresh.title.contains(marker))
+            #expect(try await gateway.readWorkspace(fresh.source, caller: page, in: withdrawn) == text)
+        }
         let handle = try #require(directory.firstMatch(of: /w[0-9a-f]{12}/)?.output)
         let op = #"{"requests":[{"op":"read_workspace","handle":"\#(handle)"}]}"#
         let read = try await turn.evaluate(op, latest: fixedState(state))
