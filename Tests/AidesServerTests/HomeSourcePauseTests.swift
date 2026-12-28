@@ -43,6 +43,36 @@ struct HomeSourcePauseTests {
         #expect(answer.tasks == history.tasks && answer.answer.contains("取消"))
     }
 
+    @Test func rapidResumeInvalidatesOnlyAnInFlightReplyThatUsedThePausedPath() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let active = try await ContinuityConversation(fixture: f).submit("Draft an outline", peer: true)
+        var ask = HomeAgentAction(workspaceID: active.owner.workspaceID, action: .ask)
+        ask.question = "Which tasks are running?"
+        ask.conversationID = UUID()
+        var state = await f.service.store.snapshot()
+        let lookup = try HomeReplyPlan(ask, in: state, device: f.owner, now: .now)
+        try #require(lookup.tasks.first?.taskID == active.run.id)
+        ask.question = "Write a birthday card."
+        ask.conversationID = UUID()
+        let free = try HomeReplyPlan(ask, in: state, device: f.owner, now: .now)
+        try #require(free.tasks.isEmpty && free.items.isEmpty)
+        let extra = Chat(title: "Other", role: .task)
+        state.app.chats.append(extra)
+        for id in [extra.id, f.chat.id] {
+            for enabled in [false, true] {
+                let edit = MemoryEdit(state.contextRevision ?? 0, .automatic(.chat(id), enabled))
+                try state.editMemory(edit, device: f.peer)
+                state.reconcileHome(now: .now, force: true)
+            }
+            try free.check(state, now: .now)
+            if id == extra.id { try lookup.check(state, now: .now) }
+        }
+        #expect(state.homeOverviewValid(lookup.tasks, device: f.owner, now: .now))
+        #expect(throws: (any Error).self) { try lookup.save("obsolete", in: &state, now: .now) }
+        #expect(state.homeAgent?.conversations.isEmpty != false)
+    }
+
     @Test func revokedPinsAreRetiredEvenIfRestoredBeforeResume() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

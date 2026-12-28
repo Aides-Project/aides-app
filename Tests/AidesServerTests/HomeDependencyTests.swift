@@ -119,6 +119,14 @@ struct HomeDependencyTests {
         #expect(!work.valid(in: live, now: now))
         try live.applyHomeAction(stale, device: f.creator.id, now: now)
         for chatID in [record.sourceChatID, record.targetChatID] {
+            var bounced = before
+            for enabled in [false, true] {
+                let edit = MemoryEdit(bounced.contextRevision ?? 0, .automatic(.chat(chatID), enabled))
+                try bounced.editMemory(edit, device: f.creator.id)
+                bounced.reconcileHome(now: now, force: true)
+            }
+            #expect(bounced.homeCandidates(for: f.creator.id, now: now).contains { $0.version == candidate.version })
+            #expect(throws: CancellationError.self) { try work.commit(ready, in: &bounced, now: now) }
             var paused = live
             paused.disabledMemory = [.chat(chatID)]
             paused.reconcileHome(now: now, force: true)
