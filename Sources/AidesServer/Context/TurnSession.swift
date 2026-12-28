@@ -1559,7 +1559,7 @@ struct TurnSession: Sendable {
             // and the message revision are still checked before use.
             if conditions?.prior == true, var pages = conditions?.methodPages, pages.requiresChoice,
                ReadConditions.decision(text) {
-                pages.bind(text, to: method)
+                pages.bind(text, to: method, for: question)
                 if pages.selected != nil { return true }
             }
             // The requested method and the user's decision can be in
@@ -1630,7 +1630,7 @@ struct TurnSession: Sendable {
         if conditions?.prior == true, let text = priorDecision(in: uses) {
             conditions?.restrictPage(RecallPolicy.direct(text), operations: catalog.operations)
             if let skill = selection?.skill, requestedMethod?.binding.id == skill {
-                conditions?.methodPages.bind(text, to: skill)
+                conditions?.methodPages.bind(text, to: skill, for: question)
             }
         }
     }

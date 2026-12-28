@@ -27,15 +27,25 @@ struct MethodPages: Sendable {
         return account.flatMap { alternatives[$0] }
     }
 
-    mutating func bind(_ text: String, to skill: UUID) {
+    mutating func bind(_ text: String, to skill: UUID, for question: String) {
         // The caller has already checked the precise message, revision, role
         // and its relationship to this turn. Match the entire selected value.
         let body = text.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
             .replacingOccurrences(of: ReadConditions.correction, with: "", options: .regularExpression)
             .replacingOccurrences(of: ReadConditions.nominal, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"^to (?:use|choose|take|select) "#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"^(?:(?:(?:i|we) )?(?:choose|chose|pick|picked|selected|prefer|switch to|use|take) |(?:我(?:们)?)?(?:现在|最后|最终|就)?(?:选(?:择|定)?|改[成为用]|换成|用|采用))"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"^the | (?:instead|after all)$"#, with: "", options: .regularExpression)
         decision = (skill, body)
+        // The user may include the dimension named in this very request.
+        // Never shorten an account, a matching complete value, or an
+        // uncorroborated suffix. Multiple dimensions are ambiguous.
+        guard alternatives[body] == nil, let space = body.lastIndex(of: " ") else { return }
+        let dimensions = question.lowercased().matches(of: /\b(?:agreed|chosen|selected) ([a-z-]+)\b/)
+        guard dimensions.count == 1, let dimension = dimensions.first,
+              body[body.index(after: space)...] == dimension.1 else { return }
+        let label = String(body[..<space])
+        if alternatives[label] != nil { decision = (skill, label) }
     }
 
     // The host must already have resolved the one eligible list. A guide
@@ -94,9 +104,14 @@ struct MethodPages: Sendable {
                 replacement = n
             } else if replacement != nil { mixed = true; return }
             sizes.insert(n)
-            guard after.isEmpty || after == "记录" else { continue }
             let label: String
-            if let en = before.wholeMatch(of: /(?:for (?:the )?([a-z0-9][a-z0-9 -]{0,63})|([a-z0-9][a-z0-9 -]{0,63}):) (?:use|read|inspect|take)(?: (?:the first|first|limit|exactly))?/) {
+            if let subject = after.wholeMatch(of: /for (?:the )?([a-z0-9][a-z0-9 -]{0,63})/),
+               before.wholeMatch(of: /(?:read|inspect|take|use)(?: (?:the first|first|limit|exactly))?/) != nil {
+                label = String(subject.1)
+            } else if !after.isEmpty && after != "记录" { continue }
+            else if let subject = before.wholeMatch(of: /([a-z0-9][a-z0-9 -]{0,63}|[\p{Han}]{1,32})[：:]/) {
+                label = String(subject.1)
+            } else if let en = before.wholeMatch(of: /(?:for (?:the )?([a-z0-9][a-z0-9 -]{0,63})|([a-z0-9][a-z0-9 -]{0,63}):) (?:use|read|inspect|take)(?: (?:the first|first|limit|exactly))?/) {
                 label = String(en.1 ?? en.2 ?? "")
             } else if let zh = before.wholeMatch(of: /([\p{Han}a-z0-9-]{1,32}?)[：:]?\s*(?:查[看阅]?|取|读[取]?|使用)前?/) {
                 label = String(zh.1)
