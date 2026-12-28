@@ -17,16 +17,16 @@ struct RecordRestriction: Equatable, Sendable {
         if operations.contains(where: \.explicit) { lists.removeAll { !$0.explicit } }
         // Only a complete instruction can pair an ID with an exclusion
         // of other records. An ID in an example cannot activate a read.
-        let identifier = /\b(?:record|entry|item) id\s+|(?:查[看询]?|读取?)(?:一下)?编号\s*/.ignoresCase()
+        let identifier = /\b(?:record|entry|item) id(?=\s|[:：=#])|(?:查[看询]?|读取?)(?:一下)?编号\s*/.ignoresCase()
         if direct.contains(identifier) {
             kind = .identifier
             let body = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard raw.utf8.count <= 2048, raw == direct else { value = ""; return }
             let name: String
-            if let zh = body.wholeMatch(of: /在\s*(?:[\p{L}\p{N} _-]{1,64}的\s*)?([\p{L}\p{N} _-]{1,80}?)\s*[里中]\s*[只仅]?(?:查[看询]?|读取?)(?:一下)?编号\s*([a-zA-Z0-9_-]{1,120})(?:[，,]\s*(?:不要|别)读(?:别的|其他记录))?[。！]?/) {
+            if let zh = body.wholeMatch(of: /在\s*(?:[\p{L}\p{N} _-]{1,64}的\s*)?([\p{L}\p{N} _-]{1,80}?)\s*[里中]\s*[只仅]?(?:查[看询]?|读取?)(?:一下)?编号\s*[:：]?\s*([a-zA-Z0-9_-]{1,120})(?:[，,]\s*(?:不要|别)读(?:别的|其他记录))?[。！]?/) {
                 name = String(zh.1)
                 value = String(zh.2)
-            } else if let en = body.wholeMatch(of: /(?:please )?(?:check|read|show|find) (?:only )?(?:the )?(?:record|entry|item) ID ([a-zA-Z0-9_-]{1,120}) (?:in|from) ([\p{L}\p{N} _-]{1,80})[.!]?/.ignoresCase()) {
+            } else if let en = body.wholeMatch(of: /(?:please )?(?:check|read|show|find) (?:only )?(?:the )?(?:record|entry|item) ID(?:\s*[:：]\s*|\s+)([a-zA-Z0-9_-]{1,120}) (?:in|from) ([\p{L}\p{N} _-]{1,80})[.!]?/.ignoresCase()) {
                 value = String(en.1)
                 name = String(en.2)
             } else { value = ""; return }
@@ -39,9 +39,14 @@ struct RecordRestriction: Equatable, Sendable {
         }
         let header = /\b(?:entry|record|item) (?:titled|with (?:the )?title)\s*|标题(?:为|是)\s*/.ignoresCase()
         let order = /\bby (ascending|descending) ID\b/.ignoresCase()
-        if let direction = direct.firstMatch(of: order) {
+        // Recognizing a requested order is separate from proving its
+        // applicability. Do not drop a second predicate or a negated sort.
+        let hasOrder = direct.contains(/\b(?:sort(?:ed)?\s+by|by\s+(?:id\b|(?:ascending|descending)\b))/.ignoresCase())
+        if hasOrder {
             kind = .order
             guard direct == raw, direct.utf8.count <= 2048, !direct.contains(header),
+                  let direction = direct.firstMatch(of: order),
+                  !direct.contains(/\b(?:title|where|not|never|without)\b|n['’]t\b|标题|[不别勿]/.ignoresCase()),
                   direct.matches(of: order).count == 1,
                   ReadConditions.pageCounts(direct.lowercased()).count == 1,
                   lists.count == 1, let op = lists.first else { value = ""; return }
