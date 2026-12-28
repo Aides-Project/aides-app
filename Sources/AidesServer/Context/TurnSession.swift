@@ -334,6 +334,13 @@ struct TurnSession: Sendable {
     private typealias Point = VerifiedEvidence.Point
     private typealias Read = VerifiedEvidence.Read
     private var checked = [Read]()
+    // Keep the previously charged read slots and dependency checks on
+    // recovery. Withdrawn reads never count as evidence or reach a model.
+    private var withdrawn = [Read]()
+    private var narrowedPage = false
+    var needsReplacementRead: Bool {
+        !withdrawn.isEmpty && verifiedIDs.isEmpty && conditions?.scope?.isEmpty == false && readBarrier == .ready
+    }
     // A transient fact about a verified local storage page. Never infer
     // that the user's remaining goals, methods or sources are satisfied.
     private var pageReceipt: (fingerprint: String, count: Int, limit: Int, partial: Bool)?
@@ -376,10 +383,36 @@ struct TurnSession: Sendable {
                 if let limit = additional.rowCeiling { combined.rowCeiling = min(combined.rowCeiling ?? limit, limit) }
             }
             let narrowed = combined.scope != conditions?.scope
+            narrowedPage = narrowedPage || combined.rowCeiling != conditions?.rowCeiling
             conditions = combined
+            let excluded = try checked.filter { try withdraws($0) }
+            if !excluded.isEmpty {
+                let points = Set(excluded.flatMap(\.points).map(\.location))
+                items.removeAll { $0.kind == .reference && points.contains($0.source) }
+                fileResults.removeAll { points.contains($0.source) }
+                let excludedKeys = Set(excluded.map(\.fingerprint))
+                checked.removeAll { excludedKeys.contains($0.fingerprint) }
+                withdrawn += excluded
+                pageReceipt = nil
+            }
             if narrowed && needsLookup { exposeOperations(for: current.entries.last?.direct ?? question) }
         }
         return current
+    }
+
+    // Apply the same restriction before reopening an excerpt and before
+    // exposing a result already held in the active turn. Never replay or
+    // erase a committed action to answer a change of read scope.
+    private func withdraws(_ read: Read) throws -> Bool {
+        guard read.operation == .read_operation, request.steering.sequence > 0,
+              let conditions, let target = read.target else { return false }
+        guard conditions.permitsSource(.read_operation, target), !conditions.needsCount else { return true }
+        guard narrowedPage, let limit = conditions.rowCeiling,
+              ReadConditions.pagedList(try catalog.operation(target)) else { return false }
+        // A checkpoint has a digest, not the original arguments. A changed
+        // ceiling permits reuse only with proof of an exact first page.
+        let page = Lookup(op: .read_operation, handle: nil, query: nil, filter: nil, input: .object(["limit": .int(limit)]))
+        return try Read.key(page, target: target) != read.fingerprint
     }
 
     private func beforeLookup(_ state: ServerState, verifyFiles: Bool = false) throws -> TurnAccess {
@@ -1926,7 +1959,7 @@ struct TurnSession: Sendable {
             item.privateTurn ? item.binding.id : nil
         })
         let dictionary = Set(catalog.operations.filter { DictionaryChat.matches($0.descriptor["execution"]) }.map(\.location))
-        return try VerifiedEvidence(request, consulted: consulted, operations: checked.filter {
+        return try VerifiedEvidence(request, consulted: consulted, operations: (checked + withdrawn).filter {
             $0.target.map { !privateSources.contains($0.id) && !dictionary.contains($0) } ?? true
         })
     }
@@ -1940,7 +1973,9 @@ extension TurnSession {
         let record = try evidence.checked(for: request)
         guard request.basis?.blocksDiscovery != true || record.operations.isEmpty else { throw CheckpointError() }
         let state = await latest()
-        let access = try currentAccess(state)
+        var restored = self
+        _ = try restored.syncSteering(in: state)
+        let access = try restored.currentAccess(state)
         let receipts = state.agentReceipts(request.taskID).map(\.1)
         let written = Set(receipts.compactMap { row -> UUID? in
             row["status"] == .string("ok") && row["evidence"]?["changed"] != nil ? row["binding"]?.uuid : nil
@@ -1953,14 +1988,18 @@ extension TurnSession {
             return true
         })
         try access.validate(uses, verifyFiles: false, in: state)
-        var restored = self
         restored.consulted = uses
         restored.restrictPriorPage(in: uses)
         for skill in catalog.skills where uses.contains(skill.use(.directory)) { restored.expose(skill) }
         for doc in catalog.resources where uses.contains(doc.use(.directory)) { restored.expose(doc) }
         for read in record.operations {
             try Task.checkCancellation()
-            if let conditions, !conditions.permitsSource(read.operation, read.target) {
+            if try restored.withdraws(read) {
+                restored.reads += 1
+                restored.withdrawn.append(read)
+                continue
+            }
+            if let conditions = restored.conditions, !conditions.permitsSource(read.operation, read.target) {
                 // Only a method prerequisite recorded under this same request
                 // can precede a scoped operation. Never reopen an unrelated hit.
                 guard !conditions.forbidden, conditions.method || selection?.skill != nil,
@@ -1979,7 +2018,11 @@ extension TurnSession {
             if read.outcome != .unavailable && read.outcome != .directoryOnly &&
                 !(read.outcome == .partial && read.points.isEmpty) &&
                 (!read.points.isEmpty || read.operation == .search_resources || read.operation == .query_records) {
-                let current = try restored.currentAccess(await latest())
+                let freshState = await latest()
+                guard (freshState.context.requests[request.taskID]?.steering ?? .init()) == restored.request.steering else {
+                    throw SteeringChanged()
+                }
+                let current = try restored.currentAccess(freshState)
                 guard LookupLimits.permitsRead(after: restored.reads), now() < deadline else {
                     throw StorageError("Evidence could not be restored within the lookup limit.")
                 }
@@ -2022,6 +2065,7 @@ extension TurnSession {
                     guard let target = read.target, try Read.key(op,target:target) == read.fingerprint else {
                         throw StorageError("Review the original component query before continuing.")
                     }
+                    guard !restored.request.steering.noLookup else { throw CheckpointError() }
                     let fresh = try await restored.componentRead(target,input:.object([:]),key:read.fingerprint,
                                                                  access:current,latest:latest)
                     guard fresh.points == read.points, fresh.outcome == read.outcome else { throw CheckpointError() }

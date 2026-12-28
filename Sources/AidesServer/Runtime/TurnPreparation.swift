@@ -150,7 +150,11 @@ struct TurnPreparation: Sendable {
                       let consumed = checkpoint.accounted, consumed <= state.consumedLookups(for: pin.taskID),
                       checkpoint.device == pin.deviceID, pin.basis != nil else { throw CheckpointError() }
                 try await turn.restore(evidence, latest: latestState)
-                decision = prior
+                // A finished read of a withdrawn source does not answer a
+                // newly narrowed request. The dispatch ledger retains the budget.
+                if !turn.needsReplacementRead || hasActions || pin.projectWork != nil || prior.degraded {
+                    decision = prior
+                }
             }
             if hasActions { try await turn.continueActions(latest: latestState) }
         } catch let error as StorageError { throw ApprovalExpired(error) }
