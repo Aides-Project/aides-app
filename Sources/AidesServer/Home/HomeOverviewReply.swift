@@ -76,7 +76,7 @@ extension HomeOverviewPage {
         if unresolvedDevice {
             if pendingLookup != nil && status == .queued {
                 return [zh ? "这些排队任务从哪台设备发起？只需回复完整设备名。" :
-                    "Which device started the queued tasks? Just reply with its full name."]
+                    "Which device did you submit the queued tasks from? Just reply with its full name."]
             }
             if pendingLookup != nil {
                 return [zh ? "从哪台设备发起？只需回复完整设备名，我会按刚才的条件重新查找。" :

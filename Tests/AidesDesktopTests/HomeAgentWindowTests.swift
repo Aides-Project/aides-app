@@ -439,25 +439,36 @@ extension HomeAgentDesktopTests {
         } else if sample == .queue {
             #expect(!hasControl("home-agent-queued", in: host))
         }
-        if sample.settingsPane {
-            // The settings sidebar and the underlying Home inbox must stay put.
-            // Only the form has this combination of width and overflowing content.
-            func form(in view: NSView) -> NSScrollView? {
+        let showsTask = sample == .scopeEnglish || sample == .scopeChinese
+        if sample.settingsPane || showsTask {
+            // Restrict the scroll to the active form or answer. The sidebar,
+            // composer and background inbox must keep their positions.
+            func body(in view: NSView) -> NSScrollView? {
                 if let scroll = view as? NSScrollView, scroll.contentView.bounds.width > 420,
                    (scroll.documentView?.bounds.height ?? 0) > scroll.contentView.bounds.height + 20 { return scroll }
                 for child in view.subviews {
-                    if let found = form(in: child) { return found }
+                    if let found = body(in: child) { return found }
                 }
                 return nil
             }
-            let scroll = try #require(form(in: host))
+            let scroll = try #require(body(in: host))
             let document = try #require(scroll.documentView)
             let clip = scroll.contentView
+            if showsTask {
+                let offset = min(document.bounds.maxY - clip.bounds.height, clip.bounds.height * 0.88)
+                clip.scroll(to: .init(x: 0, y: offset))
+                scroll.reflectScrolledClipView(clip)
+                try await Task.sleep(for: .milliseconds(140))
+                host.layoutSubtreeIfNeeded()
+                #expect(abs(clip.bounds.minY - offset) < 2)
+                try save(sample.rawValue + "Task")
+            }
             clip.scroll(to: .init(x: 0, y: document.bounds.maxY - clip.bounds.height))
             scroll.reflectScrolledClipView(clip)
             try await Task.sleep(for: .milliseconds(120))
             host.layoutSubtreeIfNeeded()
             #expect(clip.bounds.minY > 0 && abs(document.bounds.maxY - clip.bounds.maxY) < 2)
+            if showsTask { #expect(hasControl("home-agent-task-source", in: host)) }
             try save(sample.rawValue + "Lower")
         }
     }
