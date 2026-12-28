@@ -522,10 +522,13 @@ extension TaskContext {
         // affects priority only, never access or the truth of a claim.
         func singleName(in text: String) -> String? {
             var name: String?
-            for match in text.matches(of: /\b\p{Lu}[\p{L}\p{M}-]+(?:[ \t]+\p{Lu}[\p{L}\p{M}-]+)*\b/) {
-                guard match.range.lowerBound != text.startIndex,
-                      let before = text[..<match.range.lowerBound].last(where: { !$0.isWhitespace }),
-                      !".!?".contains(before) else { continue }
+            // A sentence-initial preposition is outside the name, even
+            // though capitalization would join it to the next token.
+            let body = text.replacing(/^(?:For|At|In|On|About|From)[ \t]+/, with: " ")
+            for match in body.matches(of: /\b\p{Lu}[\p{L}\p{M}-]+(?:[ \t]+\p{Lu}[\p{L}\p{M}-]+)*\b/) {
+                guard match.range.lowerBound != body.startIndex else { continue }
+                if let before = body[..<match.range.lowerBound].last(where: { !$0.isWhitespace }),
+                   ".!?".contains(before) { continue }
                 let token = match.output.lowercased()
                 guard token.count >= 4, words.contains(token),
                       name == nil || name == token else { return nil }
