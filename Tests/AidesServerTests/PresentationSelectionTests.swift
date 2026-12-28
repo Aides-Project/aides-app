@@ -322,7 +322,9 @@ extension PresentationSelectionTests {
         }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, onText in
             #expect(route.localModel && request.provider == .mlx)
             #expect(request.apiKey == nil && request.context.localOnly)
-            if route.ordinaryQuestion {
+            // This ordinary case is a single greeting. The compact 4B
+            // profile now answers it directly. Others keep their template.
+            if route.ordinaryQuestion && model.model != OperationReviewerModel.qwen4B.rawValue {
                 #expect(MLXRuntime.templateOptions(for: request) == nil)
             } else {
                 #expect(MLXRuntime.templateOptions(for: request)?["enable_thinking"] as? Bool == false)
