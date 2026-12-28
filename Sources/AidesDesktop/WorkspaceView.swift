@@ -744,12 +744,18 @@ struct WorkspaceView: View {
         approval: ChatSubmissionApproval, from pendingChat: Chat, at destination: DraftChatLocation
     ) async {
         let revision = workspace.workspaceResetRevision
+        let selection = workspace.turnSelections[pendingChat.id]
+        let baseline = ChatReviewBaseline(selection)
         let request = ChatRequest.opening(message, in: pendingChat,
             id: createdChatIDs[pendingChat.id] ?? pendingChat.id,
-            selection: workspace.turnSelections[pendingChat.id], attached: !attachments.isEmpty)
+            selection: selection, attached: !attachments.isEmpty)
         guard let id = await workspace.createChat(request),
               workspace.workspaceResetRevision == revision else { return }
         if id != pendingChat.id { createdChatIDs[pendingChat.id] = id }
+        guard baseline.matches(workspace.turnSelections[pendingChat.id]) else {
+            workspace.error = L10n.text("This chat’s sources changed in another window. Close and review them again.")
+            return
+        }
         guard await workspace.send(message, in: id, modelID: model.id,
                                    approveCloud: !model.kind.isLocal, attachments: attachments,
                                    draftID: pendingChat.id, approval: approval),

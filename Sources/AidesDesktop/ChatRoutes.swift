@@ -7,13 +7,15 @@ struct ChatRequest: Encodable {
     let role = "task"
     let projectID: UUID?
     let areaID: UUID?
-    let automaticallyTitle = true
+    var automaticallyTitle = true
 
     @MainActor static func opening(_ text: String, in draft: Chat, id: UUID,
                                    selection: TurnSelection?, attached: Bool) -> Self {
-        let title = String(text.prefix(while: { !$0.isNewline }).prefix(72)).trimmed
-        return Self(id: id, title: title.isEmpty ? L10n.text("New Chat") : title,
-                    projectID: draft.projectID, areaID: draft.areaID)
+        // Creation is committed and synced before message review may even
+        // start. Give it no part of the draft, including on an older host.
+        let automatic = selection == nil && !attached && ModelContent.classify(text) == .ordinary
+        return Self(id: id, title: L10n.text("New Chat"), projectID: draft.projectID,
+                    areaID: draft.areaID, automaticallyTitle: automatic)
     }
 
     func matches(_ chat: Chat) -> Bool {
