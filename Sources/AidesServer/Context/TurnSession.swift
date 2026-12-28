@@ -744,6 +744,12 @@ struct ReadConditions: Sendable {
     func revision(_ text: String, operations: [ComponentContextRead]) -> Self {
         var added = Self(text, operations: operations, revising: true)
         if added.recordRestriction == nil, let next = recordRestriction?.revisingID(text), let source = next.target {
+            // The complete paired edit has already bound this token as
+            // the replacement ID. A hyphen in it is not a Skill selection.
+            if let id = added.methodID, next.matches(.object(["ids": .array([.string(id)])])) {
+                added.methodID = nil
+                added.method = false
+            }
             added.replacesKey = true
             added.recordRestriction = next
             added.scope = added.scope?.intersection([source.id]) ?? [source.id]
