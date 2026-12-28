@@ -45,6 +45,7 @@ struct HomeReplyPlan: Sendable {
     let chinese: Bool
     let requested: HomeTurnIntent
     private let suppliedReceipt: Bool
+    let missingReceipt: Bool
     var standaloneExplanation: Bool { suppliedReceipt || requested.operation == .explanation }
     let writing: HomeWriting
     let draft: HomeAgentConversation.Turn?
@@ -97,11 +98,12 @@ struct HomeReplyPlan: Sendable {
         requested = turn
         let coverage = action.itemID == nil && turn.writing == .none ? intent.suppliedReceiptCoversQuestion(question) : nil
         suppliedReceipt = coverage == true
-        var candidate = coverage != nil ? (suppliedReceipt ? HomeOverviewPage(.general) : .receiptGuidance()) :
+        var candidate = coverage != nil ? HomeOverviewPage(.general) :
             state.homeOverviewPage(question: question, snapshot: snapshot, conversation: conversation,
                                    device: device, now: now, parsed: turn)
-        let verification = !suppliedReceipt && turn.needsOutcomeEvidence(for: candidate)
-        if verification && candidate.focus == .general { candidate = .receiptGuidance() }
+        var verification = coverage == false || (coverage == nil && turn.needsOutcomeEvidence(for: candidate))
+        missingReceipt = verification && candidate.focus == .general
+        if missingReceipt { candidate = .receiptGuidance() }
         // A short device answer completes the original request, but it
         // cannot revive an earlier draft or initiate a different action.
         // Only the now uniquely confirmed task may supply the evidence.
@@ -111,7 +113,8 @@ struct HomeReplyPlan: Sendable {
            turn.writing == .none {
             let source = conversation.turns[index].question
             let original = state.homeTurn(source, initial: index == 0)
-            writing = original.writing == .compose ? .compose : .none
+            verification = verification || original.needsOutcomeEvidence(for: candidate)
+            writing = !verification && original.writing == .compose ? .compose : .none
             modelQuestion = writing == .compose ? source : question
         } else {
             writing = verification || candidate.focus == .change || intent.subject.ambiguous ||

@@ -9,7 +9,7 @@ extension HomeTurnIntent {
               operation != .explanation, !request.subject.ambiguous else { return false }
         let line = request.language.text
         let result = request.verifiesExternalOutcome || request.checksDeliveryEvidence ||
-            line.contains(/\b(?:signed for|acknowledged|accepted|approved|rejected)\b|签收|已读/)
+            line.contains(/\b(?:signed for|acknowledge[d]?|accepted|approved|rejected|received)\b|签收|已读|收到/)
         if writing != .none {
             // Checking before composing differs from drafting a question
             // about receipt. A quoted passage is already outside the body.
@@ -97,6 +97,10 @@ extension HomeReplyPlan {
     }
 
     func answer(interpretation: String?, capacityExceeded: Bool = false) -> (text: String, isDraft: Bool) {
+        if missingReceipt {
+            return (chinese ? "我无法核实这项结果。请仅贴出对应回执中可公开的部分。" :
+                "I can’t verify that outcome. Please paste only the part of the matching receipt that’s safe to share.", false)
+        }
         if let missingSource {
             let hint: String
             switch missingSource.reason {
