@@ -230,6 +230,28 @@ extension BindingAuditTests {
         #expect(receipts.count == 1 && receipts.first?.1["binding"]?.uuid == turn.request.selection?.approved.first)
         let wire = try turn.plan(.reply, model: f.model).input.reviewableText()
         #expect(wire.contains("record-loans-2") && !wire.contains("record-loans-3"))
+        guard mode == .id else { return }
+        let saved = try turn.evidence()
+        let operations = try saved.checked(for: turn.request).operations
+        var complete = seed
+        try await complete.restore(saved, latest: live)
+        #expect(try complete.plan(.reply, model: f.model).input.reviewableText().contains("record-loans-2"))
+        // Old writers could save a valid operation receipt before ever
+        // opening the requested method, or before reading its appendix.
+        for omitGuide in [true, false] {
+            let used = turn.consulted.filter { use in
+                if case .skill(_, _, .supplement) = use { return false }
+                if case .skill(_, _, .entry) = use { return !omitGuide }
+                return true
+            }
+            let reads = operations.filter { $0.operation != .read_resource &&
+                (!omitGuide || $0.operation != .load_skill) }
+            let old = try VerifiedEvidence(turn.request, consulted: used, operations: reads)
+            var incomplete = seed
+            await #expect(throws: CheckpointError.self) { try await incomplete.restore(old, latest: live) }
+            #expect(!incomplete.items.contains { $0.text.contains("record-loans-2") })
+        }
+        #expect((await live()).agentReceipts(claim.run.id).count == 1)
     }
 }
 
