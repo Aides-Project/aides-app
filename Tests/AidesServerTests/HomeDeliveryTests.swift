@@ -15,7 +15,8 @@ struct HomeDeliveryTests {
             var row = try #require(data.records["events"]?.first { $0["id"] == .string("pinned") }?.objectValue)
             let format = DateFormatter()
             format.locale = Locale(identifier: "en_US_POSIX")
-            format.timeZone = try #require(TimeZone(identifier: zone))
+            let timeZone = try #require(TimeZone(identifier: zone))
+            format.timeZone = timeZone
             format.dateFormat = "yyyy-MM-dd"
             row["date"] = .string(format.string(from: date))
             format.dateFormat = "HH:mm"
