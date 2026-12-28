@@ -150,3 +150,69 @@ extension AgentScaleTests {
         #expect((await live()).agentReceipts(claim.run.id).count == 1)
     }
 }
+
+extension AgentScaleTests {
+    @Test(arguments: [
+        ("Read the first two rows of “Catalog 0”.", true),
+        ("Read the first two rows of “Catalog 1”.", false),
+        ("Read the first 1 row of “Catalog 0”.", false)
+    ])
+    func fittedQuotedTarget(_ amendment: String, _ reusable: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(2, enabled: 2, perPackage: 1, on: f, paged: true)
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        try await store.update { state in
+            let package = try #require(state.installed?.values.first { $0.manifest.id == "synthetic0" })
+            let id = try #require(state.bindings?.first { $0.component == package.storageKey }?.id)
+            let dataset = try #require(state.components.settings[id]?["dataset"]?.uuid)
+            state.components.datasets[dataset]?.records["rows"] = [
+                .object(["id": .string("a")]), .object(["id": .string("SECOND-R81")])]
+            state.revise()
+        }
+        let claim = try await chat.submit("Only read the first two rows of Catalog 0.")
+        let live: @Sendable () async -> ServerState = { await store.snapshot() }
+        let state = await live()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        _ = try turn.plan(.lookup, model: f.model)
+        let handle = try #require(turn.offers.first { $0.name.hasPrefix("Catalog 0 ·") }?.handle)
+        let command = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":2}}]}"#
+        _ = try await turn.evaluate(command, latest: live)
+        let saved = try turn.evidence()
+        let fitted = try turn.plan(.reply, model: f.model)
+        #expect(try fitted.input.reviewableText().contains("SECOND-R81"))
+        try await f.sendFollowUp(to: claim, mode: .steer, amendment)
+        let updated = await live()
+        let active = try #require(updated.context.requests[claim.run.id])
+        if reusable {
+            let refreshed = try fitted.incorporating(active.steering, model: f.model)
+            #expect(try refreshed.input.reviewableText().contains("SECOND-R81"))
+        } else {
+            #expect(throws: ApprovalExpired.self) { try fitted.incorporating(active.steering, model: f.model) }
+        }
+        _ = try turn.syncSteering(in: updated)
+        #expect(turn.items.contains { $0.text.contains("SECOND-R81") } == reusable)
+        var restored = try await TurnSession(active, latest: live, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, recovering: true, componentStore: store, componentHost: f.service.host)
+        try await restored.restore(saved, latest: live)
+        let steering = try restored.syncSteering(in: updated)
+        if restored.needsLookup {
+            _ = try restored.plan(.lookup, model: f.model)
+            #expect(!restored.offers.contains { $0.name.hasPrefix("Catalog 1 ·") })
+            if amendment.contains("Catalog 1") {
+                #expect(restored.offers.isEmpty)
+                if case .request = try restored.prepareLookup(model: f.model) {
+                    Issue.record("No approved target remains in both scopes")
+                }
+            }
+        }
+        try await restored.fallback(latest: live)
+        let reply = try restored.plan(.reply, model: f.model).incorporating(steering, model: f.model)
+        #expect(try reply.input.reviewableText().contains("SECOND-R81") == reusable)
+        #expect((await live()).agentReceipts(claim.run.id).count == 1)
+    }
+}
