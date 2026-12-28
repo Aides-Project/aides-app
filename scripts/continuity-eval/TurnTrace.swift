@@ -42,6 +42,7 @@ private struct TurnTrace: Encodable {
     let excludesHistory, referencePriorityObserved: Bool
     let turns: [Turn]
     let trims: [Trim]
+    var refit: Refit?
 
     init(_ start: FittedInput.Initial, frames: [Frame], model: ModelProfile, small: ModelProfile,
          history: ChatHistory, policy: DispatchPolicy, pin: ContextRequest, state: ServerState,
@@ -62,6 +63,10 @@ private struct TurnTrace: Encodable {
                 removedReferences: old.references.filter { new.references[$0.key] != $0.value }.values.sorted(),
                 addedReferences: new.references.filter { old.references[$0.key] != $0.value }.values.sorted())
         }
+
+        #if __COMPARE_REFIT__
+        refit = try Self.compare(start, history, policy, pin, state, offsets, first, last, small)
+        #endif
 
         let s = start.stages
         referencePriorityObserved = s.priorityReferences != nil
@@ -123,4 +128,115 @@ private struct TurnTrace: Encodable {
                         user: flags[i], assistant: flags[i + 1], messageGroupPriority: priority)
         }
     }
+}
+
+// CPU comparison only. Never retrieve, replace or authorize additional data.
+private extension TurnTrace {
+    struct Refit: Encodable {
+        let reason: String
+        var anchors = [Int](), paired = [Int](), background = [Int]()
+        var saved = [Int](), displaced = [Int]()
+        var steps = 0
+        var cost: Int?, bytes: Int?
+    }
+
+    #if __COMPARE_REFIT__
+    static func compare(_ start: FittedInput.Initial, _ history: ChatHistory, _ policy: DispatchPolicy,
+                        _ pin: ContextRequest, _ state: ServerState, _ offsets: [UUID: Int],
+                        _ first: Frame, _ last: Frame, _ small: ModelProfile) throws -> Refit {
+        let plan = policy.plan, input = plan.input, stages = start.stages
+        let budget = ContextBudget(model: small, purpose: .reply)
+        guard !budget.accommodates(input) else { return Refit(reason: "fits") }
+        guard policy.model.kind.isLocal, plan.purpose == .reply, plan.presentationOffer == nil,
+              plan.chartClarification == nil, plan.canvasInput == nil, !plan.projectDraftsAllowed,
+              plan.sideQuestionID == nil, plan.verifiedIDs.isEmpty, !plan.verifiedReport,
+              plan.steering.sequence == 0, plan.fittedReads == nil, plan.unresolved == 0,
+              !plan.trace.restricted, input.attachments.isEmpty, input.userUpdates.isEmpty,
+              pin.selection == nil, pin.queuedAfter == nil, pin.basis?.recall?.excludesHistory != true,
+              !history.previousUnavailable, !stages.queryContinues, !stages.queryHistorical,
+              !stages.queryChoice, stages.queryBytes <= 512 else { return Refit(reason: "guarded") }
+        let mirror = Mirror(reflecting: input)
+        let high = try #require(mirror.descendant("evidenceMessages") as? Set<UUID>)
+        let low = try #require(mirror.descendant("lowerPriorityTurns") as? Set<UUID>)
+        let citations = try #require(mirror.descendant("evidenceCitations") as? Set<String>)
+        let question = input.currentMessage.text
+        guard RecallPolicy.direct(question) == question, !TaskContext.startsScope(question) else {
+            return Refit(reason: "scope")
+        }
+        let topic = TaskContext.recentSubject(question)
+        guard topic.identifiers.count <= 1, topic.hasIdentifier || topic.searchTerms.count >= 2 else {
+            return Refit(reason: "weakTopic")
+        }
+        var blocked = Set(stages.deviceAction + stages.attachment + stages.restrictedReply)
+        blocked.formUnion(stages.echo + stages.derived + stages.blockedHistory)
+        let allowed = first.messages.subtracting(blocked)
+        var usable = [Int](), anchors = Set<Int>(), linked = Set<Int>()
+        var words = [Int: Set<String>]()
+        let transcript = start.transcript
+        for i in first.messages.sorted() where i.isMultiple(of: 2) {
+            let user = transcript[i], reply = transcript[i + 1]
+            guard allowed.contains(i), allowed.contains(i + 1),
+                  let pair = history.localPairs[user.id], pair.reply == reply.id,
+                  history.taskTurns.indices.contains(pair.slot), !pair.derived,
+                  pair.updatedUserText == nil, pair.updatedAssistantText == nil,
+                  history.keyed?.range.contains(i) != false,
+                  user.text.utf8.count <= 2048, RecallPolicy.direct(user.text) == user.text else { continue }
+            let terms = Set(HistoryQuery(user.text).searchTerms)
+            usable.append(i)
+            words[i] = terms
+            if topic.hasIdentifier ? topic.identifiers.isSubset(of: terms) : topic.strongTopic(in: terms) {
+                anchors.insert(i)
+            }
+        }
+        guard !anchors.isEmpty else { return Refit(reason: "noAnchor") }
+        let active = Set(usable)
+        for i in usable where i > 0 && active.contains(i - 2) {
+            let response = transcript[i], proposal = transcript[i - 1]
+            guard case .adopt? = DecisionResponse(response.text),
+                  TaskContext.adjacentResponse(proposal, reply: response),
+                  anchors.contains(i - 2) || anchors.contains(i) else { continue }
+            linked.formUnion([i - 2, i])
+        }
+        // Matching an assistant assertion alone cannot establish the topic.
+        let subject = Set(topic.searchTerms).union(anchors.flatMap { words[$0] ?? [] })
+        var background = Set<Int>()
+        let latest = first.messages.max().map { $0 - 1 }
+        for i in usable {
+            let user = transcript[i]
+            guard i != latest, !linked.contains(i), !anchors.contains(i), !high.contains(user.id),
+                  !high.contains(transcript[i + 1].id), !low.contains(user.id),
+                  let terms = words[i], !terms.isEmpty, terms.isDisjoint(with: subject),
+                  !TaskContext.startsScope(user.text), !TaskContext.amendment(user.text),
+                  !TaskContext.hasChoice(user.text), DecisionResponse(user.text) == nil else { continue }
+            background.insert(i)
+        }
+        var result = Refit(reason: background.isEmpty ? "noBackground" : "compared")
+        result.anchors = anchors.sorted()
+        result.paired = linked.sorted()
+        result.background = background.sorted()
+        guard !background.isEmpty else { return result }
+        let lower = low.union(background.map { transcript[$0].id })
+        let reordered = input.prioritizing(citations: citations, messages: high, lowerPriority: lower)
+        let wire = try input.reviewableText()
+        try #require(try reordered.reviewableText() == wire)
+        var trial = ContextPlan(purpose: plan.purpose, input: reordered, trace: plan.trace,
+                                dependencies: plan.dependencies)
+        while !budget.accommodates(trial.input) {
+            try #require(try trial.trimOptional())
+            result.steps += 1
+        }
+        let dispatch = DispatchPolicy(claim: policy.claim, model: policy.model, plan: trial, registry: policy.registry)
+        try dispatch.validate(state)
+        try dispatch.validateMaterial(state)
+        let actual = try Frame(trial, offsets: offsets, transcript: transcript)
+        try #require(actual.messages.isSubset(of: first.messages))
+        try #require(actual.references == last.references && actual.changedReferences == last.changedReferences)
+        try #require(try trial.input.inputBytes() == trial.trace.estimatedBytes)
+        result.saved = actual.messages.subtracting(last.messages).sorted()
+        result.displaced = last.messages.subtracting(actual.messages).sorted()
+        result.cost = actual.cost
+        result.bytes = actual.bytes
+        return result
+    }
+    #endif
 }

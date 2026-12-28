@@ -206,9 +206,12 @@ def export(args):
     src = (HERE / ("Planning.swift" if planning else "Export.swift")).read_text()
     materials = args.mode == "materials"
     if args.mode == "export":
+        if args.compare_refit:
+            args.turn_trace = True
         src = src.replace("__TURN_TRACE__", str(args.turn_trace).lower())
         if args.turn_trace:
             src = src.replace("// INCLUDE TURN TRACE", (HERE / "TurnTrace.swift").read_text())
+            src = src.replace("__COMPARE_REFIT__", str(args.compare_refit).lower())
         src = src.replace("__CAPTURE_INPUT__", str(args.capture_input).lower())
         src = src.replace("__INITIAL_WINDOW__", str(args.initial_window or "nil"))
         src = src.replace("__FITTED_HISTORY__", str(args.fitted_history).lower())
@@ -386,6 +389,8 @@ def main():
         x.add_argument("--cases", type=Path, required=mode == "materials",
                        default=HERE / ("plans.json" if mode == "plan" else "cases.json"))
         if mode == "export":
+            x.add_argument("--compare-refit", action="store_true",
+                           help="Compare two removal orders on one plan, with only --turn-trace diagnostics")
             x.add_argument("--turn-trace", action="store_true",
                            help="Write only paired history positions and trim steps, superseding --capture-input")
             x.add_argument("--capture-input", action="store_true",
