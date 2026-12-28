@@ -34,7 +34,11 @@ extension ServerState {
                     guard tasks.indices.contains(index), let offset = homeRunOffset(tasks[index].taskID),
                           let task = homeOverviewTask(at: offset, device: device, now: now),
                           task.reference == tasks[index] else { return .init(.choose) }
-                    rows.append(.init(item: nil, task: task))
+                    // A previously running task can now have a live review.
+                    // Use its current, visible Home item and pin that version.
+                    let review = task.status == .waiting ? items.first { $0.taskID == task.reference.taskID } : nil
+                    guard task.status != .waiting || review != nil else { return .init(.choose) }
+                    rows.append(.init(item: review, task: task))
                 }
             }
             var page = HomeOverviewPage(.detail, rows: rows)

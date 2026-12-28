@@ -5,6 +5,7 @@ import Foundation
 /// the identity and version travel with a turn. Offsets are disposable hints.
 struct HomeOverviewTask: Sendable {
     let reference: HomeAgentTaskReference
+    let authorization: String
     let offset: Int
     let status: WorkStatus
     let updated: Date
@@ -60,7 +61,7 @@ extension ServerState {
         guard let workspaceID, (try? requirePairedDevice(device)) != nil,
               let request = context.requests[run.id], request.scope.workspaceID == workspaceID,
               (try? requirePairedDevice(request.deviceID)) != nil,
-              (try? request.steering.validateDevices(in: self)) != nil,
+              (try? request.steering.validateDevices(in: self)) != nil, !request.steering.excludesHistory,
               request.sensitiveReply == nil, request.needsNewApproval != true,
               request.handoffDigest == nil, request.selection?.messageOnly != true,
               request.selection?.selectedOnly != true, request.selection?.workspaceSources?.isEmpty != false,
@@ -116,10 +117,27 @@ extension ServerState {
             scope.projectID?.uuidString ?? "", scope.areaID?.uuidString ?? "", review ?? "",
             title ?? "", project ?? "", area ?? "", origin ?? "", target ?? ""
         ]
-        guard let version = try? TaskBasis.fingerprint(proof) else { return nil }
+        // A queue claim, retry, changed title or new status can change the
+        // displayed version. None can convert a different request, viewer,
+        // device, scope or accepted context into a continuation of this task.
+        let access: [String] = [
+            workspaceID.uuidString, device.uuidString, run.id.uuidString, chat.id.uuidString,
+            run.inputMessageID.uuidString, run.inputDigest, request.deviceID.uuidString,
+            scope.projectID?.uuidString ?? "", scope.areaID?.uuidString ?? "",
+            request.deviceTurn?.host?.uuidString ?? "", request.deviceTurn?.target?.uuidString ?? "",
+            request.modelID.uuidString, request.connectionID?.uuidString ?? "",
+            String(request.credentialRevision ?? -1), String(request.cutoff), String(request.scope.revision),
+            String(contextVisibility?[run.inputMessageID] ?? -1),
+            request.basis?.originDigest ?? "", request.basis?.selectionDigest ?? "",
+            request.basis?.deviceDigest ?? "", run.operationSeal ?? "", run.editSeal ?? ""
+        ]
+        guard let version = try? TaskBasis.fingerprint(proof),
+              let authorization = try? TaskBasis.fingerprint(access + [request.steering.editStamp() ?? ""])
+        else { return nil }
         let pin = HomeAgentTaskReference(chatID: chat.id, taskID: run.id, messageID: run.inputMessageID,
                                          version: version)
-        return HomeOverviewTask(reference: pin, offset: offset, status: run.status, updated: run.updatedAt,
+        return HomeOverviewTask(reference: pin, authorization: authorization, offset: offset,
+                                status: run.status, updated: run.updatedAt,
                                 title: title, project: project, area: area, origin: origin, target: target)
     }
 }

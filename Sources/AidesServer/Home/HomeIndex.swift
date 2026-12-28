@@ -21,6 +21,9 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         var value: HomeAgentConversation
         var sources: Set<String> = []
         var lastWasDraft: Bool?
+        // Server-only authorization fingerprints keyed by the version shown
+        // when the answer was saved. No historical source bodies are copied.
+        var taskAccess: [String: String]?
     }
 
     let workspace: UUID
@@ -148,13 +151,19 @@ extension ServerState {
         ledger.following = ledger.following.filter { objects.contains($0.key) && $0.value > now }
         for end in ledger.following.values { consider(end) }
         ledger.entries = ledger.entries.filter { versions.contains($0.key) }
-        ledger.conversations.removeAll { record in
-            guard peers.contains(record.owner) else { return true }
-            let pins = record.value.turns.flatMap { $0.tasks ?? [] }
-            if !pins.isEmpty && !homeOverviewValid(pins, device: record.owner, now: now) { return true }
-            guard record.sources.isSubset(of: authorized[record.owner] ?? []) else { return true }
-            guard let version = record.value.itemVersion else { return false }
-            return authorized[record.owner]?.contains(version) != true
+        ledger.conversations = ledger.conversations.compactMap { stored in
+            let sources = authorized[stored.owner] ?? []
+            guard peers.contains(stored.owner), stored.sources.isSubset(of: sources),
+                  stored.value.itemVersion.map(sources.contains) ?? true,
+                  let current = homeOverviewHistory(stored, now: now) else { return nil }
+            // Migrate only legacy pins that still match their exact original
+            // version. Never infer a missing permission from a later status.
+            guard stored.taskAccess == nil, !current.isEmpty else { return stored }
+            var migrated = stored
+            var access: [String: String] = [:]
+            for task in current.values { access[task.reference.version] = task.authorization }
+            migrated.taskAccess = access
+            return migrated
         }
         ledger.nextCheck = wake
         if homeAgent != nil || !ledger.entries.isEmpty || wake != nil { homeAgent = ledger }
@@ -222,12 +231,14 @@ extension ServerState {
         result.items = projected.filter { ($0.snoozedUntil ?? .distantPast) <= now }
         result.snoozed = projected.filter { ($0.snoozedUntil ?? .distantPast) > now }
         let visible = Set(result.items.map(\.version))
+        let visibleTasks = Set(result.items.compactMap(\.taskID))
         result.conversations = ledger.conversations.compactMap { record in
             guard record.owner == device, record.sources.isSubset(of: visible),
                   record.value.itemVersion.map(visible.contains) ?? true else { return nil }
-            let pins = record.value.turns.flatMap { $0.tasks ?? [] }
-            guard pins.isEmpty || homeOverviewValid(pins, device: device, now: now) else { return nil }
-            return record.value
+            guard let current = homeOverviewHistory(record, now: now),
+                  current.values.allSatisfy({ $0.status != .waiting || visibleTasks.contains($0.reference.taskID) })
+            else { return nil }
+            return record.projecting(current)
         }
         return result
     }
