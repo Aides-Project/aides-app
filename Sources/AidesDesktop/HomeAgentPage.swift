@@ -128,7 +128,7 @@ struct HomeAgentPage: View {
                 Spacer()
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: shortWindow ? 12 : 18) {
                         if checking {
                             Color.clear.frame(height: contentHeight).accessibilityHidden(true)
                         } else if reading.history {
@@ -150,7 +150,8 @@ struct HomeAgentPage: View {
                     .scrollTargetLayout()
                     .frame(maxWidth: metrics.columnWidth, alignment: .leading)
                     .padding(.horizontal, 28)
-                    .padding(.vertical, shortWindow ? 12 : 24)
+                    .padding(.top, shortWindow ? 12 : 24)
+                    .padding(.bottom, 24)
                     .frame(maxWidth: .infinity)
                 }
                 .scrollPosition(checking ? .constant(reading.scroll.wrappedValue) : reading.scroll)
@@ -165,7 +166,7 @@ struct HomeAgentPage: View {
                     .padding(.horizontal, 28)
             }
             if !reading.history && !reading.managing && !shape.archived {
-                composer(snapshot)
+                composer(snapshot).padding(.top, 6)
             }
             if shape.quiet { Spacer() }
         }
@@ -474,40 +475,61 @@ struct HomeAgentPage: View {
                 }
                 .desktopUIFont(.callout)
             }
-            let hint = snapshot.modelAvailable ? L10n.text("Ask about this workspace…")
-                : L10n.text("Ask about task progress or pending approvals…")
-            ChatComposerInput(text: reading.text(for: destination),
-                              placeholder: !current ? L10n.text("Keep writing your draft…")
-                                 : selected ? L10n.text("Ask a follow-up…") : hint,
-                              fontSize: type.contentSize, send: { submit(destination) }, focus: focus)
-                .id(destination)
-                .frame(maxHeight: reading.draft.isEmpty ? type.contentSize * 1.5 : nil)
-                .padding(.vertical, 4).padding(.horizontal, 3)
-                .accessibilityIdentifier("home-agent-input")
+            let local = L10n.text("Processed locally on the workspace host")
+            let singleRow = shortWindow && snapshot.modelAvailable
             HStack(spacing: 10) {
-                Label {
-                    Text(snapshot.modelAvailable ? L10n.text("Processed locally on the workspace host")
-                         : L10n.text("No model · Workspace status only"))
-                        .fixedSize(horizontal: false, vertical: true)
-                } icon: { Image(systemName: "desktopcomputer") }
-                .desktopUIFont(.callout)
-                .foregroundStyle(palette.secondary.color)
-                if !snapshot.modelAvailable {
-                    Button(L10n.text("Choose model"), action: settings).desktopLink()
+                if singleRow {
+                    Image(systemName: "desktopcomputer")
+                        .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                        .accessibilityLabel(local).help(local)
                 }
-                Spacer(minLength: 2)
-                if sending { ProgressView().controlSize(.small) }
-                Button { submit(destination) } label: {
-                    Image(systemName: "paperplane.fill").desktopUIFont(.title3, weight: .semibold)
+                ChatComposerInput(text: reading.text(for: destination),
+                                  placeholder: prompt(snapshot, current: current),
+                                  fontSize: type.contentSize, send: { submit(destination) }, focus: focus)
+                    .id(destination)
+                    .frame(maxHeight: reading.draft.isEmpty ? type.contentSize * 1.4 : nil, alignment: .top)
+                    .padding(.vertical, shortWindow ? 0 : 4).padding(.horizontal, 3)
+                    .accessibilityIdentifier("home-agent-input")
+                if singleRow { sendControl(destination, allowed: allowed) }
+            }
+            if !singleRow {
+                HStack(spacing: 10) {
+                    Label {
+                        Text(snapshot.modelAvailable ? local : L10n.text("No model · Workspace status only"))
+                            .fixedSize(horizontal: false, vertical: true)
+                    } icon: { Image(systemName: "desktopcomputer") }
+                    .desktopUIFont(.callout)
+                    .foregroundStyle(palette.secondary.color)
+                    if !snapshot.modelAvailable {
+                        Button(L10n.text("Choose model"), action: settings).desktopLink()
+                    }
+                    Spacer(minLength: 2)
+                    sendControl(destination, allowed: allowed)
                 }
-                .buttonStyle(ChatSendButtonStyle())
-                .accessibilityLabel(L10n.text("Ask locally"))
-                .help(L10n.text("Ask locally"))
-                .accessibilityIdentifier("home-agent-send")
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(!allowed)
             }
         }
+    }
+
+    private func prompt(_ snapshot: HomeAgentSnapshot, current: Bool) -> String {
+        if !current { return L10n.text("Keep writing your draft…") }
+        if selected { return L10n.text("Ask a follow-up…") }
+        if !snapshot.modelAvailable {
+            return shortWindow ? L10n.text("Ask about task progress…") : L10n.text("Ask about task progress or pending approvals…")
+        }
+        return shortWindow ? L10n.text("Ask locally…") : L10n.text("Ask about this workspace…")
+    }
+
+    @ViewBuilder private func sendControl(_ destination: HomeAgentReading.Target, allowed: Bool) -> some View {
+        if sending { ProgressView().controlSize(.small) }
+        Button { submit(destination) } label: {
+            Image(systemName: "paperplane.fill").desktopUIFont(.title3, weight: .semibold)
+        }
+        .buttonStyle(ChatSendButtonStyle())
+        .accessibilityLabel(L10n.text("Ask locally"))
+        .help(L10n.text("Ask locally"))
+        .accessibilityIdentifier("home-agent-send")
+        .keyboardShortcut(.return, modifiers: .command)
+        .disabled(!allowed)
     }
 }
 
