@@ -67,7 +67,7 @@ struct HomeRevocationTests {
             #expect(try await f.service.homeSnapshot(f.owner).conversations.isEmpty)
         } else {
             let text = try await plan.generate(using: inference, model: model, store: store)
-            #expect(text == "Generated reply")
+            #expect(text.text == "Generated reply")
             #expect(!cancelled.withLock { $0 })
         }
         #expect(called.withLock { $0 } == 1)

@@ -11,8 +11,15 @@ enum HomeReplyHistory {
                 "换个话题", "另一个问题", "新问题", "不接着上面", "换个问题"].contains(where: line.hasPrefix)
     }
 
+    static func needsWholeThread(_ question: String) -> Bool {
+        let line = question.lowercased()
+        return ["first answer", "first question", "first message", "beginning", "original request", "all previous", "everything above", "earliest",
+                "最初", "最早", "第一", "开头", "全部", "所有"].contains(where: line.contains)
+    }
+
     static func dependsOnEarlierTurns(_ question: String) -> Bool {
         if freshTopic(question) { return false }
+        if needsWholeThread(question) { return true }
         let line = question.lowercased()
         if ["之前", "刚才", "前面", "先前", "上面", "上述", "上次", "上一", "上回", "最初", "第一",
             "原来", "前者", "后者", "接着", "继续", "照旧", "沿用", "那个", "它", "这些", "那些",

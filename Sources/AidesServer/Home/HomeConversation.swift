@@ -17,6 +17,7 @@ struct HomeReplyPlan: Sendable {
     let chinese: Bool
     let writing: HomeWriting
     let draft: HomeAgentConversation.Turn?
+    let generalTail: Int
 
     init(_ action: HomeAgentAction, in state: ServerState, device: UUID, now: Date) throws {
         let ledger = try state.homeLedger(action, device: device)
@@ -30,6 +31,7 @@ struct HomeReplyPlan: Sendable {
         model = HomeInference.profile(ledger.settings.modelID, in: state.app)
         let snapshot = try state.homeSnapshot(for: device, now: now, conversationID: id)
         let prior = ledger.conversations.first(where: { $0.value.id == id })
+        generalTail = min(6, max(0, prior?.generalTail ?? 0))
         if let prior {
             guard prior.owner == device, !prior.value.archived, prior.value.itemID == action.itemID,
                   prior.value.itemVersion == action.version,
@@ -86,7 +88,7 @@ struct HomeReplyPlan: Sendable {
     func check(_ state: ServerState, now: Date) throws {
         let current = try Self(action, in: state, device: device, now: now)
         guard current.settingsVersion == settingsVersion, current.sourceEpochs == sourceEpochs,
-              current.draft == draft, current.conversation == conversation,
+              current.draft == draft, current.generalTail == generalTail, current.conversation == conversation,
               current.model?.id == model?.id, current.model?.model == model?.model,
               current.page.focus == page.focus, current.page.hasMore == page.hasMore,
               current.page.rows.map({ $0.task?.authorization }) == page.rows.map({ $0.task?.authorization }),
@@ -98,9 +100,9 @@ struct HomeReplyPlan: Sendable {
     /// Observe source commits only while a local reply is in flight. Dispatch
     /// validation covers a write before registration, and save() covers the
     /// race between the last generated token and the actual workspace commit.
-    func generate(using inference: HomeInference, model: ModelProfile, store: StateStore<ServerState>) async throws -> String {
+    func generate(using inference: HomeInference, model: ModelProfile, store: StateStore<ServerState>) async throws -> HomeInference.Answer {
         try await store.observingWrites { writes in
-            try await withThrowingTaskGroup(of: String.self) { group in
+            try await withThrowingTaskGroup(of: HomeInference.Answer.self) { group in
                 group.addTask {
                     for await _ in writes {
                         try Task.checkCancellation()
@@ -114,7 +116,7 @@ struct HomeReplyPlan: Sendable {
                         language: action.language ?? "en", drafting: writing != .none) {
                         try await check(store.snapshot(), now: .now)
                     }
-                    return response.text
+                    return response
                 }
                 defer { group.cancelAll() }
                 guard let result = try await group.next() else { throw CancellationError() }
@@ -124,7 +126,8 @@ struct HomeReplyPlan: Sendable {
         }
     }
 
-    func save(_ answer: String, in state: inout ServerState, now: Date, isDraft: Bool = false) throws {
+    func save(_ answer: String, in state: inout ServerState, now: Date, isDraft: Bool = false,
+              generated: HomeInference.Answer? = nil) throws {
         try check(state, now: now)
         var ledger = try state.homeLedger(action, device: device)
         var record = HomeAgentLedger.Conversation(owner: device, value: conversation)
@@ -148,6 +151,11 @@ struct HomeReplyPlan: Sendable {
             record.sources.formUnion(versions)
         }
         record.lastWasDraft = isDraft ? true : nil
+        record.generalTail = nil
+        if page.focus == .general, writing == .none, let generated, generated.text.trimmingCharacters(in: .whitespacesAndNewlines) == answer {
+            record.generalTail = min(6, generated.retained + 1)
+            turn.omittedHistory = generated.omitted > 0 ? true : nil
+        }
         record.value.turns.append(turn)
         ledger.conversations.insert(record, at: 0)
         if let version = action.version { ledger.entries[version]?.read = true }
@@ -159,7 +167,7 @@ struct HomeReplyPlan: Sendable {
 extension AidesService {
     func homeReply(_ action: HomeAgentAction, device: UUID, now: Date) async throws -> HomeAgentSnapshot {
         let plan = try await HomeReplyPlan(action, in: store.snapshot(), device: device, now: now)
-        var interpretation: String?
+        var interpretation: HomeInference.Answer?
         if let model = plan.model, plan.supportsGeneration {
             await homeCoordinator.interrupt()
             do {
@@ -177,8 +185,8 @@ extension AidesService {
             } catch is MLXRuntimeError {}
         }
         try Task.checkCancellation()
-        let result = plan.answer(interpretation: interpretation)
-        try await store.commitHomeReply(plan, text: result.text, isDraft: result.isDraft, now: now)
+        let result = plan.answer(interpretation: interpretation?.text)
+        try await store.commitHomeReply(plan, text: result.text, isDraft: result.isDraft, generated: interpretation, now: now)
         return try await homeSnapshot(device, now: max(now, .now))
     }
 }

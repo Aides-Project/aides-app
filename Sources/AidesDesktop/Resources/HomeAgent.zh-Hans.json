@@ -1,4 +1,5 @@
 {
+  "Some earlier messages didn’t fit. Include any needed details in your next question.": "本次回答未引用较早的部分消息。若有必要条件，请在追问时补充。",
   "The host model is busy. Your question is still here. Try again shortly.": "主机上的模型正忙，问题已保留。请稍后重试。",
   "The host model took too long. Your question is still here. Try again.": "主机上的模型响应超时，问题已保留。请重试。",
   "Home Agent": "主页助手",

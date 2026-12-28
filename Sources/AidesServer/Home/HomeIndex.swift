@@ -28,6 +28,10 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         var value: HomeAgentConversation
         var sources: Set<String> = []
         var lastWasDraft: Bool?
+        // Number of consecutive, successfully generated general turns.
+        // Unknown legacy responses, status rows and local fallbacks cannot
+        // become active model history by reopening this conversation.
+        var generalTail: Int?
         // Server-only authorization fingerprints keyed by the version shown
         // when the answer was saved. No historical source bodies are copied.
         var taskAccess: [String: String]?

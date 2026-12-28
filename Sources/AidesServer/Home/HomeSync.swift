@@ -24,10 +24,11 @@ extension StateStore where State == ServerState {
         }
     }
 
-    func commitHomeReply(_ plan: HomeReplyPlan, text: String, isDraft: Bool, now: Date) throws {
+    func commitHomeReply(_ plan: HomeReplyPlan, text: String, isDraft: Bool,
+                         generated: HomeInference.Answer?, now: Date) throws {
         try updateHomeLedger { state in
             try Task.checkCancellation()
-            try plan.save(text, in: &state, now: max(now, .now), isDraft: isDraft)
+            try plan.save(text, in: &state, now: max(now, .now), isDraft: isDraft, generated: generated)
         }
     }
 

@@ -77,6 +77,7 @@ package struct HomeAgentConversation: Codable, Equatable, Sendable, Identifiable
         /// A display hint resolved by the host at read time. These are
         /// historical status rows, never authority to open an old revision.
         package var updatedTaskIDs: Set<UUID>?
+        package var omittedHistory: Bool?
         package init(question: String, answer: String) {
             self.question = question
             self.answer = answer

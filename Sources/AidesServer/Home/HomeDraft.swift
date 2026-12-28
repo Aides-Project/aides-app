@@ -25,7 +25,7 @@ enum HomeWriting: Sendable {
 
 extension HomeReplyPlan {
     var supportsGeneration: Bool {
-        guard page.focus != .change && page.focus != .choose else { return false }
+        guard page.focus != .change && page.focus != .choose && !missingPrior else { return false }
         switch writing {
         case .none: return page.canAskModel(for: question)
         case .compose: return true
@@ -37,7 +37,7 @@ extension HomeReplyPlan {
         if let draft { return [(draft.question, draft.answer)] }
         guard page.focus == .general, writing == .none else { return [] }
         var history: [(String, String)] = []
-        for turn in conversation.turns.suffix(6).reversed() {
+        for turn in conversation.turns.suffix(generalTail).reversed() {
             guard turn.tasks == nil, turn.itemVersions == nil,
                   HomeWriting(question: turn.question) == .none,
                   HomeOverviewQuery(turn.question).focus == .general else { break }
@@ -46,7 +46,18 @@ extension HomeReplyPlan {
         return history
     }
 
+    var missingPrior: Bool {
+        guard page.focus == .general, writing == .none, !conversation.turns.isEmpty,
+              HomeReplyHistory.dependsOnEarlierTurns(question) else { return false }
+        return modelHistory.isEmpty || (generalTail < conversation.turns.count &&
+            HomeReplyHistory.needsWholeThread(question))
+    }
+
     func answer(interpretation: String?) -> (text: String, isDraft: Bool) {
+        if missingPrior {
+            return (chinese ? "我没法核实你指的前文。请把需要沿用的条件或原句贴到本轮。" :
+                "I can’t verify the earlier context you mean. Please include the relevant condition or wording here.", false)
+        }
         guard writing != .none, page.focus != .change, page.focus != .choose else {
             return (page.answer(chinese: chinese, interpretation: interpretation), false)
         }

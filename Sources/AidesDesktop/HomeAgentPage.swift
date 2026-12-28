@@ -454,6 +454,13 @@ struct HomeAgentPage: View {
                         .foregroundStyle(palette.secondary.color)
                         .accessibilityIdentifier("home-agent-earlier-reply")
                 }
+                if turn.omittedHistory == true {
+                    Text(L10n.text("Some earlier messages didn’t fit. Include any needed details in your next question."))
+                        .desktopUIFont(.callout)
+                        .foregroundStyle(palette.secondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("home-agent-history-limit")
+                }
                 Text(verbatim: turn.answer)
                     .desktopContentFont()
                     .lineSpacing(ChatReadingMetrics.extraLineSpacing(font: .systemFont(ofSize: metrics.bodySize),
