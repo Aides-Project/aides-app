@@ -25,6 +25,18 @@ struct ShortReplyEchoTests {
                  followUp: "Just the name from your previous answer.", answer: "The name is Zia.", name: "Zia"),
         Exchange(request: "Pick a workshop alias.", suggestion: "The workshop alias is Nia.",
                  followUp: "What workshop alias did you suggest?", answer: "Nia.", name: "Nia"),
+        Exchange(request: "请给手工课取个雅号。", suggestion: "照影", followUp: "只写你选的那个雅号。",
+                 answer: "照影。", name: "照影"),
+        Exchange(request: "给我一个笔名。", suggestion: "云竹。", followUp: "把前面的那个词单独列出来。",
+                 answer: "云竹", name: "云竹"),
+        Exchange(request: "Choose a pet name.", suggestion: "Pip.", followUp: "Give me that one alone.",
+                 answer: "Pip", name: "Pip"),
+        Exchange(request: "Suggest a winter issue title.", suggestion: "Snow", followUp: "Give me the winter issue title only.",
+                 answer: "Snow.", name: "Snow"),
+        Exchange(request: "给手工课起个名字。", suggestion: "照影", followUp: "给另一门手工课起个名字。",
+                 answer: "照影。", name: "照影", independent: true),
+        Exchange(request: "Pick a name for a new puppy.", suggestion: "May", followUp: "Give me the fifth month in English.",
+                 answer: "May", name: "May", independent: true),
         Exchange(request: "给校刊起个名字。", suggestion: "晴岚", followUp: "另一本画册叫晴岚，只给画册名。",
                  answer: "晴岚", name: "晴岚", independent: true),
         Exchange(request: "Suggest a pen name.", suggestion: "May.", followUp: "Which month follows April?",
@@ -62,13 +74,14 @@ struct ShortReplyEchoTests {
         #expect(try final.plan.input.reviewableText().contains(sample.name) == sample.independent)
     }
 
-    @Test(arguments: [false, true])
-    func legacySameFieldReplyWithoutCopyMetadata(excluded: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func legacySameFieldReplyWithoutCopyMetadata(excluded: Bool, proposal: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
-        let first = try await chat.reply("录音棚的夜班负责人是若岚。", answer: "好的。")
-        let claim = try await chat.submit("录音棚的夜班负责人是谁？", peer: true)
+        let first = proposal ? try await chat.reply("给夜班组员想一个代称。", answer: "若岚")
+                             : try await chat.reply("录音棚的夜班负责人是若岚。", answer: "好的。")
+        let claim = try await chat.submit(proposal ? "仅写你给的那个代称。" : "录音棚的夜班负责人是谁？", peer: true)
         let plan = try await chat.plan(claim)
         try #require(plan.input.history.contains { $0.sourceMessageID == first.claim.origin })
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
