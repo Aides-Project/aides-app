@@ -200,13 +200,12 @@ extension ContextRequest {
             selection?.selectedOnly != true && selection?.skill == nil && selection?.workspaceSources?.isEmpty != false)) &&
             projectWork == nil && editIntent == nil && work.handoffID == nil && sensitiveReply == nil &&
             state.pendingChatAttachments?[taskID] == nil
-        if fileLookup, local, !work.approvedCloud, selection == nil {
-            intent.chooseLocalTitle(in:message.text)
-        }
+        let quotedChoice = fileLookup && intent.chooseLocalTitle(in:message.text,
+            eligible:local && !work.approvedCloud && selection == nil)
         // A library copy with a matching name cannot replace a required
         // selection or attachment that was never supplied.
         let requestedRecall: RecallPolicy = temporary == nil ? RecallPolicy(message.text) : .selectedOnly
-        let literal = fileLookup && requestedRecall != .selectedOnly &&
+        let literal = fileLookup && (requestedRecall != .selectedOnly || quotedChoice) &&
             (intent.conflictingNames || !intent.filenames.isEmpty)
         var lookup = LookupScope(instruction, limitedToNames:literal,
                                  selectedMethod:selection?.skill != nil, selectedOnly:selection?.selectedOnly == true,

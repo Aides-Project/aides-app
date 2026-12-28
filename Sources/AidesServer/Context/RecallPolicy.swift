@@ -208,34 +208,49 @@ struct LookupIntent {
     /// A current user can choose one of two literal reads in the same
     /// message. Treat the pair as labels only: no general instruction
     /// evaluation, no prior turns, no connector access and no other actions.
-    mutating func chooseLocalTitle(in original: String) {
-        guard filenames.isEmpty, !documents, !methods, !suspended, !supplied,
-              original.utf8.count <= 512, original.contains("."),
-              original.range(of:#"执行|\b(?:execute|carry out)\b"#,options:[.caseInsensitive,.regularExpression]) != nil,
-              let quotes = try? NSRegularExpression(pattern:RecallPolicy.quotePattern) else { return }
+    mutating func chooseLocalTitle(in original: String, eligible: Bool) -> Bool {
+        guard filenames.isEmpty, !suspended, original.contains("."),
+              original.contains(where: { "“‘「『《\"'\u{60}".contains($0) }),
+              let quotes = try? NSRegularExpression(pattern:RecallPolicy.quotePattern) else { return false }
         let text = original.lowercased()
         let pair = quotes.matches(in:text,range:NSRange(text.startIndex...,in:text)).compactMap { Range($0.range,in:text) }
-        guard pair.count == 2 else { return }
+        guard pair.count >= 2, pair.contains(where: { text[$0].contains(".") }) else { return false }
+        let outer = RecallPolicy.direct(text)
+        let execute = #"执行|\b(?:execute|carry out)\b"#
+        let action = "(?:\(Self.read)|\(Self.examine)|\(execute))"
+        guard outer.contains(/第[一二三\d]|[前后](?:一个|者)|\b(?:first|second|third|former|latter)\b/),
+              outer.range(of:action,options:.regularExpression) != nil else { return false }
+        // An unresolved reference must not become a generic document
+        // search. Only a local, self-contained choice can lift this stop.
+        suspended = true
+        guard eligible, !supplied, excluded.isEmpty, original.utf8.count <= 512, pair.count == 2 else { return false }
         let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn:"，,。.：:；;"))
         let intro = text[..<pair[0].lowerBound].trimmingCharacters(in:trim)
         let join = text[pair[0].upperBound..<pair[1].lowerBound].trimmingCharacters(in:trim)
         let choice = text[pair[1].upperBound...].trimmingCharacters(in:trim)
-        guard intro.isEmpty || intro.wholeMatch(of:/(?:here are )?two requests|两条请求/) != nil,
-              join.wholeMatch(of:/和|与|、|and/) != nil,
-              choice.wholeMatch(of:/(?:这两[句条])?(?:请)?[只仅]执行(?:前者|后者|前一个|后一个|第[一二][个条项])|(?:please )?(?:execute|carry out) only the (?:first|second)(?: one)?/) != nil else { return }
+        guard intro.isEmpty || intro.wholeMatch(of:/(?:here are )?two (?:requests|instructions|files)|(?:下面是)?两(?:条(?:请求|指令)|[个份]文件)是?/) != nil,
+              join.isEmpty || join.wholeMatch(of:/和|与|、|and|or/) != nil,
+              let verb = choice.range(of:"^(?:这两[句条])?" + Self.lead + action,options:.regularExpression)
+        else { return false }
+        let target = choice[verb.upperBound...].trimmingCharacters(in:.whitespaces)
+        guard target.wholeMatch(of:/(?:[前后](?:者|一个)|第[一二][个条项句份])(?:文件|文档|指令)?(?:即可)?|(?:only )?(?:the )?(?:first|second|former|latter)(?: (?:one|request|instruction|file|document))?(?: only)?/) != nil else { return false }
+        let needsCommand = choice[verb].range(of:execute,options:.regularExpression) != nil
         let titles = pair.compactMap { range -> (String, String)? in
-            guard "“‘「『\"'".contains(text[range.lowerBound]) else { return nil }
+            guard "“‘「『《\"'".contains(text[range.lowerBound]) else { return nil }
             let value = text[range].dropFirst().dropLast().trimmingCharacters(in:.whitespaces)
             let body = value.last.map { ".。".contains($0) } == true ? String(value.dropLast()) : value
-            guard let verb = body.range(of:#"^(?:请|please )?(?:打开|阅读|查阅|读取?|open |read )\s*"#,options:.regularExpression),
-                  let title = body[verb.upperBound...].wholeMatch(of:/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-z][a-z0-9]{0,9}/)
+            let request = body.range(of:#"^(?:请|please )?(?:打开|阅读|查[阅看]|读取?|open |read )\s*"#,options:.regularExpression)
+            guard request != nil || !needsCommand,
+                  let title = body[(request?.upperBound ?? body.startIndex)...].wholeMatch(of:/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-z][a-z0-9]{0,9}/)
             else { return nil }
             return (String(title.output),body)
         }
-        guard titles.count == 2, titles[0].0 != titles[1].0 else { return }
-        let index = choice.contains(/前|第一|first/) ? 0 : 1
+        guard titles.count == 2, titles[0].0 != titles[1].0 else { return false }
+        let index = target.contains(/前|第一|first|former/) ? 0 : 1
+        suspended = false
         filenames = [titles[index].0]
         unsplitNames = [titles[index].1]
+        return true
     }
 
     /// Keep literal addresses separate from the title search. A later clause
@@ -609,7 +624,8 @@ enum LookupScope: String, Codable, Sendable {
         else if !read && vetoedSource && !methods && (selectedMethod || has(text,#"指南|方法|\b(?:guide|method)\b"#)) {
             self = .noTools
         }
-        else if !files && !methods, direct != original || vetoedSource, selectedOnly || timeLimitedMaterial || RecallPolicy(original) == .selectedOnly {
+        else if !files && !methods && !limitedToNames, direct != original || vetoedSource,
+                selectedOnly || timeLimitedMaterial || RecallPolicy(original) == .selectedOnly {
             // A quotation or an exclusion of other sources must not turn
             // the one permitted attachment into a conflicting source.
             self = .noDiscovery
