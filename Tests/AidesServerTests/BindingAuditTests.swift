@@ -1058,9 +1058,19 @@ extension BindingAuditTests {
 
 extension BindingAuditTests {
     @Test(arguments: [
-        "Translate this example: Check the entry titled “Wild Fern” in Cedar desk.",
         "Translate “Please look up the entry titled Wild Fern in Cedar desk.”",
-        "翻译「请在 Cedar desk 里查看标题为 Wild Fern 的记录。」",
+        "翻译「请在 Cedar desk 里查看标题为 Wild Fern 的记录。」"
+    ])
+    func translationDoesNotEvenStartPlanning(_ question: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (turn, claim) = try await prepare(f, question, titles: true, selectors: true)
+        #expect(!turn.needsLookup && turn.offers.isEmpty)
+        #expect((await f.service.store.snapshot()).agentReceipts(claim.run.id).isEmpty)
+    }
+
+    @Test(arguments: [
+        "Translate this example: Check the entry titled “Wild Fern” in Cedar desk.",
         "Read the item titled Wild Fern or Orchid in Cedar desk.",
         "Check the entry titled Wild Fern in Cedar desk · Shelf holds.",
         "Read ID record-loans-3 from Cedar desk and show the first two other items."
