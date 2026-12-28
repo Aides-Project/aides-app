@@ -163,7 +163,10 @@ extension TurnSession {
                         }
                     }
                 }
-                if !gap { task.retainDecisions(question, in: history, recent: recentIDs, ranked: ranked) }
+                if !gap {
+                    task.retainDecisions(question, in: history, recent: recentIDs, ranked: ranked)
+                    if key == nil { task.retainLaterDecision(question, in: history, recent: recentIDs) }
+                }
                 retained = task.retained
                 dependencies.decisionGroup = task.decisionGroup
                 if !gap, recent.count >= 4, task.quotes.isEmpty, ranked.isEmpty {

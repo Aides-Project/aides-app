@@ -179,6 +179,53 @@ extension TaskContext {
         suppressed.formUnion(ids)
     }
 
+    /// Protecting an earlier proposal must not crowd out a later user
+    /// correction. Only change fit priority within the admitted transcript.
+    mutating func retainLaterDecision(_ question: String, in history: ChatHistory, recent: Set<UUID>) {
+        guard !clarify, !suppressed.isEmpty, question.utf8.count <= 1024,
+              !Self.startsScope(question), !Self.historical(question) else { return }
+        let selected = retained.union(quotes.map(\.original.id))
+        let turns = history.taskTurns
+        let anchors = selected.compactMap { id -> Int? in
+            guard let pair = history.localPairs[id], pair.reply == id, turns.indices.contains(pair.slot),
+                  turns.indices.contains(pair.slot + 1), selected.contains(turns[pair.slot][0].id),
+                  selected.contains(turns[pair.slot + 1][0].id) else { return nil }
+            return pair.slot
+        }
+        guard let root = anchors.max(), root + 2 < turns.endIndex,
+              let request = history.original(forSelectedReply: turns[root][1].id) else { return }
+        let subject = Self.recentSubject(question)
+        var asked = [String](), offered = [String]()
+        _ = subject.score(RecallPolicy.direct(request.text), matches: &asked)
+        _ = subject.score(RecallPolicy.direct(turns[root][1].text), matches: &offered)
+        let theme = Set(asked).intersection(offered).intersection(subject.searchTerms)
+        guard subject.strongTopic(in: theme) else { return }
+
+        for i in turns.suffix(Self.nearbyTurns).indices.reversed() where i > root + 1 {
+            let edit = turns[i][0], answer = turns[i][1]
+            guard recent.contains(edit.id), recent.contains(answer.id),
+                  edit.text.utf8.count <= 512, !edit.text.contains(/[?？]/) else { continue }
+            var hits = [String]()
+            _ = subject.score(edit.text, matches: &hits)
+            guard theme.isSubset(of: hits), RecallPolicy.direct(edit.text) == edit.text else { continue }
+            var extra: Set<UUID> = [edit.id]
+            if turns.indices.contains(i + 1) {
+                let reply = turns[i + 1][0]
+                if Self.revisitsEdit(edit.text, reply.text) || DecisionResponse(reply.text) != nil {
+                    guard recent.contains(reply.id), Self.adjacentResponse(answer, reply: reply, allowingRollback: true),
+                          let index = history.order[answer.id], history.order[reply.id] == index + 1 else { return }
+                    extra.insert(reply.id)
+                }
+            }
+            retained.formUnion(extra)
+            if !recent.contains(request.id) {
+                decisionGroup.formUnion([request.id, turns[root][1].id, turns[root + 1][0].id])
+                decisionGroup.formUnion(extra)
+            }
+            return
+        }
+    }
+
     /// Prepare only a fallback for the *same* checked recent turns. The
     /// fitter may use it if it had to remove the entire protected group.
     func compactEvidence(_ question: String, in history: ChatHistory, recent: Set<UUID>,
