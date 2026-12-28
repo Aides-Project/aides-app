@@ -259,12 +259,15 @@ struct LookupIntent {
         guard target.wholeMatch(of:/(?:[前后](?:者|一[个句条项])|第[一二12][个条项句份])(?:文件|文档|指令|请求|引文)?(?:即可)?|(?:(?:only|just) )?(?:the )?(?:first|second|former|latter)(?: (?:quoted )?(?:one|request|instruction|sentence|quote|file|document))?(?: only)?/) != nil else { return false }
         // Reading a quoted sentence is not consent to act on it.
         if !needsCommand, after.isEmpty || target.contains(/请求|指令|句|引文|request|instruction|sentence|quote/) { return false }
+        let namesFile = target.contains(/文件|文档|\b(?:file|document)\b/)
         let titles = pair.compactMap { range -> (String, String)? in
             guard "“‘「『《\"'".contains(text[range.lowerBound]) else { return nil }
             let value = text[range].dropFirst().dropLast().trimmingCharacters(in:.whitespaces)
             let body = value.last.map { ".。".contains($0) } == true ? String(value.dropLast()) : value
             let request = body.range(of:#"^(?:请|please )?(?:打开|阅读|查[阅看]|读取?|open |read )\s*"#,options:.regularExpression)
-            guard request != nil || !needsCommand,
+            // A bare "read the latter" can select a title. For a quoted
+            // instruction require explicit execution or the file as object.
+            guard request == nil ? !needsCommand : (needsCommand || namesFile),
                   let title = body[(request?.upperBound ?? body.startIndex)...].wholeMatch(of:/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-z][a-z0-9]{0,9}/)
             else { return nil }
             return (String(title.output),body)
