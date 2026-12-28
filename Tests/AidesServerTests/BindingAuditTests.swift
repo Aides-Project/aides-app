@@ -73,18 +73,41 @@ struct BindingAuditTests {
 
     @Test(arguments: ["the first 2", "2"], ["loans", "holds"])
     func exclusiveOperationWithinAccount(_ count: String, _ key: String) async throws {
+        try await checkOperation("Read \(count) rows of Cedar desk · Shelf \(key) only.", key, guided: false)
+    }
+
+    @Test(arguments: ["loans", "holds"])
+    func exclusiveOperationAfterGuide(_ key: String) async throws {
+        try await checkOperation("Use desk-audit to read the first 2 rows of Cedar desk · Shelf \(key) only.", key, guided: true)
+    }
+
+    private func checkOperation(_ ask: String, _ key: String, guided: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let (seed, claim) = try await prepare(f, "Read \(count) rows of Cedar desk · Shelf \(key) only.", siblings: true)
+        let (seed, claim) = try await prepare(f, ask, siblings: true)
         var turn = seed
         let store = f.service.store
         let live: @Sendable () async -> ServerState = { await store.snapshot() }
         let chosen = try #require(turn.catalog.operations.first { $0.id == key })
         let sibling = try #require(turn.catalog.operations.first { $0.id != key })
         try #require(chosen.binding.id == sibling.binding.id && chosen.explicit && sibling.explicit)
+        if guided {
+            for op in ["load_skill", "read_resource"] {
+                _ = try turn.plan(.lookup, model: f.model)
+                #expect(!turn.offers.contains { $0.op == "read_operation" })
+                let step = try #require(turn.offers.first { $0.op == op })
+                let input = #"{"requests":[{"op":"\#(op)","handle":"\#(step.handle)"}]}"#
+                _ = try await turn.evaluate(input, latest: live)
+            }
+            #expect((await live()).agentReceipts(claim.run.id).isEmpty)
+        }
         guard case .request(let plan) = try turn.prepareLookup(model: f.model) else {
             Issue.record("The named list is available")
             return
+        }
+        if guided {
+            let visible = try plan.input.reviewableText()
+            #expect(visible.contains("Guide V-76") && visible.contains("Reference K-51"))
         }
         let handle = try #require(turn.offers.first { $0.handle.hasPrefix(chosen.handle + "-") }?.handle)
         let other = turn.offers.first { $0.handle.hasPrefix(sibling.handle + "-") }
@@ -96,7 +119,7 @@ struct BindingAuditTests {
         #expect((await live()).agentReceipts(claim.run.id).isEmpty)
         let hit = try await turn.evaluate(page(handle, 2), latest: live)
         #expect(hit.missing == 0 && !turn.pendingPage)
-        let reads = try turn.evidence().checked(for: turn.request).operations
+        let reads = try turn.evidence().checked(for: turn.request).operations.filter { $0.operation == .read_operation }
         #expect(reads.count == 1 && reads.first?.target == chosen.location)
         let rows = (await live()).agentReceipts(claim.run.id).map(\.1)
         #expect(rows.count == 1 && rows.first?["actionKey"]?.text == reads.first?.fingerprint)
