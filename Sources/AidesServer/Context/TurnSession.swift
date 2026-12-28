@@ -970,27 +970,23 @@ struct TurnSession: Sendable {
     // A complete correction can replace one selector, never a grant. Both
     // ends must already be exact local reads on the one selected account.
     private func correctsList(_ old: ReadConditions, with new: ReadConditions) -> Bool {
-        // An ID-only correction can keep a loaded method, never swap
-        // its list, remove a limit or grant a different operation.
-        if local, !usedWorkspace, new.replacesKey, !old.forbidden, !new.forbidden,
-           !old.prior, !new.prior, !old.method, !new.method,
-           request.projectWork == nil, request.editIntent == nil, request.sensitiveReply == nil,
-           old.recordRestriction?.singleID == true, new.recordRestriction?.singleID == true,
-           let target = old.recordRestriction?.target, new.recordRestriction?.target == target,
-           old.scope == [target.id], new.scope == old.scope,
-           let op = try? catalog.operation(target), catalog.unambiguous(op), op.effects == "read", !op.mutatingAction,
-           !op.privateTurn, op.revision != nil, ReadConditions.pagedList(op) {
-            return true
-        }
-        guard local, !usedWorkspace, loaded.isEmpty, selection?.skill == nil,
+        guard local, !usedWorkspace,
               request.projectWork == nil, request.editIntent == nil, request.sensitiveReply == nil,
               !old.forbidden, !new.forbidden, !old.method, !new.method, !old.prior, !new.prior,
               let from = old.recordRestriction?.target ?? old.addressedPage,
               let to = new.recordRestriction?.target ?? new.addressedPage,
               from.id == to.id, old.scope == [from.id], new.scope == old.scope,
-              selection?.approved == [from.id], RecallPolicy.direct(question) == question else { return false }
+              RecallPolicy.direct(question) == question else { return false }
+        // An ID-only correction preserves the operation, binding and
+        // method. A broader change still needs the original picker grant.
+        if new.replacesKey {
+            guard from == to, old.recordRestriction?.singleID == true,
+                  new.recordRestriction?.singleID == true else { return false }
+        } else {
+            guard loaded.isEmpty, selection?.skill == nil, selection?.approved == [from.id] else { return false }
+        }
         for source in [from, to] {
-            guard let op = try? catalog.operation(source), op.explicit, catalog.unambiguous(op),
+            guard let op = try? catalog.operation(source), new.replacesKey || op.explicit, catalog.unambiguous(op),
                   op.effects == "read", !op.mutatingAction, !op.privateTurn, op.revision != nil,
                   ReadConditions.pagedList(op) else { return false }
         }
