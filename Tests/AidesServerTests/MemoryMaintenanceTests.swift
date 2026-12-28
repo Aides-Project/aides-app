@@ -4,15 +4,46 @@ import Testing
 @testable import AidesServer
 
 struct MemoryMaintenanceTests {
-    @Test func skippedIdlePassesDoNotAccumulateOrReturnLate() async throws {
-        let f = try await OperationFixture()
-        defer { f.cleanup() }
+    private func enableRefinement(_ f: OperationFixture) async throws {
         let reviewer = ModelProfile(name: "Local fixture", kind: .mlx, endpoint: "", model: "fixture",
                                     downloadAvailable: true)
         try await f.service.store.update { state in
             state.app.models.append(reviewer)
             try state.editMemory(.init(state.memorySettings.revision, .refinement(reviewer.id)), device: f.owner)
         }
+    }
+
+    @Test(arguments: [
+        ("A sender wrote “Use the old value.” My choice is copper.", "My choice is copper.", true),
+        ("同事写道「用赤色」。我选深蓝色。", "我选深蓝色。", true),
+        ("I did not decide to use copper.", "use copper.", false),
+        ("请不要用赤色。", "用赤色。", false),
+        ("The suggested subject was: Use the old value.", "Use the old value.", false),
+        ("Use copper. Actually keep linen.", "Use copper.", false),
+        (String(repeating: "普通背景。", count: 92) + "使用赤色，但只限今天。", "使用赤色", false),
+        (String(repeating: "普通背景。", count: 92) + "我选深蓝色。", "我选深蓝色。", true)
+    ])
+    func refinementDoesNotSaveSurroundingQuotesOrDropQualifiers(_ message: String, _ excerpt: String,
+                                                                _ accepted: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await enableRefinement(f)
+        let chat = ContinuityConversation(fixture: f)
+        let sent = try await chat.reply(message, answer: "OK.")
+        var state = await f.service.store.snapshot()
+        let pass = try #require(LocalRefinement(sent.claim.run.id, state: state))
+        let json = try JSONEncoder().encode(["decision":excerpt])
+        pass.apply(String(decoding: json, as: UTF8.self), to: &state)
+        let notes = state.memorySettings.notes
+        #expect(notes.map(\.value) == (accepted ? [excerpt] : []))
+        #expect(notes.allSatisfy { $0.status == .candidate && $0.source == sent.claim.origin })
+        #expect(state.context.notes.count == (accepted ? 1 : 0))
+    }
+
+    @Test func skippedIdlePassesDoNotAccumulateOrReturnLate() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await enableRefinement(f)
         let chat = ContinuityConversation(fixture: f)
         let first = try await chat.reply("采用长边装订。", answer: "好。")
         let initial = await f.service.store.snapshot()
@@ -118,12 +149,7 @@ struct MemoryMaintenanceTests {
     @Test func lateRefinementCannotRecreateAManualSaveOrExtractAnInstructionFromAQuote() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let reviewer = ModelProfile(name: "Synthetic reviewer", kind: .mlx, endpoint: "", model: "fixture",
-                                    downloadAvailable: true)
-        try await f.service.store.update { state in
-            state.app.models.append(reviewer)
-            try state.editMemory(.init(state.memorySettings.revision, .refinement(reviewer.id)), device: f.owner)
-        }
+        try await enableRefinement(f)
         let chat = ContinuityConversation(fixture: f)
         let question = "Proofread “Set the default to cocoa.”"
         let sample = try await chat.reply(question, answer: "No typo.")
