@@ -12,10 +12,25 @@ struct EverydayThreadTests {
         case canoe, garden, studio, dinner, posters
         case paint, printer, ferryDock, signal
         case key, booth, label, film, canyon
-        case library, course, lemons, kiosk
+        case library, course, lemons, kiosk, raft, easels, roster
 
         var turns: [(String, String)] {
             switch self {
+            case .raft: [
+                ("The autumn rafting group with the older pupils leaves at daybreak. Bring a fleece.", "Noted."),
+                ("Actually, we leave an hour later and need sandals.", "All right."),
+                ("Undo the timing change. The sandals still stand.", "Thanks.")
+            ]
+            case .easels: [
+                ("给妹妹的周日水彩社预留了六套画架。", "收到。"),
+                ("Make that three sets instead, one each for the leaders.", "All right."),
+                ("画架还是按原数准备，刚才缩减的说法作废。", "了解。")
+            ]
+            case .roster: [
+                ("The Hillcrest library rota has Mo at the door at noon.", "OK."),
+                ("I revised the plan. Li at four.", "Noted."),
+                ("Keep Li but go back to noon.", "Noted.")
+            ]
             case .library: [
                 ("春季旧书交流日排在周四下午，四楼。我是志愿者。", "收到，届时需要一起安排引导和登记。"),
                 ("改了！周二上午，去一楼。", "记下了，周二上午在一楼。"),
@@ -144,6 +159,9 @@ struct EverydayThreadTests {
             case .library: "春季旧书交流日什么时候到？去哪一层？请把修订和我最后的要求都考虑进去。"
             case .course: "Can you help? For the creek rescue workshop, what colour and material should I order now?"
             case .lemons: "Who will be where at the afternoon lemonade crew handover? Please account for our last exchange."
+            case .roster: "For the Hillcrest library rota, who is opening and at what time?"
+            case .raft: "Could you help with this? For the autumn rafting group with the older pupils, when should we arrive and what do we bring?"
+            case .easels: "你能帮我回忆一下妹妹的水彩社要准备多少套画架？"
             case .kiosk: "按刚才讨论的结果，我对外要怎么介绍市集的咨询亭？开放时间和具体地点各是什么？"
             case .classTrip: "河湾灯塔旁的木工教室亲子课哪天去，得带哪些东西？"
             case .birdCount: "For that shoreline bird count, whom am I meeting, where and what should I take along?"
@@ -288,7 +306,7 @@ extension EverydayThreadTests {
 }
 
 extension EverydayThreadTests {
-    @Test(arguments: [Story.library, .course, .lemons, .kiosk])
+    @Test(arguments: [Story.library, .course, .lemons, .kiosk, .raft, .easels, .roster])
     func revisedFactsAcrossQuestions(_ story: Story) async throws {
         try await consecutiveFactsStayWithTheirSpeakers(28, story)
     }
