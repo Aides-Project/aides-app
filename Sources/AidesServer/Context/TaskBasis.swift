@@ -61,7 +61,7 @@ struct TaskBasis: Codable, Sendable {
                     }
                 }
             } else if direct.lowercased().contains(/^\s*(?:please )?check\s+/),
-                      let command = name.firstMatch(of:/^(?:the )?(?:repository )?(?:status and )?diff for /) {
+                      let command = name.firstMatch(of: /^(?:the )?(?:repository )?(?:status and )?diff for\x20/) {
                 title = String(name[command.range.upperBound...])
             }
             guard !direct.contains("/"), !direct.contains("\\"),
