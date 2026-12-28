@@ -109,3 +109,53 @@ struct HomeOverviewScopeTests {
         #expect(!fresh.answer(interpretation: nil).text.contains("Parcel 0"))
     }
 }
+
+extension HomeOverviewScopeTests {
+    #if DEBUG
+    @Test func connectionLookupVerifiesLabelsBeyondTheSixVisibleExamplesInBothLanguages() async throws {
+        let (state, device, connection, now) = try await HomeConnectionLookupTests.fixture()
+        let snapshot = try state.homeSnapshot(for: device, now: now)
+        let source = try #require(snapshot.items.first { $0.connectionID == connection })
+        for (question, expected, zh) in [
+            ("Which automation needs attention for “Archive 07”?", "Archive 07", false),
+            ("自动化“Archive 51”需要我介入吗？", "Archive 51", true)
+        ] {
+            let request = try plan(question, in: state, by: device, id: UUID(), zh: zh)
+            #expect(!source.sourceNames.contains(expected))
+            #expect(request.items == [source.version] && request.page.rows.first?.connectionMatch?.count == 1)
+            #expect(request.answer(interpretation: nil).text.contains(expected))
+            #expect(!request.page.lines(chinese: zh, forModel: true).joined().contains("Archive"))
+            #expect(!request.supportsGeneration)
+        }
+        let many = try plan("Which automations need attention for Archive?", in: state, by: device, id: UUID())
+        #expect(many.page.rows.first?.connectionMatch?.count == 51)
+        #expect(!many.supportsGeneration && many.answer(interpretation: nil).text.contains("51"))
+        let missing = try plan("自动化“Archive 99”呢？", in: state, by: device, id: UUID(), zh: true)
+        #expect(missing.items.isEmpty && !missing.supportsGeneration)
+    }
+    #endif
+
+    @Test func onlyAUniqueDeadlineCanMoveAnApprovalAheadOfTheDisplayLimit() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let state = await f.service.store.snapshot()
+        var snapshot = try await f.service.homeSnapshot(f.owner)
+        let now = Date.now
+        snapshot.items = (0..<9).map { index in
+            var item = HomeAgentItem(id: String(index), version: String(index), kind: .approval)
+            item.expiresAt = now.addingTimeInterval(index == 8 ? 120 : 240)
+            return item
+        }
+        func page(_ value: HomeAgentSnapshot) -> HomeOverviewPage {
+            state.homeOverviewPage(question: "Which approval is most urgent?", snapshot: value,
+                                   conversation: .init(), device: f.owner, now: now)
+        }
+        let unique = page(snapshot)
+        #expect(unique.totalMatches == 9 && unique.rows.first?.item?.id == "8")
+        #expect(unique.firstDeadline && unique.answer(chinese: false).contains("earliest verified deadline"))
+        #expect(unique.lines(chinese: false, forModel: true).isEmpty)
+        snapshot.items[0].expiresAt = now.addingTimeInterval(120)
+        let tie = page(snapshot)
+        #expect(!tie.firstDeadline && tie.answer(chinese: true).contains("充分依据"))
+    }
+}
