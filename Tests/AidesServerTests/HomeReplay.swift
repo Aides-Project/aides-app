@@ -68,6 +68,25 @@ enum HomeReplay {
         }
     }
 
+    /// Reconstructed from device-authorized, live facts. The ledger stores
+    /// the version key and its receipts, not a copy of the source or kind.
+    struct Derived: Encodable, Equatable {
+        let kind: HomeAgentItem.Kind
+        let id: String
+        let version: String
+        let indexed: Bool
+        let count: Int
+    }
+
+    struct Receipt: Encodable {
+        let read: Bool
+        let dismissed: Bool
+        let snoozedUntil: Date?
+        let followUntil: Date?
+        let delivery: String?
+        let claimedHere: Bool
+    }
+
     struct Step: Encodable {
         let op: String
         let device: Device
@@ -85,6 +104,36 @@ enum HomeReplay {
         var nextCheck: Date?
         var claims = 0
         var elapsedMS = 0.0
+        var taskStatus: WorkStatus?
+        var derived: [Derived] = []
+        var receipts: [String: Receipt] = [:]
+
+        /// Pure inspection of the post-event value already used for the
+        /// counters. No Home request, new transaction or additional tick.
+        mutating func observe(_ state: ServerState, device: UUID, now: Date, dismissed: HomeAgentItem?) {
+            guard status == 200, (try? state.requirePairedDevice(device)) != nil,
+                  let workspace = state.workspaceID else { return }
+            let ledger = state.homeAgent ?? HomeAgentLedger(workspace: workspace)
+            guard ledger.workspace == workspace, ledger.active(now) else { return }
+            let candidates = state.homeCandidates(for: device, now: now)
+            for item in candidates where state.permitsHomeAction(item) {
+                let entry = ledger.entries[item.version]
+                if ledger.visibleKind(item, now: now) {
+                    derived.append(.init(kind: item.kind, id: item.id, version: item.version,
+                                         indexed: entry != nil, count: item.count))
+                } else if op != "dismiss" || dismissed?.id != item.id || dismissed?.version != item.version ||
+                            entry?.dismissed != true {
+                    // A successful dismissal may report the exact selection
+                    // just acted on, never an older or hidden projection.
+                    continue
+                }
+                if let entry {
+                    receipts[item.version] = .init(read: entry.read, dismissed: entry.dismissed,
+                        snoozedUntil: entry.snoozedUntil, followUntil: ledger.following[item.id],
+                        delivery: entry.delivery?.rawValue, claimedHere: entry.deliveredTo == device)
+                }
+            }
+        }
     }
 
     struct Report: Encodable {
@@ -133,7 +182,7 @@ enum HomeReplay {
                     step.snapshot = try await service.homeAction(change, device: device, now: now)
                 case "propose", "deny", "noise", "link", "move", "moveOther", "cancelEvent",
                      "revokeCalendar", "fail", "recover", "failOther", "recoverOther":
-                    try await host.change(event, on: service, device: device, now: now)
+                    step.taskStatus = try await host.change(event, on: service, device: device, now: now)
                 default:
                     let item = try event.use.map { key in
                         guard let item = saved[key] else { throw Invalid.item }
@@ -160,8 +209,7 @@ enum HomeReplay {
             }
             let elapsed = start.duration(to: .now).components
             step.elapsedMS = Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15
-            // Do not read a Home projection to discover whether the host had
-            // already committed a change before the first snapshot.
+            // Capture committed counters before deriving any classifications.
             let state = await service.store.snapshot()
             step.revision = state.app.revision
             step.indexed = state.homeAgent?.entries.count ?? 0
@@ -171,6 +219,11 @@ enum HomeReplay {
             step.messages = state.app.chats.reduce(0) { $0 + $1.messages.count }
             step.runs = state.runs.count
             step.calls = state.context.calls.count
+            let observedAt = max(now, .now)
+            step.observe(state, device: device, now: observedAt, dismissed: event.use.flatMap { saved[$0] })
+            if step.status == 200, step.taskStatus == nil {
+                step.taskStatus = host.taskStatus(in: state, device: device, now: observedAt)
+            }
             report.steps.append(step)
         }
         return report
@@ -178,10 +231,14 @@ enum HomeReplay {
 
     private static func action(_ event: Event, service: AidesService, device: UUID,
                                item: HomeAgentItem?, now: Date) async throws -> HomeAgentAction {
-        guard let workspace = await service.store.snapshot().workspaceID else { throw Invalid.fixture }
+        let state = await service.store.snapshot()
+        guard let workspace = state.workspaceID else { throw Invalid.fixture }
         switch event.op {
         case "notify", "enable", "pause", "mute", "suggestions":
-            var settings = try await service.homeSnapshot(device, now: now).settings
+            var change = HomeAgentAction(workspaceID: workspace, action: .settings)
+            let ledger = try state.homeLedger(change, device: device)
+            var settings = ledger.settings
+            settings.notifications = ledger.devices.contains(device)
             let value = event.value ?? true
             switch event.op {
             case "notify": settings.notifications = value
@@ -192,7 +249,6 @@ enum HomeReplay {
                 guard let kind = event.kind else { throw Invalid.input }
                 if value { settings.muted.insert(kind) } else { settings.muted.remove(kind) }
             }
-            var change = HomeAgentAction(workspaceID: workspace, action: .settings)
             change.settings = settings
             return change
         case "ask":

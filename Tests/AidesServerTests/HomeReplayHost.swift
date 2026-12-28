@@ -70,7 +70,13 @@ struct HomeReplayHost {
 
     func cleanup() { try? FileManager.default.removeItem(at: root) }
 
-    func change(_ event: HomeReplay.Event, on server: AidesService, device: UUID, now: Date) async throws {
+    func taskStatus(in state: ServerState, device: UUID, now: Date) -> WorkStatus? {
+        guard state.homeAgent?.active(now) != false, let task = approval?.request.taskID,
+              let offset = state.homeRunOffset(task) else { return nil }
+        return state.homeOverviewTask(at: offset, device: device, now: now)?.status
+    }
+
+    func change(_ event: HomeReplay.Event, on server: AidesService, device: UUID, now: Date) async throws -> WorkStatus? {
         switch event.op {
         case "propose":
             guard let approval, calendar == nil, server.store === service.store,
@@ -82,7 +88,8 @@ struct HomeReplayHost {
             guard let row = details.componentReview, let sequence = details.sequence else { throw Invalid.input }
             let vote = OperationDecision(id: try row.identifier("operationID"), fingerprint: try row.field("digest"),
                                          sequence: sequence, approve: false)
-            _ = try await server.decide(task, input: vote, device: device)
+            let result = try await server.decide(task, input: vote, device: device)
+            return result.tasks.first { $0.id == task }?.status
         case "noise":
             let count = event.count ?? 1
             guard (1...1000).contains(count), let text = event.text, text.utf8.count <= 1024 else { throw Invalid.input }
@@ -152,6 +159,7 @@ struct HomeReplayHost {
             }
         default: throw Invalid.event
         }
+        return nil
     }
 }
 #endif
