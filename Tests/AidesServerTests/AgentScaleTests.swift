@@ -813,6 +813,8 @@ extension AgentScaleTests {
         let reply = try turn.plan(.reply, model: f.model)
         let source = try #require(reply.trace.sources.first { $0.location.position.hasPrefix("operation/") })
         #expect(reply.input.blocks.contains { $0.citation == source.id && $0.text == actual })
+        #expect(reply.input.applicationInstructions.contains("read from the user's selected source") == exhausted)
+        #expect(!reply.input.applicationInstructions.contains(handle))
         let live = await latest()
         try reply.dependencies.validate(pin, state: live, registry: chat.registry)
         if exhausted {
