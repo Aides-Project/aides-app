@@ -75,6 +75,23 @@ struct ProjectEditResultResponse: Sendable {
     let detail: ProjectEditPage?
 }
 
+private extension ProjectEditResultScope {
+    // A different edit may have held the lease when a correction arrived.
+    // Replan only a still-valid, never-authorized request with a pending change.
+    func supersededProposal(_ batch: ProjectEditBatch, in state: ServerState) throws -> Int? {
+        guard history.permitsReview(batch), let pin = state.context.requests[run.id],
+              pin.needsNewApproval != true, pin.deviceID == batch.requester,
+              let model = state.app.models.first(where: { $0.id == pin.modelID }) else { return nil }
+        let updates = pin.steering
+        guard let change = updates.entries.last,
+              pin.followUps?.contains(where: { $0.display.id == change.id && $0.display.status == .received }) == true,
+              try updates.editStamp() != batch.steeringStamp else { return nil }
+        try state.validateRequest(run, model: model)
+        try updates.validateDevices(in: state)
+        return state.runs.firstIndex { $0.id == run.id }
+    }
+}
+
 extension StateStore where State == ServerState {
     /// Keep the decision and its receipts under one journal lease. Recheck
     /// scope after contention and before projecting results to a caller.
@@ -107,12 +124,19 @@ extension StateStore where State == ServerState {
             }
             // Recover a committed decision whose response and queue transition
             // were lost. No attempt to run a pending or dispatched item here.
-            if scope.editable, scope.run.status == .waiting, scope.run.error == "projectEditApproval",
-               let decided = batches.first(where: {
-                   scope.contains($0) && $0.action == .apply && $0.selected != nil &&
-                       $0.plan.id == (try? state.waitingEditID(run))
-               }), scope.run.weeklySave != nil || !decided.plan.items.contains(where: ProjectEditFootprint.unresolved) {
-                try resumeRunEdits(decided)
+            let waiting = batches.first {
+                scope.history.waiting && scope.editable && scope.contains($0) && $0.action == .apply &&
+                    $0.plan.id == (try? state.waitingEditID(run))
+            }
+            if let waiting, waiting.selected != nil,
+               scope.run.weeklySave != nil || !waiting.plan.items.contains(where: ProjectEditFootprint.unresolved) {
+                try resumeRunEdits(waiting)
+            } else if command == nil, page == nil, let waiting,
+                      let index = try scope.supersededProposal(waiting, in: state) {
+                try update { live in
+                    live.requeueForSteering(at: index)
+                    live.revise()
+                }
             } else if previous != batches.map(\.revision) {
                 // Wake other clients through the usual revision journal. No
                 // file names or file bodies belong in the sync transaction.

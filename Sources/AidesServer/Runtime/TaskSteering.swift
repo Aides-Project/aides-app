@@ -285,7 +285,11 @@ extension ServerState {
         if run.error == "projectEditApproval" {
             guard let edit, edit.selected == nil else { return }
         }
-        context.requests[run.id]?.editWaitID = nil
+        requeueForSteering(at: index)
+    }
+
+    mutating func requeueForSteering(at index: Int) {
+        context.requests[runs[index].id]?.editWaitID = nil
         transitionRun(at: index, to: .queued)
         runs[index].error = nil
         runs[index].updatedAt = .now
