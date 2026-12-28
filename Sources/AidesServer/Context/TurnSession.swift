@@ -1314,10 +1314,14 @@ struct TurnSession: Sendable {
         // admissible input. The account, method and all required references
         // have already been checked above. A page is not a claim that the
         // user's full task succeeded, or that an open search is complete.
-        let solePage = branch == cap && selection?.onlyPlanningMethod == true &&
+        // The scope and same-binding checks above rule out all other
+        // operations in this exact request, even when the catalog is wider.
+        let onlyTarget = catalog.operations.count == 1 || (conditions?.scope == [target.id] &&
+            catalog.operations.allSatisfy { $0.location == target || conditions?.blocks($0) == true })
+        let solePage = onlyTarget && branch == cap && selection?.onlyPlanningMethod == true &&
             method?.binding.id == selection?.skill && catalog.skills.count == 1 &&
             !targetAvailable && catalog.resources.isEmpty && workspaceDirectory.isEmpty &&
-            catalog.operations.count == 1 && action.descriptor["input"]?["properties"]?.objectValue?.count == 1 &&
+            action.descriptor["input"]?["properties"]?.objectValue?.count == 1 &&
             conditions?.rowCeiling == nil && conditions?.methodPages.boundChoice == true &&
             ReadConditions.singleCheck(question, method: method?.entry.name, account: action.component)
         guard goal?.count == cap || (goal == nil && (addressed || solePage)) else { return }
