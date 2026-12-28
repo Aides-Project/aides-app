@@ -1,4 +1,6 @@
 {
+  "The host model is busy. Your question is still here. Try again shortly.": "主机上的模型正忙，问题已保留。请稍后重试。",
+  "The host model took too long. Your question is still here. Try again.": "主机上的模型响应超时，问题已保留。请重试。",
   "Home Agent": "主页助手",
   "Home notifications": "主页通知",
   "Proactive suggestions": "主动建议",

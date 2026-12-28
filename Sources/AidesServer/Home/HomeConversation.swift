@@ -164,6 +164,12 @@ extension AidesService {
             await homeCoordinator.interrupt()
             do {
                 interpretation = try await plan.generate(using: homeInference, model: model, store: store)
+            } catch MLXRuntimeError.modelInUse, MLXRuntimeError.queueFull {
+                // A preemption has no saved turn. Keep the question editable
+                // on its original device and require an explicit retry.
+                throw Abort(.tooManyRequests)
+            } catch HomeInferenceError.timeout {
+                throw Abort(.gatewayTimeout)
             } catch is HomeInferenceError {
                 // The authoritative status is still available without weights.
             } catch is ModelExecutionError {

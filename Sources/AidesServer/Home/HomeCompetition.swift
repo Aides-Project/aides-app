@@ -111,7 +111,8 @@ enum HomeCompetition {
     }
 
     static func interrupted(_ arm: Arm, _ front: Timing, _ back: Timing?) -> Bool {
-        guard front.preemptRequestedMS != nil, let back, back.error == "cancelled" else { return false }
+        guard front.preemptRequestedMS != nil, let back,
+              back.error == "cancelled" || back.error == "modelInUse" else { return false }
         switch arm {
         case .soloCold, .soloHot: return false
         case .cold:

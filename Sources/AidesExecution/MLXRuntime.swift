@@ -80,6 +80,7 @@ public actor MLXRuntime {
     private struct Waiter {
         let id: UUID
         let modelID: String
+        let question: Bool
         let continuation: CheckedContinuation<Void, any Error>
     }
 
@@ -88,7 +89,7 @@ public actor MLXRuntime {
     private var loaded: [String: Loaded] = [:]
     private var idleTasks: [String: Task<Void, Never>] = [:]
     private var activeModel: String?
-    private var observation: Task<ModelOutput, Error>?
+    private var homeWork: (purpose: HomeInferencePurpose, task: Task<ModelOutput, Error>)?
     private var queue: [Waiter] = []
     private var residency = Residency.fromRequest
     private var discardAfterUse = Set<String>()
@@ -196,32 +197,11 @@ public actor MLXRuntime {
         guard local.supportsImages || request.context.images.isEmpty else {
             throw ModelExecutionError.invalidConfiguration
         }
-        let idleOnly = request.homePurpose == .observation
         #if DEBUG
         MLXCompetitionEvent.report?(.queued(local.contextLength))
         #endif
-        try await acquire(local.modelID, idleOnly: idleOnly)
-        defer { finish(local.modelID) }
-        #if DEBUG
-        MLXCompetitionEvent.report?(.acquired)
-        #endif
-        guard idleOnly else {
-            return try await generateAcquired(request, local: local, beforeInference: beforeInference, onText: onText)
-        }
-        // The runtime serializes all MLX users, including operation reviews.
-        // A foreground arrival cancels this child and waits for GPU completion.
-        monitorPressure()
-        let worker = Task(priority: .background) {
-            try await generateAcquired(request, local: local, beforeInference: beforeInference, onText: onText)
-        }
-        observation = worker
-        defer { observation = nil }
-        return try await withTaskCancellationHandler {
-            let result = try await worker.value
-            try Task.checkCancellation()
-            return result
-        } onCancel: {
-            worker.cancel()
+        return try await withInferenceSlot(local.modelID, purpose: request.homePurpose) {
+            try await self.generateAcquired(request, local: local, beforeInference: beforeInference, onText: onText)
         }
         #else
         throw MLXRuntimeError.unavailable
@@ -229,6 +209,44 @@ public actor MLXRuntime {
     }
 
     #if canImport(MLX)
+    #if DEBUG
+    var pendingInferenceCount: Int { queue.count }
+    #endif
+
+    /// Home questions can wait for ordinary work, but never hold up a new
+    /// review for the duration of a long answer. Drain the cancelled worker
+    /// before releasing its slot so two models cannot race on the GPU.
+    func withInferenceSlot(_ id: String, purpose: HomeInferencePurpose?,
+                           perform: @escaping @Sendable () async throws -> ModelOutput) async throws -> ModelOutput {
+        try await acquire(id, purpose: purpose)
+        defer { finish(id) }
+        try Task.checkCancellation()
+        #if DEBUG
+        MLXCompetitionEvent.report?(.acquired)
+        #endif
+        guard let purpose else { return try await perform() }
+        // A review can enqueue between a continuation being resumed and
+        // this actor regaining control, before a worker exists to cancel.
+        guard !queue.contains(where: { !$0.question }) else { throw MLXRuntimeError.modelInUse }
+        monitorPressure()
+        let worker = Task(priority: purpose == .observation ? .background : .userInitiated) {
+            try Task.checkCancellation()
+            let result = try await perform()
+            try Task.checkCancellation()
+            return result
+        }
+        homeWork = (purpose, worker)
+        defer { homeWork = nil }
+        return try await withTaskCancellationHandler {
+            let outcome = await worker.result
+            try Task.checkCancellation()
+            if purpose == .conversation && worker.isCancelled { throw MLXRuntimeError.modelInUse }
+            return try outcome.get()
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
     nonisolated static func loadWhileIdle<Value: Sendable>(
         _ load: @escaping @Sendable () async throws -> Value
     ) async throws -> Value {
@@ -252,9 +270,9 @@ public actor MLXRuntime {
     ) async throws -> ModelOutput {
         try Task.checkCancellation()
         let model: ModelContainer
-        if request.homePurpose == .observation {
+        if let purpose = request.homePurpose {
             model = try await Self.loadWhileIdle {
-                try await self.container(for: local, mayEvict: false)
+                try await self.container(for: local, mayEvict: purpose == .conversation)
             }
         } else {
             model = try await container(for: local)
@@ -314,7 +332,7 @@ public actor MLXRuntime {
             #if DEBUG
             if let report = MLXCompetitionEvent.report {
                 report(.generated(promptTokens))
-                if request.homePurpose == .observation {
+                if request.homePurpose != nil {
                     // On cancellation the caller's AsyncStream iteration stops
                     // immediately. Drain the real worker receipt separately in
                     // this probe only, without allowing a cancelled answer out.
@@ -490,22 +508,30 @@ public actor MLXRuntime {
         }
     }
 
-    private func acquire(_ modelID: String, idleOnly: Bool = false) async throws {
+    private func acquire(_ modelID: String, purpose: HomeInferencePurpose? = nil) async throws {
         try Task.checkCancellation()
         if activeModel == nil {
             activeModel = modelID
             return
         }
-        guard !idleOnly else { throw MLXRuntimeError.modelInUse }
-        #if DEBUG
-        if let observation, !observation.isCancelled { MLXCompetitionEvent.report?(.preempt) }
-        #endif
-        observation?.cancel()
+        guard purpose != .observation else { throw MLXRuntimeError.modelInUse }
         guard queue.count < 64 else { throw MLXRuntimeError.queueFull }
+        let question = purpose == .conversation
+        if let homeWork, !question || homeWork.purpose == .observation {
+            #if DEBUG
+            if !homeWork.task.isCancelled { MLXCompetitionEvent.report?(.preempt) }
+            #endif
+            homeWork.task.cancel()
+        }
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                queue.append(Waiter(id: id, modelID: modelID, continuation: continuation))
+                let waiter = Waiter(id: id, modelID: modelID, question: question, continuation: continuation)
+                if !question, let index = queue.firstIndex(where: { $0.question }) {
+                    queue.insert(waiter, at: index)
+                } else {
+                    queue.append(waiter)
+                }
             }
         } onCancel: {
             Task { await self.cancelWaiter(id) }
@@ -534,7 +560,7 @@ public actor MLXRuntime {
     }
 
     private func relieveMemoryPressure() {
-        observation?.cancel()
+        homeWork?.task.cancel()
         if let activeModel { discardAfterUse.insert(activeModel) }
         for id in Array(loaded.keys) where id != activeModel { discard(id) }
         Memory.clearCache()
