@@ -110,7 +110,7 @@ struct ContextPlan: Sendable {
     /// user's behalf, changes the input or authorizes another operation.
     var prefersDirectLocalResponse: Bool {
         guard purpose == .reply else { return false }
-        if presentationOffer != nil { return true }
+        if presentationOffer != nil || prefersLiteralMaterialReply { return true }
         guard sideQuestionID == nil, input.attachments.isEmpty, input.excerpts.isEmpty,
               input.blocks.allSatisfy({ $0.kind == .progress }),
               verifiedIDs.isEmpty, unresolved == 0 else { return false }
