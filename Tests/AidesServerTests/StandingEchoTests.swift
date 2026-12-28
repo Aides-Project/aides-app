@@ -62,4 +62,26 @@ struct StandingEchoTests {
         #expect(ids.contains(next.claim.origin) && ids.contains(next.claim.run.id))
         #expect(!ids.contains(source.claim.origin) && !ids.contains(source.claim.run.id))
     }
+
+    @Test(arguments: [false, true])
+    func aShortAnswerToTheSameFieldNeedsTheVisibleStatement(_ chinese: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let value = chinese ? "南溪" : "Eli"
+        let statement = chinese ? "投影厅的值班人是南溪。" : "The projection hall attendant is Eli."
+        let question = chinese ? "投影厅的值班人是谁？" : "Who is the projection hall attendant?"
+        let original = try await chat.reply(statement, answer: "Noted.")
+        let copy = try await chat.reply(question, peer: true, answer: value)
+        try #require(copy.plan.input.history.contains { $0.sourceMessageID == original.claim.origin })
+        try await f.service.store.update { state in
+            try state.editMemory(.init(state.memorySettings.revision, .exclude(original.claim.origin, true)), device: f.peer)
+        }
+        // Check the history projection itself, before a possible gap can
+        // suppress the reply in a continuation.
+        let next = try await chat.submit("What was the first exchange?")
+        let snapshot = await f.service.store.snapshot()
+        let input = try ChatContextPreparation.prepare(work: next.run, model: f.model, snapshot: snapshot)
+        #expect(!input.history.contains { $0.sourceMessageID == copy.claim.run.id })
+    }
 }
