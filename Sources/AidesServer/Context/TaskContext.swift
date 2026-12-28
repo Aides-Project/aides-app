@@ -534,6 +534,11 @@ extension TaskContext {
             // or several terms. A long unrelated response is not an anchor.
             if cost > 1200 && score < 512 && (words.count < 3 || score < 6) { continue }
             if related.contains(user.id) || score >= 512 || (words.count >= 2 && score >= 4) {
+                // With a named subject, field-only matches inside quotations
+                // or on another object do not win their own fitting slot.
+                // A linked replacement can still follow the exact anchor.
+                if score < 512, subject.hasIdentifier, !historical(question),
+                   (RecallPolicy.direct(user.text) != user.text || HistoryQuery(user.text).hasIdentifier) { continue }
                 hits.append((i,related.contains(user.id) ? max(score,8) : score))
             }
         }
