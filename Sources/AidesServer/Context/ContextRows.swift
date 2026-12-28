@@ -48,6 +48,7 @@ struct ContextRows: Sendable {
     var finalCoverage: (task: UUID, verified: Int, missing: Int)?
     var operationChange: (revision: Int, run: UUID, action: ProjectAction)?
     var checkpointFailure: UUID?
+    var taskStorage = TaskStorageFence()
     var appleChoices = [UUID:AppleSourceChoice]()
     let remoteEdits = RemoteEditRelay()
     var resourceChoices = [UUID:ResourceChoice]()
@@ -88,6 +89,13 @@ extension ServerState: WorkspaceRowDelta {
     }
     func workspaceSnapshot() throws -> Data {
         var snapshot = self
+        if context.taskStorage.required {
+            switch schemaVersion {
+            case Self.componentSchema: snapshot.schemaVersion = Self.taskSchema
+            case Self.componentEditSchema: snapshot.schemaVersion = Self.taskEditSchema
+            default: break
+            }
+        }
         for (id,row) in components.receipts where row["mail"] == .bool(true) {
             snapshot.components.receipts[id] = MailTurn.durableReceipt(row.objectValue ?? [:])
         }
@@ -134,6 +142,8 @@ extension ServerState: WorkspaceRowDelta {
     }
 
     mutating func restoreRows(_ rows: [String: Data]) throws {
+        let storedVersion = schemaVersion
+        schemaVersion = Self.permissionFormat(storedVersion)
         try validateComponentStorage(after: nil)
         let decoder = AppJSON.decoder()
         for (key, data) in rows {
@@ -207,7 +217,10 @@ extension ServerState: WorkspaceRowDelta {
         guard !components.datasets.values.contains(where: { $0.externalRecords != nil }) else { throw StorageError("Missing dataset row.") }
         try validateAccounts()
         try validateReviewCalls()
-        try validateRuns()
+        context.taskStorage = try validateRuns()
+        guard storedVersion == schemaVersion || context.taskStorage.required else {
+            throw StorageError("The protected task history is missing. The workspace was preserved.")
+        }
         var consumed: [UUID: Int] = [:]
         for record in context.calls.values where record.purpose == .lookup {
             consumed[record.taskID, default: 0] += 1

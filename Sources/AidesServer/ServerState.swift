@@ -245,6 +245,7 @@ struct ServerState: Codable, Sendable {
         guard runs[index].status != status else { return }
         if status == .cancelled, runs[index].handoffID != nil { cancelHandoff(runs[index]) }
         runs[index].status = status
+        context.taskStorage.observe(runs[index], request: context.requests[runs[index].id])
         reflectFollowUpTransition(runs[index])
         if status.isTerminal {
             let task = runs[index].id

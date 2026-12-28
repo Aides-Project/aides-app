@@ -74,7 +74,40 @@ private struct MessageIndex {
     }
 }
 
+/// Progress transactions do not rewrite the main snapshot. Fence a claimed
+/// task before it can save a continuation, including during a retry. Terminal
+/// tasks lose their checkpoints, but the project operation book survives.
+struct TaskStorageFence: Sendable {
+    private var active = Set<UUID>()
+    private var hasOperations = false
+    var required: Bool { hasOperations || !active.isEmpty }
+
+    mutating func observe(_ run: Run, request: ContextRequest?) {
+        guard !hasOperations, case .frozen = run.authority, request?.attemptID != nil else { return }
+        if run.operationSeal != nil {
+            hasOperations = true
+            active.removeAll()
+        } else if run.status.isTerminal {
+            active.remove(run.id)
+        } else {
+            active.insert(run.id)
+        }
+    }
+}
+
 extension ServerState: WorkspaceMigration {
+    // Only the on-disk version changes. Preserve component and edit checks.
+    static let taskSchema = 12
+    static let taskEditSchema = 13
+
+    static func permissionFormat(_ version: Int) -> Int {
+        switch version {
+        case taskSchema: componentSchema
+        case taskEditSchema: componentEditSchema
+        default: version
+        }
+    }
+
     private struct Header: Decodable {
         struct Components: Decodable {
             let pauseMigrationVersion: Int?
@@ -88,7 +121,7 @@ extension ServerState: WorkspaceMigration {
     static func migrate(_ payload: Data, rows: [String: Data]) throws -> Data? {
         let old: Data
         let header = try AppJSON.decoder().decode(Header.self, from: payload)
-        let version = header.schemaVersion
+        let version = header.schemaVersion.map(Self.permissionFormat)
         let migrated = version == Self.componentSchema || version == Self.componentEditSchema
         guard header.components?.pauseMigrationVersion == (migrated ? 1 : nil) else {
             throw StorageError("Unsupported component permissions. Update Aides before reopening this workspace.")
@@ -174,7 +207,9 @@ extension ServerState: WorkspaceMigration {
         return try AppJSON.encoder().encode(self)
     }
 
-    func validateRuns() throws {
+    @discardableResult
+    func validateRuns() throws -> TaskStorageFence {
+        var fence = TaskStorageFence()
         let index = MessageIndex(app.chats)
         var ids = Set<UUID>()
         var inputs = Set<UUID>()
@@ -185,6 +220,7 @@ extension ServerState: WorkspaceMigration {
                   let origin = index.input(run) else { throw StorageError("Invalid run or message association.") }
             let request = context.requests[run.id]
             try run.checkAuthority(request)
+            fence.observe(run, request: request)
             if let pending = request?.pendingFollowUpAttemptID {
                 guard run.status == .queued, let previous = request?.attemptID, previous != pending else {
                     throw StorageError("Invalid pending attempt.")
@@ -205,6 +241,7 @@ extension ServerState: WorkspaceMigration {
             }
         }
         guard pendingQueueLinks.isEmpty else { throw StorageError("Missing queued reply.") }
+        return fence
     }
 }
 
