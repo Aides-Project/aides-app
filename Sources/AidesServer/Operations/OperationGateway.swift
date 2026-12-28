@@ -34,7 +34,7 @@ struct Policy: Sendable {
               pin.deviceTurn == request.deviceTurn, pin.basisVersion == request.basisVersion, pin.needsNewApproval != true,
               try TaskBasis.fingerprint(pin.basis) == TaskBasis.fingerprint(request.basis),
               try TaskBasis.fingerprint(pin.selection) == TaskBasis.fingerprint(request.selection),
-              let model = state.app.models.first(where: { $0.id == pin.modelID }),
+              let model = state.replyProfile(for: run), model.id == pin.modelID,
               model.kind.isLocal || run.approvedCloud else {
             throw StorageError("This attempt or its scope has changed. Send a new message.")
         }

@@ -84,12 +84,16 @@ struct SubscriptionBudgetTests {
             let model = try #require(refreshed.chatModels.first { $0.id == plan.id })
             #expect(model.contextLength == expected)
             let snapshot = await service.store.snapshot()
+            let pin = try #require(snapshot.context.requests[claim.run.id])
             // A live claim can still send its original small plan on a
             // larger route, never the current catalog's larger allowance.
             if (expected ?? 32768) >= 8192 {
                 try claim.validate(in: snapshot, model: small)
+                let scope = try Policy().scope(for: pin, in: snapshot)
+                #expect(scope.run == claim.run.id && scope.attempt == claim.owner.attemptID)
             } else {
                 #expect(throws: StorageError.self) { try claim.validate(in: snapshot, model: small) }
+                #expect(throws: StorageError.self) { try Policy().scope(for: pin, in: snapshot) }
             }
             #expect(throws: StorageError.self) { try claim.validate(in: snapshot, model: model) }
         }
@@ -160,9 +164,11 @@ struct SubscriptionBudgetTests {
             }
             let status = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
                 registry: .init(workspace: service.host.directory), useLoop: true).run()
-            #expect(status == (shrunk ? .waiting : isolated ? .failed : .completed))
             let end = await service.store.snapshot()
-            #expect(end.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }.count == (shrunk ? 0 : 1))
+            let reason = end.runs.first { $0.id == claim.run.id }?.error ?? "none"
+            #expect(status == (shrunk ? .waiting : isolated ? .failed : .completed), "turn \(index), reason \(reason)")
+            #expect(end.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }.count == (shrunk ? 0 : 1),
+                    "turn \(index)")
         }
         let wires = bodies.withLock { $0 }
         try #require(wires.count == 3)
