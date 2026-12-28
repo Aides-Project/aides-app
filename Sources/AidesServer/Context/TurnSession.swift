@@ -54,7 +54,14 @@ struct ReadConditions: Sendable {
         // Picking a list is not a request to execute a quotation. Look
         // for an independent instruction outside it before inspecting names.
         let needsDirectAction = quoted && selectedList && !page && !matches(command)
-        let stop = selectedList && matches(#"\b(?:if|unless)\b|若|如果"#) && matches(#"\bstop\b|停"#)
+        // A conditional mention is not consent, even without a picker.
+        let stop = matches(#"\b(?:if|unless)\b|若|如果"#) && matches(#"\bstop\b|停"#) &&
+            operations.contains(where: Self.pagedList)
+        if needsDirectAction {
+            let selected = operations.filter(\.explicit)
+            guard selected.count == 1, let only = selected.first, only.effects == "read", !only.mutatingAction
+            else { forbidden = true; return }
+        }
         let alternatives = selectedList && (rowCeiling != nil || matches(command)) &&
             operations.contains { !$0.explicit && Self.pagedList($0) }
         guard exclusive || quoted || page || alternatives || stop else { return }
