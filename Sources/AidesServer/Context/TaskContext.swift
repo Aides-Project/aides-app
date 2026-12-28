@@ -26,6 +26,7 @@ struct TaskContext {
     var retained = Set<UUID>()
     var suppressed = Set<UUID>()
     var clarify = false
+    var acknowledgement: UUID?
 
     private enum Line {
         case boundary(String), rule, choice, field(String), correction(String)
@@ -475,6 +476,7 @@ extension TaskContext {
             }
         }
         if let i = bestRecent?.index, !turns[i...].contains(where: { Self.startsScope($0[0].text) }) {
+            if retained.isEmpty { acknowledgement = turns[i][0].id }
             retained.insert(turns[i][0].id)
         }
         var room = Self.budget - quotes.reduce(0) { $0 + $1.text.utf8.count }
@@ -501,7 +503,7 @@ extension TaskContext {
     /// smaller. Tag already accepted pairs for the existing removal order.
     /// This never authorizes a history lookup or copies text into a block.
     static func recentEvidence(_ question: String, recent: [Message], related: [UUID],
-                               history: ChatHistory? = nil) -> Set<UUID> {
+                               history: ChatHistory? = nil, revisionsOnly: Bool = false) -> Set<UUID> {
         guard recent.count > 8, question.utf8.count <= 1024, !continues(question),
               !endsScope(question), !hasChoice(question),
               question.contains(where:{ "?？".contains($0) }) || recalls(question) || historical(question) ||
@@ -509,6 +511,20 @@ extension TaskContext {
         else { return [] }
         let subject = recentSubject(question)
         var hits = [(index:Int,score:Int)]()
+        // Compare the linked originals as a unit with other hits. An
+        // incidental field in another turn cannot take the middle slot.
+        func revision(at i: Int) -> Set<UUID>? {
+            guard let history, i >= 0, i + 5 < recent.count,
+                  revisitsEdit(recent[i+2].text, recent[i+4].text),
+                  !historical(question), !startsScope(question) else { return nil }
+            let score = subject.score(recent[i].text)
+            guard !hits.contains(where: { $0.index > i+4 && $0.score >= score }),
+                  let thread = linkedThread(subject, in: history, recent: Set(recent.map(\.id)),
+                                            selected: [recent[i].id], earlier: false),
+                  thread.count == 3, thread.first?.first?.id == recent[i].id,
+                  thread.last?.first?.id == recent[i+4].id else { return nil }
+            return Set(thread.map { $0[0].id })
+        }
         for i in stride(from:recent.count-2,through:max(0,recent.count-2*limit),by:-2) {
             let user = recent[i]
             guard user.role == .user, recent[i+1].role == .assistant else { break }
@@ -519,11 +535,8 @@ extension TaskContext {
                     // Never give priority to an isolated, possibly cancelled
                     // anchor. Only a complete, consecutive group ending at
                     // this very withdrawal may qualify. Stop the search here.
-                    guard hits.isEmpty, i >= 4, let history, revisitsEdit(recent[i - 2].text, user.text),
-                          let thread = linkedThread(subject, in: history, recent: Set(recent.map(\.id)),
-                              selected: [recent[i - 4].id], earlier: false),
-                          thread.count == 3, thread.last?.first?.id == user.id else { break }
-                    return Set(thread.map { $0[0].id })
+                    guard let group = revision(at: i-4) else { break }
+                    return group
                 }
             }
             let cost = user.text.utf8.count + recent[i+1].text.utf8.count
@@ -546,6 +559,8 @@ extension TaskContext {
         let ranked = hits.sorted {
             $0.score != $1.score ? $0.score > $1.score : (original ? $0.index < $1.index : $0.index > $1.index)
         }
+        if let first = ranked.first, let group = revision(at: first.index) { return group }
+        if revisionsOnly { return [] }
         var evidence = Set<UUID>()
         var room = budget
         for hit in ranked.prefix(2) {

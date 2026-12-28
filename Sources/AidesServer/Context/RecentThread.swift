@@ -139,7 +139,9 @@ extension TaskContext {
             var detail = false
             var terse = !earlier && selected.contains(anchor[0].id) &&
                 theme.intersection(subject.searchTerms).count >= 3 && anchor[1].text.utf8.count <= 96
-            let reversal = !earlier && theme.intersection(subject.searchTerms).count >= 3 &&
+            let topic = theme.intersection(subject.searchTerms)
+            let specific = topic.count >= 3 || topic.lazy.filter { $0.count >= 4 }.prefix(2).count == 2
+            let reversal = !earlier && specific &&
                 turns.indices.contains(root + 2) &&
                 revisitsEdit(turns[root + 1][0].text, turns[root + 2][0].text)
             var bytes = anchor[0].text.utf8.count + anchor[1].text.utf8.count
