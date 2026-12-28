@@ -75,4 +75,21 @@ struct HomeIncrementalSyncTests {
         let page = try await service.changes(after: start.cursor, deviceID: f.owner, timeout: .zero)
         #expect(page.commits.map(\.invalidate) == [true])
     }
+
+    @Test func retainingPrivateLeasesIsCheapButEvenPartialRevocationStillRepairs() throws {
+        var before = ServerState.newWorkspace()
+        let first = UUID()
+        for account in [first, UUID()] {
+            let key = HubSpotCounters.Key(device: UUID(), account: account, generation: UUID(), binding: UUID(),
+                                          areaEpoch: nil, portal: "synthetic", sources: [], connectionLease: UUID())
+            _ = try before.context.hubSpotCounters.begin(key, deadline: Date.now.addingTimeInterval(30))
+        }
+        var after = before
+        after.app.revision += 1
+        after.context.homeWriteRevision = after.app.revision
+        #expect(after.canAdvanceHomeRevision(after: before))
+        after.context.hubSpotCounters.cancel(first, lease: nil)
+        #expect(!after.context.hubSpotCounters.isEmpty)
+        #expect(!after.canAdvanceHomeRevision(after: before))
+    }
 }
