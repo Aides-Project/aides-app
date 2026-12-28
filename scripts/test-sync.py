@@ -73,12 +73,22 @@ def catch_up(peer, baseline, head):
 def exercise_replay(server, owner, peer, model, *, restricted):
     chat = uid()
     text = "Review reconnection." if restricted else "Draft a welcome."
-    owner.post("/threads", {"id": chat, "title": text, "role": "task", "automaticallyTitle": True})
+    draft = "Unsent draft NK82" if restricted else text
+    owner.post("/threads", {"id": chat, "title": draft, "role": "task", "automaticallyTitle": True})
     baseline = peer.request("GET", "/sync/bootstrap")
     cursor = baseline["cursor"]
     require(find(baseline["state"]["threads"], id=chat)["title"] == "New Chat",
             "Pending title exposed the first line to the other device")
     attachment = {"kind": "file", "id": uid(), "name": "sample.txt", "text": "LOCAL-ATTACHMENT-77"}
+    if restricted:
+        # Duplicate attachment IDs fail validation before the reply can be queued.
+        owner.post(f"/threads/{chat}/attachment-messages", {
+            "modelID": model, "text": draft, "attachments": [attachment, attachment],
+        }, status=400)
+        rejected = peer.request("GET", "/sync/bootstrap")
+        shell = find(rejected["state"]["threads"], id=chat)
+        require(rejected["cursor"] == cursor and shell["title"] == "New Chat" and not shell["messages"]
+                and draft not in json.dumps(rejected), "Rejected opening became visible to the peer")
     with pending(peer, "/sync/bootstrap") as connection, connection.getresponse() as delayed:
         require(delayed.status == 200, "Missing baseline response")
         with parked(server, peer, cursor) as poll:
@@ -110,6 +120,8 @@ def exercise_replay(server, owner, peer, model, *, restricted):
     head = owner.request("GET", "/sync/bootstrap")
     commits = catch_up(peer, first, head)
     require(catch_up(peer, first, head) == commits, "Replay at a duplicate cursor was not stable")
+    if restricted:
+        require(draft not in json.dumps([head, commits]), "Rejected opening reappeared on replay")
     patches = [patch for commit in commits for patch in commit["patches"]]
     require([p["message"] for p in patches if "message" in p] == [origin, answer],
             "A dropped page lost or duplicated a message")
