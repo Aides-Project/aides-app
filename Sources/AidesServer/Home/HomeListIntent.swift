@@ -649,6 +649,7 @@ extension HomeOverviewQuery {
               HomeWriting(question: intent.subject.body) == .none else { return false }
         let body = intent.language.text
         guard !body.contains(/\b(?:projects?|areas?|yesterday|today|since|between|except|excluding)\b|项目|领域|昨天|今天|以来/) else { return false }
+        if intent.sourceArgument == name { return true }
         // The whole unresolved name must be a contiguous argument of the
         // origin preposition, not the concatenated residue of other clauses.
         for match in body.matches(of: /\bfrom\s+|(?:来自|从|由)\s*/) {

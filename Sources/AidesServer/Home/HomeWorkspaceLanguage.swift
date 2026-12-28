@@ -145,6 +145,9 @@ struct HomeWorkspaceLanguage {
         if text.contains(/\b(?:waiting (?:for|on)|awaiting)\s+(?:(?:an?|the|my|our) )?(?:assistant|aides|you)(?:['’]s)?\b|等(?:待)?(?:(?:我的?|你的?)?(?:助手|aides)|你的?(?:回复|答复|回答))/) {
             return .assistant
         }
+        // 的 can attach the relative clause to its task noun. It does
+        // not make an arbitrary possessive (my colleague) the user.
+        if text.contains(/等(?:待)?我的(?:任务|事项|审批|待办)/) { return .user }
         if text.contains(/\b(?:waiting (?:for|on)|awaiting|needs?)\s+(?:me|the user|(?:my|your) (?:input|approval|response|reply|answer|decision))\b|等(?:待)?(?:用户|我(?:的)?(?:回复|答复|回答|审批|确认|处理|输入|操作|决定|来|一下|[，？。 ]|$))/) {
             return .user
         }

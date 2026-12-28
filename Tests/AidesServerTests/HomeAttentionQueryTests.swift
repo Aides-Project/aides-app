@@ -23,6 +23,19 @@ struct HomeAttentionQueryTests {
         }
     }
 
+    @Test func theWaitBelongsToTheActorBeforeTheTaskNoun() {
+        for text in ["请列出工作区中全部仍在等我的任务", "列出所有等我的审批"] {
+            let query = HomeOverviewQuery(text)
+            #expect(HomeListIntent(text).language.awaitedActor == .user)
+            #expect(query.focus == .review && query.attentionQuery != nil)
+        }
+        for text in ["还在等我的同事回复的任务", "Which tasks are waiting for my colleague?"] {
+            #expect(HomeListIntent(text).language.awaitedActor == .other)
+            #expect(HomeOverviewQuery(text).focus == .choose)
+        }
+        #expect(HomeListIntent("哪些任务还在等我的助手回复？").language.awaitedActor == .assistant)
+    }
+
     @Test func qualifiersAndNegationsAreNotBackground() {
         for question in ["For the legal team, did any tasks stop midway?", "哪些财务任务中断了？",
                          "Which tasks were not interrupted?", "哪些任务没有中断？",
