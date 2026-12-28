@@ -146,20 +146,26 @@ struct HomeHistoryEvidence {
     // locate material without becoming required object attributes.
     private static func owner(_ text: String, names: Set<String>, fields: Set<String>) -> Set<String> {
         let question = text.prefix { $0 != "?" && $0 != "？" }
-        for match in question.matches(of: /\b(?:my|our|the)\s+([a-z][a-z'-]+)\s+([a-z][a-z'-]+)(?=\s*[,.;!]|\s+[a-z]+$|$)/) {
+        for match in question.matches(of: /\b(?:my|our|the|for|about)\s+([a-z][a-z'-]+)\s+([a-z][a-z'-]+)(?=\s*[,.;!]|\s+[a-z]+$|$)/) {
             let intro = question[..<match.range.lowerBound]
             let suffix = question[match.range.upperBound...].trimmingCharacters(in: .whitespaces)
             let ownerOfField = fields.contains(suffix)
             if suffix.first?.isLetter == true && !ownerOfField { continue }
             guard ownerOfField || match.0.hasPrefix("my ") || match.0.hasPrefix("our ") ||
+                    match.0.hasPrefix("for ") || match.0.hasPrefix("about ") ||
                     intro.contains(/\b(?:for|of|to|about|give|gave|assign|assigned|call|called)\s+$/) else { continue }
             let pair = Set([String(match.1), String(match.2)])
             if pair.isSubset(of: names) { return pair }
         }
         for field in fields.sorted() where field.first?.unicodeScalars.first?.properties.isIdeographic == true {
             guard let start = question.range(of: field)?.lowerBound else { continue }
-            let suffix = question[..<start].reversed().drop(while: { $0 == "的" }).prefix {
-                $0.unicodeScalars.first?.properties.isIdeographic == true && !"我的你把给在说为".contains($0)
+            // A verb in the relative clause before 的 is not an
+            // attribute of the noun. Directional complements also give
+            // the subject a different order from the original statement.
+            let clause = String(question[..<start]).replacing(
+                /(?:设定|指定|约定|选定|确定|定下|选择|给出|分配|定|选|留|给)?的$/, with: "")
+            let suffix = clause.reversed().prefix {
+                $0.unicodeScalars.first?.properties.isIdeographic == true && !"我的你把给在说为到从向往".contains($0)
             }
             guard (3...6).contains(suffix.count) else { continue }
             let parts = Set(HistoryQuery(String(suffix.reversed())).searchTerms)
@@ -175,8 +181,12 @@ struct HomeHistoryEvidence {
         guard let transition = line.firstMatch(of: /\b(?:rename(?:d)?|call it)\s+|\b(?:is|was)\s+(?:now\s+)?(?:called|known as)\s+|(?:改名|更名|改称)[为叫]?|(?:以后|现在)叫/) else { return nil }
         var old = String(line[..<transition.range.lowerBound])
         var new = String(line[transition.range.upperBound...])
+        // In passive form the auxiliaries qualify the transition,
+        // not the former name ("... has been renamed ...").
+        old = old.replacing(/\s+(?:(?:has|have|had)\s+been|is|was|were|are)\s*$/, with: "")
         if transition.0.hasPrefix("call it") { old = "" }
         if transition.0.hasPrefix("rename") {
+            new = new.replacing(/^(?:to|as)\s+/, with: "")
             if let split = new.firstMatch(of: /\s+(?:to|as)\s+/) {
                 old = String(new[..<split.range.lowerBound])
                 new = String(new[split.range.upperBound...])
@@ -465,7 +475,13 @@ struct HomeHistoryEvidence {
                     continue
                 }
                 let turn = users[index]
-                let follows = subjects[index].isEmpty && (turn.continues || unbound.contains(index)) && order[index] > 0
+                // A follow-up can repeat an attribute of the prior
+                // subject while leaving out its name. Only a bound
+                // reference may do so, and only across real adjacency.
+                let attribute = turn.relative && turn.continues && !turn.dense &&
+                    !qualification.isEmpty && subjects[index].isDisjoint(with: qualification)
+                let follows = (subjects[index].isEmpty || attribute) &&
+                    (turn.continues || unbound.contains(index)) && order[index] > 0
                 if follows && group.contains(index - 1), group.insert(index).inserted {
                     note(.continuation, index, related: index - 1)
                 }
