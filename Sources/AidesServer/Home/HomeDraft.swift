@@ -69,24 +69,31 @@ extension HomeReplyPlan {
 
     var missingPrior: Bool { missingSource != nil }
 
-    private var missingSource: HomeHistoryEvidence.Source? {
+    private var missingSource: (reason: HomeHistoryEvidence.Source, position: Int?)? {
         guard page.focus == .general, !standaloneExplanation, writing != .revise else { return nil }
         if writing != .none {
-            return HomeReplyHistory.requiresPriorEvenIfEmpty(question) && modelHistory.isEmpty ? .missingContext : nil
+            return HomeReplyHistory.requiresPriorEvenIfEmpty(question) && modelHistory.isEmpty ? (.missingContext, nil) : nil
         }
         let indices = modelHistoryIndices
         let result = HomeReplyHistory.assess(question, users: indices.map { conversation.turns[$0].question },
                                               positions: indices, incomplete: indices.count < conversation.turns.count)
-        return result.required == nil ? result.missing ?? .missingContext : nil
+        return result.required == nil ? (result.missing ?? .missingContext, result.position) : nil
     }
 
     func answer(interpretation: String?, capacityExceeded: Bool = false) -> (text: String, isDraft: Bool) {
         if let missingSource {
             let hint: String
-            switch missingSource {
+            switch missingSource.reason {
             case .missingPredecessor:
-                hint = chinese ? "请补充这次修改所依据的原句或原值。" :
-                    "Please include the original statement or value that the change refers to."
+                if let index = missingSource.position, conversation.turns.indices.contains(index) {
+                    // Point to the visible reference, never guess which
+                    // unavailable statement it referred to or quote it.
+                    hint = chinese ? "请补充第 \(index + 1) 轮提到的原句或原值。" :
+                        "Please include the original wording or value referred to in turn \(index + 1)."
+                } else {
+                    hint = chinese ? "请补充这次修改所依据的原句或原值。" :
+                        "Please include the original statement or value that the change refers to."
+                }
             case .missingIdentifier:
                 hint = chinese ? "请核对编号，或贴出包含该编号的记录。" :
                     "Check the identifier or paste the entry containing it."
@@ -158,8 +165,8 @@ extension HomeReplyPlan {
                 "Do you mean tasks waiting for you, or tasks with no confirmed assistant reply?"
         }
         if intent.topicClarification != nil {
-            return chinese ? "你想查从这台设备发起的任务，还是安排在这台设备执行的任务？" :
-                "Do you mean tasks submitted from that device or tasks assigned to run on it?"
+            return chinese ? "请在同一条问题里说明任务状态和设备是发起端还是目标设备。" :
+                "Include the task status and say whether the device was the origin or target in the same question."
         }
         if intent.originClause.blocked {
             return chinese ? "请指定一台要查的发起设备。" : "Specify one originating device to check."

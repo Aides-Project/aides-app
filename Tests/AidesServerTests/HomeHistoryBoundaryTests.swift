@@ -58,7 +58,10 @@ struct HomeHistoryBoundaryTests {
         #expect(HomeReplyHistory.required(question + " Check record MR-480.", users: history) == nil)
         #expect(HomeReplyHistory.assess(question + " Check record MR-480.", users: history).missing == .missingIdentifier)
         let dangling = HomeReplyHistory.assess("What was the price of C-75?", users: ["Correction: use that price for C-75."])
-        #expect(dangling.missing == .missingPredecessor && dangling.required == nil)
+        #expect(dangling.missing == .missingPredecessor && dangling.required == nil && dangling.position == 0)
+        let offset = HomeReplyHistory.assess("What was the price of C-75?",
+            users: ["Correction: use that price for C-75."], positions: [5], incomplete: true)
+        #expect(offset.missing == .missingPredecessor && offset.position == 5)
         #expect(HomeReplyHistory.required("我之前说的铜艺课时间是多少？请核对记录 MR-480。",
                                            users: [page("铜艺课时间为 16:35。")]) == nil)
     }

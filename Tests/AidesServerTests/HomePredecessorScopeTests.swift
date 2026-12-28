@@ -16,6 +16,18 @@ struct HomePredecessorScopeTests {
         }
     }
 
+    @Test func anExplicitlyUnsettledValueIsEvidenceNotALostReference() {
+        for (question, fact, aside) in [
+            ("What price did I give the reed flute?", "Correction: the reed flute price is still undecided.", "These gloves are dry."),
+            ("我之前说的竹笛价格是多少？", "更正：竹笛价格尚未决定。", "刚才的手套已干。")
+        ] {
+            for history in [[fact], [fact + "\n" + aside], [aside, fact]] {
+                let assessment = HomeReplyHistory.assess(question, users: history)
+                #expect(assessment.missing == nil && assessment.required?.contains(history.count - 1) == true)
+            }
+        }
+    }
+
     @Test func aRealDependencySurvivesAnIndependentSentenceAndRequiresOriginalAdjacency() {
         for (question, prior, change) in [
             ("What price did I give the reed flute?", "The price is 35.",

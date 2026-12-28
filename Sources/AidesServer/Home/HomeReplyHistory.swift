@@ -80,16 +80,16 @@ enum HomeReplyHistory {
     }
 
     static func assess(_ question: String, users: [String], positions: [Int]? = nil,
-                       incomplete: Bool = false) -> (required: Set<Int>?, missing: HomeHistoryEvidence.Source?) {
-        if freshTopic(question) { return ([], nil) }
+                       incomplete: Bool = false) -> (required: Set<Int>?, missing: HomeHistoryEvidence.Source?, position: Int?) {
+        if freshTopic(question) { return ([], nil, nil) }
         let order = positions ?? Array(users.indices)
         guard order.count == users.count, order.allSatisfy({ $0 >= 0 }), order == Set(order).sorted() else {
-            return (nil, .missingContext)
+            return (nil, .missingContext, nil)
         }
         var evidence = HomeHistoryEvidence(question, users: users, order: order,
                                            incomplete: incomplete || order != Array(users.indices))
         let required = evidence.required()
-        return (required, evidence.missing)
+        return (required, evidence.missing, evidence.missingPosition)
     }
 
     /// Leave compact context in place for the real tokenizer's next fit.
