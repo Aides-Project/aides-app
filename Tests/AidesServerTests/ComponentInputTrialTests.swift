@@ -109,5 +109,34 @@ struct ComponentInputTrialTests {
         let correction = try #require(row.correction)
         #expect(!data.contains(row.question) && !data.contains(correction))
     }
+
+    @Test func listGateTraceDistinguishesLiteralMismatchFromNoRecordPredicate() async throws {
+        let titles = Fixture.Package.notes.titles
+        for n in 0...2 {
+            let question = n == 2 ? Fixture.Goal.capped.text(.notes) :
+                "Check the record titled \(titles[1]) in Aides Notes."
+            var args: [String:CJ] = ["limit":.int(2)]
+            if n != 2 { args["filter"] = .object(["title":.string(titles[n])]) }
+            let row = Trial(id:"gate\(n)",question:question,skill:.noteguide,missing:nil,
+                            correction:nil,correctionAt:nil,proposals:[.init(table:.notes,input:args)])
+            let meter = ComponentListTrace()
+            let full = try await row.cpu(mirror:mirror,trace:meter)
+            let trial = meter.result(full,trial:row)
+            let catalog = try #require(trial.events.first { $0.stage == "catalog" })
+            #expect(catalog.tables == ["notes","tasks"])
+            let check = try #require(trial.events.first { $0.stage.hasPrefix("selector-") })
+            #expect(check.source == "notes")
+            #expect(check.record == (n == 2 ? "nil" : "title"))
+            #expect(check.matchesPredicate == ["no","yes","unknown"][n])
+            #expect(check.stage == (n == 0 ? "selector-rejected" : "selector-passed"))
+            #expect(trial.events.contains { $0.stage == "gateway-returned" } == (n != 0))
+            #expect(trial.receipts.map(\.rows) == full.receipts.map { $0.page.ids })
+            #expect(trial.receipts.isEmpty == (n == 0))
+            #expect(ListReadProbe.observe == nil)
+            let raw = String(decoding:try JSONEncoder().encode(trial),as:UTF8.self)
+            #expect(!raw.contains(question) && !raw.contains("Workshop") && !raw.contains(" · "))
+            #expect(!titles.contains(where: { raw.contains($0) }))
+        }
+    }
 }
 #endif

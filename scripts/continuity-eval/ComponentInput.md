@@ -40,6 +40,23 @@ python3 -B scripts/continuity-eval/component-input.py \
 
 For a Git-free archive, add `--archive-revision "$FULL_SHA" --source-repo "$ROOT/aides-app"` to each invocation. The runner checks Package.swift and Package.resolved against the full local commit before and after testing. Prepare a trusted archive yourself. These two checks alone do not authenticate its other files.
 
+### Inspect the list checks without retaining row contents
+
+Use a Debug checkout containing the list observer and the matching test harness. Use opaque synthetic IDs. This mode writes one independent report in input order. It never writes the ordinary report, proposed literals, labels, handles, account names or original rows.
+
+```sh
+python3 -B scripts/continuity-eval/component-input.py \
+  --repo "$PWD" --repos "$ROOT" --lock "$ROOT/with-aides-lock" \
+  --test-dir "$CASE_DIR" --input questions.json --cpu --trace-only --out "$CASE_DIR/gates.json"
+```
+
+Trace events follow one live AgentRuntime. Each row has its own task-local observer and task ID check. The separate checkpoint reconstruction temporarily disables observation.
+
+- `catalog`, `revision` and `menu` show the eligible list operations, binding scope when present, named-list pin, resolved target and lists remaining after scope checks. `ready` is the prerequisite check. Only `lookup.tables` in the event stream confirms what list offers reached the CPU receiver. `offerCount` counts offers for the proposed table. A script that cannot identify a unique offer stops there.
+- `record` identifies a title, identifier or ordering predicate. A value of `nil` means the host has no such predicate. Other checks can still block the read. A nil predicate followed by `selector-passed` and `gateway-returned` means that a read returned without this check. It does not show that the proposed value was correct. `resolution` distinguishes no predicate, unresolved, resolved, empty scope, conflicting revisions and unknown. `replacing` identifies a permitted replacement.
+- `questionMentions` and `correctionMentions` count distinct fixture labels by listing their table IDs in the direct text. `inQuestion` and `inCorrection` count exact occurrences by proposed string value in IDs, filter or where, once per argument. A mention can be quoted, superseded or denied. Use `matchesSource` and `matchesPredicate` for equality to the resolved host restriction at selection. Without a resolved restriction the match is unknown.
+- `selector-rejected` covers the scope and page checks together. `barrier-rejected` covers prerequisites and source checks. `gateway-entered` and `gateway-returned` mark entry to and return from the gateway. Compare `receipts`, card count and reply `pages` separately. Only known fixture row IDs, counts, totals and partial flags are included for pages. No receipt and a verified zero-row page are distinct. Any unobserved transition or omitted value is unknown. Do not infer a refusal reason from an absent event.
+
 ## One autonomous turn
 
 Only the operator holding the shared model schedule should start inference. Use a separate fresh JSON object without proposals. For example, put the following single object in model.json in CASE_DIR.
