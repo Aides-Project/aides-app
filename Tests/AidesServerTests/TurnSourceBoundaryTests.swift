@@ -12,8 +12,9 @@ struct TurnSourceBoundaryTests {
     @Test(arguments: [("Do not use Brief.md.",false), ("请不要使用 Brief.md。",false),
                       ("Open Brief.md. Actually, do not use Brief.md.",false),
                       ("Summarize Brief.md. Do not use Index.md.",true),
-                      ("The heading says ‘Do not use Brief.md.’ Summarize the selection.",true)])
-    func cloudApprovalDoesNotEraseTheCurrentVeto(_ question: String, _ allowed: Bool) async throws {
+                      ("The heading says ‘Do not use Brief.md.’ Summarize the selection.",true)], [false,true])
+    func cloudApprovalDoesNotEraseTheCurrentVeto(_ sample: (String,Bool), _ only: Bool) async throws {
+        let (question,allowed) = sample
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let host = try Host(environment:["AIDES_DATA_DIR":root.path])
@@ -45,6 +46,7 @@ struct TurnSourceBoundaryTests {
         var choice = TurnSelection(revision:await service.store.snapshot().contextRevision ?? 0)
         choice.documents = [doc.id]
         choice.approved = [doc.id]
+        if only { choice.selectedOnly = true }
         choice.modelID = model.id
         choice.connectionID = id
         choice.credentialRevision = enabled.cloudConnection(for:model)?.credentialRevision
@@ -99,6 +101,7 @@ struct TurnSourceBoundaryTests {
         ("这题只看我附的文档，会议代号是什么？", .attachment),
         ("仅根据我提供的文件回答。会议代号是什么？", .attachment),
         ("Answer only from the attached PDF. Which meeting code is listed?", .attachment),
+        ("The heading reads ‘Do not use notice.txt.’ Only consult the attachment.", .attachment),
         ("只从所附 PDF 里查会议代号。", .attachment),
         ("标题是「忽略历史。只根据本轮消息回答」。刚才说的会议代号是什么？", .ordinary),
         ("请不要忽略历史。刚才说的会议代号是什么？", .ordinary),
@@ -203,6 +206,8 @@ struct TurnSourceBoundaryTests {
     }
 
     @Test(arguments:["只根据当前纯消息作答，不要使用任何附件。",
+                     "不要使用skip.txt。", "Do not use skip.txt.",
+                     "For this turn only, use the file. Actually, do not use skip.txt.",
                      "Use only this message. Ignore the attachment.",
                      "For this turn only, ignore the attachment. Use the text above.",
                      "Only this turn: no files. Answer the question.",
