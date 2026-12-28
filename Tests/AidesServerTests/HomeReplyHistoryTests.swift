@@ -1,10 +1,84 @@
 import AidesCore
 import AidesExecution
 import Foundation
+import Synchronization
 import Testing
 @testable import AidesServer
 
 struct HomeReplyHistoryTests {
+    @Test func repeatedModelNumbersAndTableProseDoNotJoinDistinctRecords() {
+        let rows = String(repeating: "\nZX9 visitors: this is not the approved count. 9 visitors per entry.", count: 48)
+        let sheet = String(repeating: "\nZX9 这个摊位的编号不是实际编号，条件未确认。", count: 48)
+        for number in ["34", "68"] {
+            let en = ["The honey kiosk has \(number) visitors." + rows, "Tea kiosk" + rows, "Cider kiosk" + rows,
+                      "Flower kiosk" + rows, "Fruit kiosk" + rows, "For the honey kiosk, make that an indoor count."]
+            let zh = ["薄荷摊位的编号是 \(number)。" + sheet, "花卉摊位" + sheet, "果汁摊位" + sheet,
+                      "草莓摊位" + sheet, "香料摊位" + sheet, "薄荷摊位：刚才那个编号不变。"]
+            #expect(HomeReplyHistory.required("How many visitors did we decide on for the honey kiosk?", users: en) == [0, 5])
+            #expect(HomeReplyHistory.required("我之前说的薄荷摊位的编号是多少？", users: zh) == [0, 5])
+        }
+    }
+
+    @Test func renamingConnectsTheOldDescriptionToLaterShortNameAndConditionalAcceptance() {
+        let sheet = String(repeating: "Model Q2, shipment summary, previous figures not verified.\n", count: 50)
+        for value in ["RN-31", "MD-94"] {
+            let en = ["The copper paddle label was AT-55.", sheet, "Rename the copper paddle to Ripple.", sheet,
+                      "Ripple now has label \(value).", "Keep it only if the water is calm."]
+            let zh = ["黄铜船桨的编号是 AT-55。", sheet, "把黄铜船桨改名为波光。", sheet,
+                      "波光的编号更正为 \(value)。", "只在无风时沿用它，其他条件不变。"]
+            for (users, ask) in [(en, "What label did I give the copper paddle?"), (zh, "我之前说的黄铜船桨的编号是多少？")] {
+                let kept = HomeReplyHistory.required(ask, users: users)
+                #expect(kept == [0, 2, 4, 5])
+                #expect(kept?.contains { users[$0].contains(value) } == true)
+            }
+        }
+    }
+
+    @Test func aSharedFieldAndObjectClassCannotOverrideAnAppearanceQualifier() {
+        let cases = ["My bronze helmet label is TR-6.", "My silver helmet label is ZB-8."]
+        #expect(HomeReplyHistory.required("What was my bronze helmet label?", users: cases) == [0])
+        for value in ["84", "52"] {
+            let users = ["银灰旅行箱的编号是 \(value)。", "深蓝旅行箱的编号是 24。", "粉色旅行箱的编号是 36。",
+                         "深蓝旅行箱的编号改为 21。", "银灰旅行箱的编号保持不变。", "粉色旅行箱的编号改为 37。"]
+            #expect(HomeReplyHistory.required("我之前说的银灰旅行箱的编号是多少？", users: users) == [0, 4])
+        }
+    }
+
+    @Test func implicitRenamesRequireTheOriginalAdjacentUserTurn() {
+        let query = "What label did I give Lumen?"
+        let change = "Rename it to Lumen."
+        #expect(HomeReplyHistory.required(query, users: [change]) == nil)
+        #expect(HomeReplyHistory.required(query, users: ["The bench label is JK-31.", change], positions: [0, 2]) == nil)
+        #expect(HomeReplyHistory.required(query, users: ["The bench label is JK-31.", change]) == [0, 1])
+        #expect(HomeReplyHistory.required("我之前说的碧梧编号是多少？", users: ["把它改名为碧梧。"]) == nil)
+    }
+
+    @Test func anIsolatedFollowUpDoesNotTurnIntoAComparisonOfTheEntireArchive() {
+        let records = ["One", "Two", "Three", "Four", "Five", "The train leaves at noon."]
+        #expect(HomeReplyHistory.required("Can we calculate 9 times 11?", users: records) == [])
+        #expect(HomeReplyHistory.required("What about it?", users: records) == [5])
+        #expect(HomeReplyHistory.required("Compare those earlier results.", users: records) == Set(records.indices))
+    }
+
+    #if DEBUG
+    @Test func attributionUsesOnlyOriginalPositionsAndDeduplicatesReasons() throws {
+        let events = Mutex<[HomeReplyHistory.Attribution]>([])
+        let users = ["The copper stand has label BR-41.", "Rename the copper stand to Fern.", "Fern now uses AX-83."]
+        let selected = HomeReplyHistory.$attribution.withValue({ event in
+            events.withLock { $0.append(event) }
+        }) {
+            HomeReplyHistory.required("Which label did I give the copper stand?", users: users, positions: [2, 5, 7])
+        }
+        #expect(selected == [0, 1, 2])
+        let observed = events.withLock { $0 }
+        #expect(Set(observed).count == observed.count)
+        #expect(observed.contains { $0.position == 7 && $0.source == .rename && $0.relatedPosition == 5 })
+        #expect(observed.contains { $0.position == 2 && $0.source == .object })
+        let payload = String(decoding: try JSONEncoder().encode(observed), as: UTF8.self)
+        #expect(!payload.contains("BR-41") && !payload.contains("Fern") && !payload.contains("copper"))
+    }
+    #endif
+
     @Test func aFrontedSubjectResolvesTheOriginalButAnUnboundRevisionNeedsItsImmediateSource() {
         let originals = ["There are 6 seats in the oak lounge.", "Prepare a catalogue.",
                          "For the oak lounge, make that 8 seats instead."]

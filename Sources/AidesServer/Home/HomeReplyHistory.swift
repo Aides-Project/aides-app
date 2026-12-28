@@ -6,11 +6,7 @@ import Foundation
 extension HomeReplyHistory {
     /// Original transcript positions only. No user text or message keys.
     struct Attribution: Codable, Sendable, Hashable {
-        enum Source: String, Codable, Sendable {
-            case wholeThread, fallback, position, field, identifier, object, sourceTable
-            case sharedIdentifier, namedAntecedent, rename, predecessor, continuation
-            case missingContext, missingIdentifier, missingSubject, missingPredecessor, unknownOwner, unsupported
-        }
+        typealias Source = HomeHistoryEvidence.Source
         let position: Int?
         let source: Source
         let relatedPosition: Int?
