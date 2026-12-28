@@ -5,6 +5,32 @@ import Testing
 @testable import AidesServer
 
 extension HomeReplayTests {
+    @Test func aChoiceRechecksEveryNamedCandidateAndNeverReusesTheEarlierList() async throws {
+        let story = """
+        {"id":"choice","fixture":"tasks","tasks":[
+          {"id":"a","title":"Gate"},{"id":"b","title":"Gate","device":"peer"},{"id":"c","title":"Window"}],
+          "events":[
+          {"op":"ask","conversation":"a","text":"List all tasks"},
+          {"op":"ask","conversation":"a","text":"Has “Gate” finished?","inspectPlan":true},
+          {"op":"restart"},
+          {"op":"ask","conversation":"a","text":"The latter","inspectPlan":true},
+          {"op":"ask","conversation":"b","text":"“Gate”完成了吗？","language":"zh","inspectPlan":true},
+          {"op":"startTask","task":"a"},
+          {"op":"ask","conversation":"b","text":"前者","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"b","device":"peer","text":"The former","inspectPlan":true}
+        ]}
+        """
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        let choice = try #require(steps[1].snapshot?.conversations.first?.turns.last)
+        #expect(choice.answer.contains("MacBook") && choice.answer.contains("Studio"))
+        let refs = try #require(choice.tasks)
+        try #require(refs.count == 2)
+        #expect(steps[3].snapshot?.conversations.first?.turns.last?.tasks == [refs[1]])
+        #expect(steps[6].plan?.clarification == .scopeChanged && steps[6].plan?.shown == 0)
+        #expect(steps[7].status == 409 && steps[7].plan == nil)
+        for i in [1, 3, 4, 6] { #expect(steps[i].plan?.permitsGeneration == false) }
+    }
+
     @Test func diagnosticShowsOnlyTheUnresolvedPartOfTheAuthorizedQuery() async throws {
         let story = """
         {"id":"anchor","fixture":"tasks","tasks":[{"id":"one","title":"Cedar"}],"events":[

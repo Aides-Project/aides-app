@@ -470,6 +470,8 @@ extension ServerState {
         let newTopic = HomeReplyHistory.freshTopic(question)
         if newTopic && (query.focus == .detail || query.focus == .more) { return .init(.choose) }
         let record = newTopic ? nil : homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }
+        resolveHomeChoice(&query, intent: intent, record: record, conversation: conversation, device: device, now: now)
+        if query.focus == .choose { return .init(.choose) }
         let saved = record?.overviewCursor
         let replacesOrigin = intent.originCorrection != nil || intent.amendsOrigin ||
             (query.deviceRole == .origin && intent.language.priorReplyGroup)

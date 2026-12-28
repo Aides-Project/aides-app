@@ -205,8 +205,15 @@ extension HomeOverviewPage {
             lines.append(heading + prefix + text + details)
         }
         if issue == .ambiguous {
-            lines.append(zh ? "名称对应多项，无法唯一确定。请指定设备或选定一项。" :
-                "More than one item matches the name. Specify a device or choose one item.")
+            let names = rows.compactMap { $0.task?.origin }
+            if namedLookup, !hasMore, rows.count == 2, names.count == 2,
+               names[0].lowercased() != names[1].lowercased() {
+                lines.append(zh ? "同名任务有两项。你指从 \(names[0]) 发起的，还是从 \(names[1]) 发起的？" :
+                    "Which of the two tasks do you mean, the one from \(names[0]) or the one from \(names[1])?")
+            } else {
+                lines.append(zh ? "名称对应多项，无法唯一确定。请指定设备或选定一项。" :
+                    "More than one item matches the name. Specify a device or choose one item.")
+            }
         }
         if hasMore || continuation {
             lines.append(zh ? "本页不能代表全部结果。要比较或起草，请按名称或设备缩小范围。" :
