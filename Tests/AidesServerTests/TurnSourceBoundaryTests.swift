@@ -12,14 +12,26 @@ struct TurnSourceBoundaryTests {
     @Test(arguments: [("Do not use Brief.md.",false), ("请不要使用 Brief.md。",false),
                       ("Read the selection this turn only. Actually, do not read “Brief.md”.",false),
                       ("Open Brief.md. Actually, do not use Brief.md.",false),
-                      ("Long veto at end",false), ("Long quote at start",true),
+                      ("[log]请不要使用 Brief.md。",false),
+                      ("The heading says ‘Do not use Brief.md.’ [log]",true),
+                      ("[log]Do not use “Field Brief.md”.",false),
+                      ("[log]请不要使用《Field Brief.md》。",false),
+                      ("[log]Use this only this turn. Ignore ‘Field Brief.md’.",false),
+                      ("[log]本轮才可读该文件。不要用「Field Brief.md」。",false),
+                      ("[log]The heading says “Do not use Field Brief.md.” Summarize the selection.",true),
+                      ("[log]标题是“不要使用 Field Brief.md”。请概括所选材料。",true),
+                      ("[log]Do not ignore “Field Brief.md”. Summarize the selection.",true),
+                      ("[log]请勿忽略《Field Brief.md》。请概括所选材料。",true),
+                      ("[log]Ignore “Do not use Brief.md.” Summarize the selection.",true),
+                      ("[log]本次查阅所附文件，下一轮不要再读。",true),
                       ("Summarize Brief.md. Do not use Index.md.",true),
                       ("The heading says ‘Do not use Brief.md.’ Summarize the selection.",true)], [false,true])
     func cloudApprovalDoesNotEraseTheCurrentVeto(_ sample: (String,Bool), _ only: Bool) async throws {
         let (label,allowed) = sample
         let filler = String(repeating:"A record of rehearsal. ", count:370)
-        let question = label == "Long veto at end" ? filler + "请不要使用 Brief.md。" :
-            label == "Long quote at start" ? "The heading says ‘Do not use Brief.md.’ " + filler : label
+        let question = label.replacingOccurrences(of:"[log]",with:filler)
+        if label.contains("[log]") { #expect(question.utf8.count > 8192) }
+        let title = label.contains("Field Brief.md") ? "Field Brief.md" : "Brief.md"
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let host = try Host(environment:["AIDES_DATA_DIR":root.path])
@@ -42,7 +54,7 @@ struct TurnSourceBoundaryTests {
             binding.eligible = true
             try state.bind(binding)
             let bytes = Data("Evidence DOCK731".utf8)
-            let copy = LibraryDocument(binding:binding.id,name:"Brief.md",digest:LocalImport.digest(bytes),version:1)
+            let copy = LibraryDocument(binding:binding.id,name:title,digest:LocalImport.digest(bytes),version:1)
             try LocalImport.makeDirectory(registry.file(copy.id).deletingLastPathComponent())
             try bytes.write(to:registry.file(copy.id))
             state.documents = [copy]
@@ -57,23 +69,28 @@ struct TurnSourceBoundaryTests {
         choice.credentialRevision = enabled.cloudConnection(for:model)?.credentialRevision
         let input = NewMessage(text:question,modelID:model.id,approveCloud:true,cloudPreferenceRevision:nil,
                                computerObservation:nil,attachments:nil,toolkitResourceID:nil,toolkitMailAccountID:nil,selection:choice)
+        // Record all dispatch attempts, including an unexpected streaming
+        // request. Retain only whether the actual HTTP body held the marker.
+        let sent = Mutex<[Bool]>([])
+        let client = ModelClient(exchange:{ outbound in
+            sent.withLock { $0.append(outbound.httpBody?.range(of:Data("DOCK731".utf8)) != nil) }
+            return HTTPPayload(statusCode:200,body:Data(#"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done"}]}]}"#.utf8))
+        },exchangeLines:{ outbound,_ in
+            sent.withLock { $0.append(outbound.httpBody?.range(of:Data("DOCK731".utf8)) != nil) }
+            throw ModelExecutionError.unavailable
+        })
+        let gateway = ModelGateway(host:host,store:service.store,chatGPT:service.chatGPT,localModels:service.localModels,client:client)
         do { _ = try await service.message(in:chat.id,input:input,deviceID:peer) }
         catch let error as Abort {
             #expect(!allowed && error.status == .badRequest)
             #expect(await service.store.snapshot().runs.isEmpty)
+            #expect(sent.withLock { $0.isEmpty })
             return
         }
         let claim = try #require(try await service.store.claimQueuedReply())
-        let sent = Mutex<[String]>([])
-        let client = ModelClient(exchange:{ outbound in
-            let bytes = try #require(outbound.httpBody)
-            sent.withLock { $0.append(String(decoding:bytes,as:UTF8.self)) }
-            return HTTPPayload(statusCode:200,body:Data(#"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done"}]}]}"#.utf8))
-        },exchangeLines:{ _,_ in throw ModelExecutionError.unavailable })
-        let gateway = ModelGateway(host:host,store:service.store,chatGPT:service.chatGPT,localModels:service.localModels,client:client)
         let outcome = await AgentRuntime(claim,gateway:gateway,notifications:ReplyNotifications(),registry:registry,useLoop:true).run()
         let bodies = sent.withLock { $0 }
-        #expect(bodies.contains(where: { $0.contains("DOCK731") }) == allowed)
+        #expect(allowed ? bodies.contains(true) : bodies.isEmpty)
         #expect(allowed && outcome == .completed)
     }
 
