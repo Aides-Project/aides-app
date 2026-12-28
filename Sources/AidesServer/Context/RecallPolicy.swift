@@ -43,7 +43,16 @@ struct LookupIntent {
         guard !long || original.contains(/\.[a-zA-Z]/) else { return }
         let marker = "\u{FFFC}"
         let markQuotes = !original.contains(marker)
-        let direct = RecallPolicy.direct(original, preservingNames:markQuotes, quoteMarker:marker)
+        var deniedTitles = Set<String>()
+        let direct = RecallPolicy.direct(original, preservingNames:markQuotes, quoteMarker:marker) { prefix, title in
+            // A compound name after a direct refusal is one literal. Its
+            // last word is neither a second title nor a command.
+            let denial = #"(?:\#(Self.negative))\s*(?:\#(Self.read)|使用|用|use)?\s*$"#
+            guard RecallPolicy.vetoText(prefix.lowercased()).range(of:denial,options:.regularExpression) != nil else { return false }
+            deniedTitles.insert(title.lowercased())
+            return true
+        }
+        excluded = deniedTitles
         let quoted = direct != original
         func has(_ text:String, _ pattern:String) -> Bool {
             text.range(of:pattern,options:.regularExpression) != nil
@@ -332,7 +341,8 @@ enum RecallPolicy: String, Codable, Sendable {
                                            with:"；",options:.regularExpression)
     }
 
-    static func direct(_ text: String, preservingNames: Bool = false, quoteMarker: String? = nil) -> String {
+    static func direct(_ text: String, preservingNames: Bool = false, quoteMarker: String? = nil,
+                       deniedTitle: ((String,String) -> Bool)? = nil) -> String {
         let quotes = quotePattern
         guard preservingNames, text.contains(".") else {
             return text.replacingOccurrences(of:quotes,with:quoteMarker ?? " ",options:.regularExpression)
@@ -349,11 +359,15 @@ enum RecallPolicy: String, Codable, Sendable {
             if let quoteMarker {
                 // A compound title needs an outer read. A path is retained
                 // for refusal even later in a list. Neither supplies verbs.
-                let address = !name && value.contains(".") &&
-                    value.wholeMatch(of:/[\p{L}\p{N}_. \x2F\\-]+\.[a-zA-Z][a-zA-Z0-9]{0,9}/) != nil &&
-                    (value.contains("/") || value.contains("\\") ||
-                     String((text as NSString).substring(to:match.range.location).suffix(64))
-                        .range(of:"(?:\(LookupIntent.read)|\(LookupIntent.examine))(?:\\s+only)?\\s*$",options:[.caseInsensitive,.regularExpression]) != nil)
+                var address = false
+                if !name, value.contains("."),
+                   value.wholeMatch(of:/[\p{L}\p{N}_. \x2F\\-]+\.[a-zA-Z][a-zA-Z0-9]{0,9}/) != nil,
+                   let span = Range(match.range,in:text) {
+                    let prefix = String(text[..<span.lowerBound].suffix(64))
+                    address = value.contains("/") || value.contains("\\") ||
+                        (deniedTitle?(prefix,String(value)) != true &&
+                         prefix.range(of:"(?:\(LookupIntent.read)|\(LookupIntent.examine))(?:\\s+only)?\\s*$",options:[.caseInsensitive,.regularExpression]) != nil)
+                }
                 result.replaceCharacters(in:match.range,with:quoteMarker + (name || address ? String(value) : "") + quoteMarker)
             } else {
                 result.replaceCharacters(in:match.range,with:name ? " " + String(value) + " " : " ")
