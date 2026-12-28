@@ -26,7 +26,7 @@ struct CloudProjectionBoundaryTests {
 
     private func send(_ question: String, from f: OperationFixture, to route: ChatModelRoute,
                       approved: [UUID] = [], method: UUID? = nil, lookup: Bool = false,
-                      revoke: UUID? = nil) async throws -> [String] {
+                      revoke: UUID? = nil, destination: Chat? = nil) async throws -> [String] {
         let service = f.service
         let start = await service.store.snapshot()
         var selection = TurnSelection(revision: try #require(start.contextRevision))
@@ -41,7 +41,7 @@ struct CloudProjectionBoundaryTests {
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil,
             selection: approved.isEmpty && !lookup ? nil : selection, expectedRoute: route)
-        _ = try await service.message(in: f.chat.id, input: input, deviceID: f.peer)
+        _ = try await service.message(in: destination?.id ?? f.chat.id, input: input, deviceID: f.peer)
         if let revoke {
             try await service.store.update { state in
                 let index = try #require(state.bindings?.firstIndex { $0.id == revoke })
@@ -60,7 +60,16 @@ struct CloudProjectionBoundaryTests {
                           f.owner.uuidString, f.peer.uuidString, f.chat.id.uuidString, f.root.path]
             #expect(!hidden.contains { wire.contains($0) })
             let text: String
-            if lookup && n == 1 {
+            if destination != nil {
+                if n == 1 {
+                    text = #"{"requests":[{"op":"search_workspace","query":"Citrine"}]}"#
+                } else if n == 2 {
+                    let handle = try #require(wire.firstMatch(of: /w[0-9a-f]{12}/)?.output)
+                    text = #"{"requests":[{"op":"read_workspace","handle":"\#(handle)"}]}"#
+                } else if wire.contains("search_workspace(query)") {
+                    text = #"{"action":"answer"}"#
+                } else { text = "Checked [R1]" }
+            } else if lookup && n == 1 {
                 let handle = try #require(wire.firstMatch(of: /o1-[0-9a-fA-F]{8}/)?.output)
                 text = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":1}}]}"#
             } else if lookup && n == 2 {
@@ -147,5 +156,75 @@ struct CloudProjectionBoundaryTests {
         #expect(!sent.contains { $0.contains("METHOD-JUNIPER") })
         #expect(!sent[0].contains("ROW-HAZEL"))
         #expect(sent[1].contains("ROW-HAZEL") && sent[2].contains("ROW-HAZEL"))
+    }
+
+    @Test(arguments: [true, false])
+    func aSharedMessageDoesNotExportItsConversationTitle(_ automatic: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = f.service
+        let local = ContinuityConversation(fixture: f)
+        let other = Area(name: "Cards", icon: .book, sortOrder: 1)
+        let destination = Chat(title: "Other project", role: .task, areaID: other.id)
+        try await service.store.update { state in
+            state.app.areas[0].name = "Copper workshop"
+            state.app.areas.append(other)
+            state.app.chats = [
+                Chat(title: automatic ? "Draft" : "MapleShadow", role: .task, projectID: f.project.id,
+                     areaID: f.chat.areaID, id: f.chat.id, awaitsAutomaticTitle: automatic),
+                destination
+            ]
+            state.revise()
+        }
+        let first = try await local.reply("QuartzAroma for my local sketch.", answer: "LocalSketchOnly")
+        if automatic {
+            let blocked = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
+                exchangeLines: { _, _ in throw ModelExecutionError.unavailable })
+            let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                localModels: service.localModels, client: blocked)
+            let titles = ReplyFollowUp(gateway: gateway, registry: local.registry)
+            await titles.schedule(first.claim)
+            for _ in 0..<200 {
+                if await service.store.snapshot().app.chats[0].awaitsAutomaticTitle != true { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            await titles.stop()
+        }
+        let route = try await switchToCloud(f)
+        let approved = try await send("Citrine invitation for Tuesday. OakLantern.", from: f, to: route)
+        try #require(approved.count == 1)
+        let state = await service.store.snapshot()
+        let draft = OptionsRequest(destination)
+        let gateway = OperationGateway(registry: local.registry)
+        let search = WorkspaceSearchRequest(workspace: try #require(state.workspaceID), draft: draft,
+                                            query: "Citrine", kind: .message)
+        let page = try await gateway.searchWorkspace(search, caller: .page(device: f.peer, draft: draft), in: state)
+        let hit = try #require(page.hits.first)
+        try #require(hit.title.contains(automatic ? "QuartzAroma" : "MapleShadow"))
+        #expect(hit.excerpt.contains("OakLantern") && !hit.source.localOnly)
+        let sent = try await send("Find my Citrine invitation in the workspace.", from: f, to: route,
+                                  lookup: true, destination: destination)
+        try #require(sent.count == 3)
+        for (step, body) in (approved + sent).enumerated() {
+            #expect(!["QuartzAroma", "MapleShadow", "LocalSketchOnly"].contains { body.contains($0) },
+                    "Unexpected local metadata on dispatch \(step)")
+        }
+        #expect(!sent[0].contains("OakLantern") && !sent[1].contains("OakLantern"))
+        #expect(sent[2].contains("OakLantern"))
+        let result = await service.store.snapshot()
+        let task = try #require(result.runs.first { $0.chatID == destination.id }?.id)
+        let trace = try gateway.trace(task, device: f.owner, in: result)
+        let citation = try #require(trace.sources.first { $0.location.workspaceSource == hit.source })
+        guard case let .workspace(source, original) = try gateway.resolveCitation(task, key: citation.id, device: f.owner, in: result)
+        else { Issue.record("Missing workspace citation"); return }
+        let body = try await gateway.readWorkspace(source, caller: .page(device: f.owner, draft: original), in: result)
+        #expect(body.contains("OakLantern"))
+        var renamed = result
+        var edited = Chat(title: "Changed", role: .task, projectID: f.project.id, areaID: f.chat.areaID, id: f.chat.id)
+        edited.messages = result.app.chats[0].messages
+        edited.modelID = result.app.chats[0].modelID
+        renamed.app.chats[0] = edited
+        #expect(throws: (any Error).self) { try renamed.validateWorkspaceSource(hit.source) }
+        #expect(try gateway.trace(task, device: f.owner, in: renamed).sources.allSatisfy { $0.location.workspaceSource == nil })
     }
 }
