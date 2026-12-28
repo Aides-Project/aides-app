@@ -20,7 +20,7 @@ struct RecordTitle: Equatable, Sendable {
             let lead = raw[..<marker.range.lowerBound]
             if let location = lead.firstMatch(of: /在\s*([^。，、；\n]{1,80}?)\s*[里中]\s*(?:查找|查[看阅询]?|读取?)\s*$/) {
                 let label = location.1.trimmingCharacters(in: .whitespaces)
-                lists = lists.filter { $0.component.caseInsensitiveCompare(label) == .orderedSame }
+                lists = lists.filter { $0.hasListName(label) }
             }
             if let end = tail.firstMatch(of: /\s*的(?:记录|条目)$/) { tail.removeSubrange(end.range) }
         } else {
@@ -29,8 +29,9 @@ struct RecordTitle: Equatable, Sendable {
             if let separator = tail.firstMatch(of: /\s+(?:in|from)\s+/.ignoresCase()) {
                 let suffix = tail[separator.range.upperBound...].lowercased()
                 lists = lists.filter { op in
-                    let label = op.component.lowercased()
-                    return !label.isEmpty && (suffix == label || suffix.hasPrefix(label + " in "))
+                    if op.hasListName(suffix) { return true }
+                    guard let place = suffix.range(of: " in ", options: .backwards) else { return false }
+                    return op.hasListName(String(suffix[..<place.lowerBound]))
                 }
                 tail = String(tail[..<separator.range.lowerBound])
             }

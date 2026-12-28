@@ -167,7 +167,8 @@ struct ReadConditions: Sendable {
            let location = clauses[0].0.wholeMatch(of: /\s*在\s*(?:[\p{L}\p{N} _-]{1,64}的\s*)?([\p{L}\p{N} _-]{1,80}?)\s*[里中]\s*/),
            clauses[1].0.wholeMatch(of: /\s*请?[只仅]?(?:看|查[看阅]?|读取?)\s*前\s*[0-9零一二两三四五六七八九十百千万]+(?:行|条|笔)(?:记录)?\s*/) != nil {
             let name = location.1.trimmingCharacters(in: .whitespaces)
-            guard let hits = labels[name], hits.count == 1, let source = hits.first,
+            let hits = bindings.values.filter { $0.hasListName(name) }
+            guard hits.count == 1, let source = hits.first,
                   operations.filter({ $0.binding.id == source.binding.id && Self.pagedList($0) }).count == 1
             else { forbidden = true; return }
             scope = [source.binding.id]

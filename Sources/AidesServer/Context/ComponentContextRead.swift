@@ -28,6 +28,11 @@ struct ComponentContextRead: Sendable {
     let descriptor: CJ
     let explicit: Bool
     var privateDataset = false
+    var connectorName: String?
+    func hasListName(_ label: String) -> Bool {
+        component.caseInsensitiveCompare(label) == .orderedSame ||
+            connectorName?.caseInsensitiveCompare(label) == .orderedSame
+    }
     var managedUse: Bool {
         privateDataset || descriptor["execution"].map(DataPurposePolicy.managed) == true
     }
@@ -75,7 +80,8 @@ struct ComponentContextRead: Sendable {
             state.components.datasets[$0]?.name
         }].compactMap { $0 }.joined(separator: " · ")
         let component = local && binding.entry != DriveUse.agent ? label : package.manifest.name
-        let entry = package.manifest.connectors?.first { $0.id == binding.entry }?.searchable ?? ""
+        let connector = package.manifest.connectors?.first { $0.id == binding.entry }
+        let entry = connector?.searchable ?? ""
         // The same filter runs in both the catalog and Policy.agentAction
         // before dispatch. A named file grants no sibling action on a picker.
         let named = basis?.lookupScope?.named == true
@@ -194,7 +200,8 @@ struct ComponentContextRead: Sendable {
             result.append(Self(binding: binding, id: id, handle: "o" + String(offset + result.count + 1),
                 title: title, parameters: String(fields.joined(separator: ",").prefix(240)), revision: revision,
                 choiceTitle: display, component: component, searchable: searchable,
-                effects: (op["effects"]?.strings ?? []).joined(separator: ","), descriptor: op, explicit: explicit, privateDataset: privateDataset))
+                effects: (op["effects"]?.strings ?? []).joined(separator: ","), descriptor: op, explicit: explicit, privateDataset: privateDataset,
+                connectorName: local ? connector?.name : nil))
         }
         return result
     }

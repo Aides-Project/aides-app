@@ -83,15 +83,17 @@ struct MethodPages: Sendable {
         guard !counts.isEmpty else { return }
         if let source, source != skill { mixed = true; return }
         source = skill
-        if !supplement, text.contains(/\b(?:draft|provisional|tentative)\b|暂定|草案/) {
-            pendingRevision = true
-        }
         let separators = "。！？.!?，,；;\n"
         for (range, n) in counts {
             guard n > 0, n <= 500, alternatives.count < 16 else { mixed = true; return }
             let prefix = text[..<range.lowerBound].suffix(160)
             let p = prefix.lastIndex { separators.contains($0) }.map { text.index(after: $0) } ?? prefix.startIndex
             let before = text[p..<range.lowerBound].trimmingCharacters(in: .whitespaces)
+            // A draft to be sent or saved elsewhere in the guide is
+            // unrelated. Only a provisional quantity in this clause counts.
+            if !supplement, before.contains(/\b(?:draft|provisional|tentative)\b|暂定|草案/) {
+                pendingRevision = true
+            }
             let after = text[range.upperBound...].prefix(160).prefix { !separators.contains($0) }
                 .trimmingCharacters(in: .whitespaces)
 
