@@ -371,6 +371,10 @@ struct HomeRoleIntersectionTests {
             (original, zh ? "把目标设备改成 MacBook，列出失败的任务。" :
                 "Change the target filter to MacBook, list failed tasks.", toPeer, [1]),
             (original, zh ? "把发起端改成 MacBook。" : "Change the origin filter to MacBook.", fromPeer, [2]),
+            (original, zh ? "将发起设备换成 MacBook，列出失败的任务。" :
+                "Switch the origin device to MacBook, list failed tasks.", fromPeer, [2]),
+            ("List tasks assigned to Studio", zh ? "这批任务里只看从 MacBook 发起的失败任务。" :
+                "Of those tasks, list failed tasks from MacBook.", fromPeer, [2]),
             ("List tasks from Studio", zh ? "这批任务里只看分配给 MacBook 的失败任务。" :
                 "Of those tasks, list failed tasks assigned to MacBook.", toPeer, [1]),
             ("List tasks from MacBook", zh ? "这批任务里只看分配给 Studio 的排队任务。" :
@@ -387,6 +391,22 @@ struct HomeRoleIntersectionTests {
             #expect(steps[5].plan?.priorAnchor == .list)
             try members(steps, 1, expected, change)
             try members(steps, 3, expected, change)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func anUnresolvedEditCannotReuseTheOtherEnd(_ zh: Bool) async throws {
+        let edits = zh ? ["把发起端改成 MacBook Annex，列出失败任务。", "把目标设备改成 MacBook Annex，列出失败任务。"] :
+            ["Change the origin filter to MacBook Annex, list failed tasks.",
+             "Change the target filter to MacBook Annex, list failed tasks."]
+        for edit in edits {
+            let steps = try await grid(["List failed tasks from Studio assigned to Studio", edit,
+                                        "", "How many in total?"], peer: zh)
+            for i in [5, 7] {
+                let plan = try #require(steps[i].plan)
+                #expect(plan.clarification != nil && !plan.permitsGeneration && plan.totalMatches == nil &&
+                        plan.shown == 0 && steps[i].calls == 0, "\(edit) step \(i)")
+            }
         }
     }
 
