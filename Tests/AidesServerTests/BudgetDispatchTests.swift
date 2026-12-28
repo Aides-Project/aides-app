@@ -198,3 +198,37 @@ extension BudgetDispatchTests {
         }
     }
 }
+
+extension BudgetDispatchTests {
+    @Test func trimmingKeepsExactMultilingualTurnsAndCanBeCancelled() async throws {
+        let model = ModelProfile(name: "Fixture", kind: .mlx, endpoint: "", model: "fixture", contextLength: 4096)
+        let budget = ContextBudget(model: model, purpose: .reply)
+        let history = (0..<42).flatMap { index in
+            [ModelMessage(role: .user, text: "第 \(index) 次 edit", sourceMessageID: UUID()),
+             ModelMessage(role: .assistant, text: String(repeating: "尾声🌙 cafe\u{301}\n", count: 16), sourceMessageID: UUID())]
+        }
+        let input = ModelContext(applicationInstructions: ChatContextPreparation.applicationInstructions,
+            history: history, currentMessage: .init(role: .user, text: "最后留下了哪一项？"))
+        let protected = try #require(history[3].sourceMessageID)
+        let lower = Set(history.enumerated().compactMap { $0.offset.isMultiple(of: 6) ? $0.element.sourceMessageID : nil })
+        let required = ContextBlock(.reference, citation: "R1", label: "Selected", text: "Keep this excerpt.")
+        var reference = input.including([required], localOnly: true, removalOrder: [])
+            .prioritizing(citations: [], messages: [protected], lowerPriority: lower)
+        while !budget.accommodates(reference) {
+            reference = try #require(reference.discardingOldestOptionalContent())
+        }
+        @Sendable func fitted() throws -> ModelContext {
+            try budget.fit(input, blocks: [required], scores: [:], messages: [protected], lowerPriority: lower)
+        }
+        let actual = try fitted()
+        #expect(actual.history.map(\.sourceMessageID) == reference.history.map(\.sourceMessageID))
+        #expect(actual.history.contains { $0.sourceMessageID == protected })
+        let expected = try reference.reviewableText()
+        #expect(try actual.reviewableText() == expected)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            _ = try fitted()
+        }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+    }
+}
