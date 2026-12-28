@@ -15,16 +15,26 @@ private final class CorrectionPeer {
 
     init() {
         var conversation = HomeAgentConversation(id: thread)
-        conversation.turns = [.init(question: "Which tasks?", answer: "Choose a device.")]
+        conversation.turns = [
+            .init(question: "List queued Evidence Plan tasks from Cedar.", answer: "Choose a device."),
+            .init(question: "From Cedar.", answer: "I still need a device.")
+        ]
         state.conversations = [conversation]
         state.items = [.init(id: "unrelated", version: "1", kind: .waiting)]
+        offer(originName: "Juniper", version: "v1")
+    }
+
+    func offer(originName: String, version: String) {
+        var initial = HomeScopeCorrection.Edit(revision: state.revision, turn: 1, origin: .pending, target: .unrestricted)
+        initial.devicesVersion = version
         state.scopeCorrections = [thread: .init(title: "Evidence Plan", statuses: [.queued],
-            devices: [.init(id: origin, name: "Juniper"), .init(id: target, name: "Lantern")],
-            initial: .init(revision: state.revision, turn: 0, origin: .pending, target: .unrestricted))]
+            devices: [.init(id: origin, name: originName), .init(id: target, name: "Lantern")], initial: initial)]
     }
 
     var edit: HomeScopeCorrection.Edit {
-        .init(revision: 5, turn: 0, origin: .device(origin), target: .device(target))
+        var edit = HomeScopeCorrection.Edit(revision: 5, turn: 1, origin: .device(origin), target: .device(target))
+        edit.devicesVersion = "v1"
+        return edit
     }
 
     func start() async throws {
@@ -85,7 +95,7 @@ struct HomeScopeCorrectionClientTests {
         #expect(request.scopeEdit == edit && request.language == language)
         peer.reply?.resume(returning: peer.result(revision: 6, question: expected))
         let response = try await query.value
-        #expect(response.conversations.first?.turns.count == 2 && response.items.first?.isRead == false)
+        #expect(response.conversations.first?.turns.count == 3 && response.items.first?.isRead == false)
         #expect(peer.requests.count == 1 && peer.reads == 1)
         #expect(!peer.home.canRequery(edit, conversationID: peer.thread, workspaceID: id))
     }
@@ -99,9 +109,13 @@ struct HomeScopeCorrectionClientTests {
         pending.target = .pending
         unknown.origin = .device(UUID())
         let initial = try #require(peer.state.scopeCorrections?[peer.thread]?.initial)
-        let stale = HomeScopeCorrection.Edit(revision: 4, turn: 0, origin: .unrestricted, target: .unrestricted)
-        let older = HomeScopeCorrection.Edit(revision: 5, turn: 1, origin: .unrestricted, target: .unrestricted)
-        for edit in [initial, pending, unknown, stale, older] {
+        var stale = HomeScopeCorrection.Edit(revision: 4, turn: 1, origin: .unrestricted, target: .unrestricted)
+        var older = HomeScopeCorrection.Edit(revision: 5, turn: 0, origin: .unrestricted, target: .unrestricted)
+        stale.devicesVersion = initial.devicesVersion
+        older.devicesVersion = initial.devicesVersion
+        var missingVersion = peer.edit
+        missingVersion.devicesVersion = nil
+        for edit in [initial, pending, unknown, stale, older, missingVersion] {
             #expect(!peer.home.canRequery(edit, conversationID: peer.thread, workspaceID: id))
             await #expect(throws: CancellationError.self) { try await peer.submit(edit) }
         }
@@ -128,7 +142,7 @@ struct HomeScopeCorrectionClientTests {
             peer.state.conversations[0].turns[0].itemVersions = ["1"]
             peer.state.items[0].expiresAt = .distantPast
         case "newTurn": peer.state.conversations[0].turns.append(.init(question: "Later", answer: "A new answer"))
-        case "updated": peer.state.conversations[0].turns[0].updatedTaskIDs = [UUID()]
+        case "updated": peer.state.conversations[0].turns[1].updatedTaskIDs = [UUID()]
         case "disabled": peer.state.settings.enabled = false
         default: peer.state.conversations = []
         }
@@ -136,6 +150,34 @@ struct HomeScopeCorrectionClientTests {
         #expect(peer.home.snapshot?.scopeCorrections?[peer.thread] == nil)
         await #expect(throws: CancellationError.self) { try await peer.submit(peer.edit) }
         #expect(peer.requests.isEmpty)
+    }
+
+    @Test(arguments: [409, 429])
+    func aRejectionNeverRetriesAndOnlyCurrentDeviceChoicesRemainAvailable(status: Int) async throws {
+        let peer = CorrectionPeer()
+        defer { peer.home.disconnect() }
+        try await peer.start()
+        peer.waitForReply = true
+        let old = peer.edit
+        let pending = Task { try await peer.submit(old) }
+        try await peer.waitFor { peer.reply != nil }
+        if status == 409 { peer.offer(originName: "Maple", version: "v2") }
+        peer.reply?.resume(throwing: ServerError.response(status: status, message: ""))
+        let id = peer.state.workspaceID
+        if status == 409 {
+            await #expect(throws: CancellationError.self) { try await pending.value }
+            #expect(!peer.home.canRequery(old, conversationID: peer.thread, workspaceID: id))
+            await #expect(throws: CancellationError.self) { try await peer.submit(old) }
+            var current = old
+            current.devicesVersion = "v2"
+            #expect(peer.home.canRequery(current, conversationID: peer.thread, workspaceID: id))
+            #expect(peer.reads == 2)
+        } else {
+            await #expect(throws: ServerError.self) { try await pending.value }
+            #expect(peer.home.canRequery(old, conversationID: peer.thread, workspaceID: id))
+            #expect(peer.reads == 1)
+        }
+        #expect(peer.requests.count == 1 && peer.home.snapshot == peer.state)
     }
 
     @Test(arguments: ["superseded", "timeout", "wrongQuestion", "revoked", "lateFailure"])
