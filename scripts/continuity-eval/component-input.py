@@ -51,6 +51,8 @@ def main():
     parser.add_argument("--archive-revision")
     parser.add_argument("--mlx-window", type=int)
     parser.add_argument("--cpu", action="store_true")
+    parser.add_argument("--cpu-default-build", action="store_true",
+                        help="With --cpu use run.py's default SwiftPM Debug build, two jobs, no resolution")
     parser.add_argument("--trace-only", action="store_true",
                         help="CPU only. Report list checks and row IDs without menus, literals or record bodies")
     parser.add_argument("--run-once", action="store_true")
@@ -59,6 +61,8 @@ def main():
         parser.error("Choose CPU, prepare, or one explicit model run.")
     if args.trace_only and not args.cpu:
         parser.error("--trace-only requires --cpu.")
+    if args.cpu_default_build and not args.cpu:
+        parser.error("--cpu-default-build requires --cpu.")
     if args.cpu and (compiled_probe.enabled(args) or args.mlx_dir or args.mlx_metal or args.mlx_window is not None):
         parser.error("CPU verification does not take model arguments.")
     if args.run_once and not (args.probe_executor and (args.compiled_probe or args.use_probe)):
@@ -100,7 +104,10 @@ def main():
         packages = subprocess.check_output(["node", HERE / "component-mirror.mjs", args.repos,
                                             root / "mirror"], text=True).splitlines()
         try:
-            if args.cpu:
+            if args.cpu_default_build:
+                args.jobs = 2
+                run_probe(args, repo, root, PROBE, source)
+            elif args.cpu:
                 cpu_run(args, repo, root, source)
             else:
                 options = mlx_options(args, repo)

@@ -40,6 +40,8 @@ python3 -B scripts/continuity-eval/component-input.py \
 
 For a Git-free archive, add `--archive-revision "$FULL_SHA" --source-repo "$ROOT/aides-app"` to each invocation. The runner checks Package.swift and Package.resolved against the full local commit before and after testing. Prepare a trusted archive yourself. These two checks alone do not authenticate its other files.
 
+If the isolated CPU package already has the default SwiftPM Debug cache used by `run.py`, add `--cpu-default-build` to `--cpu`. This uses the same locked run path, with two jobs and automatic resolution disabled. Omit the flag for the existing native build.
+
 ### Inspect the list checks without retaining row contents
 
 Use a Debug checkout containing the list observer and the matching test harness. Use opaque synthetic IDs. This mode writes one independent report in input order. It never writes the ordinary report, proposed literals, labels, handles, account names or original rows.
