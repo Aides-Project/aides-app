@@ -14,6 +14,18 @@ struct TurnPreparation: Sendable {
     let clock: LookupClock
     let useLoop: Bool
 
+    /// A failed or timed-out lookup may still have settled its usage.
+    /// Count each dispatched slot in this attempt, regardless of adoption.
+    func lookupUsage(in state: ServerState) -> (calls: Int, inputTokens: Int) {
+        var usage = (calls: 0, inputTokens: 0)
+        for call in state.context.calls.values where call.taskID == claim.owner.taskID &&
+            call.attemptID == claim.owner.attemptID && call.purpose == .lookup && call.dispatchedAt != nil {
+            usage.calls += 1
+            if call.receivedAt != nil { usage.inputTokens += call.inputTokens ?? 0 }
+        }
+        return usage
+    }
+
     /// Route before opening a model stream or exposing any component tools.
     /// On delivery the transaction itself finishes this claim. The serial
     /// scheduler is free to pick the independent destination task immediately.
@@ -275,6 +287,7 @@ struct TurnPreparation: Sendable {
                 (proposing && readOnly && Self.noLocalProposal(error)) {
                 try Task.checkCancellation()
                 let latest = await latestState()
+                (lookups, inputTokens) = lookupUsage(in: latest)
                 do { try policy.validate(latest) }
                 catch is SteeringChanged { continue planning }
                 turn = staged
@@ -285,9 +298,6 @@ struct TurnPreparation: Sendable {
                     catch is SteeringChanged { continue planning }
                     catch let error as StorageError { throw ApprovalExpired(error) }
                 }
-                lookups = latest.context.calls.values.filter {
-                    $0.attemptID == claim.owner.attemptID && $0.purpose == .lookup && $0.dispatchedAt != nil
-                }.count
                 phase = turn.missingCount > 0 ? .gap : .ready
                 reason = error is LookupFailure || (error as? ModelExecutionError) == .unexpectedResponse ? .invalidLookup : .limit
             } catch let error as StorageError {

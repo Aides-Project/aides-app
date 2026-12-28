@@ -55,7 +55,6 @@ private struct DocumentWorker: Sendable {
         let id: UUID
         let note: String?
         let stage: AnalysisWorkerProgress.Stage
-        let inputTokens: Int
         var call: UUID?
     }
 
@@ -78,18 +77,17 @@ private struct DocumentWorker: Sendable {
             try policy.checkDeadline()
             let note = result.output.text.trimmingCharacters(in: .whitespacesAndNewlines)
             let usable = !note.isEmpty && note.utf8.count <= 8_192
-            return Result(id: progress.id, note: usable ? note : nil, stage: usable ? .completed : .failed,
-                          inputTokens: result.output.inputTokens ?? 0, call: result.id)
+            return Result(id: progress.id, note: usable ? note : nil, stage: usable ? .completed : .failed, call: result.id)
         } catch is LookupTimedOut {
-            return Result(id: progress.id, note: nil, stage: .timedOut, inputTokens: 0)
+            return Result(id: progress.id, note: nil, stage: .timedOut)
         } catch let error as URLError where error.code == .timedOut {
-            return Result(id: progress.id, note: nil, stage: .timedOut, inputTokens: 0)
+            return Result(id: progress.id, note: nil, stage: .timedOut)
         } catch MLXRuntimeError.contextExceeded {
             // Native template fitting precedes reservation. Account only the
             // actual dispatches in the ledger, including any late failure.
-            return Result(id: progress.id, note: nil, stage: .failed, inputTokens: 0)
+            return Result(id: progress.id, note: nil, stage: .failed)
         } catch let error as ModelExecutionError where [.unexpectedResponse, .outputLimit, .inputLimit, .unavailable].contains(error) {
-            return Result(id: progress.id, note: nil, stage: .failed, inputTokens: 0)
+            return Result(id: progress.id, note: nil, stage: .failed)
         }
     }
 }
@@ -223,14 +221,10 @@ extension TurnPreparation {
             // A valid empty answer finishes the job but supplies no evidence.
             if outcome != .matched { turn.analysisGaps += 1 }
             try await publish(stage != .completed ? .gap : i == workers.count - 1 ? .ready : .verified)
-            inputTokens += result.inputTokens
         }
         let current = await latest()
         try policy.validate(current)
-        lookups = current.context.calls.values.filter {
-            $0.taskID == pin.taskID && $0.attemptID == claim.owner.attemptID &&
-                $0.purpose == .lookup && $0.dispatchedAt != nil
-        }.count
+        (lookups, inputTokens) = lookupUsage(in: current)
         return review
     }
 }
