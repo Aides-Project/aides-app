@@ -69,11 +69,11 @@ extension HomeOverviewPage {
             }
             if pendingLookup != nil {
                 return [zh ? "从哪台设备发起？只需回复完整设备名，我会按刚才的条件重新查找。" :
-                    "Which device started the work? Reply with its full name to check the same filters again."]
+                    "Which device did you submit the work from? Reply with its full name."]
             }
             if pendingOrigin != nil {
                 return [zh ? "要核对原清单中的哪台发起设备？请回复完整设备名。" :
-                    "Which device started the tasks in that list? Reply with its full name."]
+                    "Which device did you submit those tasks from? Reply with its full name."]
             }
             if deviceRole == .execution || deviceRole == .target {
                 return [zh ? "要查哪台设备上安排执行的任务？请说明完整设备名。" :
