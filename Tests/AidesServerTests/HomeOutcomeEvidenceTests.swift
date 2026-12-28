@@ -171,6 +171,53 @@ struct HomeOutcomeEvidenceTests {
         }
     }
 
+    @Test func anActualOutcomeIsNotTheCompletedReplyOrTheProposedNextStep() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let task = try await replyWithoutReceipt(f)
+        let thread = UUID()
+        var state = await f.service.store.snapshot()
+        let status = try ask("Check the status of “Marlin”.", f, state, thread: thread)
+        try #require(status.tasks.map(\.taskID) == [task])
+        try status.save(status.answer(interpretation: nil).text, in: &state, now: .now)
+        for prompt in ["Did the assistant reply?", "Draft a short update on “Marlin”."] {
+            var copy = state
+            let step = try ask(prompt, f, copy, thread: thread)
+            try #require(step.tasks == status.tasks)
+            let answer = step.answer(interpretation: "The client will receive the file tomorrow.")
+            try #require(answer.isDraft == prompt.hasPrefix("Draft"))
+            try step.save(answer.text, in: &copy, now: .now, isDraft: answer.isDraft)
+            for question in ["对方那边的实际结果呢？", "What was the actual outcome for the recipient?"] {
+                let outcome = try ask(question, f, copy, thread: thread)
+                needsProof(outcome)
+                #expect(outcome.page.receiptOnly || outcome.page.needsExternalReceipt || outcome.missingReceipt,
+                        "\(prompt) / \(question)")
+                #expect(outcome.modelHistory.isEmpty && outcome.draft == nil)
+            }
+            let meaning = try ask("What does the word “outcome” mean?", f, copy, thread: thread)
+            #expect(meaning.supportsGeneration && meaning.tasks.isEmpty, "\(prompt)")
+        }
+    }
+
+    @Test func aReceiptGapAfterAStatusDetailCanReturnToTheSameVerifiedReply() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let task = try await replyWithoutReceipt(f)
+        let thread = UUID()
+        var state = await f.service.store.snapshot()
+        for query in ["Check the status of “Marlin”.", "Did the assistant reply?", "Show me the delivery receipt."] {
+            let step = try ask(query, f, state, thread: thread)
+            try #require(!step.supportsGeneration)
+            if step.page.receiptOnly { try #require(step.tasks.isEmpty) }
+            else { try #require(step.tasks.map(\.taskID) == [task]) }
+            try step.save(step.answer(interpretation: nil).text, in: &state, now: .now)
+        }
+        for question in ["助手回了没？", "Was there an assistant reply?"] {
+            let back = try ask(question, f, state, thread: thread)
+            #expect(!back.supportsGeneration && !back.page.receiptOnly && back.tasks.map(\.taskID) == [task], "\(question)")
+        }
+    }
+
     @Test func askingForWordingOrAnExplanationDoesNotAttestToAnOutcome() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
