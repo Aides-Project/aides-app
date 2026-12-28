@@ -195,8 +195,7 @@ extension TaskContext {
                 // attempt. Keep the roles and both complete originals.
                 let refersBack = !earlier && specific && keys.isEmpty && i == root + 1 && !answers &&
                     pair[1].text.utf8.count <= 240 && selected.contains(anchor[0].id) &&
-                    (user.contains(/^(?:这[次回]|(?i:it|that|this)\b)/) ||
-                        !shared.isEmpty && overlap.contains { $0.count >= 4 })
+                    user.contains(/^(?:这[次回]|(?i:it|that|this)\b)/)
                 let linked = direct || refersBack || (!shared.isEmpty && (overlap.count >= 2 || answers)) ||
                     (echo.count >= 3 && selected.contains(pair[0].id))
                 if !keys.isEmpty, !linked || reversal || rollback {
