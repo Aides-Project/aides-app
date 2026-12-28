@@ -2,6 +2,15 @@ import AidesCore
 import AidesExecution
 import Foundation
 
+extension ContextTrace {
+    // A standing instruction can leave an otherwise ordinary exchange
+    // replayable locally. It does not replace the prerequisites of a copy.
+    var tracksReplyCopies: Bool {
+        !restricted || (localReplayRevision != nil && localMemory == nil && localHistory == nil &&
+            !sources.isEmpty && sources.allSatisfy { $0.kind == .instruction })
+    }
+}
+
 extension ServerState {
     // A shared word is not an attribution. Match a whole mixed identifier or
     // a substantive, verbatim clause. Never remove substrings from a message.
@@ -56,6 +65,7 @@ extension ServerState {
             // A wide or unverifiable combination cannot be represented as
             // a smaller, individually revocable set of sources.
             trace.restricted = true
+            trace.localReplayRevision = nil
             return
         }
         pin.echoOrigins = origins
@@ -68,7 +78,7 @@ extension ServerState {
         var key = pin.taskID.uuidString
         for id in parents {
             guard let parent = context.requests[id], parent.scope.chatID == pin.scope.chatID,
-                  let trace = context.traces[id], !trace.restricted,
+                  let trace = context.traces[id], trace.tracksReplyCopies,
                   let end = trace.completedAtRevision, end <= pin.historyEnd,
                   includesOriginal(parent.origin, through: pin.cutoff) else { return nil }
             key += "\(id):\(parent.origin):\(end)"

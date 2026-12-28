@@ -262,7 +262,7 @@ extension ServerState {
             text = question
             presentation = nil
         }
-        if !saved.restricted && pendingChatAttachments?[id] == nil && context.mail[id] == nil && !history.isEmpty {
+        if saved.tracksReplyCopies && pendingChatAttachments?[id] == nil && context.mail[id] == nil && !history.isEmpty {
             recordEchoes(of: id, question: app.chats[chat].messages[message].text, answer: text,
                          history: history, trace: &saved)
         }
