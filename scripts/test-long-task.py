@@ -101,6 +101,7 @@ def failed_delivery(server, log):
     # RunSummary.error deliberately masks the private failure. Inspect only
     # this stopped, synthetic host. Never print arbitrary provider text.
     known = {
+        "projectReplyOutputLimit": "outputLimit",
         "The model output exceeds the response size limit.": "outputLimit",
         "The model input exceeds the request size limit.": "inputLimit",
         "The model provider returned an unexpected response.": "unexpectedResponse",
