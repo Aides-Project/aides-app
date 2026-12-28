@@ -146,6 +146,32 @@ struct LookupScopeTests {
         if !open { #expect(basis.operationGrants == nil) }
     }
 
+    @Test(arguments:["Do not use Standard.md.", "请不要使用 Standard.md。",
+                     "不要用 Broken.md。请概括已选文件。", "Summarize the selection. Do not use Broken.md."])
+    func aSelectedCopyCannotOverrideAnExplicitVeto(_ question: String) throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try LookupFixture(root,question:question,manual:true)
+        var request = f.pin
+        request.basis = nil
+        request.basisVersion = nil
+        var choice = TurnSelection(revision:0)
+        choice.modelID = f.model.id
+        choice.documents = [f.first.id]
+        choice.approved = [f.first.id]
+        choice.lookup = true
+        request.selection = choice
+        if question.contains("Standard.md") {
+            #expect(throws: Abort.self) { try request.freeze(work:f.work,model:f.model,in:f.state) }
+        } else {
+            try request.freeze(work:f.work,model:f.model,in:f.state)
+            try request.validateFormat()
+            let basis = try #require(request.basis)
+            #expect(basis.allows(f.first) && !basis.allows(f.missing))
+            #expect(basis.operationGrants == nil)
+        }
+    }
+
     @Test(arguments: [
         "请仅核对项目内的备料.md。", "不要使用任何方法，直接读取备料.md。",
         "请核查工作区的 备料.md。", "请先查阅资料库里的 备料.md。",
