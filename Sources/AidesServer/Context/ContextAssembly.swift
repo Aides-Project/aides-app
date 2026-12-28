@@ -180,7 +180,7 @@ extension TurnSession {
                 if !gap, task.quotes.isEmpty, task.retained.isEmpty, ranked.isEmpty, task.suppressed.isEmpty,
                    !task.clarify, recent.count > 8 {
                     let allowed = history.recent.filter { recentIDs.contains($0.id) }
-                    retained.formUnion(TaskContext.recentEvidence(question,recent:allowed,related:relatedOriginals))
+                    retained.formUnion(TaskContext.recentEvidence(question, recent: allowed, related: relatedOriginals, history: history))
                 }
                 if !gap, task.quotes.isEmpty, ranked.isEmpty, task.suppressed.isEmpty,
                    dependencies.authored.isEmpty, !task.clarify {

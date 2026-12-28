@@ -454,7 +454,9 @@ extension TaskContext {
                 // shared word is only a cue if it also occurs in a stronger
                 // earlier user statement and the reply bridges languages.
                 let localized = chinese != user.text.unicodeScalars.contains(where: { $0.properties.isIdeographic })
-                let bridge = !strong && localized && terms.count == 1 && turns[..<i].suffix(Self.nearbyTurns).contains { prior in
+                let bridge = !strong && localized && terms.count == 1 &&
+                    (terms[0].count >= 4 || terms[0].unicodeScalars.first?.properties.isIdeographic == true) &&
+                    turns[..<i].suffix(Self.nearbyTurns).contains { prior in
                     guard prior[0].text.utf8.count <= 512, recent.contains(prior[0].id) else { return false }
                     var overlap = [String]()
                     _ = subject.score(RecallPolicy.direct(prior[0].text), matches: &overlap)
@@ -498,7 +500,8 @@ extension TaskContext {
     /// Even when the chat fits the byte cap, the actual template can be
     /// smaller. Tag already accepted pairs for the existing removal order.
     /// This never authorizes a history lookup or copies text into a block.
-    static func recentEvidence(_ question: String, recent: [Message], related: [UUID]) -> Set<UUID> {
+    static func recentEvidence(_ question: String, recent: [Message], related: [UUID],
+                               history: ChatHistory? = nil) -> Set<UUID> {
         guard recent.count > 8, question.utf8.count <= 1024, !continues(question),
               !endsScope(question), !hasChoice(question),
               question.contains(where:{ "?？".contains($0) }) || recalls(question) || historical(question) ||
@@ -512,7 +515,16 @@ extension TaskContext {
             if endsScope(user.text) && !historical(question) {
                 // A specific retraction refers to the preceding edit. A
                 // scope switch still cuts off every preceding candidate.
-                guard case .undo? = DecisionResponse(user.text) else { break }
+                guard case .undo? = DecisionResponse(user.text) else {
+                    // Never give priority to an isolated, possibly cancelled
+                    // anchor. Only a complete, consecutive group ending at
+                    // this very withdrawal may qualify. Stop the search here.
+                    guard hits.isEmpty, i >= 4, let history, revisitsEdit(recent[i - 2].text, user.text),
+                          let thread = linkedThread(subject, in: history, recent: Set(recent.map(\.id)),
+                              selected: [recent[i - 4].id], earlier: false),
+                          thread.count == 3, thread.last?.first?.id == user.id else { break }
+                    return Set(thread.map { $0[0].id })
+                }
             }
             let cost = user.text.utf8.count + recent[i+1].text.utf8.count
             guard cost <= budget else { continue }

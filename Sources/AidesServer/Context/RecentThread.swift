@@ -64,6 +64,23 @@ extension TaskContext {
         }
     }
 
+    // This links verbatim turns for fitting only. A limited withdrawal can
+    // change one field and leave another alone. Never infer the resulting
+    // value or treat these phrases as permission to act.
+    static func revisitsEdit(_ edit: String, _ followUp: String) -> Bool {
+        guard edit.utf8.count <= 240, followUp.utf8.count <= 240,
+              followUp.contains(/撤[回销]|作废|(?i:\b(?:revert|undo|scratch)\b)/),
+              edit.contains(/改|换成|(?i:\b(?:chang(?:e|ed)|switched|moved|updated)\b)/),
+              !startsScope(edit), !edit.contains(/[?？]/), !followUp.contains(/[?？]/),
+              !followUp.contains(/^(?:新任务|换话题)|如果|假设|(?i:\b(?:if|unless|example|new task|new topic)\b)/),
+              RecallPolicy.direct(followUp) == followUp, RecallPolicy.direct(edit) == edit else { return false }
+        let words = HistoryQuery(edit)
+        var common = [String]()
+        _ = words.score(followUp, matches: &common)
+        return common.contains { $0.count >= 4 || $0.unicodeScalars.first?.properties.isIdeographic == true } ||
+            followUp.contains(/刚才|上次|(?i:\b(?:previous|that|last)\b)/)
+    }
+
     static func linkedThread(_ subject: HistoryQuery, in history: ChatHistory,
                                      recent: Set<UUID>, selected: Set<UUID>, earlier: Bool) -> ArraySlice<[Message]>? {
         let keys = subject.identifiers
@@ -103,6 +120,8 @@ extension TaskContext {
             var detail = false
             var terse = !earlier && selected.contains(anchor[0].id) &&
                 theme.intersection(subject.searchTerms).count >= 3 && anchor[1].text.utf8.count <= 96
+            let reversal = terse && turns.indices.contains(root + 2) &&
+                revisitsEdit(turns[root + 1][0].text, turns[root + 2][0].text)
             var bytes = anchor[0].text.utf8.count + anchor[1].text.utf8.count
             for i in turns.indices.suffix(from: root + 1).prefix(2) {
                 let pair = turns[i], previous = turns[i - 1][1]
@@ -111,7 +130,7 @@ extension TaskContext {
                 // Only keep an undo with its immediate change. This is
                 // priority among recent originals, not a computed state.
                 let response = DecisionResponse(user)
-                var rollback = false
+                var rollback = reversal && i == root + 2
                 if !earlier, i == root + 2, case .undo(1)? = response,
                    amendment(turns[i - 1][0].text) { rollback = true }
                 guard bytes <= budget, eligible(pair, rollback: rollback),
@@ -121,7 +140,7 @@ extension TaskContext {
                 let matches = terms(user)
                 let shared = theme.intersection(matches)
                 let answers = previous.text.contains(where: { "?？".contains($0) })
-                let direct = amendment(user) || response != nil || hasChoice(user)
+                let direct = rollback || amendment(user) || response != nil || hasChoice(user)
                 var hits = [String]()
                 _ = original.score(user, matches: &hits)
                 // A shared preposition must not turn one incidental noun
@@ -137,7 +156,8 @@ extension TaskContext {
                     // Two terse, explicit changes may omit the subject.
                     // One reply on its own cannot establish that relation.
                     let change = turns[i - 1][0].text
-                    if change.contains(/改|(?i:\bchang(?:e|ed)\b)/),
+                    if reversal { detail = true }
+                    else if change.contains(/改|(?i:\bchang(?:e|ed)\b)/),
                        direct || user.contains(/(?i:\b(?:undo|scratch|revert)\b)|撤[回销]|作废/) {
                         detail = true
                     }
@@ -152,7 +172,14 @@ extension TaskContext {
                     }
                     if !keys.isEmpty {
                         let named = HistoryQuery(user).identifiers
-                        guard named.isEmpty || !named.isDisjoint(with: keys) else { break }
+                        // A replacement value can have a different code. It
+                        // needs a shared field and its own adjacent retraction.
+                        let field = shared.subtracting(keys).intersection(subjectTerms)
+                        if !named.isEmpty && named.isDisjoint(with: keys) {
+                            guard reversal, i == root + 1, !field.isEmpty, named.count == 1,
+                                  let change = user.firstMatch(of: /改[为成]|换成|(?i:\b(?:to|with)\b)/),
+                                  !HistoryQuery(String(user[..<change.range.lowerBound])).hasIdentifier else { break }
+                        }
                     }
                     let fields = matches.subtracting(theme)
                     if terse, !detail {
