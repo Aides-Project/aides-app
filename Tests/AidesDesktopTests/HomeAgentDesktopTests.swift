@@ -4,6 +4,23 @@ import Testing
 @testable import AidesDesktop
 
 struct HomeAgentDesktopTests {
+    #if DEBUG
+    @Test @MainActor func homeNamesThePairedHostWithoutUsingAnAddressOrFormerDevice() {
+        let workspace = Workspace(preview: true)
+        workspace.state = AppState()
+        let desktop = PairedDevice(name: "Studio")
+        let laptop = PairedDevice(name: "MacBook")
+        workspace.previewConnection(.init(mode: .remote("https://fixture.example.invalid")))
+        workspace.deviceID = laptop.id
+        workspace.state.devices = [desktop, laptop]
+        #expect(HomeAgentCopy.hostName(in: workspace) == L10n.text("Unknown"))
+        workspace.files.board.host = desktop.id
+        #expect(HomeAgentCopy.hostName(in: workspace) == "Studio")
+        workspace.state.devices = [laptop]
+        #expect(HomeAgentCopy.hostName(in: workspace) == L10n.text("Unknown"))
+    }
+    #endif
+
     @Test func homeSidebarCountsOnlyUnreadItemsInTheInbox() {
         var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 1)
         var read = HomeAgentItem(id: "read", version: "v1", kind: .waiting)

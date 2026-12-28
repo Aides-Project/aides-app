@@ -192,6 +192,15 @@ extension HomeAgentDesktopTests {
         let model = ModelProfile(name: "Workspace MLX", kind: .mlx, endpoint: "", model: "test", downloadAvailable: true)
         let reading = HomeAgentReading()
         var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 8)
+        if sample.settingsPane {
+            let studio = PairedDevice(name: "Studio")
+            let laptop = PairedDevice(name: "MacBook")
+            workspace.previewConnection(.init(mode: .remote("https://home.example.invalid")))
+            workspace.state.devices = [studio, laptop]
+            workspace.deviceID = laptop.id
+            workspace.files.board.host = studio.id
+            #expect(HomeAgentCopy.hostName(in: workspace) == "Studio")
+        }
         let area = Area(name: sample.english ? "Studio" : "工作", icon: .paintbrush, sortOrder: 0)
         let chat = Chat(title: sample.english ? "Review slides for the design presentation" : "答辩演示稿导出", role: .task, areaID: area.id)
         let home = Chat(title: sample.english ? "Plan the week" : "规划这一周", role: .task)
