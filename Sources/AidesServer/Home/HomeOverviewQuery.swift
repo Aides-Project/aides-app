@@ -84,7 +84,7 @@ struct HomeOverviewQuery {
         if has("canceled", "cancelled", "取消了", "已取消") { statuses.insert(.cancelled) }
         let attention = has("attention", "waiting", "pending", "approval", "blocked",
                             "intervene", "needs me", "need me", "my input", "first", "priority", "prioriti",
-                            "do next", "待办", "待处理", "等我", "等待我", "要我", "待我", "等待中", "需要我", "介入", "审批", "阻塞",
+                            "do next", "待办", "待处理", "等我", "等待我", "要我", "待我", "需要处理", "需处理", "等待中", "需要我", "介入", "审批", "阻塞",
                             "卡住", "先做", "先看", "先处理", "优先", "该做什么")
         if attention, !statuses.isEmpty { statuses.insert(.waiting) }
         recent = has("just ", "recent", "last 24 hours", "刚", "最近", "过去24小时", "过去 24 小时")
@@ -113,13 +113,13 @@ struct HomeOverviewQuery {
         comes completed currently device devices did do does doing done else failed failures failure finished first for
         from has have how hours i in initiated input intervene is it item items just last latest list me my need needs
         next now of on one ones or pending please prioritize priority progress progressing queue queued recent recently
-        replies reply review running s scheduled should show so started status still task tasks tell the their there
+        replies reply review requires require running s scheduled should show so started status still task tasks tell the their there
         these they this to underway up was waiting were what which why work working workspace wrapped you approval
         approvals 24
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 
     private static let chineseGrammar = [
-        "要我", "等待", "处理过", "任何", "过去 24 小时", "过去24小时", "有哪些", "有哪", "有没有", "哪些", "哪个",
+        "要我", "等待", "需要处理", "需处理", "哪些事", "处理过", "任何", "过去 24 小时", "过去24小时", "有哪些", "有哪", "有没有", "哪些", "哪个",
         "哪一个", "什么", "怎么", "为什么", "怎么样", "下一步", "等我", "等待我", "等待中", "需要我", "该做什么",
         "先处理", "先做", "先看", "优先", "介入", "处理", "待办", "待我", "待", "审批", "确认", "阻塞", "卡住",
         "进度", "进展", "状态", "情况", "如何", "现在", "当前", "正在执行", "运行中", "进行中", "排队", "队列",

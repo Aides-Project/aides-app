@@ -4,6 +4,12 @@ import Testing
 @testable import AidesServer
 
 struct HomeOverviewTests {
+    @Test(arguments: ["现在有什么需要处理？", "哪些事需要处理？", "当前有哪些任务需要我介入？为什么？哪个先做？", "What requires my attention now?"])
+    func generalReviewQuestionsDoNotSearchForFillerWords(_ question: String) {
+        let query = HomeOverviewQuery(question)
+        #expect(query.focus == .review && query.terms.isEmpty)
+    }
+
     private func ask(_ question: String, _ f: OperationFixture, device: UUID? = nil, language: String = "en",
                      id: UUID = UUID()) async throws -> HomeAgentConversation.Turn {
         let sender = device ?? f.owner
