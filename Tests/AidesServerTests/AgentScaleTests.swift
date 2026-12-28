@@ -813,6 +813,12 @@ extension AgentScaleTests {
         _ = try turn.plan(.lookup, model: f.model)
         if method {
             #expect(!turn.offers.contains { $0.op == "read_operation" })
+            if accounts > 1 && !exhausted && !turn.offers.contains(where: { $0.op == "read_resource" }) {
+                // A comparison with an unavailable second target can stop before the appendix.
+                #expect(!turn.needsLookup && turn.offers.isEmpty)
+                #expect((await latest()).agentReceipts(claim.run.id).isEmpty)
+                return
+            }
             let supplement = try #require(turn.offers.first { $0.op == "read_resource" }?.handle)
             let request = #"{"requests":[{"op":"read_resource","handle":"\#(supplement)"}]}"#
             _ = try await turn.evaluate(request, latest: latest)

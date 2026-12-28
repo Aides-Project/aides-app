@@ -240,8 +240,8 @@ struct ReadConditions: Sendable {
         let guide = method.map { NSRegularExpression.escapedPattern(for: $0.lowercased()) }
         // A named or selected guide can govern the one read, but cannot
         // make a wider task into a single page. Require explicit exclusivity.
-        let use = guide.map { #"(?:(?:use|using) (?:the )?(?:\#($0)|selected (?:method|skill))[.,] +)?"# } ?? ""
-        let using = guide.map { #"(?:(?:按|依照)(?:(?:所选|此) *(?:方法|技能|skill)|\#($0)) *)?"# } ?? ""
+        let use = guide.map { #"(?:(?:use|using) (?:the )?(?:\#($0)|selected (?:method|skill))(?:[.,] +| +to +))?"# } ?? ""
+        let using = guide.map { #"(?:(?:按|依照)(?:(?:所选|此) *(?:方法|技能|skill)|\#($0)) *[，,]? *)?"# } ?? ""
         // An omitted target can refer only to the sole explicitly bound
         // list on this turn. Merely ranking first cannot establish it.
         let omitted = selected ? "?" : ""
@@ -743,7 +743,7 @@ struct TurnSession: Sendable {
             }
         }
         let selected = action.explicit && selection?.approved == [target.id] &&
-            catalog.operations.count == 1 && catalog.resources.isEmpty
+            (catalog.operations.count == 1 || conditions?.scope == [target.id]) && catalog.resources.isEmpty
         guard ReadConditions.firstPageGoal(question, action: action, method: method?.entry.name, selected: selected) == cap
         else { return }
         let first = Lookup(op: .read_operation, handle: nil, query: nil, filter: nil, input: .object(["limit": .int(cap)]))
