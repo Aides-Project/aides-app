@@ -35,7 +35,7 @@ extension HomeReplyPlan {
 
     var modelHistory: [(question: String, answer: String)] {
         if let draft { return [(draft.question, draft.answer)] }
-        guard page.focus == .general, writing == .none else { return [] }
+        guard page.focus == .general, writing == .none, !HomeReplyHistory.freshTopic(question) else { return [] }
         var history: [(String, String)] = []
         for turn in conversation.turns.suffix(generalTail).reversed() {
             guard turn.tasks == nil, turn.itemVersions == nil,

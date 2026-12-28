@@ -78,6 +78,7 @@ struct HomeInferenceBenchmarkTests {
             #""window":16384,"mode":"queuedCorrection","question":"Why?""#,
             #""window":32768,"mode":"reply","question":"Why?","requiredEvidence":[1]"#,
             #""mode":"reply","question":" ""#,
+            #""mode":"reply","question":"Revise","drafting":true,"history":[{"question":"a","answer":"b"},{"question":"c","answer":"d"}]"#,
             #""mode":"queuedCorrection""#
         ] {
             let json = #"{"id":"pair","evidence":["A","B"],\#(fields)}"#

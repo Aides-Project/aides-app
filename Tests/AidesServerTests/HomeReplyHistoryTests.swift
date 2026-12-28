@@ -35,6 +35,8 @@ struct HomeReplyHistoryTests {
         let loaded = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
         let all = try plan("Which section was the first?", loaded)
         #expect(all.modelHistory.count == 6 && !all.missingPrior)
+        let changeTopic = try plan("New topic: What is 17 plus 25?", loaded)
+        #expect(changeTopic.supportsGeneration && changeTopic.modelHistory.isEmpty)
         let current = try plan("What is 17 plus 25?", loaded)
         let reduced = HomeInference.Answer(output: ModelOutput(text: "42", inputTokens: 700, outputTokens: 2),
                                            retained: 1, omitted: 5)

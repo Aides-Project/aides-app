@@ -305,6 +305,11 @@ struct HomeInferenceTests {
         let fresh = try await engine.reply(model: test.model, question: "新问题：三加四等于几？",
                                            evidence: [], history: history, language: "zh") {}
         #expect(fresh.retained == 0 && test.calls.withLock { $0.last?.context.history.isEmpty } == true)
+        #if DEBUG
+        let fixed = try await engine.benchmark(at: 8_192).reply(model: test.model, question: "New topic: 2+2?",
+            evidence: [], history: [("Previous question", "Previous answer")], language: "en") {}
+        #expect(fixed.retained == 1 && fixed.omitted == 0)
+        #endif
     }
 
     @Test func localReplyCannotTrimAndRetryAfterModelDispatch() async throws {

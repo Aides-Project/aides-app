@@ -285,7 +285,10 @@ struct HomeInference: Sendable {
             throw ModelExecutionError.inputLimit
         }
         let blocks = try self.blocks(evidence, purpose: .conversation)
-        let fresh = !drafting && HomeReplyHistory.freshTopic(question)
+        var fresh = !drafting && HomeReplyHistory.freshTopic(question)
+        #if DEBUG
+        if benchmarkWindow != nil { fresh = false }
+        #endif
         let selected = history.suffix(fresh ? 0 : 6)
         let messages = selected.flatMap { turn in
             [ModelMessage(role: .user, text: turn.question, localOnly: true),
