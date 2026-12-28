@@ -8,7 +8,14 @@ struct ReportedSaveTests {
         "我把校样保存了，批号是 RP70，还没送印。",
         "我已经把初稿保存为草稿，批号是 RP70。",
         "批号 RP70 的初稿已保存，等我确认。",
+        "我刚在前台保存了登记结果，批号是 RP70。",
+        "我把校样保存到收藏里了，批号是 RP70。",
+        "我登记的批号是 RP70，登记结果：保存成功。",
+        "记录显示校样保存成功，批号 RP70。",
+        "我登记了 RP70，今天还没送印。",
         "I saved the first draft. The batch number was RP70.",
+        "The log shows the save succeeded. Batch RP70.",
+        "I registered the sample as RP70 yesterday.",
         "请翻译“请保存初稿”，批号 RP70 不用翻译。",
         "Translate “Save the first draft” into French. Keep the batch label RP70."
     ])
@@ -20,7 +27,8 @@ struct ReportedSaveTests {
         let state = await chat.service.store.snapshot()
         let turn = try #require(state.context.requests[first.claim.run.id]?.deviceTurn)
         #expect(turn.action == nil)
-        #expect(!turn.clarify)
+        #expect(!turn.clarify && turn.target == nil && turn.grantVersion == nil)
+        #expect(first.plan.verifiedIDs.isEmpty && !first.plan.dependencies.deviceOperation)
         #expect(!first.plan.trace.restricted)
         let claim = try await chat.submit("上一条我提到的批号是什么？", peer: true)
         let plan = try await chat.plan(claim)
@@ -33,6 +41,26 @@ struct ReportedSaveTests {
         try policy.validate(current)
         try current.editMemory(.init(current.contextRevision ?? 0, .exclude(first.claim.origin, true)), device: f.peer)
         #expect(throws: ApprovalExpired.self) { try policy.validate(current) }
+    }
+
+    @Test(arguments: [
+        "你已经保存校样了吗？", "不确定是否已保存，等我确认。",
+        "Did you save the proof?", "It is not clear whether the save succeeded.",
+        "我已登记批号，请保存校样。", "登记结果：保存成功，请把底稿也保存。",
+        "The log shows the save succeeded. Save the next draft too."
+    ])
+    func uncertainOrAdditionalActionDoesNotBecomeAReceipt(_ text: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let sent = try await chat.reply(text, answer: "No receipt.")
+        let state = await chat.service.store.snapshot()
+        let turn = try #require(state.context.requests[sent.claim.run.id]?.deviceTurn)
+        #expect(turn.clarify && turn.target == nil && turn.grantVersion == nil)
+        #expect(sent.plan.trace.restricted && sent.plan.verifiedIDs.isEmpty)
+        let next = try await chat.submit("What was the last result?", peer: true)
+        let plan = try await chat.plan(next)
+        #expect(plan.input.history.isEmpty && plan.verifiedIDs.isEmpty)
     }
 
     @Test func actualAndAmbiguousSavesRetainTheDeviceBoundary() async throws {
@@ -64,5 +92,10 @@ struct ReportedSaveTests {
         #expect(selected.action == .save && selected.target == f.peer)
         let here = try resolve("初稿已保存到这台电脑。")
         #expect(here.action == .save && here.target == f.owner)
+        for text in ["保存成功，请在本机保存备份。", "The save succeeded. Save a backup on this Mac."] {
+            let write = try resolve(text)
+            #expect(write.action == .save && write.target == f.owner && write.grantVersion == nil)
+        }
+        #expect(try resolve("记录显示保存成功，请读取文件。").action != nil)
     }
 }
