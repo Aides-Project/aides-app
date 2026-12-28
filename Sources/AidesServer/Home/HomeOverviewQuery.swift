@@ -224,7 +224,7 @@ struct HomeOverviewQuery {
             return
         }
         let inclusive = intent.allStates
-        statuses = inclusive || intent.asksNamedState ? [] : (replyCheck ? intent.replyStates : language.states)
+        statuses = inclusive || intent.checksNamedObject ? [] : (replyCheck ? intent.replyStates : language.states)
         let attention = actor == .user || (actor == nil && has("waiting")) ||
             has("automation", "connection", "自动化", "连接", "attention", "pending", "approval", "blocked",
                             "intervene", "needs me", "need me", "my input", "priority", "prioriti",
@@ -239,7 +239,11 @@ struct HomeOverviewQuery {
         if !initialPage && (progress || attention) && text.split(whereSeparator: { !$0.isLetter }).contains("first") {
             wantsPriority = true
         }
-        if replyCheck && (language.workspace || intent.devicePopulation) { focus = .progress }
+        // Test the predicate against the named task, including a
+        // negative answer. A request to list pending approvals remains
+        // an inbox filter, not an all-status lookup.
+        if intent.checksNamedObject && !has("automation", "connection", "自动化", "连接") { focus = .progress }
+        else if replyCheck && (language.workspace || intent.devicePopulation) { focus = .progress }
         else if inclusive || !statuses.isEmpty || (intent.genericList && !attention) { focus = .progress }
         else if compare && !exact && !language.workspace { focus = .detail; return }
         else if attention || wantsPriority { focus = .review }

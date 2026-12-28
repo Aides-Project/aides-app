@@ -5,6 +5,34 @@ import Testing
 @testable import AidesServer
 
 extension HomeReplayTests {
+    @Test(arguments: ["completed", "waiting", "failed", "queued"])
+    func checkingOneNamedTaskDoesNotFilterByItsAnswerOrReplaceTheExceptionPopulation(_ status: String) async throws {
+        let story = """
+        {"id":"scope","fixture":"tasks","tasks":[
+          {"id":"a","title":"Forest","status":"\(status)"},
+          {"id":"b","title":"Meadow","device":"peer","status":"failed"},
+          {"id":"c","title":"Meadow","status":"completed"}],"events":[
+          {"op":"ask","conversation":"a","text":"Is “Forest” waiting for me?","inspectPlan":true},
+          {"op":"ask","conversation":"a","text":"List all tasks"},
+          {"op":"ask","conversation":"a","text":"Did all of those have replies?","inspectPlan":true},
+          {"op":"ask","conversation":"a","text":"“Meadow”需要我处理吗？","inspectPlan":true},
+          {"op":"ask","conversation":"a","text":"后者","inspectPlan":true},
+          {"op":"restart"},
+          {"op":"ask","conversation":"a","text":"Only the exceptions","inspectPlan":true}
+        ]}
+        """
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        #expect(steps[0].plan?.shown == 1 && steps[0].plan?.resultScope == "progress")
+        #expect(steps[3].plan?.shown == 2 && steps[4].plan?.shown == 1)
+        let replies = status == "completed" ? 2 : 1
+        for i in [2, 6] {
+            #expect(steps[i].plan?.totalMatches == 3 && steps[i].plan?.replyCount == replies)
+            #expect(steps[i].plan?.permitsGeneration == false)
+        }
+        #expect(steps[2].snapshot?.conversations.first?.turns.last?.tasks ==
+                steps[6].snapshot?.conversations.first?.turns.last?.tasks)
+    }
+
     @Test func aChoiceRechecksEveryNamedCandidateAndNeverReusesTheEarlierList() async throws {
         let story = """
         {"id":"choice","fixture":"tasks","tasks":[

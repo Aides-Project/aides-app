@@ -55,8 +55,8 @@ struct HomeListIntent {
     /// Asking if a named item reached a state is different from asking
     /// for records in that state. An affirmative filter would hide every
     /// other possible answer, even another item with the same title.
-    var asksNamedState: Bool {
-        guard quoted, !language.states.isEmpty else { return false }
+    var checksNamedObject: Bool {
+        guard quoted else { return false }
         let text = language.text
         return text.contains(/^(?:has|have|had|did|does|do|is|are|was|were)\b/) ||
             text.contains(/是否|是不是|有没有|还是|了没有|了没|[吗么呢]$/)

@@ -262,12 +262,19 @@ extension HomeAgentLedger.Conversation {
         }
         let subject = HomeWorkspaceLanguage.subject(question)
         let single = subject.label != nil && !subject.ambiguous && page.totalMatches == 1 && page.issue == nil
-        if HomeReplyHistory.freshTopic(question) || subject.ambiguous || (subject.label != nil && !single) {
+        let choosing = page.namedLookup && page.issue == .ambiguous
+        if HomeReplyHistory.freshTopic(question) || subject.ambiguous || (subject.label != nil && !single && !choosing) {
             previousList = nil
-        } else if !page.continuation && single, let scope = overviewScope, let cursor = overviewCursor,
-                  cursor.shown > 1 || scope.partial {
-            previousList = HomeOverviewAnchor(scope: scope, cursor: cursor)
-        } else if !page.continuation && !single && (page.focus == .progress || page.focus == .review) {
+        } else if !page.continuation && (single || choosing) {
+            // A namesake choice is a separate selection. Preserve the
+            // actual population, even when all but one (or all) replied.
+            // Never turn a named result into the previous list.
+            if let scope = overviewScope, let cursor = overviewCursor, value.turns.indices.contains(cursor.search),
+               HomeWorkspaceLanguage.subject(value.turns[cursor.search].question).label == nil,
+               cursor.exceptions || cursor.shown > 1 || scope.partial {
+                previousList = HomeOverviewAnchor(scope: scope, cursor: cursor)
+            }
+        } else if !page.continuation && (page.focus == .progress || page.focus == .review) {
             previousList = nil
         }
         if HomeReplyHistory.freshTopic(question) || (!page.continuation && (subject.ambiguous || subject.label != nil)) {
