@@ -27,6 +27,20 @@ struct HomeQueuedCorrectionTests {
         #expect(changed.verify("画册|60|20", citations: ["E1", "E2"]).reason == .conflict)
     }
 
+    @Test func manyRowsKeepTheirSurroundingConstraintsAndCannotSubstituteAnotherKey() {
+        let rows = (100...300).map { "Shelf \($0): cap \($0 + 12) boxes" }.joined(separator: "\n")
+        let item = HomeQueuedCorrection(version: "",
+            original: "All shelves must pass inspection.\n" + rows,
+            queued: "Correction: reduce the cap on shelf 182 to 39 boxes.")
+        #expect(item.evidence.count == 2 && item.evidence[0].contains(item.original))
+        #expect(item.evidence[0].hasSuffix("Shelf 182: cap 194 boxes"))
+        #expect(item.verify("Shelf 182|194|39", citations: ["E1", "E2"]).reason == .conflict)
+        #expect(item.verify("Shelf 182|195|39", citations: ["E1", "E2"]).reason == .insufficientEvidence)
+        let multiple = HomeQueuedCorrection(version: "", original: rows,
+            queued: "Correction: review Shelf 111 and Shelf 182 together.")
+        #expect(multiple.evidence[0].hasSuffix(rows))
+    }
+
     @Test(arguments: ["correction", "newTask", "peer"])
     func onlyAnAuthorizedCorrectionCanSuggestReviewAndItNeverSteers(_ scenario: String) async throws {
         let f = try await OperationFixture()

@@ -9,9 +9,27 @@ struct HomeQueuedCorrection: Sendable {
     let original: String
     let queued: String
 
+    /// In a long keyed list the later request may name one exact row.
+    /// Point back to that line in the same untrusted record. Never drop
+    /// surrounding constraints or turn the row into an independent source.
+    private var selectedRow: (key: String, text: String)? {
+        guard original.utf8.count > 2_048, original.contains(where: { $0.isNewline }) else { return nil }
+        var result: (String, String)?
+        for line in original.split(whereSeparator: { $0.isNewline }) {
+            guard line.utf8.count <= 256, let split = line.firstIndex(where: { $0 == ":" || $0 == "：" }) else { continue }
+            let key = line[..<split].trimmingCharacters(in: .whitespaces)
+            guard (2...48).contains(key.count), key.contains(where: { $0.isNumber }),
+                  Self.contains(key, in: queued) else { continue }
+            guard result == nil else { return nil }
+            result = (key, String(line))
+        }
+        return result
+    }
+
     var evidence: [String] {
-        [
-            "The original task is waiting for the user. Its unchanged request was: " + original,
+        let focus = selectedRow.map { "\nThe named row in that same request reads: " + $0.text } ?? ""
+        return [
+            "The original task is waiting for the user. Its unchanged request was: " + original + focus,
             "The same user queued this separate message behind that task. It has not changed the original: " + queued
         ]
     }
@@ -67,6 +85,7 @@ extension HomeQueuedCorrection {
               let later = Self.statement(about: subject, in: queued),
               Self.contains(old, in: prior), Self.contains(new, in: later),
               !Self.contains(new, in: prior) else { return (.insufficientEvidence, []) }
+        if let key = selectedRow?.key, !Self.contains(key, in: subject) { return (.insufficientEvidence, []) }
         return (.conflict, citations)
     }
 
