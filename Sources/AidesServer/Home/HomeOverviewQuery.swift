@@ -107,28 +107,17 @@ struct HomeOverviewQuery {
         } else if here { deviceRole = .origin }
         if here { participant = .caller }
         else if host { participant = .host }
-        let ordinals = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-        let numbers = ["一", "二", "三", "四", "五", "六", "七", "八"]
         compare = has("compare", "these two", "both of", "between them", "difference", "which of them",
                       "比较", "两项", "这两个", "它们", "区别", "这几项", "这些", "哪项更")
-        let words = Set(text.split { !$0.isLetter }.map(String.init))
-        let numeric = Self.ordinals(in: text)
-        if numeric.contains(where: { $0 < 1 || $0 > ordinals.count }) {
-            guard numeric.count == 1, let rank = numeric.first, rank > ordinals.count,
-                  !compare, !exact else { focus = .choose; return }
+        guard let ranks = Self.ordinals(in: text, comparing: compare),
+              ranks.isEmpty || !exact else { focus = .choose; return }
+        if ranks.contains(where: { $0 > HomeOverviewPage.limit }) {
+            guard ranks.count == 1, let rank = ranks.first, !compare else { focus = .choose; return }
             absolutePosition = rank - 1
             focus = .detail
             return
         }
-        for index in ordinals.indices {
-            let word = ordinals[index]
-            if has("第\(numbers[index])", "the \(word) one", "the \(word) task", "the \(word) item")
-                || numeric.contains(index + 1)
-                || text == word || text == "the \(word)" || text == "\(word) one"
-                || (compare && words.contains(word)) {
-                positions.append(index)
-            }
-        }
+        positions = ranks.map { $0 - 1 }
         if !positions.isEmpty || (draftFollowUp && !exact) {
             focus = .detail
             return
@@ -149,6 +138,9 @@ struct HomeOverviewQuery {
         recent = has("just ", "recent", "last 24 hours", "刚", "最近", "过去24小时", "过去 24 小时")
         let progress = !statuses.isEmpty || has("task", "status", "progress", "device", "work from", "what changed",
             "working on", "how is", "how's", "how’s", "what about", "任务", "进度", "进展", "状态", "设备", "怎么样", "变化")
+        if (progress || attention) && text.split(whereSeparator: { !$0.isLetter }).contains("first") {
+            wantsPriority = true
+        }
         if !statuses.isEmpty { focus = .progress }
         else if compare && !exact { focus = .detail; return }
         else if attention || wantsPriority { focus = .review }
@@ -182,7 +174,7 @@ struct HomeOverviewQuery {
     }
 
     private static let grammar = Set("""
-        a about active all am an and any anything are attention blocked by canceled cancelled can changes changed
+        a about active all already am an and any anything are attention been being blocked by canceled cancelled can changes changed
         comes completed currently device devices did do does doing done else failed failures failure finished first for
         from has have how hours i in initiated input intervene is it item items just last latest list me my need needs
         next now of on one ones or pending please prioritize priority progress progressing queue queued recent recently

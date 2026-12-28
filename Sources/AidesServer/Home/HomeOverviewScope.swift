@@ -11,28 +11,57 @@ struct HomeOverviewScope: Codable, Equatable, Sendable {
 extension HomeOverviewQuery {
     /// Within a displayed page ordinals remain local. A larger explicit
     /// ordinal is resolved only against a freshly verified whole list.
-    static func ordinals(in text: String) -> [Int] {
-        let names = ["ninth", "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth",
-                     "fifteenth", "sixteenth", "seventeenth", "eighteenth", "nineteenth", "twentieth"]
-        let digits = Array("零一二三四五六七八九")
+    static func ordinals(in text: String, comparing: Bool) -> [Int]? {
+        let line = text.folding(options: .widthInsensitive, locale: nil)
         var result: [Int] = []
-        for suffix in text.components(separatedBy: "第").dropFirst() {
+        for suffix in line.components(separatedBy: "第").dropFirst() {
             let token = suffix.drop(while: \.isWhitespace)
-            let number = token.prefix(while: \.isNumber)
-            if !number.isEmpty, let value = Int(number) { result.append(value); continue }
-            let word = token.prefix { digits.contains($0) || $0 == "十" }
-            guard !word.isEmpty else { continue }
-            if let split = word.firstIndex(of: "十") {
-                let tens = word[..<split].first.flatMap { digits.firstIndex(of: $0) } ?? 1
-                let units = word[word.index(after: split)...].first.flatMap { digits.firstIndex(of: $0) } ?? 0
-                result.append(tens * 10 + units)
-            } else if let digit = word.first, let value = digits.firstIndex(of: digit) { result.append(value) }
-        }
-        for word in text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }) {
-            if let index = names.firstIndex(of: String(word)) { result.append(index + 9) }
-            let number = word.prefix(while: \.isNumber)
-            if let value = Int(number), ["st", "nd", "rd", "th"].contains(String(word.dropFirst(number.count))) {
+            let digits = token.prefix(while: \.isNumber)
+            guard !digits.isEmpty, digits.count <= 12,
+                  token.dropFirst(digits.count).first.map({ !".、,/-~至到".contains($0) }) != false else { return nil }
+            if let value = Int(digits), value > 0 {
                 result.append(value)
+            } else {
+                // Foundation can accept a partial or malformed number. Only
+                // accept a positive integer whose complete spelling round-trips.
+                let number = NumberFormatter()
+                number.locale = Locale(identifier: "zh_CN")
+                number.numberStyle = .spellOut
+                guard let value = number.number(from: String(digits)), value.intValue > 0,
+                      let spelled = number.string(from: value),
+                      spelled.replacingOccurrences(of: "〇", with: "零") ==
+                      digits.replacingOccurrences(of: "〇", with: "零") else { return nil }
+                result.append(value.intValue)
+            }
+        }
+        let names = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth",
+                     "ninth", "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth",
+                     "fifteenth", "sixteenth", "seventeenth", "eighteenth", "nineteenth", "twentieth"]
+        let words = line.split { !$0.isLetter && !$0.isNumber }
+        for (index, word) in words.enumerated() {
+            let digits = word.prefix(while: \.isNumber)
+            if !digits.isEmpty, ["st", "nd", "rd", "th"].contains(word.dropFirst(digits.count)) {
+                guard let value = Int(digits), value > 0, digits.count <= 12 else { return nil }
+                let number = NumberFormatter()
+                number.locale = Locale(identifier: "en_US")
+                number.numberStyle = .ordinal
+                number.usesGroupingSeparator = false
+                guard number.string(from: NSNumber(value: value)) == String(word) else { return nil }
+                result.append(value)
+                continue
+            }
+            guard let rank = names.firstIndex(of: String(word)) else {
+                if word.hasSuffix("tieth") || word == "hundredth" || word == "thousandth" { return nil }
+                continue
+            }
+            // A compound ordinal must not become its final component. Ask
+            // for digits rather than guessing the value of a longer phrase.
+            let preceding = words[..<index].suffix(2)
+            if preceding.contains(where: { $0.hasSuffix("ty") || $0 == "hundred" || $0 == "thousand" }) { return nil }
+            if rank >= HomeOverviewPage.limit || comparing || words.count == 1 ||
+                (index + 1 < words.count && ["one", "item", "task"].contains(words[index + 1])) ||
+                (index == 1 && words.count == 2 && words.first == "the") {
+                result.append(rank + 1)
             }
         }
         return result

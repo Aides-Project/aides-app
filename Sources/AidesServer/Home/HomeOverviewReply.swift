@@ -58,6 +58,10 @@ extension HomeOverviewPage {
                 : "Choose an item or tell me its task name. To confirm or change anything, open the original task or approval."]
         }
         if rows.isEmpty {
+            if continuation && totalMatches == 0 {
+                return [zh ? "上次查询没有能核实的匹配项。请核对任务名称或重新说明筛选条件。" :
+                    "The previous search had no verified matches. Check the task name or try a different filter."]
+            }
             if continuation { return [zh ? "没有更多可核实的匹配项。" : "There are no more verified matches."] }
             if unresolvedDevice {
                 return [zh ? "无法唯一确定这台设备。请提供不同的设备别名，或用“这台设备”查询本机发起的任务。"
