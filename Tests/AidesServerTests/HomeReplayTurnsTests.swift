@@ -1,0 +1,111 @@
+#if DEBUG
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+extension HomeReplayTests {
+    @Test func handlesStayInOneStoryAndDoNotGrantAccessToAnotherDevice() async throws {
+        let story = #"""
+        {"id":"bound","fixture":"approval","events":[
+          {"op":"propose"},{"op":"snapshot","save":"source"},
+          {"op":"ask","conversation":"thread","use":"source","text":"Why now?"},
+          {"op":"restart"},{"op":"ask","conversation":"thread","language":"zh","text":"有什么变化？"},
+          {"op":"ask","conversation":"thread","device":"peer","text":"Private question"},
+          {"op":"deny","device":"peer"},{"op":"ask","conversation":"thread","text":"Why now?"},
+          {"op":"snapshot"}
+        ]}
+        """#
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        let original = try #require(steps[2].snapshot?.conversations.first)
+        let next = try #require(steps[4].snapshot?.conversations.first)
+        #expect(original.id == next.id && next.turns.count == 2)
+        #expect(next.itemVersion == steps[1].snapshot?.items.first?.version)
+        #expect(steps[5].status == 409 && steps[5].snapshot == nil)
+        #expect(steps[7].status == 409 && steps[7].snapshot == nil)
+        #expect(steps[8].snapshot?.conversations.isEmpty == true)
+
+        let other = #"""
+        {"id":"legacy","fixture":"empty","events":[
+          {"op":"ask","conversation":"thread","text":"One"},{"op":"ask","text":"Two"},{"op":"ask","text":"Three"}
+        ]}
+        """#
+        let another = try await HomeReplay.run(Data(other.utf8)).steps
+        let threads = try #require(another.last?.snapshot?.conversations)
+        #expect(threads.count == 3 && threads.allSatisfy { $0.id != original.id && $0.turns.count == 1 })
+    }
+
+    @Test func replayRefreshesAnOrderedAnswerAndPurgesItWhenTheSourceIsExcluded() async throws {
+        let story = #"""
+        {"id":"updated","fixture":"tasks","tasks":[
+          {"id":"active","title":"Outline","status":"running","device":"peer"},
+          {"id":"other","title":"Shipping"}
+        ],"events":[
+          {"op":"ask","conversation":"thread","text":"Which tasks are queued or running?"},
+          {"op":"completeTask","task":"active","device":"peer"},{"op":"restart"},
+          {"op":"snapshot","task":"active"},
+          {"op":"ask","conversation":"thread","text":"第二个现在呢？","language":"zh"},
+          {"op":"excludeTask","task":"active","device":"peer"},{"op":"snapshot","task":"active"},
+          {"op":"excludeTask","task":"active","value":false},{"op":"restart"},{"op":"snapshot"},
+          {"op":"ask","conversation":"thread","text":"Which tasks are queued or running?"}
+        ]}
+        """#
+        let result = try await HomeReplay.run(Data(story.utf8))
+        let steps = result.steps
+        #expect(steps.allSatisfy { $0.status == 200 && $0.chats == 2 && $0.runs == 2 })
+        let thread = try #require(steps[0].snapshot?.conversations.first)
+        let original = try #require(thread.turns.first)
+        let pins = try #require(original.tasks)
+        try #require(pins.count == 2)
+        #expect(steps[1].taskStatus == .completed && steps[1].calls == 1)
+        let updated = try #require(steps[3].snapshot?.conversations.first?.turns.first)
+        #expect(updated.updatedTaskIDs == [pins[1].taskID] && updated.answer == original.answer)
+        let current = try #require(updated.tasks?.last)
+        #expect(current.version == steps[3].taskVersion && current != pins[1])
+        let next = try #require(steps[4].snapshot?.conversations.first)
+        #expect(next.id == thread.id && next.turns.last?.tasks == [current])
+        #expect(steps[5].taskStatus == nil && steps[6].taskVersion == nil)
+        #expect(steps[6].snapshot?.conversations.isEmpty == true)
+        #expect(steps[9].snapshot?.conversations.isEmpty == true)
+        let fresh = try #require(steps[10].snapshot?.conversations.first)
+        #expect(fresh.turns.count == 1 && fresh.turns.first?.tasks == [pins[0]])
+        let encoded = String(decoding: try AppJSON.encoder().encode(result), as: UTF8.self)
+        #expect(!encoded.contains("Private replay") && !encoded.contains("thread"))
+    }
+
+    @Test func tasksHonorQueueOrderDeviceFiltersAndRevocation() async throws {
+        let story = #"""
+        {"id":"devices","fixture":"tasks","tasks":[
+          {"id":"remote","title":"演示稿","device":"peer"},{"id":"mine","title":"演示稿","target":"peer"},
+          {"id":"untouched","title":"Summary"}
+        ],"events":[
+          {"op":"ask","conversation":"filtered","language":"zh","text":"来自 MacBook 的“演示稿”任务进度"},
+          {"op":"ask","device":"peer","language":"zh","text":"目标设备是 MacBook 的任务有哪些？"},
+          {"op":"startTask","task":"mine"},{"op":"startTask","task":"remote"},
+          {"op":"waitTask","task":"remote"},{"op":"resumeTask","task":"remote","device":"peer"},
+          {"op":"cancelTask","task":"remote","device":"peer"},{"op":"startTask","task":"mine"},
+          {"op":"failTask","task":"mine"},{"op":"revoke"},{"op":"snapshot","task":"remote"},
+          {"op":"cancelTask","device":"peer","task":"untouched"},{"op":"snapshot","task":"untouched"}
+        ]}
+        """#
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        let from = try #require(steps[0].snapshot?.conversations.first?.turns.first?.tasks)
+        let to = try #require(steps[1].snapshot?.conversations.first?.turns.first?.tasks)
+        #expect(from.count == 1 && to.count == 1 && from.first?.taskID != to.first?.taskID)
+        #expect(steps[2].status == 409 && steps[2].taskStatus == nil)
+        #expect(steps[3...8].map(\.taskStatus) == [.running, .waiting, .queued, .cancelled, .running, .failed])
+        #expect(steps[10].snapshot?.conversations.isEmpty == true && steps[10].taskStatus == nil)
+        #expect(steps[11].status == 401 && steps[11].taskVersion == nil)
+        #expect(steps[12].taskStatus == .queued)
+    }
+
+    @Test(arguments: [
+        #"{"id":"x","fixture":"empty","events":[{"op":"ask","conversation":" ","text":"Q"}]}"#,
+        #"{"id":"x","fixture":"tasks","tasks":[{"id":"x","title":"A"},{"id":"x","title":"B"}],"events":[{"op":"snapshot"}]}"#,
+        #"{"id":"x","fixture":"tasks","tasks":[{"id":"x","title":"A"}],"events":[{"op":"cancelTask","task":"unknown"}]}"#
+    ])
+    func malformedHandlesFailTheStory(_ story: String) async {
+        await #expect(throws: HomeReplay.Invalid.self) { try await HomeReplay.run(Data(story.utf8)) }
+    }
+}
+#endif
