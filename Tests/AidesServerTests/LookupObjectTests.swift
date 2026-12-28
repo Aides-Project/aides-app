@@ -113,11 +113,21 @@ extension AgentScaleTests {
         try await checkObject(ask, ["Coral log", "Pine log"], true, true, testCeiling: true, singleGrant: true)
     }
 
+    @Test func listStopIsNotARequestEvenWithoutAPicker() async throws {
+        try await checkObject("Stop if you would read two records from Coral log.",
+                              ["Coral log", "Pine log"], false, false)
+    }
+
+    @Test func aRestatementCannotChooseBetweenTwoListOperations() async throws {
+        try await checkObject("I adopt only this part of ‘Inspect both lists’: get two entries from Coral log.",
+                              ["Coral log", "Pine log"], true, false, perPackage: 2)
+    }
+
     private func checkObject(_ ask: String, _ names: [String], _ select: Bool, _ permitted: Bool,
-                             testCeiling: Bool = false, singleGrant: Bool = false) async throws {
+                             testCeiling: Bool = false, singleGrant: Bool = false, perPackage: Int = 1) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        try await install(2, enabled: 2, perPackage: 1, on: f, paged: true)
+        try await install(2, enabled: 2, perPackage: perPackage, on: f, paged: true)
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
         let ids = try await store.update { state in
