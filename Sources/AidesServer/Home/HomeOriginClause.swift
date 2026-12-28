@@ -135,7 +135,7 @@ extension HomeOriginClause {
                 result.append(.init(role: .target, range: cue.range.lowerBound..<end, value: argument))
             }
         }
-        let initiator = /\b(?:from|(?:started|initiated|start|submitted|created)\s+(?:on|by))\s+(.{1,64}?)(?=\s+(?:(?:and|that|which|were|was|is|are|have|has|assigned|targeted|with)\b)|[,;.?!]|$)|(?:由|从|来自|只看|只查|^)\s*([^、，,。！？；;]{1,48}?)\s*(?:上?(?:发起|提交|创建)(?:的|[，,、]|$))|(?:来自|发起(?:端|设备)(?:为|是))\s*([^、，,。！？；;]{1,48}?)的/
+        let initiator = /\b(?:(?:started|initiated|start|submitted|created|originated)\s+(?:on|by|from)|from)\s+(.{1,64}?)(?=\s+(?:(?:and|that|which|were|was|is|are|have|has|assigned|targeted|with)\b)|[,;.?!]|$)|(?:由|从|来自|只看|只查|^)\s*([^、，,。！？；;]{1,48}?)\s*(?:上?(?:发起|提交|创建)(?:的|[，,、]|$))|(?:来自|发起(?:端|设备)(?:为|是))\s*((?:[我你他她它]们?的)?[^、，,。！？；;]{1,48}?)的/
         if let cue = body.firstMatch(of: initiator), let term = cue.1 ?? cue.2 ?? cue.3 {
             result.append(.init(role: .origin, range: cue.range, value: String(term)))
         }

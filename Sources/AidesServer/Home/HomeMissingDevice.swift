@@ -55,6 +55,24 @@ extension ServerState {
     func homeMissingDevice(in turn: HomeTurnIntent, caller: UUID) -> HomeMissingDevice? {
         let request = turn.request
         let query = turn.query
+        if request.needsOrigin {
+            // Only a bounded, independent task lookup can take a bare
+            // origin answer. A previously selected group needs its own
+            // membership proof. External actions and revisions are never
+            // inferred from a short name.
+            guard query.exact, !query.conflictingDeviceRoles, query.deviceRole == nil,
+                  query.assignedTarget == nil, !request.subject.ambiguous,
+                  !request.language.unsupportedFilter, !request.language.negatesStatus,
+                  !request.groupsByOrigin, !request.asksForExternalProof,
+                  !request.earlierPopulation, !request.language.priorReplyGroup,
+                  query.positions.isEmpty, query.absolutePosition == nil, !query.currentPage,
+                  !query.retryAdvice, !query.compare, query.relation == nil,
+                  turn.operation != .receipt, turn.writing != .revise,
+                  query.focus == .review || query.focus == .progress else { return nil }
+            var bounded = query
+            bounded.replyCheck = false
+            return .init(role: .origin, base: bounded)
+        }
         guard turn.writing == .none, turn.operation == .progress,
               !request.subject.ambiguous, !request.originClause.blocked,
               !request.language.negatesStatus, !request.language.unsupportedFilter,
@@ -83,12 +101,23 @@ extension ServerState {
             rest = rest.replacing(/这一项|那一项|这项|任务里|任务中/, with: " ")
             // A detached clause cannot silently consume the state, title
             // or a second role. Prove the other role independently.
-            let other = homeTurn(rest, initial: true)
+            // A short title-only subject can otherwise look like an
+            // unrelated fragment once its missing operand is removed.
+            // Restore the protected title, never the proposed device.
+            let label = request.subject.label
+            let subject = label.map { " “" + $0 + "”" } ?? ""
+            let other = homeTurn(rest + subject, initial: true)
+            guard !other.request.subject.ambiguous, label == nil || other.request.subject.label == label,
+                  !other.request.originClause.blocked else { continue }
             let otherRole = other.query.deviceRole
             if otherRole != nil {
                 guard otherRole == (role == .origin ? .target : .origin),
                       other.query.resolveDevice(in: self, caller: caller) != nil,
-                      other.query.terms.isEmpty, !other.query.conflictingDeviceRoles else { continue }
+                      other.query.terms == (label.map { [$0] } ?? []),
+                      !other.query.conflictingDeviceRoles else { continue }
+                // Never reinterpret an unbound second qualifier as a
+                // device name just because a title was retained.
+                if otherRole == .origin, other.request.originClause.name == nil, !other.request.localDevice { continue }
             } else if other.query.conflictingDeviceRoles || !HomeListIntent.containsOnlyPredicates(rest) { continue }
             guard request.language.states == other.request.language.states,
                   !phrase.contains(/\b(?:queued|failed|completed|running|from|on|origin|target)\b|排队|完成|失败|目标|发起|正在/) else { continue }
@@ -140,5 +169,24 @@ extension HomeListIntent {
         let body = subject.body.lowercased()
         return body.contains(HomeOriginClause.targetPrefix) ||
             body.contains(/\b(?:as (?:the |their )?target|run (?:it )?on)\b|(?:安排在|在|到)[^，。！？、；,;]{1,64}上?(?:执行|运行)/)
+    }
+}
+
+extension HomeOriginClause {
+    /// An explicitly unspecified device is an argument to the origin
+    /// predicate. Quotes in a device description are not task titles.
+    /// Keep the entire original turn for replay, including its draft request.
+    static func omittingUnfilledOrigin(in text: String) -> String? {
+        guard text.localizedCaseInsensitiveContains("device") || text.contains("设备") else { return nil }
+        let operand = /(?i)\b(?:(?:from|(?:originated|started|initiated|submitted) (?:by|on))\s+(?:(?:the |a )?(?:device|computer) (?:I |we )?(?:call|named?|refer to as)\s*[“"「][^”"」\n]{1,64}[”"」]|(?:a|one|the)\s+(?:particular|specific|certain|single)\s+(?:source |originating )?device\b)|(?:one|a)\s+(?:particular |specific |certain )?(?:source|originating) device\b)|(?:从|由|来自)?\s*(?:(?:我|我们)?(?:叫作?|称为|叫做)\s*[“"「][^”"」\n]{1,64}[”"」]的那台|其中一台|某一?台)(?:来源)?设备(?:上)?(?:发起|提交|创建)/
+        let slots = text.matches(of: operand)
+        guard slots.count == 1, let slot = slots.first else { return nil }
+        let before = String(text[..<slot.range.lowerBound])
+        guard !HomeWorkspaceLanguage.subject(before).ambiguous else { return nil }
+        // Excluding, comparing, or combining devices cannot be completed
+        // safely by providing just one name.
+        let rest = text.replacingCharacters(in: slot.range, with: " ")
+        guard !rest.lowercased().contains(/\b(?:not|except|without|excluding|neither|either|or)\b|不含|并非|不是|排除|或者|还是/) else { return nil }
+        return rest
     }
 }

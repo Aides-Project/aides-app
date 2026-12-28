@@ -587,6 +587,27 @@ extension ServerState {
             return .init(.general)
         }
         let saved = record?.overviewCursor
+        if intent.needsOrigin {
+            guard bound == nil else { return .unverifiedDevice() }
+            if let missing = homeMissingDevice(in: turn, caller: device) {
+                return missing.waiting(for: conversation.turns.count, in: self, caller: device)
+            }
+            // Resolve "of those" only by rechecking the original cursor
+            // and its membership. Do not treat a named source as a title.
+            guard !intent.quoted, !intent.subject.ambiguous, !intent.language.unsupportedFilter,
+                  !intent.language.negatesStatus, !intent.asksForExternalProof, !intent.groupsByOrigin,
+                  turn.writing == .none, intent.language.states.isEmpty, !query.recent, !query.replyCheck,
+                  intent.language.refersToList || intent.earlierPopulation,
+                  let cursor = saved, let scope = record?.overviewScope,
+                  let source = originalHomeSearch(cursor, in: conversation, device: device),
+                  source.focus == .progress, source.deviceRole == nil, !cursor.exceptions,
+                  !source.replyCheck else { return .unverifiedDevice() }
+            var waiting = HomeOverviewPage(.choose)
+            waiting.unresolvedDevice = true
+            waiting.deviceRole = .origin
+            waiting.pendingOrigin = HomeOverviewAnchor(scope: scope, cursor: cursor)
+            return waiting
+        }
         if turn.updatesTarget {
             guard saved != nil, bound == nil else { return .unverifiedDevice() }
             query.focus = .progress

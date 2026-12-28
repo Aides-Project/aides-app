@@ -5,6 +5,35 @@ import Testing
 @testable import AidesServer
 
 struct HomeScopeUpdateTests {
+    @Test func aDeviceDescriptionCannotConsumeATitleCountOrDraftRequest() async throws {
+        for (start, complete, draft) in [
+            ("“Orchid”里来自我的笔记本的那一项呢？", "“Orchid”里来自 MacBook 的那一项呢？", false),
+            ("我叫做「旅行机」的那台设备提交的“Orchid”排队任务有多少？", "MacBook 提交的“Orchid”排队任务有多少？", false),
+            ("Show the queued task titled “Orchid” I started from a specific device.", "Show the queued task titled “Orchid” I started from MacBook.", false),
+            ("Draft a note on the queued task “Orchid” from one particular device.", "Draft a note on the queued task “Orchid” from MacBook.", true)
+        ] {
+            let story = """
+            {"id":"typed-gap","fixture":"tasks","tasks":[
+              {"id":"a","title":"Orchid","device":"owner"},
+              {"id":"b","title":"Orchid","device":"peer"},
+              {"id":"c","title":"Garden","device":"peer"}],"events":[
+              {"op":"ask","conversation":"p","text":"\(start)","inspectPlan":true},
+              {"op":"restart"},
+              {"op":"ask","conversation":"p","text":"MacBook。","inspectPlan":true},
+              {"op":"ask","conversation":"d","text":"\(complete)","inspectPlan":true}
+            ]}
+            """
+            let steps = try await HomeReplay.run(Data(story.utf8)).steps
+            let prompt = try #require(steps[0].plan)
+            #expect(prompt.pendingDevice == true && prompt.shown == 0 && !prompt.permitsGeneration, "\(start)")
+            for i in [2, 3] {
+                let result = try #require(steps[i].plan)
+                #expect(result.totalMatches == 1 && result.permitsGeneration == draft, "\(start) \(i) \(result.clarification?.rawValue ?? "-")")
+            }
+            #expect(steps[2].snapshot?.conversations.first?.turns.last?.tasks == steps[3].snapshot?.conversations.first?.turns.last?.tasks)
+        }
+    }
+
     @Test func completingOneMissingRoleMatchesAFullFreshSearch() async throws {
         for (start, complete) in [
             ("What is the status of the Orchid task from the portable computer?", "What is the status of the Orchid task from MacBook?"),
@@ -27,6 +56,14 @@ struct HomeScopeUpdateTests {
             """
             let steps = try await HomeReplay.run(Data(story.utf8)).steps
             #expect(steps[0].plan?.pendingDevice == true && steps[0].plan?.shown == 0, "\(start)")
+            let prompt = try #require(steps[0].snapshot?.conversations.first?.turns.last?.answer)
+            let role = try #require(steps[0].plan?.role)
+            #expect(prompt.contains("full name") || prompt.contains("只需回复完整设备名"))
+            if role == "target" {
+                #expect(prompt.contains("assigned") || prompt.contains("目标设备"))
+            } else {
+                #expect(role == "origin" && (prompt.contains("submit") || prompt.contains("发起")))
+            }
             let repaired = try #require(steps[2].plan)
             let fresh = try #require(steps[3].plan)
             #expect(!repaired.permitsGeneration && repaired.totalMatches == fresh.totalMatches && fresh.shown > 0, "\(start)")

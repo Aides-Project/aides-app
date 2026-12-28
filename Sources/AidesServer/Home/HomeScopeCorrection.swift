@@ -49,7 +49,8 @@ extension ServerState {
               conversation.turns.count - index >= 2 else { return nil }
 
         let requested = homeTurn(conversation.turns[index].question, initial: index == 0)
-        guard let missing = homeMissingDevice(in: requested, caller: caller),
+        guard requested.operation == .progress, requested.writing == .none,
+              let missing = homeMissingDevice(in: requested, caller: caller),
               missing.role == .origin || missing.role == .target,
               missing.matches(record.pendingRestrictions, in: self, caller: caller),
               missing.base.deviceRole == nil, missing.base.assignedTarget == nil,
