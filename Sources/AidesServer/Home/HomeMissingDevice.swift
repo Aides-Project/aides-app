@@ -298,6 +298,9 @@ extension HomeOriginClause {
         } else if let verb = after.prefixMatch(of: /(?:上)?(?:发起|提交|创建)/) {
             direction = .origin
             let prep = prefix.firstMatch(of: /(?:从|由|来自)\s*$/)
+            // A bare quantity must be governed by the source preposition.
+            // Otherwise it may be the tail of a longer device description.
+            if description.output.hasPrefix("一台"), !prefix.isEmpty, prep == nil { return nil }
             range = text.index(description.range.lowerBound, offsetBy: -(prep?.output.count ?? 0))..<verb.range.upperBound
         } else {
             let label = description.output.lowercased()

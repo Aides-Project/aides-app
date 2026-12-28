@@ -88,6 +88,7 @@ struct HomeScopeUpdateTests {
             ("分配给某台电脑的失败任务有几项？", 2),
             ("列出从某台设备发起的失败任务。", 1),
             ("哪些失败任务由一台电脑发起？", 1),
+            ("从我的另一台电脑发起的失败任务有几项？", 1),
             ("Show the failed task “Stone” from MacBook assigned to a specific computer.", 1)
         ] {
             let input = """
