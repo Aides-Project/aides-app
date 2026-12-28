@@ -1,4 +1,5 @@
 import AidesCore
+import AppKit
 import Foundation
 import Testing
 @testable import AidesDesktop
@@ -8,6 +9,12 @@ import Testing
 private final class HomePeer {
     var state = HomeAgentSnapshot(workspaceID: UUID(), revision: 1)
     let device = UUID()
+    let applicationEvents = NotificationCenter()
+    let workspaceEvents = NotificationCenter()
+    var now = Date(timeIntervalSince1970: 2_000_000_000)
+    var interactive = true
+    var submitOnly = false
+    var checks = 0
     var permission = "authorized"
     var prompts = 0
     var reads = 0
@@ -19,13 +26,14 @@ private final class HomePeer {
     var delayed: CheckedContinuation<HomeAgentSnapshot, Never>?
     var hold = false
     var actions = [HomeAgentAction.Action]()
+    var requests = [HomeAgentAction]()
     var delivered = Set<String>()
     var posts = [String]()
 
     init() {
         var item = HomeAgentItem(id: "private-source", version: "private-version", kind: .meeting)
         item.eligible = true
-        item.expiresAt = Date.now.addingTimeInterval(600)
+        item.expiresAt = now.addingTimeInterval(600)
         state.items = [item]
         state.settings.notifications = true
     }
@@ -37,6 +45,7 @@ private final class HomePeer {
             return self.state
         }, action: { request in
             self.actions.append(request.action)
+            self.requests.append(request)
             if let settings = request.settings { self.state.settings = settings }
             if request.action == .open { self.state.items[0].isRead = true }
             self.advance()
@@ -55,12 +64,16 @@ private final class HomePeer {
         let notices = HomeAgentNotices(permission: { self.permission }, authorize: {
             self.prompts += 1
             self.permission = "authorized"
-        }, delivered: { self.delivered }, withdraw: { self.delivered.subtract($0) }, post: { identifier in
+        }, delivered: {
+            self.checks += 1
+            return self.delivered
+        }, withdraw: { self.delivered.subtract($0) }, post: { identifier in
             self.posts.append(identifier)
             if self.failPost { throw ServerError.invalidResponse }
             self.onPost?()
-            self.delivered.insert(identifier)
-        })
+            if !self.submitOnly { self.delivered.insert(identifier) }
+        }, device: HomeAgentDevice(application: applicationEvents, workspace: workspaceEvents,
+                                  interactive: { self.interactive }, now: { self.now }))
         home.connect(workspaceID: state.workspaceID, deviceID: device, revision: state.revision,
                      api: api, notices: notices)
     }
@@ -442,5 +455,174 @@ struct HomeAgentClientTests {
         peer.attach(home)
         try await waitFor { peer.posts.count == 1 && peer.delivered.isEmpty }
         #expect(home.snapshot == nil && peer.actions.isEmpty)
+    }
+}
+
+extension HomeAgentClientTests {
+    @Test func sleepAndSessionChangesRevokeVisibleEvidenceUntilEveryBarrierHasCleared() async throws {
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
+        peer.delivered = ["record.keep"]
+        var thread = HomeAgentConversation()
+        thread.turns = [.init(question: "My question", answer: "Private reply")]
+        peer.state.conversations = [thread]
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { peer.actions == [.delivered] }
+        let id = try #require(peer.posts.first)
+        home.queueSelection(id)
+        let reads = peer.reads
+        peer.workspaceEvents.post(name: NSWorkspace.willSleepNotification, object: nil)
+        #expect(home.supported && home.isRechecking && home.pendingSelection == nil)
+        #expect(home.snapshot?.items.isEmpty == true && home.snapshot?.conversations.isEmpty == true)
+        #expect(!home.canPresent(id) && peer.delivered == ["record.keep"])
+        peer.workspaceEvents.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+        peer.workspaceEvents.post(name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        peer.workspaceEvents.post(name: NSWorkspace.didWakeNotification, object: nil)
+        peer.applicationEvents.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        peer.workspaceEvents.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        #expect(await home.refresh() == nil)
+        #expect(await home.resolveNotification(id) == nil)
+        #expect(peer.reads == reads && peer.actions == [.delivered])
+        peer.now.addTimeInterval(900)
+        peer.state.conversations = []
+        peer.workspaceEvents.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+        try await waitFor { !home.isRechecking && peer.reads > reads }
+        #expect(home.snapshot?.items.isEmpty == true && home.snapshot?.conversations.isEmpty == true)
+        #expect(peer.posts == [id] && peer.claims == 1)
+    }
+
+    @Test func lockedAtLaunchOrDuringSystemSubmissionCannotDeliverOrFollowTheOldBanner() async throws {
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
+        peer.interactive = false
+        peer.delivered = ["record.keep", "home-agent.old"]
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { peer.delivered == ["record.keep"] }
+        #expect(peer.claims == 0 && peer.reads == 0 && home.isRechecking)
+        peer.onPost = { [weak peer] in peer?.interactive = false }
+        peer.interactive = true
+        peer.applicationEvents.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        try await waitFor { peer.posts.count == 1 && home.isRechecking }
+        let id = try #require(peer.posts.first)
+        #expect(!home.canPresent(id) && peer.delivered == ["record.keep"])
+        await #expect(throws: CancellationError.self) {
+            try await home.perform(.init(workspaceID: peer.state.workspaceID, action: .open, item: peer.state.items[0]))
+        }
+        peer.state.items = []
+        peer.advance()
+        home.observe(peer.state.revision)
+        peer.applicationEvents.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        #expect(home.isRechecking && peer.actions.isEmpty)
+        peer.interactive = true
+        peer.applicationEvents.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        try await waitFor { home.snapshot == peer.state && !home.isRechecking }
+        #expect(await home.resolveNotification(id) == nil)
+        #expect(peer.actions.isEmpty && peer.claims == 1)
+    }
+
+    @Test func foregroundInvalidatesAnOlderReadEvenWithoutARevisionChange() async throws {
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
+        peer.state.settings.notifications = false
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { home.snapshot == peer.state }
+        let stale = peer.state
+        peer.hold = true
+        let delayed = Task { await home.refresh() }
+        try await waitFor { peer.delayed != nil }
+        peer.hold = false
+        peer.state.items = []
+        peer.applicationEvents.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        #expect(home.isRechecking && home.snapshot?.items.isEmpty == true)
+        try await waitFor { home.snapshot == peer.state && !home.isRechecking }
+        peer.delayed?.resume(returning: stale)
+        peer.delayed = nil
+        let oldResult = await delayed.value
+        #expect(oldResult == nil && home.snapshot == peer.state)
+        #expect(peer.reads == 3 && peer.claims == 0)
+    }
+
+    @Test func changingTimeZoneKeepsAbsoluteDeadlinesAndClockJumpExpiresEvidence() async throws {
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
+        let deadline = try #require(peer.state.items.first?.expiresAt)
+        var overview = HomeAgentConversation()
+        var turn = HomeAgentConversation.Turn(question: "What changed?", answer: "Private summary")
+        turn.itemVersions = [peer.state.items[0].version]
+        overview.turns = [turn]
+        peer.state.conversations = [overview]
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { peer.actions == [.delivered] }
+        let id = try #require(peer.posts.first)
+        let reads = peer.reads
+        peer.applicationEvents.post(name: .NSSystemTimeZoneDidChange, object: nil)
+        #expect(home.isRechecking && !home.canPresent(id))
+        try await waitFor { peer.reads > reads && !home.isRechecking }
+        #expect(home.snapshot?.items.first?.expiresAt == deadline)
+        #expect(peer.delivered == [id] && peer.posts.count == 1)
+        peer.now = deadline
+        peer.applicationEvents.post(name: .NSSystemClockDidChange, object: nil)
+        #expect(home.snapshot?.items.isEmpty == true && home.snapshot?.conversations.isEmpty == true)
+        try await waitFor { home.snapshot?.items.isEmpty == true && !home.isRechecking && peer.delivered.isEmpty }
+        #expect(home.snapshot?.conversations.isEmpty == true)
+        #expect(await home.resolveNotification(id) == nil)
+        #expect(peer.actions == [.delivered] && peer.claims == 1)
+    }
+
+    @Test func systemAcceptanceIsNotProofOfDeliveryAndNeverCompletesTheSource() async throws {
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
+        peer.submitOnly = true
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { peer.checks >= 2 && !peer.posts.isEmpty }
+        let id = try #require(peer.posts.first)
+        #expect(peer.actions.isEmpty && home.snapshot?.items.first?.isRead == false)
+        peer.delivered.insert(id)
+        peer.applicationEvents.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        try await waitFor { peer.actions == [.delivered] }
+        let receipt = try #require(peer.requests.first)
+        #expect(receipt.workspaceID == peer.state.workspaceID)
+        #expect(receipt.version == peer.state.items.first?.version && receipt.itemID == peer.state.items.first?.id)
+        #expect(home.snapshot?.items.first?.isRead == false && peer.claims == 1 && peer.posts == [id])
+    }
+
+    @Test func aLateSystemReceiptCannotMigrateToTheNewVersion() async throws {
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
+        peer.submitOnly = true
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { peer.checks >= 2 && !peer.posts.isEmpty }
+        let id = try #require(peer.posts.first)
+        peer.state.items = [.init(id: peer.state.items[0].id, version: "changed", kind: .approval)]
+        peer.delivered.insert(id)
+        peer.advance()
+        home.observe(peer.state.revision)
+        try await waitFor { home.snapshot == peer.state && peer.delivered.isEmpty }
+        #expect(peer.actions.isEmpty && peer.claims == 1 && peer.posts == [id])
+    }
+
+    @Test func anApprovalNoticeReturnsToItsOriginalWaitingTaskWithoutDecidingIt() async throws {
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
+        var state = AppState()
+        var chat = Chat(title: "Slides", role: .task)
+        let input = Message("Prepare slides", role: .user)
+        chat.messages = [input]
+        var run = RunSummary(title: "Export", chatID: chat.id, inputMessageID: input.id)
+        run.status = .waiting
+        state.chats = [chat]
+        state.tasks = [run]
+        let receipt = UUID()
+        peer.state.items[0].chatID = chat.id
+        peer.state.items[0].taskID = run.id
+        peer.state.items[0].receiptID = receipt
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { peer.actions == [.delivered] }
+        let id = try #require(peer.posts.first)
+        let item = try #require(await home.resolveNotification(id))
+        #expect(item.sourceTask(in: state)?.inputMessageID == input.id && item.receiptID == receipt)
+        #expect(peer.actions == [.delivered, .open] && state.tasks.first?.status == .waiting)
+        state.tasks[0].status = .completed
+        #expect(item.sourceTask(in: state) == nil)
     }
 }
