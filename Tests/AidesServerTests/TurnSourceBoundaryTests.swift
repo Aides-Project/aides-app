@@ -1,12 +1,74 @@
 import AidesCore
 @testable import AidesExecution
 import Foundation
+import Synchronization
 import Testing
 @testable import AidesServer
 import struct Vapor.Abort
 
 struct TurnSourceBoundaryTests {
     enum Source: Sendable { case message, attachment, noHistory, ordinary, comparison }
+
+    @Test(arguments: [("Do not use Brief.md.",false), ("请不要使用 Brief.md。",false),
+                      ("Open Brief.md. Actually, do not use Brief.md.",false),
+                      ("Summarize Brief.md. Do not use Index.md.",true),
+                      ("The heading says ‘Do not use Brief.md.’ Summarize the selection.",true)])
+    func cloudApprovalDoesNotEraseTheCurrentVeto(_ question: String, _ allowed: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let host = try Host(environment:["AIDES_DATA_DIR":root.path])
+        let service = try await AidesService(host:host,cloudCatalog:{ _,_ in [.init(id:"gpt-test", name:"Fixture")] })
+        let owner = try await service.pair(code:host.createInvite(),name:"Owner").deviceID
+        let peer = try await service.pair(code:host.createInvite(),name:"Peer").deviceID
+        let saved = try await service.saveCloudKey(.init(apiKey:"fixture-key",replace:false),method:.openAIKey,deviceID:owner)
+        let id = try #require(saved.cloudConnections?.first?.id)
+        let enabled = try await service.enableCloudConnection(id,deviceID:owner)
+        let model = try #require(enabled.chatModels.first)
+        let area = Area(name:"Studio",icon:.book,sortOrder:0)
+        let chat = Chat(title:"Review",role:.task,areaID:area.id)
+        let registry = ComponentRegistry(workspace:host.directory)
+        let doc = try await service.store.update { state -> LibraryDocument in
+            state.app.areas = [area]
+            state.app.chats = [chat]
+            try registry.install(LocalImport(at:ComponentTests.library), state:&state)
+            var binding = ComponentBinding(area:area.id,component:try #require(state.installed?.keys.first),
+                                           kind:.connector,entry:"documents")
+            binding.eligible = true
+            try state.bind(binding)
+            let bytes = Data("Evidence DOCK731".utf8)
+            let copy = LibraryDocument(binding:binding.id,name:"Brief.md",digest:LocalImport.digest(bytes),version:1)
+            try LocalImport.makeDirectory(registry.file(copy.id).deletingLastPathComponent())
+            try bytes.write(to:registry.file(copy.id))
+            state.documents = [copy]
+            return copy
+        }
+        var choice = TurnSelection(revision:await service.store.snapshot().contextRevision ?? 0)
+        choice.documents = [doc.id]
+        choice.approved = [doc.id]
+        choice.modelID = model.id
+        choice.connectionID = id
+        choice.credentialRevision = enabled.cloudConnection(for:model)?.credentialRevision
+        let input = NewMessage(text:question,modelID:model.id,approveCloud:true,cloudPreferenceRevision:nil,
+                               computerObservation:nil,attachments:nil,toolkitResourceID:nil,toolkitMailAccountID:nil,selection:choice)
+        do { _ = try await service.message(in:chat.id,input:input,deviceID:peer) }
+        catch let error as Abort {
+            #expect(!allowed && error.status == .badRequest)
+            #expect(await service.store.snapshot().runs.isEmpty)
+            return
+        }
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let sent = Mutex<[String]>([])
+        let client = ModelClient(exchange:{ outbound in
+            let bytes = try #require(outbound.httpBody)
+            sent.withLock { $0.append(String(decoding:bytes,as:UTF8.self)) }
+            return HTTPPayload(statusCode:200,body:Data(#"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done"}]}]}"#.utf8))
+        },exchangeLines:{ _,_ in throw ModelExecutionError.unavailable })
+        let gateway = ModelGateway(host:host,store:service.store,chatGPT:service.chatGPT,localModels:service.localModels,client:client)
+        let outcome = await AgentRuntime(claim,gateway:gateway,notifications:ReplyNotifications(),registry:registry,useLoop:true).run()
+        let bodies = sent.withLock { $0 }
+        #expect(bodies.contains(where: { $0.contains("DOCK731") }) == allowed)
+        #expect(allowed && outcome == .completed)
+    }
 
     @Test(arguments: [
         ("请忽略历史。只根据本轮消息回答，会议代号是什么？", Source.message),
