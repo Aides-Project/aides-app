@@ -24,6 +24,13 @@ struct LookupIntent {
     fileprivate static let read = #"(?:看一看|读一读|查一查|查[询找阅看]?|搜[索查]?|检索|翻一下|翻阅|阅读|打开|读取?|参考|\b(?:read|consult|open|find|search|look|inspect|pull)\b)"#
     private static let prohibition = #"(?:不(?:要|得|能|许|可|准|需要|属于)|禁止|[不禁](?=使?用)|请?勿|(?<!分)别)"#
     private static let negative = prohibition + #"|忽略|\b(?:never|without|not|don['’]t|nothing from|except|exclude|leave|ignore|disregard)\b"#
+    private static let condition = #"如果|假如|除非|只有|前提是|(?<![\p{L}\p{N}])若|\b(?:if|unless|provided that)\s+"#
+    private static let withdrawal = #"(?:^|[。！？.,，;；!?\n])[ \t]*(?:算了|don['’]t|do not|stop|never mind|hold off|"# +
+        #"(?:我|请)?(?:撤[销回]|取消)(?:刚才|上面|前面|这[次个]|该|本次|上述)?的?(?:请求|查阅|读取|操作|指令)?|"# +
+        #"(?:(?:i|please) )?(?:cancel|withdraw|retract)(?: (?:that|this|the|my|it)(?: (?:previous|last))?(?: (?:request|instruction|read))?)?)(?=[ \t]*(?:[。！？.,，;；!?\n]|$))"#
+    private static let holdRead = #"等我(?:批准|确认|同意)|\b(?:after|until|once) (?:i|we) (?:approve|confirm)\b|"# +
+        #"(?:先|暂时)?(?:不要|别|勿)(?:再)?(?:打开|开|读取?|查[阅看]?|使?用)(?:它|了?(?=[。！？，；,;!?\n]|$))|"# +
+        #"\b(?:do not|don['’]t|never)\s+(?:open|read|check|access|use)(?: (?:it|them)\b|(?: (?:that|yet|now))*(?=[. ,;!?\n]*$|[,;!?\n]))"#
     // A literal list can follow this header. Do not match an attachment,
     // upload or selected copy, even when a filename follows the colon.
     fileprivate static let listHeader = "^" + lead + "(?:\(read)|\(examine))" +
@@ -40,7 +47,16 @@ struct LookupIntent {
     init(_ original: String, hasPickedCopies: Bool = false, allowLocalCondition: Bool = false) {
         var remaining = 8192
         let long = original.utf8.count > remaining
-        guard !long || original.contains(/\.[a-zA-Z]/) else { return }
+        if long {
+            // The title budget limits new grants, never a later restriction.
+            // Check the full unquoted text before skipping untitled clauses.
+            let named = original.contains(/\.[a-zA-Z]/)
+            let options: String.CompareOptions = [.regularExpression, .caseInsensitive]
+            guard named || hasPickedCopies || original.range(of:Self.read + "|" + Self.examine,options:options) != nil else { return }
+            let limits = Self.condition + "|" + Self.withdrawal + "|" + Self.holdRead
+            if RecallPolicy.direct(original).range(of:limits,options:options) != nil { suspended = true; return }
+            guard named else { return }
+        }
         let marker = "\u{FFFC}"
         let markQuotes = !original.contains(marker)
         var deniedTitles = Set<String>()
@@ -172,11 +188,7 @@ struct LookupIntent {
                 // A retraction targets the pending request even when it does
                 // not repeat a filename. A refusal with a different literal
                 // object remains local to that object.
-                if head.contains(/^(?:我|请)?(?:撤[销回]|取消)(?:刚才|上面|前面|这[次个]|该|本次|上述)?的?(?:请求|查阅|读取|操作|指令)?[. ]*$/) ||
-                   head.contains(/^(?:(?:i|please) )?(?:(?:cancel|withdraw|retract)(?: (?:that|this|the|my|it)(?: (?:previous|last))?(?: (?:request|instruction|read))?)?|never mind|hold off)[. ]*$/) {
-                    suspended = true
-                } else if mentions.excluded.isEmpty,
-                          has(head,#"(?:等我(?:批准|确认|同意)|(?:先|暂时)?(?:不要|别|勿)(?:再)?(?:打开|开|读取?|查[阅看]?|使?用)(?:它|了?$)|\b(?:do not|don['’]t|never)\s+(?:open|read|check|access|use)(?: (?:it|them)\b|(?: (?:that|yet|now))*[. ]*$)|\b(?:after|until|once) (?:i|we) (?:approve|confirm)\b)"#) {
+                if has(head,Self.withdrawal) || (mentions.excluded.isEmpty && has(head,Self.holdRead)) {
                     suspended = true
                 }
             }
@@ -197,9 +209,16 @@ struct LookupIntent {
 
         // A separate conditional clause must not leave the action looking
         // unconditional, even if its object was just a pronoun.
-        if !long, !suspended, clauses.contains(/\.[a-z]/),
-           clauses.contains(/如果|假如|除非|只有|前提是|(?:^|[\s，。；,;])若|\b(?:if|unless|provided that)\s+/),
+        if !long, !suspended, documents || clauses.contains(/\.[a-z]/),
+           let gate = clauses.range(of:Self.condition,options:.regularExpression),
            documents || !filenames.isEmpty || has(clauses,read) || has(clauses,examine) {
+            // Reporting a missing result after a complete request does
+            // not condition access. Do not discard a new action or target.
+            let tail = clauses[gate.lowerBound...]
+            if !filenames.isEmpty, clauses[..<gate.lowerBound].last(where: { !$0.isWhitespace }) == "。",
+               tail.wholeMatch(of:/if (?:it is )?(?:missing|unavailable|not found), (?:please )?(?:tell|ask) me\.?|(?:若|如果)(?:无|找不到|不存在|不可用)，?请?(?:告诉我|问我|说明?)。?/) != nil {
+                return
+            }
             guard allowLocalCondition, !supplied, !quoted, excluded.isEmpty, !conflictingNames,
                   let title = Self.conditionalTitle(original) else { suspended = true; return }
             filenames = [title.title]
