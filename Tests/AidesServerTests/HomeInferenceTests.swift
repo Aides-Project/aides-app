@@ -509,6 +509,7 @@ extension HomeInferenceTests {
             let id: String
             let requiredPositions: [Int]?
             let historyFits: [HomeInferenceBenchmark.HistoryFit]
+            let historyAttribution: [HomeReplyHistory.Attribution]
             let inputBytes: Int?
             let mockCalls: Int
             let error: String?
@@ -528,7 +529,7 @@ extension HomeInferenceTests {
             let trace = HomeInferenceBenchmark.HistoryTrace()
             var failure: String?
             do {
-                _ = try await HomeInferenceBenchmark.$historyTrace.withValue(trace) {
+                _ = try await HomeInferenceBenchmark.tracingHistory(trace) {
                     try await test.inference().reply(model: test.model, question: sample.question ?? "",
                         evidence: sample.evidence, history: (sample.history ?? []).map { ($0.question, $0.answer) },
                         historyIndices: sample.historyIndices, language: sample.language ?? "en",
@@ -542,7 +543,7 @@ extension HomeInferenceTests {
             }
             #expect(calls.count == (failure == nil ? 1 : 0))
             let result = Admission(id: sample.id, requiredPositions: trace.required, historyFits: trace.fits,
-                                   inputBytes: try calls.first?.context.inputBytes(), mockCalls: calls.count, error: failure)
+                                   historyAttribution: trace.attribution, inputBytes: try calls.first?.context.inputBytes(), mockCalls: calls.count, error: failure)
             output.append(try encoder.encode(result))
             output.append(10)
         }
