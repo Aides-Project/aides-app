@@ -164,7 +164,11 @@ extension ContextRequest {
             selection?.selectedOnly != true && selection?.skill == nil && selection?.workspaceSources?.isEmpty != false)) &&
             projectWork == nil && editIntent == nil && work.handoffID == nil && sensitiveReply == nil &&
             state.pendingChatAttachments?[taskID] == nil
-        let literal = fileLookup && (intent.conflictingNames || !intent.filenames.isEmpty)
+        // A library copy with a matching name cannot replace a required
+        // selection or attachment that was never supplied.
+        let requestedRecall = RecallPolicy(message.text)
+        let literal = fileLookup && requestedRecall != .selectedOnly &&
+            (intent.conflictingNames || !intent.filenames.isEmpty)
         var lookup = LookupScope(message.text, limitedToNames:literal,
                                  selectedMethod:selection?.skill != nil, selectedOnly:selection?.selectedOnly == true)
         if selection?.messageOnly == true || intent.suspended { lookup = .messageOnly }
@@ -225,7 +229,7 @@ extension ContextRequest {
         let pickedFolders = namedFile != nil
         let messageOnly = lookup == .messageOnly || lookup.named
         let recall: RecallPolicy = selection?.selectedOnly == true ? .selectedOnly :
-            (messageOnly ? .excluded : RecallPolicy(message.text))
+            (messageOnly ? .excluded : requestedRecall)
         if recall.excludesHistory, selection?.reference != nil ||
             selection?.workspaceSources?.contains(where: { $0.kind == .memory || $0.kind == .message }) == true {
             throw Abort(.badRequest, reason:"Remove the prior source or clarify which material to use.")

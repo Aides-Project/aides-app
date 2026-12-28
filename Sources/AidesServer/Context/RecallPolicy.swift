@@ -17,6 +17,10 @@ struct LookupIntent {
     fileprivate static let lead = #"\s*(?:请|帮[我忙]|麻烦|实际|你|现在|[这本]次|直接|仔细|另[外]?|可以|但|再|然后|接着|先|逐项|分别|我(?:需要|[想只]?让)你|[只仅](?:能|准|许|可)?|(?:please|actually|now|then|also|just|can you|could you|i (?:only )?(?:want|need) you to|only)\s+)*"#
     fileprivate static let examine = #"(?:核[实对查]|审查|检[查验]|对[照比]|比较|\b(?:check|compare|review|verify|audit)\b)"#
     fileprivate static let read = #"(?:看一看|读一读|查一查|查[询找阅看]?|搜[索查]?|检索|翻一下|翻阅|阅读|打开|读取?|参考|\b(?:read|consult|open|find|search|look|inspect|pull)\b)"#
+    // A literal list can follow this header. Do not match an attachment,
+    // upload or selected copy, even when a filename follows the colon.
+    fileprivate static let listHeader = "^" + lead + "(?:\(read)|\(examine))" +
+        #"\s+(?:these|the following) (?:files?|documents?) only\s*"#
 
     fileprivate static func methodID(in clause: String) -> String? {
         guard let id = clause.firstMatch(of: /(?:使用|运行|用|按|\b(?:use|using|apply|follow)\s+)(?:the )?\s*([a-z0-9]+(?:-[a-z0-9]+)+)\b(?!\.[a-z0-9])/) else { return nil }
@@ -71,7 +75,7 @@ struct LookupIntent {
             let comparing = has(head,start + examine)
             let reading = has(head,start + read)
             let fileList = head != clause && (reading || comparing) &&
-                has(head,#"(?:文件|文档|\b(?:files?|documents?))\s*$"#)
+                (has(head,#"(?:文件|文档|\b(?:files?|documents?))\s*$"#) || has(head,Self.listHeader + "$"))
             if !fileList, head != clause, has(head,#"翻译|译成|改写|润色|提取|这[一句段行]|以下|\b(?:rewrite|translate|proofread|edit|following|below|this (?:sentence|line|phrase))\b"#) {
                 supplied = true
                 // Only a closed quotation can end supplied material here.
@@ -291,6 +295,7 @@ enum RecallPolicy: String, Codable, Sendable {
         let affirmative = direct.replacingOccurrences(
             of:veto + #"\s*(?:仅仅|仅|只|\#(Self.limitAnswer)|(?:use |read |look at )?(?:only|just))"#,
             with:" ",options:[.regularExpression,.caseInsensitive])
+            .replacingOccurrences(of:LookupIntent.listHeader + "[:：]",with:"",options:[.regularExpression,.caseInsensitive])
         let help = #"^\s*(?:(?:请问)?(?:如何|怎样|怎么)\s*(?:只|仅)|how (?:can|do|would) (?:i|we) (?:use only|only use)\b)"#
         if matches(only,in:affirmative) && !matches(help,in:affirmative) {
             self = .selectedOnly
