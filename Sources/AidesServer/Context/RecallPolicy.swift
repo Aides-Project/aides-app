@@ -328,9 +328,10 @@ struct LookupIntent {
         } else { return false }
         guard target.wholeMatch(of:/(?:[前后](?:者|一[个句条项])|第[一二三123][个条项句份])(?:文件|文档|指令|请求|引文)?(?:即可)?|(?:(?:only|just) )?(?:the )?(?:first|second|third|former|latter)(?: (?:quoted )?(?:one|item|request|instruction|sentence|quote|file|document))?(?: only)?/) != nil else { return false }
         // Reading a quoted sentence is not consent to act on it.
-        if !needsCommand, grouped || after.isEmpty || target.contains(/请求|指令|句|引文|request|instruction|sentence|quote/) { return false }
+        if !needsCommand, after.isEmpty || target.contains(/请求|指令|句|引文|request|instruction|sentence|quote/) { return false }
         let namesFile = target.contains(/文件|文档|\b(?:file|document)\b/)
-        let titles = items.compactMap { Self.literalTitle($0, needsCommand:needsCommand, namesFile:namesFile) }
+        if grouped, !needsCommand && !namesFile { return false }
+        let titles = items.compactMap { Self.literalTitle($0, needsCommand:needsCommand || grouped, namesFile:namesFile) }
         guard titles.count == items.count, Set(titles).count == titles.count else { return false }
         if titles.count != 2, target.contains(/前|后|former|latter/) { return false }
         let index = target.contains(/前|第[一1]|first|former/) ? 0 : (target.contains(/第[三3]|third/) ? 2 : 1)
