@@ -88,8 +88,9 @@ struct SteeringSnapshot: Sendable, Equatable {
             .compactMap { value -> String? in
                 // A quoted, unspaced example may resemble a filename.
                 let clause = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                if marked, clause.hasSuffix(marker),
-                   clause.dropLast().wholeMatch(of: #/(?:例句|引文|示例|example|quote)\s*(?:是|[：:])\s*[\p{L}\p{N}_-]+\.md\s*/#.ignoresCase()) != nil { return nil }
+                let parts = clause.components(separatedBy: marker)
+                if marked, parts.count == 3, parts[2].isEmpty,
+                   parts[0].wholeMatch(of: #/(?:例句|引文|示例|example|quote)\s*(?:是|[：:])\s*/#.ignoresCase()) != nil { return nil }
                 return marked ? clause.replacingOccurrences(of: marker, with: " ").trimmingCharacters(in: .whitespaces) : clause
             }
         func keepsReport(_ clause: String) -> Bool {
