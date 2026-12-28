@@ -20,7 +20,7 @@ struct LookupIntent {
     // A literal list can follow this header. Do not match an attachment,
     // upload or selected copy, even when a filename follows the colon.
     fileprivate static let listHeader = "^" + lead + "(?:\(read)|\(examine))" +
-        #"\s+(?:these|the following) (?:files?|documents?) only\s*"#
+        #"(?:\s+(?:these|the following) (?:files?|documents?) only|\s*(?:以下|这些)(?:文件|文档))\s*"#
 
     fileprivate static func methodID(in clause: String) -> String? {
         guard let id = clause.firstMatch(of: /(?:使用|运行|用|按|\b(?:use|using|apply|follow)\s+)(?:the )?\s*([a-z0-9]+(?:-[a-z0-9]+)+)\b(?!\.[a-z0-9])/) else { return nil }
@@ -156,9 +156,14 @@ struct LookupIntent {
         guard directive || listing || denied else { return Addresses() }
         // Strip only the same leading command we recognized above. In
         // unspaced text, a conjunction between suffixes is not a title.
-        let raw = command.map { clause.replacingOccurrences(of:$0,with:"",options:.regularExpression) } ?? clause
+        let raw = command.map { verb in
+            let modifier = #"\s+only\b"#
+            let qualified = outer?.contains("only") == true &&
+                outer?.range(of:verb + modifier,options:.regularExpression) != nil
+            return clause.replacingOccurrences(of:qualified ? verb + modifier : verb,with:"",options:.regularExpression)
+        } ?? clause
         let object = raw.replacingOccurrences(of:#"^\s*(?:一下|一遍)"#,with:"",options:.regularExpression)
-        let qualifiers = #"^\s*(?:[这那该此][一两二三0-9]?[个份篇](?:文件|文档|资料)?|(?:当前|本)?项目[内中里]?的|(?:文件|文档)?名为)"#
+        let qualifiers = #"^\s*(?:[这那该此][一两二三0-9]?[个份篇](?:文件|文档|资料)?|(?:当前|本)?(?:项目|工作区|资料库)[内中里]?的|(?:文件|文档)?名为)"#
         let body = object.replacingOccurrences(of:qualifiers,with:"",options:.regularExpression)
             .replacingOccurrences(of:#"(\#(prohibition)(?:再)?(?:打开|读取?|查[阅看]?|看|使用|用))(?=[\p{L}\p{N}_-])"#,
                                   with:"$1 ",options:.regularExpression)
@@ -206,7 +211,7 @@ struct LookupIntent {
                     // explicit grammatical qualifier can precede a shorter
                     // title. "Read Project Notes.md" must not open Notes.md.
                     let lead = body[..<item.range.lowerBound].trimmingCharacters(in:.whitespaces)
-                    if !lead.isEmpty, outer?.contains(lead) == false ||
+                    if !lead.isEmpty, outer?.dropFirst(clause.count - raw.count).contains(lead) == false ||
                         !lead.contains(/^(?:only|both|the(?: (?:file|document)(?: named)?)?|up)$|\b(?:from|of|in|workspace['’]s)$/) {
                         title = body[..<item.range.upperBound].trimmingCharacters(in:.whitespaces)
                     }
@@ -264,7 +269,7 @@ enum RecallPolicy: String, Codable, Sendable {
                     value.wholeMatch(of:/[\p{L}\p{N}_. \x2F\\-]+\.[a-zA-Z][a-zA-Z0-9]{0,9}/) != nil &&
                     (value.contains("/") || value.contains("\\") ||
                      String((text as NSString).substring(to:match.range.location).suffix(64))
-                        .range(of:"(?:\(LookupIntent.read)|\(LookupIntent.examine))\\s*$",options:[.caseInsensitive,.regularExpression]) != nil)
+                        .range(of:"(?:\(LookupIntent.read)|\(LookupIntent.examine))(?:\\s+only)?\\s*$",options:[.caseInsensitive,.regularExpression]) != nil)
                 result.replaceCharacters(in:match.range,with:quoteMarker + (name || address ? String(value) : "") + quoteMarker)
             } else {
                 result.replaceCharacters(in:match.range,with:name ? " " + String(value) + " " : " ")
