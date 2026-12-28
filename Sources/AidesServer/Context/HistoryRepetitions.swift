@@ -30,8 +30,8 @@ extension ChatHistory {
             guard observation, reply.utf8.count <= 768, HistoryQuery(reply).searchTerms.count >= 2 else { return false }
         } else if !observation {
             // A contraction such as “what’s” has no Unicode word break before its apostrophe.
-            guard query.contains(/^(?:how|what|why|which|where|who|when|(?:should|can) (?:i|we))(?:['’]s)?\s/)
-                || query.contains(/怎么|多少|哪|几|(?:有|要).+吗[?？]$/) else { return false }
+            guard query.contains(/^(?:how|what|why|which|where|who|when|(?:should|can|do) (?:i|we))(?:['’]s)?\s/)
+                || query.contains(/怎么|多少|哪|几|谁|(?:有|要|可以).+吗[?？]$/) else { return false }
         }
         return RecallPolicy.direct(text) == text && !TaskContext.startsScope(text)
     }
@@ -131,7 +131,7 @@ extension ChatHistory {
             }
         }
 
-        func payload(_ reply: String, after original: String) -> Claim? {
+        func payload(_ reply: String, to prompt: String, after original: String) -> Claim? {
             let shared = overlap(original)
             guard shared.count >= 2, RecallPolicy.direct(original) == original,
                   RecallPolicy.direct(reply) == reply else { return nil }
@@ -159,14 +159,39 @@ extension ChatHistory {
                 }
                 return nil
             }
-            guard shared.isSubset(of: overlap(reply)) else { return nil }
-            // For prose require the whole, verbatim clause, including its
-            // qualifier, with substantive words absent from the user's text.
-            let clauses = reply.split { $0.isNewline || ".。!！?？;；:：,，".contains($0) }
-            let matches = clauses.filter { !shared.isDisjoint(with: overlap(String($0))) }
-            guard matches.count == 1, let clause = matches.first else { return nil }
-            let added = Set(HistoryQuery(String(clause)).searchTerms).subtracting(HistoryQuery(original).searchTerms)
-            return added.count >= 2 ? Claim(value: clause.drop(while: \.isWhitespace)) : nil
+            // A later question may qualify the subject more precisely than
+            // the retelling does. Require the same support as for a numbered
+            // claim, plus a verbatim assertion with new substantive words.
+            let sentences = reply.split { $0.isNewline || ".。!！?？;；".contains($0) }
+            let matches = sentences.filter { !shared.isDisjoint(with: overlap(String($0))) }
+            guard matches.count == 1, let sentence = matches.first else { return nil }
+            let parts = sentence.split { ":：,，".contains($0) }
+            guard let clause = parts.first(where: { piece in
+                let words = overlap(String(piece)).intersection(shared)
+                return words == shared || words.count >= 3
+            }), let start = shared.compactMap({ clause.range(of: $0, options: .caseInsensitive)?.lowerBound }).min()
+            else { return nil }
+            let text = clause[start...]
+            let added = Set(HistoryQuery(String(text)).searchTerms).subtracting(HistoryQuery(original).searchTerms)
+            guard added.count >= 2 else { return nil }
+            // Preserve conditions on both sides of a comma. Only a short
+            // attribution may precede the same assertion without qualifying it.
+            let trim = CharacterSet.whitespaces.union(CharacterSet(charactersIn: ":：,，"))
+            var lead = sentence[..<start].trimmingCharacters(in: trim).lowercased()
+            var tail = sentence[clause.endIndex...].trimmingCharacters(in: trim)
+            if lead == "the" { lead = "" }
+            if lead.hasSuffix(" the") { lead = lead.dropLast(4).trimmingCharacters(in: trim) }
+            if lead.wholeMatch(of: /(?:(?:from|per) )?(?:my|our|the) (?:notes?|report|summary|recap|suggestion)(?: says?)?/) != nil
+                || lead.wholeMatch(of: /as (?:mentioned|noted)(?: earlier| above| before)?/) != nil
+                || lead.wholeMatch(of: /(?:我(?:们)?的?)?建议是?|据[说称]|(?:交接)?记录显示|摘要指出/) != nil {
+                lead = ""
+            }
+            if let advice = tail.range(of: "可以"), tail.count <= 12, !tail.contains(where: { ":：,，".contains($0) }),
+               advice.lowerBound == tail.startIndex ||
+               (tail[..<advice.lowerBound].count >= 2 && prompt.contains(tail[..<advice.lowerBound])) {
+                tail = ""
+            }
+            return Claim(value: text, lead: lead, tail: tail)
         }
 
         var source: ReportSource?
@@ -195,7 +220,9 @@ extension ChatHistory {
             }
             // Intervening questions about other subjects do not turn an
             // unchanged status check into an independent confirmation.
-            if query.score(text) > 0 {
+            // A shared question word alone need not name the subject.
+            let asked = overlap(text)
+            if !asked.isEmpty, asked.count > 1 || (anchor.map { !asked.isDisjoint(with: overlap($0)) } ?? true) {
                 if let previous = lastQuestion,
                    taskTurns[previous][0].text.utf8.elementsEqual(text.utf8),
                    taskTurns[previous][1].text.utf8.elementsEqual(answer.text.utf8),
@@ -208,13 +235,20 @@ extension ChatHistory {
             }
             guard query.score(answer.text) > 0 else { continue }
             lastQuestion = nil
-            guard let anchor, let key = payload(answer.text, after: anchor) else {
+            guard let anchor, let key = payload(answer.text, to: text, after: anchor) else {
                 lastReport = nil
                 continue
             }
-            if let previous = lastReport, key.covers(previous.value),
-               taskTurns[previous.index][0].text != text || Self.reportQuestion(text, repeatedPromptReply: answer.text) {
-                omitted.formUnion(taskTurns[previous.index].map(\.id))
+            if let previous = lastReport, key.covers(previous.value) {
+                let prior = taskTurns[previous.index]
+                // Different checks can independently yield the same answer.
+                let poll = Self.reportQuestion(text, repeatedPromptReply: answer.text)
+                if prior[0].text == text {
+                    if poll { omitted.formUnion(prior.map(\.id)) }
+                } else if prior[1].text != answer.text,
+                          !poll || !Self.reportQuestion(prior[0].text, repeatedPromptReply: prior[1].text) {
+                    omitted.formUnion(prior.map(\.id))
+                }
             }
             lastReport = (key, i)
         }

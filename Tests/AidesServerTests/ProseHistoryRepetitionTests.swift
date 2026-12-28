@@ -54,7 +54,9 @@ struct ProseHistoryRepetitionTests {
         ["要准备雨鞋吗？", "The west garden fountain pump leaks, except at noon.",
          "What tools do we need?", "The west garden fountain pump leaks, only at noon."],
         ["Is the copper valve working?", "The west garden fountain pump leaks.",
-         "Is the rubber seal working?", "The west garden fountain pump leaks."]
+         "Is the rubber seal working?", "The west garden fountain pump leaks."],
+        ["Did the copper valve pass?", "The west garden fountain pump leaks. The valve passed.",
+         "Did the rubber seal pass?", "The west garden fountain pump leaks. The seal failed."]
     ])
     func matchingWordsDoNotProveTwoChecksAreTheSame(_ pair: [String]) async throws {
         let f = try await OperationFixture()
