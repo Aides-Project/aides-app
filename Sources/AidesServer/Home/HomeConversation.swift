@@ -85,6 +85,35 @@ struct HomeReplyPlan: Sendable {
         }
     }
 
+    /// Observe source commits only while a local reply is in flight. Dispatch
+    /// validation covers a write before registration, and save() covers the
+    /// race between the last generated token and the actual workspace commit.
+    func generate(using inference: HomeInference, model: ModelProfile, store: StateStore<ServerState>) async throws -> String {
+        try await store.observingWrites { writes in
+            try await withThrowingTaskGroup(of: String.self) { group in
+                group.addTask {
+                    for await _ in writes {
+                        try Task.checkCancellation()
+                        try await check(store.snapshot(), now: .now)
+                    }
+                    throw CancellationError()
+                }
+                group.addTask {
+                    let response = try await inference.reply(model: model, question: question,
+                        evidence: page.lines(chinese: chinese, forModel: true), history: modelHistory,
+                        language: action.language ?? "en", drafting: writing != .none) {
+                        try await check(store.snapshot(), now: .now)
+                    }
+                    return response.text
+                }
+                defer { group.cancelAll() }
+                guard let result = try await group.next() else { throw CancellationError() }
+                try Task.checkCancellation()
+                return result
+            }
+        }
+    }
+
     func save(_ answer: String, in state: inout ServerState, now: Date, isDraft: Bool = false) throws {
         try check(state, now: now)
         var ledger = try state.homeLedger(action, device: device)
@@ -124,12 +153,7 @@ extension AidesService {
         if let model = plan.model, plan.supportsGeneration {
             await homeCoordinator.interrupt()
             do {
-                let response = try await homeInference.reply(model: model, question: plan.question,
-                    evidence: plan.page.lines(chinese: plan.chinese, forModel: true),
-                    history: plan.modelHistory, language: action.language ?? "en", drafting: plan.writing != .none) {
-                    try await plan.check(store.snapshot(), now: .now)
-                }
-                interpretation = response.text
+                interpretation = try await plan.generate(using: homeInference, model: model, store: store)
             } catch is HomeInferenceError {
                 // The authoritative status is still available without weights.
             } catch is ModelExecutionError {
