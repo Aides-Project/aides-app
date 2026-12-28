@@ -166,7 +166,7 @@ struct TaskContext {
         matches(question, #"上次|之前|回顾|earlier|last time|previous|recall|remember"#)
     }
 
-    private static func asksCurrent(_ question: String) -> Bool {
+    static func asksCurrent(_ question: String) -> Bool {
         matches(question, #"当前|现在|现用|最新|现行|目前|有效|\b(?:current|currently|latest|now|active|in force)\b"#)
     }
 

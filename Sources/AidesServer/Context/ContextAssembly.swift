@@ -109,7 +109,10 @@ extension TurnSession {
                 recent: recentIDs, hits: Set(ranked), gap: gap)
             plainLocal = direct
             if direct {
-                if keyed {
+                if request.queuedAfter == nil, let original = key?.beforeAttachment {
+                    task.quotes.append(.init(original: original, text: original.text, score: 9,
+                                             position: "task/beforeFile", relation: .earlier))
+                } else if keyed {
                     // Field parsing may recognize an older edit but not a
                     // later paraphrase. Keep the original sequence instead.
                     for user in updates {

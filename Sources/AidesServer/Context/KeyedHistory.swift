@@ -25,6 +25,8 @@ struct KeyedHistory {
     private let query: HistoryQuery
     private let returning: Bool
     private let topic: HistoryQuery?
+    private var requestsOwnWords = false
+    private(set) var beforeAttachment: Message?
     private var current = Segment()
     private var previous: Segment?
 
@@ -44,9 +46,22 @@ struct KeyedHistory {
             // names the subject, require the complete phrase's terms.
             return query.namesSubject ? query : nil
         }
+        requestsOwnWords = marker?.lowerBound == direct.startIndex && direct == question &&
+            query.identifiers.count == 1 && topic?.identifiers == query.identifiers &&
+            !TaskContext.hasChoice(question) && !TaskContext.asksCurrent(question) &&
+            direct.lowercased().contains(/我的?(?:留言|消息|原话)|\b(?:my (?:own )?(?:message|words)|what did i (?:say|write))\b/)
     }
 
-    mutating func gap(at index: Int) {
+    mutating func gap(at index: Int, attachment: Bool = false) {
+        // The gap still ends the segment. A request for one's own words
+        // can identify the single statement directly before a file, never
+        // the file or an answer about the present state of the object.
+        beforeAttachment = nil
+        if attachment, requestsOwnWords, previous == nil, current.hits.count == 1,
+           let hit = current.hits.first, hit.position == index - 4, hit.named, !hit.tentative,
+           hit.user.text.utf8.count <= 512, RecallPolicy.direct(hit.user.text) == hit.user.text {
+            beforeAttachment = hit.user
+        }
         previous = nil
         current = Segment(range:index..<Int.max)
     }
@@ -75,6 +90,12 @@ struct KeyedHistory {
 
     mutating func consider(_ user: Message, at index: Int) {
         let text = user.text
+        if beforeAttachment != nil,
+           index - current.range.lowerBound >= 2 * TaskContext.nearbyTurns || text.utf8.count > 768 ||
+           topic?.score(text) != 0 || TaskContext.startsScope(text) || TaskContext.amendment(text) ||
+           DecisionResponse(text) != nil {
+            beforeAttachment = nil
+        }
         if TaskContext.startsScope(text) {
             // Withdrawing one identified edit is not the same as
             // cancelling the task. A missing edit still breaks the scope.

@@ -76,6 +76,12 @@ struct ChatHistory {
     func taskSource(_ location: SourceLocation) -> (message: Message, choice: UUID?)? {
         guard let pair = localPairs[location.id], pair.revision == location.version,
               pair.updatedUserText == nil else { return nil }
+        if location.position == "task/beforeFile" {
+            guard pair.reportSource != nil, let user = keyed?.beforeAttachment, user.id == location.id,
+                  taskTurns.startIndex == pair.slot + 1, taskTurns.count <= TaskContext.nearbyTurns,
+                  !taskTurns.contains(where: { localPairs[$0[0].id]?.updatedUserText != nil }) else { return nil }
+            return (user, nil)
+        }
         if location.position == "task/origin" {
             guard let user = original(forSelectedReply: pair.reply), user.id == location.id else { return nil }
             return (user, pair.reply)
@@ -350,7 +356,10 @@ struct ChatHistory {
                 // Neither side of a gap may supply a definition for the other.
                 if turns.count == before || pairs[user.id] == nil {
                     start = turns.count
-                    key?.gap(at:i + 2)
+                    let file = included && user.attachments?.isEmpty == false && next?.role == .assistant &&
+                        byUser[user.id]?.status == .completed && next?.id == byUser[user.id]?.id &&
+                        next.flatMap { state.context.requests[$0.id]?.basis?.attachmentDigest } != nil
+                    key?.gap(at: i + 2, attachment: file)
                 } else if pairs[user.id]?.updatedUserText == nil {
                     key?.consider(user,at:i)
                     if key == nil, TaskContext.startsScope(user.text) { topicStart = turns.count }
