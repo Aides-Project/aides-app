@@ -19,12 +19,17 @@ extension MLXExperiment {
         return (model, gateway)
     }
 
-    func replyPolicy(_ claim: ClaimedReply, state: ServerState, chat: ContinuityConversation,
-                     model: ModelProfile) async throws -> DispatchPolicy {
+    func replyTurn(_ claim: ClaimedReply, state: ServerState, chat: ContinuityConversation,
+                   model: ModelProfile) async throws -> TurnSession {
         let pin = try #require(state.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
-        var turn = try await TurnSession(pin, latest: { state }, work: claim.run, model: model,
-                                         registry: chat.registry, base: base)
+        return try await TurnSession(pin, latest: { state }, work: claim.run, model: model,
+                                     registry: chat.registry, base: base)
+    }
+
+    func replyPolicy(_ claim: ClaimedReply, state: ServerState, chat: ContinuityConversation,
+                     model: ModelProfile) async throws -> DispatchPolicy {
+        var turn = try await replyTurn(claim, state: state, chat: chat, model: model)
         let plan = try turn.plan(.reply, model: model)
         return DispatchPolicy(claim: claim, model: model, plan: plan, registry: chat.registry)
     }

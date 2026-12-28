@@ -57,7 +57,8 @@ extension OfflineQAProbe {
         let first = FirstText()
         var row = Observation(index: index, greedy: batch.greedy ?? false, stage: "fixture", seeded: 0, refits: 0)
         var fittedDocuments: [Int]?
-        var captured: (ContextPlan, [Message])?
+        var captured: (plan: ContextPlan, start: FittedInput.Initial, model: ModelProfile, hostMS: Double)?
+        var refitMS = 0.0
         do {
             let f = try await OperationFixture()
             defer { f.cleanup() }
@@ -80,10 +81,17 @@ extension OfflineQAProbe {
             let state = await store.snapshot()
             row.stage = "assemble"
             let assembly = ContinuousClock.now
-            let initial = try await snapshot.replyPolicy(claim, state: state, chat: chat, model: model)
+            var turn = try await snapshot.replyTurn(claim, state: state, chat: chat, model: model)
+            let initial = DispatchPolicy(claim: claim, model: model, plan: try turn.plan(.reply, model: model),
+                                         registry: chat.registry)
             try initial.validate(state)
             try initial.validateMaterial(state)
-            row.assemblyMS = milliseconds(assembly.duration(to: .now))
+            let hostMS = milliseconds(assembly.duration(to: .now))
+            row.assemblyMS = hostMS
+            if batch.captureInput == true {
+                let provenance = FittedInput.Initial(turn, policy: initial, transcript: state.app.chats[0].messages)
+                captured = (initial.plan, provenance, model, hostMS)
+            }
 
             row.stage = "generate"
             row.verifiedDocuments = documentIDs.indices.filter { initial.plan.verifiedIDs.contains(documentIDs[$0]) }
@@ -106,9 +114,7 @@ extension OfflineQAProbe {
                     let sent = Set(plan.trace.sources.filter { $0.kind == .reference }.map(\.location.id))
                     fittedDocuments = documentIDs.indices.filter { sent.contains(documentIDs[$0]) }
                 }
-                if batch.captureInput == true {
-                    captured = (plan, state.app.chats[0].messages)
-                }
+                captured?.plan = plan
                 do {
                     try await generate(request, model: location, first: first, start: start, row: &row) {
                         let live = await store.snapshot()
@@ -129,6 +135,7 @@ extension OfflineQAProbe {
                 } catch MLXRuntimeError.contextExceeded {
                     guard !(await first.fitted), try plan.trimOptional() else { throw MLXRuntimeError.contextExceeded }
                     row.refits? += 1
+                    refitMS = milliseconds(start.duration(to: .now))
                 }
             }
         } catch is CancellationError {
@@ -140,8 +147,9 @@ extension OfflineQAProbe {
         row.fitted = await first.fitted
         if row.fitted == true, row.inputTokens != nil {
             row.sentDocuments = fittedDocuments
-            if let (plan, messages) = captured {
-                row.fittedInput = try FittedInput(plan, transcript: messages)
+            if let captured {
+                row.fittedInput = try FittedInput(captured.plan, from: captured.start, model: captured.model,
+                    hostMS: captured.hostMS, refitMS: refitMS, requestedOutput: row.maxOutput, inputTokens: row.inputTokens)
             }
         }
         row.peakBytes = MLXRuntime.reviewBenchmarkPeakBytes

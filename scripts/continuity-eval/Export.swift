@@ -31,7 +31,7 @@ struct OfflineContinuityExport {
         let trims: Int
         let extraCalls: Int
         let assemblyMS: Int
-        let fittedInput: FittedInput?
+        var fittedInput: FittedInput?
     }
 
     @Test func exportSyntheticContextOnly() async throws {
@@ -76,19 +76,24 @@ struct OfflineContinuityExport {
                 try policy.validate(state)
                 if final {
                     try policy.validateMaterial(state)
+                    let hostMS = Date().timeIntervalSince(start) * 1000
                     let messages = state.app.chats[0].messages
+                    var captures = [(Int, ContextPlan, ModelProfile, Double)]()
                     for window in ["normal", "small"] {
                         var plan = fitted
                         var trims = 0
+                        var profile = model
+                        var refitMS = 0.0
                         if window == "small" {
                             // Use the application's template overflow path, never splice the rendered text.
-                            var small = model
-                            small.contextLength = 4096
-                            let budget = ContextBudget(model: small, purpose: .reply)
+                            let refit = Date()
+                            profile.contextLength = 4096
+                            let budget = ContextBudget(model: profile, purpose: .reply)
                             while !budget.accommodates(plan.input) {
                                 try #require(try plan.trimOptional())
                                 trims += 1
                             }
+                            refitMS = Date().timeIntervalSince(refit) * 1000
                         }
                         try DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry).validate(state)
                         func source(_ id: UUID?, _ text: String, _ position: String) -> Source {
@@ -105,11 +110,20 @@ struct OfflineContinuityExport {
                         }
                         let review = try plan.input.reviewableText()
                         #expect(try plan.input.inputBytes() == plan.trace.estimatedBytes)
+                        if captureInput { captures.append((samples.count, plan, profile, refitMS)) }
                         samples.append(Sample(id: row.id, window: window, text: review, sources: sources,
                             omitted: plan.trace.omissions, bytes: plan.trace.estimatedBytes,
                             reviewBytes: review.utf8.count, trims: trims, extraCalls: plan.trace.calls - 1,
                             assemblyMS: Int(Date().timeIntervalSince(start) * 1000),
-                            fittedInput: captureInput ? try FittedInput(plan, transcript: messages) : nil))
+                            fittedInput: nil))
+                    }
+                    // Never charge the normal-window diagnostics to the small-window timer.
+                    if captureInput {
+                        let initial = FittedInput.Initial(session, policy: policy, transcript: messages)
+                        for (index, plan, profile, refitMS) in captures {
+                            samples[index].fittedInput = try FittedInput(plan, from: initial, model: profile,
+                                hostMS: hostMS, refitMS: refitMS)
+                        }
                     }
                 }
                 // Only the provider response is synthetic. Commit the fixed transcript,

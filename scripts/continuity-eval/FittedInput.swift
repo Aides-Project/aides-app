@@ -16,13 +16,75 @@ private struct FittedInput: Encodable {
         let version: Int
         let truncated: Bool?
     }
+
+    // Capture only IDs until a plan has passed validation. The temporary
+    // candidates inside plan() cannot be inspected from the test target.
+    struct Initial {
+        let transcript: [Message]
+        let eligible, recent, earlier, prepared, ranked, initial: [UUID]
+        let responseLimit: Int
+
+        init(_ turn: TurnSession, policy: DispatchPolicy, transcript: [Message]) {
+            self.transcript = transcript
+            eligible = Array(turn.history.order.keys)
+            recent = turn.history.recent.map(\.id)
+            earlier = turn.history.earlier.map(\.id)
+            prepared = turn.base.history.compactMap(\.sourceMessageID)
+            ranked = turn.items.filter { $0.kind == .history }.map(\.source.id)
+            initial = Self.ids(policy.plan)
+            responseLimit = policy.outputLimit(for: .reply)
+        }
+
+        static func ids(_ plan: ContextPlan) -> [UUID] {
+            plan.input.history.compactMap(\.sourceMessageID) +
+                plan.trace.sources.filter { $0.kind == .history }.map(\.location.id)
+        }
+    }
+
+    struct History: Encodable {
+        let count, bytes, recentBytes: Int
+        let eligible, recent, earlier, prepared, ranked: [Int]
+        let candidates, initial, entered, trimmed, neverEntered: [Int]
+    }
+
+    struct Budget: Encodable {
+        let window, hostInputLimit, hostInputCost, responseLimit: Int
+        let requestedOutput, effectiveOutput: Int?
+    }
+
     let messages: [Entry]
     let references: [Source]
     let omitted: [String]
+    let history: History
+    let budget: Budget
+    let hostMS, refitMS: Double
 
-    init(_ plan: ContextPlan, transcript: [Message]) throws {
+    init(_ plan: ContextPlan, from start: Initial, model: ModelProfile, hostMS: Double,
+         refitMS: Double, requestedOutput: Int? = nil, inputTokens: Int? = nil) throws {
         let context = plan.input
-        let offsets = Dictionary(uniqueKeysWithValues: transcript.enumerated().map { ($1.id, $0) })
+        let transcript = start.transcript
+        let last = try #require(transcript.firstIndex { $0.id == context.currentMessage.sourceMessageID })
+        let prior = transcript.prefix(last)
+        let offsets = Dictionary(uniqueKeysWithValues: prior.enumerated().map { ($1.id, $0) })
+        func ids(_ source: [UUID]) -> Set<Int> { Set(source.compactMap { offsets[$0] }) }
+        let recent = ids(start.recent)
+        let initial = ids(start.initial)
+        let entered = ids(Initial.ids(plan))
+        history = History(count: last, bytes: prior.reduce(0) { $0 + $1.text.utf8.count },
+            recentBytes: recent.reduce(0) { $0 + transcript[$1].text.utf8.count },
+            eligible: ids(start.eligible).sorted(), recent: recent.sorted(), earlier: ids(start.earlier).sorted(),
+            prepared: ids(start.prepared).sorted(), ranked: ids(start.ranked).sorted(),
+            candidates: ids(start.prepared + start.ranked).sorted(), initial: initial.sorted(), entered: entered.sorted(),
+            trimmed: initial.subtracting(entered).sorted(),
+            neverEntered: prior.indices.filter { !initial.contains($0) && !entered.contains($0) })
+        let window = model.contextLength ?? 65536 // Default local fixture
+        let cost = ContextPurpose.estimatedCost(try context.reviewableText()) +
+            context.history.count * 16 + context.images.count * 1024
+        budget = Budget(window: window, hostInputLimit: ContextBudget(model: model, purpose: .reply).limit,
+            hostInputCost: cost, responseLimit: start.responseLimit, requestedOutput: requestedOutput,
+            effectiveOutput: inputTokens.map { min(requestedOutput ?? start.responseLimit, window - $0) })
+        self.hostMS = hostMS
+        self.refitMS = refitMS
         var rows = [Entry(role: "system", text: context.applicationInstructions)]
         for item in try context.renderedHistory() {
             rows.append(Entry(role: item.role.rawValue, text: item.text,
