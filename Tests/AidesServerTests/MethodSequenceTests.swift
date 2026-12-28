@@ -22,7 +22,7 @@ extension AgentScaleTests {
         let pin = try #require(state.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
         var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
-            registry: chat.registry, base: base, componentStore: store)
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
         guard case .request = try turn.prepareLookup(model: f.model) else {
             Issue.record("Expected the initial choice")
             return
@@ -32,12 +32,15 @@ extension AgentScaleTests {
         func page(_ handle: String, _ size: Int) -> String {
             #"{"op":"read_operation","handle":"\#(handle)","input":{"limit":\#(size)}}"#
         }
-        let read = page(chosen.handle, 3)
+        func call(_ session: TurnSession, size: Int = 3) throws -> String {
+            let handle = try #require(session.offers.first { $0.op == "read_operation" && $0.handle.hasPrefix(chosen.handle + "-") }?.handle)
+            return page(handle, size)
+        }
         if mode != "direct" {
             let method = try #require(turn.offers.first { $0.op == "load_skill" }?.handle)
             let load = #"{"op":"load_skill","handle":"\#(method)"}"#
             if mode == "combined" {
-                let guess = page(chosen.handle, 8)
+                let guess = try call(turn, size: 8)
                 for pair in [load + "," + guess, guess + "," + load] {
                     await #expect(throws: LookupFailure.self) {
                         try await turn.evaluate(#"{"requests":[\#(pair)]}"#, latest: latest)
@@ -54,25 +57,36 @@ extension AgentScaleTests {
             }
             let handle = try #require(turn.offers.first { $0.op == "read_resource" }?.handle)
             #expect(turn.offers.count == 1)
+            let stale = turn.offers.first { $0.op == "read_operation" }?.handle ?? chosen.handle
             let appendix = #"{"op":"read_resource","handle":"\#(handle)"}"#
             await #expect(throws: LookupFailure.self) {
-                try await turn.evaluate(#"{"requests":[\#(appendix),\#(read)]}"#, latest: latest)
+                try await turn.evaluate(#"{"requests":[\#(appendix),\#(page(stale, 3))]}"#, latest: latest)
             }
             try #require((await latest()).agentReceipts(claim.run.id).isEmpty)
             _ = try await turn.evaluate(#"{"requests":[\#(appendix)]}"#, latest: latest)
             let next = try turn.prepareLookup(model: f.model)
             if mode == "pending" {
-                if case .missingPrerequisite = next {} else { Issue.record("Need confirmation before any read") }
+                if case .missingPrerequisite = next {
+                    #expect(turn.readConstraint?.contains("confirm") == true)
+                    #expect((await latest()).agentReceipts(claim.run.id).isEmpty)
+                    return
+                }
+                Issue.record("Need confirmation before any read")
+                let read = try call(turn)
                 await #expect(throws: LookupFailure.self) { try await turn.evaluate(#"{"requests":[\#(read)]}"#, latest: latest) }
                 #expect((await latest()).agentReceipts(claim.run.id).isEmpty)
                 return
             }
             guard case .request = next else { Issue.record("Required method is now available"); return }
-            #expect(!turn.offers.contains { $0.handle == other.handle })
+            let wrong = turn.offers.first { $0.handle.hasPrefix(other.handle + "-") }
+            #expect(wrong == nil)
+            let target = try #require(turn.offers.first { $0.op == "read_operation" }?.handle)
+            let wrongHandle = wrong?.handle ?? (other.handle + String(target.suffix(9)))
             await #expect(throws: LookupFailure.self) {
-                try await turn.evaluate(#"{"requests":[\#(page(other.handle, 3))]}"#, latest: latest)
+                try await turn.evaluate(#"{"requests":[\#(page(wrongHandle, 3))]}"#, latest: latest)
             }
         }
+        let read = try call(turn)
         _ = try await turn.evaluate(#"{"requests":[\#(read)]}"#, latest: latest)
         let receipts = (await latest()).agentReceipts(claim.run.id)
         #expect(receipts.count == 1 && receipts.first?.1["binding"]?.uuid == chosen.binding.id)
