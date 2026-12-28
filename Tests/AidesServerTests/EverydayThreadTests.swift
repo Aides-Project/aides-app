@@ -36,10 +36,6 @@ struct EverydayThreadTests {
                 ("我改到周二下午了，改在展廊。", "收到，周二下午在展廊。"),
                 ("撤回改地点这一项，其他照办。", "好的。")
             ]
-            case .library: "春季旧书交流日什么时候到？去哪一层？请把修订和我最后的要求都考虑进去。"
-            case .course: "Can you help? For the creek rescue workshop, what colour and material should I order now?"
-            case .lemons: "Who will be where at the afternoon lemonade crew handover? Please account for our last exchange."
-            case .kiosk: "按刚才讨论的结果，我对外要怎么介绍市集的咨询亭？开放时间和具体地点各是什么？"
             case .classTrip: [
                 ("昨天在河湾灯塔旁的木工教室给我和儿子报了亲子课。", "好呀。"),
                 ("我们俩星期六下午去，带两把直尺。", "明白。"),
@@ -145,6 +141,10 @@ struct EverydayThreadTests {
 
         var question: String {
             switch self {
+            case .library: "春季旧书交流日什么时候到？去哪一层？请把修订和我最后的要求都考虑进去。"
+            case .course: "Can you help? For the creek rescue workshop, what colour and material should I order now?"
+            case .lemons: "Who will be where at the afternoon lemonade crew handover? Please account for our last exchange."
+            case .kiosk: "按刚才讨论的结果，我对外要怎么介绍市集的咨询亭？开放时间和具体地点各是什么？"
             case .classTrip: "河湾灯塔旁的木工教室亲子课哪天去，得带哪些东西？"
             case .birdCount: "For that shoreline bird count, whom am I meeting, where and what should I take along?"
             case .ceramics: "For the pottery swap at North tram depot, who is the contact and how can I reach them?"
