@@ -165,6 +165,23 @@ struct HomeOverviewScopeTests {
         #expect(!detail.page.answer(chinese: false).contains("Home only counts"))
     }
 
+    @Test func aRealDeliveryCannotBeInferredByAnUnboundConversation() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(1, in: f)
+        let state = await f.service.store.snapshot()
+        for question in ["Did you actually make the payment?", "Have my invitations been sent?",
+                         "通知发出去了吗？", "能确认一下包裹有没有送到吗？"] {
+            let plan = try plan(question, in: state, by: f.owner, id: UUID())
+            #expect(!plan.supportsGeneration && plan.tasks.isEmpty && plan.items.isEmpty, "\(question)")
+            #expect(plan.page.receiptOnly || plan.page.focus == .choose)
+        }
+        for question in ["How do letters get delivered?", "为什么信件送达需要几天？"] {
+            let plan = try plan(question, in: state, by: f.owner, id: UUID())
+            #expect(plan.supportsGeneration && plan.tasks.isEmpty && plan.items.isEmpty, "\(question)")
+        }
+    }
+
     @Test func unknownOriginCannotSilentlyRestoreTheEarlierDenominator() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

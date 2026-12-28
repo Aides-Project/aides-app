@@ -209,7 +209,7 @@ struct HomeOverviewQuery {
         // Only after resolving explicit sources and positions can a
         // self-contained situation ask what to do first. A quantity in
         // such a statement is not a request to compare two Home items.
-        if !retryAdvice && !replyCheck && deviceRole == nil && positions.isEmpty && intent.independentScenario {
+        if !retryAdvice && !replyCheck && deviceRole == nil && positions.isEmpty && (intent.independentScenario || intent.explainsProcess) {
             focus = .general
             return
         }
@@ -570,6 +570,9 @@ extension ServerState {
         } else if query.focus == .general && (intent.statusFollowUp != nil ||
             (intent.unresolvedProgress && (saved != nil || intent.language.refersToList))) {
             return .init(.choose)
+        }
+        if query.focus == .general && intent.verifiesExternalOutcome && HomeWriting(question: intent.subject.body) == .none {
+            return .receiptGuidance()
         }
         // Never ignore an unresolved device constraint by replacing it
         // with the wider saved cursor during a count or a continuation.

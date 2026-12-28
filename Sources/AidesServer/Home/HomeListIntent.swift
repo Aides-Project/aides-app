@@ -225,6 +225,18 @@ struct HomeListIntent {
         return line.range(of: #"^why (?:do|does|are|is) (?:an? |the )?\p{L}+ \p{L}+"#, options: .regularExpression) != nil
     }
 
+    /// A request to explain a process with an explicit subject does not
+    /// acquire the last workspace item just because it begins with “how is”.
+    var explainsProcess: Bool {
+        guard !quoted, !language.workspace, !language.refersToList, !singleReference, !language.replyPredicate,
+              !has("它", "这", "那", "我的", "刚才", "设备", "审批", "任务", "进度", "进展"),
+              language.words.isDisjoint(with: ["this", "that", "it", "its", "my", "our", "these", "those", "they",
+                                               "device", "progress", "status", "approval"]) else { return false }
+        let line = language.text
+        return line.contains(/^how (?:is|are) (?:an? |the )?[\p{L}-]+(?: [\p{L}-]+){0,3} [\p{L}]+ed(?: by | to | in | from | through |$)/) ||
+            line.contains(/^(?:请解释一下|解释一下)?为什么\p{Han}{2,}(?:能|会|可以|需要)/)
+    }
+
     var independentScenario: Bool {
         guard !quoted, !language.workspace, !language.refersToList, !singleReference,
               !has("刚才", "之前的", "previous", "above", "先前", "上次", "上页", "审批", "发起", "设备", "device", "order by") else { return false }
@@ -371,12 +383,25 @@ extension HomeListIntent {
         return false
     }
 
+    /// A closed question about a real side effect requires a receipt.
+    /// Keep requests for an explanation, definition or draft separate.
+    var verifiesExternalOutcome: Bool {
+        let text = language.text
+        let check = text.contains(/^(?:please\s+)?(?:did|was|were|have|has|is|are|check|verify|confirm|(?:can|could|would) you (?:check|confirm|verify))\b/) ||
+            text.contains(/是否|有没|确认|核实|办[好妥]|了[吗没么]|了没有|没有$/)
+        guard check, !language.replyPredicate, !language.refersToList || asksForExternalProof else { return false }
+        return asksForExternalProof ||
+            text.contains(/\b(?:sent|send|submit|submitted|deliver|book|booked|paid|pay|applied|published|shipped|go through|went through)\b/) ||
+            text.contains(/发送|发出|发了|订[上好]|送到|寄出|提交|发布|付款|支付|到账|收到|预订|下单/)
+    }
+
     var asksForExternalProof: Bool {
         let words = language.words
         let confirmation = !words.isDisjoint(with: ["actually", "really", "proof", "prove", "external", "outside", "confirm"]) ||
             has("实际", "真的", "证明", "确认", "外部")
         return has("executed", "delivered", "办妥", "执行成功", "执行过", "送达", "办完", "办结", "外部操作") ||
-            confirmation && (!words.isDisjoint(with: ["done", "complete", "completed", "finished", "delivery", "execution", "run", "performed"]) ||
+            confirmation && (!words.isDisjoint(with: ["done", "complete", "completed", "finished", "delivery", "execution", "run", "performed",
+                                                      "payment", "purchase", "booking", "transaction"]) ||
                              has("执行", "完成", "做完", "送出"))
     }
 

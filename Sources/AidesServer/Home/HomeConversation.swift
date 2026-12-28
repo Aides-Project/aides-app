@@ -84,7 +84,7 @@ struct HomeReplyPlan: Sendable {
         }
         // A title, ordinal or bound notification can identify a task,
         // but the task's status cannot attest to an external side effect.
-        source.needsExternalReceipt = writing == .none && intent.asksForExternalProof &&
+        source.needsExternalReceipt = writing == .none && (intent.asksForExternalProof || intent.verifiesExternalOutcome) &&
             source.issue == nil && source.replyCount == nil && !source.rows.isEmpty && source.focus != .change
         var used: [UUID] = []
         for row in source.rows {
