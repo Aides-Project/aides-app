@@ -79,6 +79,9 @@ extension ProseHistoryRepetitionTests {
         let chat = ContinuityConversation(fixture: f)
         let first = try await chat.reply("I inspected the orchard kiln. The hinge snapped.", answer: "Noted.")
         let aside = "The orchard kiln door stayed shut during firing."
+        let check = try await chat.reply("Did my inspection cover the orchard kiln door?", answer: aside)
+        let qualifier = try await chat.reply("I am writing field notes on the wetlands.",
+            answer: "The orchard kiln door stayed shut during firing, except at noon.")
         var replies = [UUID]()
         for n in 0..<10 {
             let entry = "Tide journal, day \(n). " + String(repeating: "A tern passed a buoy, then a seal dived. ", count: 16)
@@ -97,7 +100,11 @@ extension ProseHistoryRepetitionTests {
         let hits = history.search(query, automatic: true).map(\.id)
         #expect(hits.contains(first.claim.origin))
         let latest = try #require(replies.last)
-        #expect(hits.contains(latest))
+        #expect(hits.filter(replies.contains) == [latest])
+        #expect(hits.contains(check.claim.run.id) && hits.contains(qualifier.claim.run.id))
+        #expect(history.search(query).filter { replies.contains($0.id) }.count > 1)
+        let review = history.search("Look back at earlier replies about the orchard kiln door.", automatic: true)
+        #expect(review.filter { replies.contains($0.id) }.count > 1)
         for id in replies { #expect(history.search(id.uuidString).first?.id == id) }
     }
 }

@@ -37,7 +37,8 @@ extension ChatHistory {
     }
 
     /// Different notes remain distinct even when the assistant keeps
-    /// appending the same unsupported claim. This only affects trim order.
+    /// appending the same unsupported claim. Keep the original user IDs
+    /// for fit order. Older search skips only their redundant answers.
     func noteEchoes(in turns: ArraySlice<[Message]>, question: String) -> Set<UUID> {
         var seen = Set<String>(), repeated = Set<String>()
         for pair in turns where pair[1].text.utf8.count <= 768 &&

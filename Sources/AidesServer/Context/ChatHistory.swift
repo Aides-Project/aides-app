@@ -664,8 +664,12 @@ struct ChatHistory {
         var documents = [String: Int]()
         // Count a repeated exchange once *before* computing term frequencies
         // and filling the eight available slots. Manual search is unchanged.
-        let omitted = automatic ? redundant(for: query) : []
-        let secondary = automatic ? Set(lowerPriorityEchoes(for: query).compactMap { localPairs[$0]?.reply }) : []
+        var omitted = automatic ? redundant(for: query) : []
+        if automatic {
+            // An empty search slot is not a reason to add an earlier copy
+            // of the same aside. Keep the latest answer and all user notes.
+            omitted.formUnion(lowerPriorityEchoes(for: query).compactMap { localPairs[$0]?.reply })
+        }
         for i in earlier.indices {
             let message = earlier[i]
             if omitted.contains(message.id) { continue }
@@ -676,14 +680,8 @@ struct ChatHistory {
             if !exact, message.role == .assistant, i > 0, earlier[i - 1].role == .user,
                earlier[i - 1].text.trimmingCharacters(in: .whitespacesAndNewlines) ==
                 message.text.trimmingCharacters(in: .whitespacesAndNewlines) { continue }
-            // Repeated asides are a fallback, not corroboration. Their
-            // accompanying user originals compete at their normal scores.
-            if !exact, secondary.contains(message.id) {
-                hits.append((i, 0, []))
-            } else {
-                for term in terms { documents[term, default: 0] += 1 }
-                hits.append((i, score, terms))
-            }
+            for term in terms { documents[term, default: 0] += 1 }
+            hits.append((i, score, terms))
         }
         // Count an eligible message once. Ties should favor a distinctive
         // subject over the same output qualifier repeated in progress logs.
