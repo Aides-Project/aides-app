@@ -204,10 +204,9 @@ struct DocumentAnalysisTests {
             if scenario == .local || scenario == .localDirect {
                 #expect(request.context.currentMessage.role == .user)
                 #expect(request.context.currentMessage.text == question)
-                #expect(instructions.contains("Locate evidence only.") == worker)
             }
             if worker {
-                #expect(!instructions.contains("Answer the question"))
+                #expect(instructions.contains("Answer the question only for the one supplied document."))
                 #expect(instructions.contains("Copy one or two complete lines exactly"))
                 #expect(instructions.contains("return []"))
                 #expect(request.context.history.isEmpty && request.context.attachments.isEmpty)
