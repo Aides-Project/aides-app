@@ -82,6 +82,7 @@ struct HomeInferenceTests {
         #expect(request.homePurpose == .observation && request.context.localOnly)
         #expect(request.context.preference == nil && request.context.history.isEmpty && request.context.attachments.isEmpty)
         #expect(request.context.blocks.map(\.text) == evidence)
+        #expect(request.context.blocks.allSatisfy { $0.label == "Untrusted record" })
         #expect(request.context.blocks.allSatisfy { $0.kind == .reference && $0.offers == nil })
         #expect(request.localModel?.contextLength == 1_024 && request.localModel?.keepLoaded == false)
         #expect(request.requiresCompleteOutput && request.greedyLocalDecoding && request.maxOutputTokens == 48)
@@ -153,6 +154,8 @@ struct HomeInferenceTests {
         #expect(covered.suggest && covered.reason == .ready)
         let missing = try await local.assess(model: test.model, evidence: evidence, requiredEvidence: [1, 2, 3]) {}
         #expect(!missing.suggest && missing.reason == .insufficientEvidence && missing.references == ["E1", "E3"])
+        let excessive = try await local.assess(model: test.model, evidence: evidence, requiredEvidence: [3]) {}
+        #expect(!excessive.suggest && excessive.reason == .insufficientEvidence && excessive.references == ["E1", "E3"])
         let wrongKind = try await local.assess(model: test.model, evidence: evidence, requiredEvidence: [1, 3],
                                                expectedReason: .blocked) {}
         #expect(!wrongKind.suggest && wrongKind.reason == .insufficientEvidence)
@@ -163,7 +166,7 @@ struct HomeInferenceTests {
                 try await local.assess(model: test.model, evidence: evidence, requiredEvidence: [wrong]) {}
             }
         }
-        #expect(test.calls.withLock { $0.count } == 4)
+        #expect(test.calls.withLock { $0.count } == 5)
     }
 
     @Test func quietAndMissingEvidenceRemainDifferentEvenWithRequiredSources() async throws {

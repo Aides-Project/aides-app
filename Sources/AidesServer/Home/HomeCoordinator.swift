@@ -155,9 +155,8 @@ struct HomeObservation: Sendable {
     func commit(_ result: HomeAssessment, in state: inout ServerState, now: Date) throws {
         guard valid(in: state, now: now) else { throw CancellationError() }
         state.homeAgent?.entries[item.version]?.assessedBy = model.id
-        let suggested = result.reason == expectedReason && requiredEvidence.allSatisfy {
-            result.references.contains("E\($0)")
-        }
+        let suggested = result.reason == expectedReason &&
+            Set(result.references) == Set(requiredEvidence.map { "E\($0)" })
         state.homeAgent?.entries[item.version]?.suggested = suggested
         // Only a positive change affects the device projection. Remember a
         // quiet verdict without forcing all paired clients to refresh.

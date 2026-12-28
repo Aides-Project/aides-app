@@ -103,7 +103,7 @@ struct HomeInference: Sendable {
         }
         return try evidence.enumerated().map { index, fact in
             try CloudBoundary.validate(fact, local: true)
-            return ContextBlock(.reference, citation: "E\(index + 1)", label: "Current fact", text: fact)
+            return ContextBlock(.reference, citation: "E\(index + 1)", label: "Untrusted record", text: fact)
         }
     }
 
@@ -148,7 +148,10 @@ struct HomeInference: Sendable {
             throw ModelExecutionError.unexpectedResponse
         }
         let decision = HomeAssessment.parse(result.output.text, references: blocks.map(\.citation))
-        let covered = requiredEvidence.allSatisfy { decision.references.contains(blocks[$0 - 1].citation) }
+        // For a host-verified proof, returning every available record is
+        // insufficient if one of those records is merely contextual.
+        let proof = Set(requiredEvidence.map { blocks[$0 - 1].citation })
+        let covered = proof.isEmpty || Set(decision.references) == proof
         let consistent = expectedReason == nil || expectedReason == decision.reason
         let reason = decision.reason.positive && (!covered || !consistent) ? .insufficientEvidence : decision.reason
         return HomeAssessment(reason: reason, references: decision.references,
