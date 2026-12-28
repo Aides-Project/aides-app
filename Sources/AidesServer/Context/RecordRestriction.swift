@@ -17,16 +17,21 @@ struct RecordRestriction: Equatable, Sendable {
         if operations.contains(where: \.explicit) { lists.removeAll { !$0.explicit } }
         // Only a complete instruction can pair an ID with an exclusion
         // of other records. An ID in an example cannot activate a read.
-        let identifier = /\b(?:record|entry|item) id(?=\s|[:：=#])|(?:查[看询]?|读取?)(?:一下)?编号\s*/.ignoresCase()
-        if direct.contains(identifier) {
+        // A request to list columns supplies no predicate. Ignore *only*
+        // a complete output clause, never a second constraint in that clause.
+        let identifier = /\b(?:record|entry|item|with|matching) id(?=\s|[:：=#])|\bid\s*[:：=#]|编号(?=\s*(?:为|是|[:：=#]|[A-Za-z0-9_-]))/.ignoresCase()
+        let columns = /(?:include|return|show|list) (?:the )?(?:record|entry|item) id(?: (?:and|with) (?:the )?title)?/.ignoresCase()
+        if direct.contains(identifier), direct.split(whereSeparator: { ".。!！?？;\n".contains($0) }).contains(where: {
+            $0.contains(identifier) && $0.trimmingCharacters(in: .whitespaces).wholeMatch(of: columns) == nil
+        }) {
             kind = .identifier
             let body = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard raw.utf8.count <= 2048, raw == direct else { value = ""; return }
             let name: String
-            if let zh = body.wholeMatch(of: /在\s*(?:[\p{L}\p{N} _-]{1,64}的\s*)?([\p{L}\p{N} _-]{1,80}?)\s*[里中]\s*[只仅]?(?:查[看询]?|读取?)(?:一下)?编号\s*[:：]?\s*([a-zA-Z0-9_-]{1,120})(?:[，,]\s*(?:不要|别)读(?:别的|其他记录))?[。！]?/) {
+            if let zh = body.wholeMatch(of: /在\s*(?:[\p{L}\p{N} _-]{1,64}的\s*)?([\p{L}\p{N} _-]{1,80}?)\s*[里中]\s*[，,]?\s*[只仅]?(?:查[看询]?|读取?)(?:一下)?(?:记录)?编号\s*[为是:：]?\s*([a-zA-Z0-9_-]{1,120})(?:[，,]\s*(?:不要|别)读(?:别的|其他记录))?[。！]?/) {
                 name = String(zh.1)
                 value = String(zh.2)
-            } else if let en = body.wholeMatch(of: /(?:please )?(?:check|read|show|find) (?:only )?(?:the )?(?:record|entry|item) ID(?:\s*[:：]\s*|\s+)([a-zA-Z0-9_-]{1,120}) (?:in|from) ([\p{L}\p{N} _-]{1,80})[.!]?/.ignoresCase()) {
+            } else if let en = body.wholeMatch(of: /(?:please )?(?:check|read|show|find) (?:only )?(?:the )?(?:(?:record|entry|item) (?:with )?)?ID(?:\s*[:：]\s*|\s+)([a-zA-Z0-9_-]{1,120}) (?:in|from) ([\p{L}\p{N} _-]{1,80})[.!]?/.ignoresCase()) {
                 value = String(en.1)
                 name = String(en.2)
             } else { value = ""; return }
@@ -37,7 +42,7 @@ struct RecordRestriction: Equatable, Sendable {
             }
             return
         }
-        let header = /\b(?:entry|record|item) (?:titled|with (?:the )?title)\s*|标题(?:为|是)\s*/.ignoresCase()
+        let header = /\b(?:(?:entry|record|item) titled|(?:with|matching) (?:the )?title)\b\s*|标题(?:为|是)\s*/.ignoresCase()
         let order = /\bby (ascending|descending) ID\b/.ignoresCase()
         // Recognizing a requested order is separate from proving its
         // applicability. Do not drop a second predicate or a negated sort.
@@ -79,6 +84,13 @@ struct RecordRestriction: Equatable, Sendable {
             }
             if let end = tail.firstMatch(of: /\s*的(?:记录|条目)$/) { tail.removeSubrange(end.range) }
         } else {
+            // A source can precede the predicate too. A failed address
+            // must not transfer its literal to a different available list.
+            let lead = raw[..<marker.range.lowerBound]
+            if let match = lead.firstMatch(of: /\b(?:entry|record|item)s?\s+(?:in|from)\s+([^,.!?;\n]+)$/.ignoresCase()) {
+                let label = match.1.trimmingCharacters(in: .whitespaces)
+                lists.removeAll { !$0.hasListName(label) }
+            }
             // A missing source must not turn the remainder into part of
             // a title on whichever other list happened to be available.
             if let separator = tail.firstMatch(of: /\s+(?:in|from)\s+/.ignoresCase()) {
