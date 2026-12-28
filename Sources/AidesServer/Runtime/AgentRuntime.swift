@@ -320,7 +320,11 @@ actor AgentRuntime {
             message = "The operation cannot be confirmed. Check the host before starting a new request."
         } else if let failure = error as? ModelExecutionError {
             status = [.rateLimited, .unavailable, .unauthorized].contains(failure) ? .waiting : .failed
-            message = failure.errorDescription ?? "The model could not complete the request."
+            if failure == .outputLimit, claim.run.operationSeal != nil {
+                message = Run.projectReplyOutputLimit
+            } else {
+                message = failure.errorDescription ?? "The model could not complete the request."
+            }
         } else if let local = error as? MLXRuntimeError {
             if case .contextExceeded = local { status = .failed } else { status = .waiting }
             message = local.errorDescription ?? "Local inference failed."

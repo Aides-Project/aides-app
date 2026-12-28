@@ -6,6 +6,11 @@ struct ApprovalWait: Error {}
 struct OperationStopped: Error {}
 struct UnconfirmedEffect: Error {}
 
+extension Run {
+    // Private reason. RunSummary continues to suppress raw failures.
+    static let projectReplyOutputLimit = "projectReplyOutputLimit"
+}
+
 extension StateStore where State == ServerState {
     /// The private pending operation and public wait enter the same commit.
     /// Neither a paused inference nor an approval dialog owns the serial slot.
@@ -89,6 +94,12 @@ extension AidesService {
             func projectDetails(_ entries: [OperationDetail]) -> OperationDetails {
                 var result = OperationDetails(entries: entries, sequence: sequence)
                 result.plan = OperationPlan(event: event, steps: steps)
+                // Only the authorized operation page can say which receipts
+                // survived. A verified check may still have a nonzero exit.
+                if run.status == .failed, run.error == Run.projectReplyOutputLimit, run.editSeal == nil,
+                   !steps.isEmpty, book.completed == steps.count {
+                    result.plan?.finalReplyLimited = true
+                }
                 result.originDevice = pin.deviceID
                 result.executionDevice = pin.deviceTurn?.host
                 result.approver = book.entries.last?.approver

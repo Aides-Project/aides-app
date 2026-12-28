@@ -202,6 +202,8 @@ public struct OperationPlan: Codable, Equatable, Sendable {
     public let sequence: Int
     public let status: WorkStatus
     public let steps: [Step]
+    /// A display hint only. Older hosts omit it. This grants no retry.
+    package var finalReplyLimited: Bool?
 
     package init(event: TaskProgress, steps: [Step]) {
         workspaceID = event.workspaceID
