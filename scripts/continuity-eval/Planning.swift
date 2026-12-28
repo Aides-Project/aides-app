@@ -86,6 +86,9 @@ struct OfflinePlanningProbe {
     struct Sample: Encodable {
         let id: String
         var admissionError: String?
+        var initiallyEligible: Bool?
+        var preflight = [String]()
+        var completedPageCount: Int?
         var hostStop: String?
         var steps = [Step]()
         var reply = ""
@@ -256,16 +259,25 @@ struct OfflinePlanningProbe {
             }
             return step
         }
+        sample.initiallyEligible = turn.needsLookup
         planning: while case let .lookup(deadline) = loop.next(eligible: turn.needsLookup, consumed: turn.calls,
             reads: turn.reads, now: .now, deadline: turn.deadline) {
+            turn.recheckTarget(in: await latest())
             var plan: ContextPlan
             do {
                 switch try turn.prepareLookup(model: model) {
-                case .request(let proposal): plan = proposal
-                case .denied: sample.hostStop = "denied"; break planning
-                case .missingPrerequisite: sample.hostStop = "missingPrerequisite"; break planning
+                case .request(let proposal): sample.preflight.append("request"); plan = proposal
+                case .denied:
+                    sample.preflight.append("denied")
+                    sample.hostStop = "denied"
+                    break planning
+                case .missingPrerequisite:
+                    sample.preflight.append("missingPrerequisite")
+                    sample.hostStop = "missingPrerequisite"
+                    break planning
                 }
             } catch ModelExecutionError.inputLimit where mlx != nil {
+                sample.preflight.append("inputLimit")
                 sample.unavailable = "lookupInputLimit"
                 break
             }
@@ -394,6 +406,7 @@ struct OfflinePlanningProbe {
         let end = await latest()
         sample.calls = mlx == nil ? turn.calls : end.consumedLookups(for: claim.run.id)
         sample.reads = turn.reads
+        sample.completedPageCount = turn.completedPageCount
         sample.revisions = end.components.datasets.values.map(\.revision).sorted()
         #expect(sample.revisions == state.components.datasets.values.map(\.revision).sorted())
         if sample.unavailable != nil { return sample }

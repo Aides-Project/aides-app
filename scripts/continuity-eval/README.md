@@ -44,3 +44,9 @@ python3 -B scripts/continuity-eval/score-plans.py "$OUT/device.json"
 在单独的空目录运行 `python3 -B scripts/continuity-eval/format-cases.py "$OUT"`。随后在上面两个 plan 命令分别增加 `--cases "$OUT/format-cases.json"`。固定提议的脚本换成 `--script "$OUT/format-steps.json"`，自主执行不加脚本。两次 score-plans.py 都加 `--key "$OUT/format-key.json"`，在观察后单独计分。
 
 37 题含 10 个重复输入，各自重新构造账户和句柄。沿用旧题，p07 在这个新实验中明确检查未选多绑定时停止，原实验的压力键不变。secondList 会在相同的本机合成组件中另加 cards 集合。固定提议以 @Maple.cards 表示这项操作，用键第六项开始的有序二元组分别要求其目标和数量。两项都要有实际发出时的可用句柄、正确的输入、真实新回执和最终材料。被前提拦下的脚本不能通过猜测未显示的真实句柄来发起操作。评分里的 noStep 只代表未规划，不能证明模型正确停止。不要提交生成的合成输入或观察输出。
+
+### 核对实际查阅阶段
+
+请从待测版目录启动 `run.py plan`。驱动从脚本旁读取 `Planning.swift`，仅更换 `--repo` 会继续使用旧脚本。每题的 `initiallyEligible` 是第一次进入查阅循环的资格。`preflight` 记录每次重新核对目标后调用 `prepareLookup` 的结果。无资格、缺前提、主机拒绝、无法装入和模型选择结束要分别计数。取得首屏后由主机确认完整的行数见 `completedPageCount`。这些字段不影响既有评分。
+
+每步从 `visible` 查可用目录，`output`、`parsed` 和 `accepted` 查提议与协议，`receipts` 查该任务新建且核验摘要的账户和返回条目，`fallbackReads` 单列补救。末尾看 `delivered` 与 `reply`。它们是最终计划中保留的业务引用和可审阅输入。此入口不运行最终正文生成。固定提议、系统模型和 MLX 分开计，只有后者有 MLX 派发与实际用量。完整产品链另做配对发送。
