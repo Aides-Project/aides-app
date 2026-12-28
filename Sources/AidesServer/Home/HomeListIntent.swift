@@ -469,6 +469,12 @@ extension ServerState {
         guard conversation.turns.indices.contains(cursor.search) else { return nil }
         let initial = homeTurn(conversation.turns[cursor.search].question, initial: cursor.search == 0)
         var base = initial.query
+        if cursor.search == 0, let parts = initial.subtraction {
+            // The current exclusion is the verified restriction below. A
+            // release must not reapply it or make it a positive selector.
+            guard cursor.restrictions != nil, let original = HomeTurnIntent.exclusionBase(parts.subject) else { return nil }
+            base = original
+        }
         guard base.focus == .review || base.focus == .progress || (base.conflictingDeviceRoles && cursor.originFilter != nil) else { return nil }
         guard let restrictions = cursor.restrictions else {
             // A legacy cursor with successive amendments might have lost

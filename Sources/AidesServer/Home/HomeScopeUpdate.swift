@@ -553,6 +553,22 @@ extension HomeTurnIntent {
         return nil
     }
 
+    /// A first turn has no cursor. Accept only a complete, standalone
+    /// task inventory on the positive side; the other clause is checked
+    /// separately as one exclusion. Replay uses the same base query.
+    static func exclusionBase(_ subject: String) -> HomeOverviewQuery? {
+        let text = subject.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        let intent = HomeListIntent(text)
+        guard intent.language.workspace, !intent.language.refersToList, !intent.language.unsupportedFilter,
+              HomeListIntent.containsOnlyPredicates(text) else { return nil }
+        let base = HomeOverviewQuery(text, initial: true, parsed: intent)
+        guard base.focus == .progress, base.deviceRole == nil, base.terms.isEmpty,
+              !base.replyCheck, !base.retryAdvice, !base.requiresList, !base.recent,
+              !base.wantsPriority, base.positions.isEmpty, base.absolutePosition == nil,
+              base.statuses == intent.language.states else { return nil }
+        return base
+    }
+
     /// Keep both sides of the operator. In particular, a status on
     /// the left must not silently become part of the negated predicate.
     var subtraction: (subject: String, predicate: String)? {

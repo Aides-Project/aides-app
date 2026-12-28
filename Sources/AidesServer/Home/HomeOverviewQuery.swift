@@ -649,6 +649,16 @@ extension ServerState {
 
         if turn.operation == .explanation { return .init(.general) }
         let edit = turn.filterEdit(in: question, previous: record?.overviewCursor?.restrictions?.exclusion)
+        if conversation.turns.isEmpty, bound == nil, turn.releasedRole == nil,
+           case let .predicate(subject, predicate, false) = edit,
+           var base = HomeTurnIntent.exclusionBase(subject),
+           let excluded = homeExclusion(("", predicate), caller: device) {
+            base.exclusion = excluded
+            var page = HomeOverviewPage(.progress)
+            page.countOnly = base.countOnly
+            page.restrictions = HomeSearchRestrictions(query: base, selected: nil)
+            return projectTasks(base, parent: nil, page: page, scan: .init(absolute: nil, start: 0))
+        }
         if turn.releasedRole != nil || edit != nil {
             guard bound == nil, let cursor = record?.overviewCursor, let scope = record?.overviewScope,
                   !cursor.exceptions, record?.generalIndices?.isEmpty != false, (record?.generalTail ?? 0) == 0,
