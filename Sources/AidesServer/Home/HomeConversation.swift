@@ -5,7 +5,7 @@ import Vapor
 
 /// A turn can see one bound item or a revalidated page of matching task
 /// metadata. It cannot steer a task or authorize an operation.
-private struct HomeReplyPlan: Sendable {
+struct HomeReplyPlan: Sendable {
     let action: HomeAgentAction
     let device: UUID
     let question: String
@@ -28,10 +28,13 @@ private struct HomeReplyPlan: Sendable {
         let snapshot = try state.homeSnapshot(for: device, now: now)
         if let prior = ledger.conversations.first(where: { $0.value.id == id }) {
             guard prior.owner == device, !prior.value.archived, prior.value.itemID == action.itemID,
-                  prior.value.itemVersion == action.version, snapshot.conversations.contains(prior.value) else {
+                  prior.value.itemVersion == action.version,
+                  let visible = snapshot.conversations.first(where: { $0.id == id }) else {
                 throw Abort(.conflict)
             }
-            conversation = prior.value
+            // Projected source pins are current. Retain the original pins
+            // in the ledger so historical update markers survive a follow-up.
+            conversation = visible
         } else {
             var draft = HomeAgentConversation(id: id)
             draft.itemID = action.itemID
@@ -70,9 +73,13 @@ private struct HomeReplyPlan: Sendable {
         var turn = HomeAgentConversation.Turn(question: question, answer: answer)
         if !tasks.isEmpty {
             turn.tasks = tasks
+            var access = record.taskAccess ?? [:]
             for row in page.rows {
-                if let task = row.task { state.context.homeRunOffsets[task.reference.taskID] = task.offset }
+                guard let task = row.task else { continue }
+                state.context.homeRunOffsets[task.reference.taskID] = task.offset
+                access[task.reference.version] = task.authorization
             }
+            record.taskAccess = access
         }
         let versions = items.filter { !$0.isEmpty }
         if !versions.isEmpty {
