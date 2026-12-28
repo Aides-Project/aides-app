@@ -98,12 +98,18 @@ extension TaskContext {
                 field = nil
             case .undo(let count):
                 let users: [Message]
+                var firstUndo = i
                 if let key = history.keyed {
                     guard let versions = key.consecutiveVersions(in: turns[..<i]) else { return }
                     users = versions
                     field = nil
                 } else {
-                    guard let versions = Self.fieldVersions(in: turns[..<i], named: named),
+                    // Two adjacent, unconditional single undos can refer
+                    // to the same field. Keep both turns as separate evidence.
+                    if named == nil, count == 1, case .undo(1)? = DecisionResponse(request.text) {
+                        firstUndo -= 1
+                    }
+                    guard let versions = Self.fieldVersions(in: turns[..<firstUndo], named: named),
                           Self.continues(question) || question.lowercased().contains(versions.field) else { return }
                     users = versions.users
                     field = versions.field
@@ -115,15 +121,16 @@ extension TaskContext {
                     group.append((decision, .rollback))
                     break
                 }
-                guard users.count > count else { return }
-                let index = users.count - count - 1
+                let depth = count + (i - firstUndo)
+                guard users.count > depth else { return }
+                let index = users.count - depth - 1
                 group = users.enumerated().map { offset, user in
                     (user, offset == index ? .requested : (offset > index ? .withdrawn : .earlier))
                 }
                 if let key = history.keyed, !key.statesInitialValue(users[0].text, for: question) {
                     group[0].1 = nil
                 }
-                group.append((decision, .rollback))
+                for turn in turns[firstUndo...i] { group.append((turn[0], .rollback)) }
             }
             // No competing later change or scope transition can be ignored.
             for pair in turns[(i + 1)...] {

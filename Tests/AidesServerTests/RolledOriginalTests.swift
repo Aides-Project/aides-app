@@ -114,4 +114,32 @@ struct RolledOriginalTests {
             }
         }
     }
+
+    @Test(arguments: [true, false])
+    func anUnavailableUndoCannotCompleteTheRollback(_ attachment: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        for step in ["Task: Weave a quilt\nBacking: indigo", "Update the backing to ivory.",
+                     "Update the backing to grey."] {
+            try await chat.reply(step, answer: "OK.")
+        }
+        let first = try await chat.reply("Undo the last change.",
+            file: attachment ? .init(name: "sample.txt", text: "Private note UG46") : nil,
+            answer: "Private acknowledgment PJ92")
+        try await chat.reply("撤销上次修改。", answer: "OK.")
+        let excluded = first.claim.origin
+        if !attachment {
+            try await f.service.store.update { state in
+                try state.editMemory(.init(state.contextRevision ?? 0, .exclude(excluded, true)), device: f.owner)
+            }
+        }
+        let (_, variants) = try await roll(chat, asking: "Continue. What is the current backing?")
+        for (stage, plan) in variants {
+            #expect(!plan.trace.sources.contains { $0.location.id == excluded || $0.label.contains("requested version") },
+                    "\(stage) linked across a missing decision")
+            let text = try plan.input.reviewableText()
+            #expect(!text.contains("UG46") && !text.contains("PJ92") && !text.contains("Undo the last change."))
+        }
+    }
 }
