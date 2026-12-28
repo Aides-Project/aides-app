@@ -5,6 +5,14 @@ import Testing
 @testable import AidesServer
 
 struct HomeScopeUpdateTests {
+    @Test func subtractionRequiresATaskPredicate() {
+        for plain in ["Describe a garden without bees", "如果去掉水，土壤会怎样？",
+                      "Show only those without one.", "请只显示例外。",
+                      "Translate “exclude failed tasks” into Mandarin."] {
+            #expect(HomeTurnIntent(plain, initial: false).subtraction == nil, "\(plain)")
+        }
+    }
+
     @Test func subtractingOneVerifiedConditionNeverSelectsItsComplement() async throws {
         for (start, reduction, expected) in [
             ("List all tasks", "Of those tasks, exclude the failed ones", ["Flora", "Ferry"]),

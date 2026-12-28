@@ -412,9 +412,14 @@ extension HomeTurnIntent {
         guard let marker = HomeWorkspaceLanguage.exclusions.compactMap({ body.range(of: $0) })
             .min(by: { $0.lowerBound < $1.lowerBound }) else { return nil }
         let predicate = String(body[marker.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-        // A negative instruction about acting is not a list operation.
-        if predicate.contains(/^(?:actually )?(?:retry|send|approv|execut|cancel(?:ing|ling)|chang|resum)/) ||
-           request.language.replyPredicate || request.language.wantsComparison { return nil }
+        // A negative instruction about acting, an ordinary "without"
+        // clause or a reply-coverage check has no device/status operand.
+        let language = request.language
+        guard !language.exceptionsOnly, !language.replyPredicate, !language.wantsComparison,
+              language.workspace || !language.states.isEmpty || request.originVerb ||
+                request.originClause.name != nil || request.originClause.blocked ||
+                language.refersToList || request.earlierPopulation else { return nil }
+        if predicate.contains(/^(?:actually )?(?:retry|send|approv|execut|cancel(?:ing|ling)|chang|resum)/) { return nil }
         return (String(body[..<marker.lowerBound]), predicate)
     }
 }
