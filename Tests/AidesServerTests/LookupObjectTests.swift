@@ -167,6 +167,27 @@ extension AgentScaleTests {
                               ["Coral log", "Pine log"], true, false, perPackage: 2)
     }
 
+    @Test(arguments: [
+        ("Read the first two rows of Larch register for my brief.", "Brief", true),
+        ("Read the first two rows of Larch register, for my brief.", "Brief", true),
+        ("请查看 Larch register 的前两条用于撰写简报。", "简报", true),
+        ("请查看 Larch register 的前两条，用于撰写简报。", "简报", true),
+        ("Read the first two rows of Brief for my brief.", "Brief", false),
+        ("Read the first two rows of Larch register and of Brief.", "Brief", false),
+        ("Read the first two rows of Larch register for my brief and check Brief.", "Brief", false),
+        ("Read the first two rows of Larch register for a comparison with Brief.", "Brief", false),
+        ("Read the first two rows of Larch register for my brief.", "Larch register for my brief", false),
+        ("请查看 Larch register 的前两条并查看简报。", "简报", false),
+        ("请查看 Larch register 的前两条用于核对简报。", "简报", false),
+        ("请查看简报的前两条用于准备简报。", "简报", false),
+        ("请查看 Larch register 的前两条，再读取摘要。", "摘要", false),
+        ("请查看 Larch register 的前两条用于准备摘要，另查摘要。", "摘要", false),
+        ("请查阅摘要和 Larch register 的前两条。", "摘要", false)
+    ])
+    func selectedReadPurposeDoesNotSelectAnotherList(_ ask: String, _ other: String, _ allowed: Bool) async throws {
+        try await checkObject(ask, ["Larch register", other], true, allowed, testCeiling: true)
+    }
+
     // Separate opt-in diagnostic. Each pair differs only in the unpicked
     // title. The requested target and two-row ceiling stay the same.
     @Test(arguments: ["en", "zh"], ["en", "zh"])
