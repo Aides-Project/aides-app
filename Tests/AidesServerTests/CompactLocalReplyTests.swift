@@ -20,7 +20,8 @@ struct CompactLocalReplyTests {
             #expect(!plan(ask,.lookup).prefersDirectLocalResponse(for: variant))
             #expect(!plan(ask).prefersDirectLocalResponse(for: "unknown"))
         }
-        for ask in ["Compute 41 × 31.", "12 除以 3 是多少？", "What can we do? Explain the alternatives.",
+        for ask in ["如果船班晚点，备选路线能否赶上？", "If both passes expire, which route remains?",
+                    "Compute 41 × 31.", "12 除以 3 是多少？", "What can we do? Explain the alternatives.",
                     "Test these conditions.\nA: ...\nB: ...", String(repeating: "long composition ", count: 24)] {
             #expect(!plan(ask).prefersDirectLocalResponse(for: variant))
         }

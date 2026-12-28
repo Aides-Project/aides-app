@@ -134,9 +134,11 @@ struct ContextPlan: Sendable {
               input.history.reduce(0, { $0 + $1.text.utf8.count }) <= 768 else { return false }
         let text = input.currentMessage.text
         // A compact request is a scheduling hint, never a claim about the
-        // answer. Leave structured, numeric and multi-part questions alone.
+        // answer. Leave structured inputs, branches and multiple operands
+        // alone. Decimal digits avoid treating ordinary Han words as operands.
         guard text.utf8.count <= 320, !text.contains(where: { $0.isNewline }),
-              !text.contains(/[={}`<>]|[?？].*\S|\d\D+\d/) else { return false }
+              !text.contains(/[={}`<>]|[?？].*\S|\p{Nd}\P{Nd}+\p{Nd}/),
+              !text.contains(/如果|若|除非|(?i:\b(?:if|unless)\b)/) else { return false }
         return true
     }
 
