@@ -77,3 +77,76 @@ struct HomeRevocationTests {
         #expect(await store.observerCount == observers)
     }
 }
+
+
+extension HomeRevocationTests {
+    /// The real dispatch gate, in-flight observation, commit and snapshot,
+    /// with a controlled local generator. Times exclude setup and seeding.
+    @Test func measureAuthorizedReplyRoundTrip() async throws {
+        guard ProcessInfo.processInfo.environment["AIDES_HOME_TIME_TREND"] == "1" else { return }
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let store = f.service.store
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let test = try await ReviewTestLibrary(root: root, store: store)
+        let snapshot = try await f.service.homeSnapshot(f.owner)
+        let owner = f.owner
+        let model = try #require(await store.snapshot().app.models.first { $0.kind == .mlx })
+        var select = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .settings)
+        select.settings = snapshot.settings
+        select.settings?.modelID = model.id
+        _ = try await f.service.homeAction(select, device: owner)
+        let generator = ModelClient(exchange: { _ in throw CancellationError() },
+                                  exchangeLines: { _, _ in throw CancellationError() },
+                                  localGenerate: { _, _, _ in ModelOutput(text: "Noted", inputTokens: 64, outputTokens: 2) })
+        let inference = HomeInference(library: test.library, client: generator)
+        for depth in [0, 1, 3, 6] {
+            var samples: [[Double]] = []
+            for trial in 0...3 {
+                let id = UUID()
+                @Sendable func input(_ q: String) -> HomeAgentAction {
+                    var ask = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .ask)
+                    ask.conversationID = id
+                    ask.question = q
+                    ask.language = "en"
+                    return ask
+                }
+                try await store.update { state in
+                    for index in 0..<depth {
+                        let text = "Section \(index) of the inventory. " + String(repeating: "paper ", count: 320)
+                        let turn = try HomeReplyPlan(input(text), in: state, device: owner, now: .now)
+                        let generated = HomeInference.Answer(output: ModelOutput(text: "Noted", inputTokens: 64, outputTokens: 2),
+                                                             retained: index, omitted: 0)
+                        try turn.save("Noted", in: &state, now: .now, generated: generated)
+                    }
+                }
+                func clock() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
+                var boundaries = [clock()]
+                let current = await store.snapshot()
+                boundaries.append(clock())
+                let action = input(depth == 0 ? "What is an inventory?" : "Which section was the first?")
+                let plan = try HomeReplyPlan(action, in: current, device: owner, now: .now)
+                try #require(plan.modelHistoryIndices.count == depth && plan.supportsGeneration)
+                boundaries.append(clock())
+                let result = try await plan.generate(using: inference, model: model, store: store)
+                boundaries.append(clock())
+                let answer = plan.answer(interpretation: result.text)
+                try await store.commitHomeReply(plan, text: answer.text, isDraft: false, generated: result, now: .now)
+                boundaries.append(clock())
+                let visible = try await f.service.homeSnapshot(owner)
+                boundaries.append(clock())
+                #expect(visible.conversations.first(where: { $0.id == id })?.turns.last?.answer == "Noted")
+                if trial > 0 {
+                    let pairs = zip(boundaries.dropFirst(), boundaries)
+                    let intervals = pairs.map { Double($0.0 - $0.1) / 1e6 }
+                    samples.append(intervals + [intervals.reduce(0, +)])
+                }
+            }
+            let stats = samples[0].indices.map { index in
+                String(format: "%.4f", samples.map { $0[index] }.sorted()[1])
+            }.joined(separator: ",")
+            print("HomeRoundTrip turns=\(depth) warmup=1 n=3 medianMS=\(stats)")
+        }
+    }
+}
