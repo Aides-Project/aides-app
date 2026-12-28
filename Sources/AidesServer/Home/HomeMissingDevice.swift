@@ -251,16 +251,16 @@ extension HomeOverviewPage {
 }
 
 extension HomeTurnIntent {
-    var updatesTarget: Bool {
+    func updatesTarget(inList: Bool = false) -> Bool {
         guard !request.quoted, !request.subject.ambiguous, !request.wholeWorkspace,
-              !request.language.workspace || request.language.refersToList,
+              !request.language.workspace || request.language.refersToList || (inList && request.restrictsList),
               operation == .progress, !query.replyCheck,
               request.language.states.isEmpty else { return false }
         return request.assignedTarget != nil && request.originClause.name == nil
     }
 
     func addingTarget(to previous: HomeOverviewQuery) -> HomeOverviewQuery? {
-        guard updatesTarget, let id = request.assignedTarget, previous.focus == .progress,
+        guard updatesTarget(inList: true), let id = request.assignedTarget, previous.focus == .progress,
               !previous.replyCheck, !previous.retryAdvice, !query.recent,
               previous.deviceRole != .execution, query.positions.isEmpty,
               query.absolutePosition == nil, !query.currentPage, !query.compare else { return nil }

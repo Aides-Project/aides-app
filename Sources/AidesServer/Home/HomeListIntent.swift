@@ -506,7 +506,7 @@ extension ServerState {
             let amendment = conversation.turns[index].question
             let turn = homeTurn(amendment, initial: false)
             var answer = homeDeviceAnswer(turn.request, caller: device)
-            if turn.updatesTarget, let id = turn.request.assignedTarget, let name = homeOverviewDeviceName(id) {
+            if turn.updatesTarget(), let id = turn.request.assignedTarget, let name = homeOverviewDeviceName(id) {
                 answer = .named(HomeOverviewQuery.key(name))
             }
             if turn.releasedRole != nil {
@@ -680,6 +680,16 @@ extension HomeListIntent {
         return rest.split { !$0.isLetter && !$0.isNumber }.allSatisfy { syntax.contains(String($0)) }
     }
 
+    /// "Only" limits an established list even when the task noun is
+    /// repeated. An explicit workspace or an unparsed name is not an
+    /// implicit reference to that list.
+    var restrictsList: Bool {
+        !quoted && !subject.ambiguous && !wholeWorkspace && !language.unsupportedFilter &&
+            !language.negatesStatus && !language.inclusiveScope &&
+            !language.words.contains("workspace") && !language.text.contains("工作区") &&
+            language.text.contains(/^(?:only\b|只看)/) && Self.containsOnlyPredicates(language.text)
+    }
+
     /// Only a closed, subject-free predicate can modify the saved list.
     /// A title, a different subject or a change of topic takes its own path.
     var statusFollowUp: WorkStatus? {
@@ -688,7 +698,7 @@ extension HomeListIntent {
               !language.unsupportedFilter, !independentScenario, !language.continuation else { return nil }
         let words = language.words
         let requested = language.states
-        if language.refersToList && requested.count == 1 &&
+        if requested.count == 1 && (language.refersToList || restrictsList) &&
             !language.inclusiveScope && !language.refersToObject {
             return requested.first
         }
