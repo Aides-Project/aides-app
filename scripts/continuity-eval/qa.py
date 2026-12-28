@@ -10,7 +10,7 @@ import tempfile
 from run import HERE, REPLY_WINDOWS, expand, isolated_repo, load, mlx_options, run_probe, save
 
 
-def inputs(path, final=False, limit=None):
+def inputs(path, final=False, limit=None, raw_turns=False):
     rows = load(path)
     if not isinstance(rows, list) or not rows:
         raise SystemExit("Expected a non-empty array of synthetic questions.")
@@ -22,6 +22,14 @@ def inputs(path, final=False, limit=None):
                 or not isinstance(row.get("ask"), str) or not row["ask"].strip()):
             raise SystemExit("Each question needs a unique string or integer id and a nonempty ask.")
         seen.add(row["id"])
+        if raw_turns:
+            if (set(row) - {"id", "ask", "turns", "peer"} or not isinstance(row.get("turns"), list)
+                    or type(row.get("peer", False)) is not bool
+                    or any(not isinstance(pair, list) or len(pair) != 2
+                           or any(not isinstance(text, str) or not text.strip() for text in pair)
+                           for pair in row["turns"])):
+                raise SystemExit("--raw-turns takes only id, ask, optional peer and explicit [user, assistant] pairs.")
+            continue
         if not final:
             if set(row) != {"id", "ask"}:
                 raise SystemExit("Independent QA takes only id and ask.")
@@ -76,12 +84,16 @@ def main():
     parser.add_argument("--mlx-dir", type=Path, required=True)
     parser.add_argument("--mlx-metal", type=Path, required=True)
     parser.add_argument("--variant", help="Expected Aides model ID, otherwise use the verified revision")
-    parser.add_argument("--final", action="store_true", help="Replay synthetic Export turns and generate only the final reply")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--final", action="store_true", help="Replay synthetic Export turns and generate only the final reply")
+    mode.add_argument("--raw-turns", action="store_true",
+                      help="Use all synthetic user/assistant pairs in order, without host assembly or trimming")
     parser.add_argument("--capture-input", action="store_true",
                         help="With --final, include validated synthetic role texts and references after MLX fitting")
     parser.add_argument("--respect-peer", action="store_true", help="With --final, follow each peer flag instead of always using the peer")
     parser.add_argument("--limit", type=int, help="Use only the first N cases")
-    parser.add_argument("--context-length", "--mlx-window", dest="mlx_window", type=int, help="Default 512, or 4096 with --final")
+    parser.add_argument("--context-length", "--mlx-window", dest="mlx_window", type=int,
+                        help="Default 512, 4096 with --final, 8192 with --raw-turns")
     parser.add_argument("--max-output", type=int, help="Default 48, or cap the normal reply limit with --final")
     parser.add_argument("--system", default="", help="Fixed application instructions for every question")
     parser.add_argument("--thinking", choices=("production", "off"), default="production")
@@ -91,13 +103,15 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.mlx_window is None:
-        args.mlx_window = 4096 if args.final else 512
+        args.mlx_window = 4096 if args.final else 8192 if args.raw_turns else 512
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive.")
     if args.final:
         if args.system or args.mlx_window not in REPLY_WINDOWS:
             parser.error(f"--final requires a window from {REPLY_WINDOWS} within the model profile and no --system.")
     else:
+        if args.raw_turns and args.system:
+            parser.error("--raw-turns uses an empty system message.")
         if args.capture_input:
             parser.error("--capture-input requires --final.")
         if args.respect_peer:
@@ -110,13 +124,17 @@ def main():
         parser.error("Choose a new output file in an existing directory.")
     repo, revision = isolated_repo(args)
     mlx = mlx_options(args, repo)
-    rows = inputs(args.cases, args.final, args.limit)
+    rows = inputs(args.cases, args.final, args.limit, args.raw_turns)
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         # IDs and answer keys cannot enter the test runner or the model.
         batch = dict(variant=args.variant, system=args.system, thinking=args.thinking, greedy=args.greedy,
                      maxOutput=args.max_output, questions=[row["ask"] for row in rows])
         probe, src = probe_source(args.final)
+        if args.raw_turns:
+            if "let rawTurns:" not in src:
+                raise SystemExit("Update QA.swift alongside qa.py before using --raw-turns.")
+            batch["rawTurns"] = [row["turns"] for row in rows]
         if args.final:
             batch["captureInput"] = args.capture_input
             batch["histories"] = [dict(turns=expand(row)["turns"], documents=row.get("documents"),
@@ -134,6 +152,10 @@ def main():
         if any(item.get("greedy", False) is not args.greedy for item in observations):
             raise SystemExit("Unexpected MLX decoding mode in QA observations.")
         fields = ("result", "inputTokens", "outputTokens", "ms", "ttft", "peakBytes", "error")
+        if args.raw_turns:
+            if any(item.get("rawTurnCount") != len(q["turns"]) for q, item in zip(rows, observations)):
+                raise SystemExit("Raw history length mismatch.")
+            fields += ("fitted", "inputBytes", "atLimit", "truncated")
         if args.final:
             fields += ("stage", "seeded", "fitted", "refits", "inputBytes", "atLimit", "direct", "assemblyMS")
             if args.capture_input:
@@ -145,6 +167,8 @@ def main():
                               maxOutput=args.max_output, thinking=args.thinking,
                               greedy=args.greedy,
                               modelRevision=mlx["revision"], revision=revision)
+                if args.raw_turns:
+                    sample.update(mode="raw-turns", turns=observation["rawTurnCount"], peer=question.get("peer", False))
                 if args.final:
                     history = batch["histories"][observation["index"]]
                     if history["documents"]:

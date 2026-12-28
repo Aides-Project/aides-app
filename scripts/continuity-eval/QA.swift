@@ -16,6 +16,7 @@ struct OfflineQAProbe {
         let questions: [String]
         let maxOutput: Int?
         let histories: [History]?
+        let rawTurns: [[[String]]]?
         let thinking: String
         let greedy: Bool?
         let captureInput: Bool?
@@ -49,6 +50,8 @@ struct OfflineQAProbe {
         var inputBytes: Int?
         var maxOutput: Int?
         var atLimit: Bool?
+        var rawTurnCount: Int?
+        var truncated: Bool?
         var direct: Bool?
         var assemblyMS: Double?
         var verifiedDocuments: [Int]?
@@ -72,23 +75,60 @@ struct OfflineQAProbe {
 
     private func ask(_ index: Int, batch: Batch, model: MLXModelLocation) async throws -> Observation {
         guard batch.histories == nil, let limit = batch.maxOutput else { throw ModelExecutionError.invalidConfiguration }
-        let context = ModelContext(applicationInstructions: batch.system,
+        let raw = batch.rawTurns != nil
+        var messages = [ModelMessage]()
+        if let rows = batch.rawTurns {
+            guard rows.count == batch.questions.count, batch.system.isEmpty else {
+                throw ModelExecutionError.invalidConfiguration
+            }
+            for pair in rows[index] {
+                guard pair.count == 2 else { throw ModelExecutionError.invalidConfiguration }
+                messages.append(.init(role: .user, text: pair[0], localOnly: true))
+                messages.append(.init(role: .assistant, text: pair[1], localOnly: true))
+            }
+        }
+        let context = ModelContext(applicationInstructions: batch.system, history: messages,
                                    currentMessage: .init(role: .user, text: batch.questions[index]))
-        let request = ModelRequest(provider: .mlx, endpoint: model.directory, model: model.modelID,
+        var request = ModelRequest(provider: .mlx, endpoint: model.directory, model: model.modelID,
                                    context: context, maxOutputTokens: limit, localModel: model,
                                    greedyLocalDecoding: batch.greedy ?? false,
                                    prefersDirectLocalResponse: batch.thinking == "off")
+        // Keep real usage on a length stop without adopting partial text
+        // or using requiresCompleteOutput, which changes template options.
+        request.recordsLocalFailureUsage = raw
         let first = FirstText()
         var row = Observation(index: index, greedy: request.greedyLocalDecoding)
+        if raw {
+            row.rawTurnCount = messages.count / 2
+            row.inputBytes = try context.inputBytes()
+        }
         let start = ContinuousClock.now
         do {
-            try await generate(request, model: model, first: first, start: start, row: &row)
+            try await generate(request, model: model, first: first, start: start, row: &row) {
+                if raw { await first.fit() }
+            }
+            if raw { row.truncated = false }
         } catch is CancellationError {
             throw CancellationError()
+        } catch let usage as StoppedLocalDraft where raw {
+            try Task.checkCancellation()
+            row.ms = milliseconds(start.duration(to: .now))
+            row.inputTokens = usage.inputTokens
+            row.outputTokens = usage.outputTokens
+            row.truncated = usage.reachedLimit
+            row.error = usage.reachedLimit ? "outputLimit" : "incomplete"
+            if let instant = await first.time { row.ttft = milliseconds(start.duration(to: instant)) }
         } catch {
             row.ms = milliseconds(start.duration(to: .now))
             row.error = error is MLXRuntimeError || error is ModelExecutionError
                 ? String(describing: error) : "inferenceFailed"
+            if raw, error as? ModelExecutionError == .outputLimit { row.truncated = true }
+        }
+        if raw {
+            row.fitted = await first.fitted
+            if let n = row.inputTokens, let m = row.outputTokens {
+                row.atLimit = m >= min(model.contextLength - n, limit)
+            }
         }
         row.peakBytes = MLXRuntime.reviewBenchmarkPeakBytes
         return row
