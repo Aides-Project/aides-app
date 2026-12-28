@@ -81,6 +81,43 @@ extension AgentScaleTests {
         for id in Array(stale.components.datasets.keys) { stale.components.datasets[id]?.revision += 1 }
         #expect(throws: (any Error).self) { try recovered.dependencies.validate(pin, state: stale, registry: chat.registry) }
 
+        if pair == .separateBindings {
+            // Equal bytes from two accounts do not make their grants interchangeable.
+            let originals = plan.trace.sources.filter { citations.contains($0.id) }
+            let target = try #require(originals.first)
+            let other = try #require(originals.last)
+            #expect(target.location.id != other.location.id)
+            var changed = live
+            let binding = try #require(changed.bindings?.firstIndex { $0.id == target.location.id })
+            let gateway = OperationGateway(registry: chat.registry)
+            for enabled in [false, true] {
+                changed.bindings?[binding].enabled = enabled
+                changed.bindings?[binding].generation = UUID()
+                changed.revise()
+                #expect(throws: (any Error).self) {
+                    try recovered.dependencies.validate(pin, state: changed, registry: chat.registry)
+                }
+                let current = fixedState(changed)
+                await #expect(throws: (any Error).self) {
+                    var retry = try await TurnSession(pin, latest: current, work: claim.run, model: f.model,
+                        registry: chat.registry, base: base, recovering: true, componentStore: store, componentHost: f.service.host)
+                    try await retry.restore(proof, latest: current)
+                }
+                var finished = changed
+                finished.context.traces[claim.run.id] = plan.trace
+                let run = try #require(finished.runs.firstIndex { $0.id == claim.run.id })
+                finished.runs[run].status = .completed
+                let trace = try gateway.trace(claim.run.id, device: pin.deviceID, in: finished)
+                #expect(Set(trace.sources.map(\.id)).intersection(citations) == [other.id])
+                #expect(throws: (any Error).self) {
+                    _ = try gateway.citation(claim.run.id, key: target.id, device: pin.deviceID, in: finished)
+                }
+                let text = try gateway.citation(claim.run.id, key: other.id, device: pin.deviceID, in: finished)
+                #expect(text.contains("SHA-256 "))
+            }
+            #expect((await latest()).agentReceipts(claim.run.id).count == expected)
+        }
+
         if pair == .narrowWindow {
             var narrow = f.model
             narrow.contextLength = 4096
