@@ -138,6 +138,7 @@ extension HomeTurnIntent {
 extension HomeListIntent {
     var containsTargetRestriction: Bool {
         let body = subject.body.lowercased()
-        return body.contains(/\b(?:assigned to|target(?:ed at| device)|as (?:the |their )?target|to run on)\b|(?:设备|执行)?目标(?:设备|端|是|为|[:：])|指定(?:设备|给)|分配给/)
+        return body.contains(HomeOriginClause.targetPrefix) ||
+            body.contains(/\b(?:as (?:the |their )?target|run (?:it )?on)\b|(?:安排在|在|到)[^，。！？、；,;]{1,64}上?(?:执行|运行)/)
     }
 }

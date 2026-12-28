@@ -67,6 +67,19 @@ struct HomeOriginClause {
             return
         }
         let remaining = text.replacingCharacters(in: range, with: " ")
+        // Assignment has already consumed its operand. An exact title
+        // cannot erase another device whose role remains unresolved.
+        let unbound = aliases.contains { alias in
+            let literal = alias.lowercased()
+            guard !literal.isEmpty else { return false }
+            return remaining.ranges(of: literal).contains { range in
+                func attached(_ c: Character?) -> Bool {
+                    guard let c else { return false }
+                    return c.isASCII && (c.isLetter || c.isNumber || "-_".contains(c))
+                }
+                return !attached(remaining[..<range.lowerBound].last) && !attached(remaining[range.upperBound...].first)
+            }
+        }
         // A postposition can govern several names. The last complete
         // name is not the only subject in that case.
         let joint = text[..<range.lowerBound].contains(/(?:和|与|及|、|或者|还是|\b(?:or|nor|and)\b)\s*$/) &&
@@ -79,7 +92,7 @@ struct HomeOriginClause {
                 let other = candidate.lowercased()
                 return !other.isEmpty && next.contains(other)
             })
-        blocked = joint || alternate || remaining.contains(/\b(?:or|nor)\s+[\p{L}-]+\s*(?:\?|$)|(?:来自|发起|提交)[^，。！？]{0,20}(?:还是|或者)/) &&
+        blocked = joint || alternate || unbound || remaining.contains(/\b(?:or|nor)\s+[\p{L}-]+\s*(?:\?|$)|(?:来自|发起|提交)[^，。！？]{0,20}(?:还是|或者)/) &&
             HomeWorkspaceLanguage(remaining).states.isEmpty
         name = key
         // An exact device name is a noun, never a time or status
@@ -102,7 +115,7 @@ extension HomeOriginClause {
     /// missing argument. "To run on" is part of the operator, never
     /// part of the user's proposed device name.
     static var targetPrefix: Regex<Substring> {
-        /\b(?:targeted at|assigned to(?: run on)?|targeting|target(?: device)?(?: is| was)?|to run on|sent to)\s+(?:the\s+)?|(?:执行目标|目标(?:设备|端)?|指定设备|分配给|指定|交给)\s*(?:为|是)?\s*/
+        /\b(?:targeted at|assigned to(?: run on)?|targeting|target(?: device)?(?: is| was)?|(?:scheduled )?to run on|sent to)\s+(?:the\s+)?|(?:执行(?:目标|设备)|目标(?:设备|端)?|指定设备|分配给|指定|交给)\s*(?:为|是|在|也是)?\s*/
     }
 
     struct Argument {
@@ -134,8 +147,8 @@ extension HomeOriginClause {
     /// Strip only the governed clause. Unconsumed names and unsupported
     /// modifiers must not fall back to matching the union of display names.
     static func assignment(_ text: String, devices: [(id: UUID, name: String)]) -> Assignment? {
-        let targetCue = text.contains(/\b(?:target(?:ed|ing)?|assigned to|to run on|sent to|both roles)\b|目标|指定|分配给|交给/)
-        let location = /(?:安排)?在\s*(?=[^，。！？、；,;]{1,64}?\s*上?(?:执行|运行))/
+        let targetCue = text.contains(/\b(?:target(?:ed|ing)?|assigned to|(?:scheduled )?to run on|sent to|both roles)\b|目标|指定|分配给|交给|执行设备/)
+        let location = /(?:安排在|(?:要)?到|在)\s*(?=[^，。！？、；,;]{1,64}?\s*上?(?:执行|运行))/
         let sites = text.matches(of: location)
         guard targetCue || !sites.isEmpty else { return nil }
         let hasOrigin = text.contains(/\b(?:from|submitted|started|launched|origin(?:ated|ating)?)\b|发起|提交|来自/)
@@ -152,8 +165,9 @@ extension HomeOriginClause {
                 let after = text[nameRange.upperBound...]
                 if let marker = markers.first(where: { $0.range.upperBound == nameRange.lowerBound }) {
                     let predicate = after.prefixMatch(of: /^\s*上?(?:执行|运行)/)
-                    if marker.output.contains("在"), predicate == nil { continue }
-                    let end = predicate?.range.upperBound ?? nameRange.upperBound
+                    if !targetCue, predicate == nil { continue }
+                    let recipient = marker.output.contains("交给") ? after.prefixMatch(of: /^\s*处理/) : nil
+                    let end = predicate?.range.upperBound ?? recipient?.range.upperBound ?? nameRange.upperBound
                     let remaining = text[end...].trimmingCharacters(in: .whitespaces)
                     guard remaining.isEmpty ||
                         remaining.contains(/^(?:[,;，、；的吗呢]|并|且|和|由|从|(?:from|submitted|started|created|launched|and|that|which|but|are|were|is|was)\b)/) else { continue }

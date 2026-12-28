@@ -35,6 +35,38 @@ struct HomeScopeUpdateTests {
         }
     }
 
+    @Test func excludingTheOnlyIntersectionDoesNotSelectAnotherNamesake() async throws {
+        for (ask, follow) in [
+            ("Which “Poster” tasks submitted from MacBook are scheduled to run on Studio?", "The ones targeting Studio"),
+            ("MacBook 发起、交给 Studio 处理的“Poster”有哪些？", "在 Studio 上执行的呢？"),
+            ("从 MacBook 发起，要到 Studio 执行的「Poster」。", "目标在 Studio"),
+            ("哪个“Poster”从 MacBook 发起，执行设备是 Studio？", "交给 Studio 处理")
+        ] {
+            let story = """
+            {"id":"three","fixture":"tasks","tasks":[
+              {"id":"a","title":"Poster","device":"peer","target":"owner"},
+              {"id":"b","title":"Poster","device":"peer","target":"peer"},
+              {"id":"c","title":"Poster","device":"owner","target":"owner"},
+              {"id":"d","title":"Poster","device":"owner","target":"peer","status":"failed"}],"events":[
+              {"op":"ask","conversation":"a","text":"\(ask)","inspectPlan":true},
+              {"op":"ask","conversation":"b","text":"List tasks named “Poster” from MacBook","inspectPlan":true},
+              {"op":"restart"},
+              {"op":"ask","conversation":"b","text":"\(follow)","inspectPlan":true},
+              {"op":"ask","conversation":"b","text":"How many total?","inspectPlan":true},
+              {"op":"excludeTask","task":"a","device":"peer"},
+              {"op":"ask","conversation":"c","text":"\(ask)","inspectPlan":true},
+              {"op":"ask","conversation":"d","text":"Show “Poster” from MacBook for Studio","inspectPlan":true}
+            ]}
+            """
+            let steps = try await HomeReplay.run(Data(story.utf8)).steps
+            for (index, expected) in [(0, 1), (1, 2), (3, 1), (4, 1), (6, 0)] {
+                let plan = try #require(steps[index].plan)
+                #expect(!plan.permitsGeneration && plan.totalMatches == expected, "\(ask) \(index) \(plan.clarification?.rawValue ?? "-")")
+            }
+            #expect(steps[7].plan?.shown == 0 && steps[7].plan?.permitsGeneration == false)
+        }
+    }
+
     @Test func targetSupplementDoesNotReturnToTheWiderNamesakeList() async throws {
         for target in ["Target device Studio", "目标设备为 Studio", "Assigned to Studio Southwest"] {
             let story = """
