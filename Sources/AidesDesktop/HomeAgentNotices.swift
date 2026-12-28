@@ -13,6 +13,7 @@ struct HomeAgentNotices {
     let delivered: @MainActor () async -> Set<String>
     let withdraw: @MainActor (Set<String>) -> Void
     let post: @MainActor (String) async throws -> Void
+    var device: HomeAgentDevice? = nil
 
     static func identifier(workspaceID: UUID, deviceID: UUID, item: HomeAgentItem) -> String {
         let fields = [workspaceID.uuidString, deviceID.uuidString, item.id, item.version]
@@ -49,7 +50,7 @@ struct HomeAgentNotices {
         // Respect Focus, preview and sound preferences. No task details,
         // credentials, target links, or actions enter the notification.
         try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
-    })
+    }, device: .system)
 }
 
 
