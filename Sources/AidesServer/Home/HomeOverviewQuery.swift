@@ -29,8 +29,9 @@ struct HomeOverviewQuery {
     init(_ question: String) {
         // A quoted title may itself contain words like "running" or "first".
         var body = question
-        for (start, end) in [("“", "”"), ("‘", "’"), ("\"", "\""), ("「", "」"), ("《", "》")] {
+        for (start, end) in [("“", "”"), ("‘", "’"), ("\"", "\""), ("「", "」"), ("《", "》"), ("'", "'")] {
             guard let a = body.range(of: start), let b = body[a.upperBound...].range(of: end) else { continue }
+            if start == "'", (body[..<a.lowerBound].last?.isLetter == true || body[b.upperBound...].first?.isLetter == true) { continue }
             let name = String(body[a.upperBound..<b.lowerBound]).trimmingCharacters(in: .whitespaces)
             guard !name.isEmpty else { continue }
             terms = [name]
@@ -40,14 +41,15 @@ struct HomeOverviewQuery {
         }
         let text = body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         func has(_ phrases: String...) -> Bool { phrases.contains { text.contains($0) } }
+        let language = HomeWorkspaceLanguage(text)
         let writing = HomeWriting(question: text) == .compose
         let draftFollowUp = has("about it", "about them", "for this one", "针对这", "关于这") ||
             (writing && has("these", "those", "them", "the list", "above", "这些", "这几", "它们", "上述", "以上", "这份列表"))
-        let workspaceDraft = writing && has("task", "approval", "pending decision", "任务", "待办", "审批")
+        let workspaceDraft = writing && (language.workspace || has("task", "approval", "pending decision", "任务", "待办", "审批"))
         countOnly = has("how many", "total number", "count ", "多少", "几个", "几项", "总数", "数量")
         wantsPriority = has("which first", "comes first", "do first", "go first", "handle first", "first priority", "priority", "urgent", "earliest", "prioriti", "先做", "先看", "先处理", "优先", "最急", "紧急", "最早")
         implicitDraft = writing && has("summary", "response", "reply", "report", "update", "回复", "报告", "汇总", "摘要", "总结")
-        if !draftFollowUp && !workspaceDraft && ["write ", "translate ", "draft ", "rewrite ", "compose ", "写一", "翻译", "帮我写", "起草", "改写"]
+        if !draftFollowUp && !workspaceDraft && !language.refersToList && ["write ", "translate ", "draft ", "rewrite ", "compose ", "写一", "翻译", "帮我写", "起草", "改写"]
             .contains(where: { text.hasPrefix($0) }) {
             focus = .general
             return
@@ -65,8 +67,11 @@ struct HomeOverviewQuery {
             focus = .choose
             return
         }
-        if ["还有哪些", "还有什么", "还有吗", "其他呢", "其他的呢", "还有哪些任务", "下一页", "更多", "what else", "more",
-            "any others", "show more", "which others", "what about the others", "next page"].contains(text) {
+        if language.unsupportedFilter && language.workspace {
+            focus = .choose
+            return
+        }
+        if !exact && language.continuation {
             focus = .more
             return
         }
@@ -99,14 +104,19 @@ struct HomeOverviewQuery {
         }
         let here = has("这台设备", "本机", "这台电脑", "当前设备", "this device", "this computer", "this mac")
         let host = has("主机", "workspace host", "the host")
-        let origin = has("from ", "initiated by", "started by", "submitted by", "来自", "发起")
-        if origin { deviceRole = .origin }
+        let origin = has("from ", "initiated", "started by", "submitted", "created by", "originated", "launched", "sent by",
+                         "来自", "发起", "创建", "提交", "发出")
+        if language.allDevices { deviceRole = nil }
+        else if origin { deviceRole = .origin }
         else if has("目标设备", "指定设备", "target device", "targeting", "targeted at") { deviceRole = .target }
-        else if host || has("executed by", "running on ", "run on ", "executed on ", "上执行", "上运行") {
+        else if host || has("executed by", "running on ", "run on ", "executed on ", "assigned to ", "上执行", "上运行", "负责执行") {
             deviceRole = .execution
         } else if here { deviceRole = .origin }
-        if here { participant = .caller }
-        else if host { participant = .host }
+        if here && host { focus = .choose; return }
+        if deviceRole != nil {
+            if here { participant = .caller }
+            else if host { participant = .host }
+        }
         compare = has("compare", "these two", "both of", "between them", "difference", "which of them",
                       "比较", "两项", "这两个", "它们", "区别", "这几项", "这些", "哪项更")
         guard let ranks = Self.ordinals(in: text, comparing: compare),
@@ -118,31 +128,23 @@ struct HomeOverviewQuery {
             return
         }
         positions = ranks.map { $0 - 1 }
-        if !positions.isEmpty || (draftFollowUp && !exact) {
+        if !positions.isEmpty || ((draftFollowUp || language.refersToList) && !exact) {
             focus = .detail
             return
         }
-        if !has("等待运行") && has("running", "in progress", "underway", "active tasks", "运行", "进行中", "在跑", "正在执行") {
-            statuses.insert(.running)
-        }
-        if has("finished", "completed", "done", "wrapped up", "完成", "结束", "做完") { statuses.insert(.completed) }
-        if has("queue", "排队", "队列", "等待运行") { statuses.insert(.queued) }
-        if has("scheduled", "已安排", "已计划") { statuses.insert(.scheduled) }
-        if has("failed", "failure", "失败", "出错") { statuses.insert(.failed) }
-        if has("canceled", "cancelled", "取消了", "已取消") { statuses.insert(.cancelled) }
+        statuses = language.predicates()
         let attention = has("automation", "connection", "自动化", "连接", "attention", "waiting", "pending", "approval", "blocked",
                             "intervene", "needs me", "need me", "my input", "priority", "prioriti",
                             "do next", "待办", "待处理", "等我", "等待我", "要我", "待我", "需要处理", "需处理", "等待中", "需要我", "介入", "审批", "阻塞",
                             "卡住", "先做", "先看", "先处理", "优先", "该做什么")
-        if has("waiting", "pending", "approval", "待办", "审批", "等待中"), !statuses.isEmpty { statuses.insert(.waiting) }
         recent = has("just ", "recent", "last 24 hours", "刚", "最近", "过去24小时", "过去 24 小时")
-        let progress = !statuses.isEmpty || has("task", "status", "progress", "device", "work from", "what changed",
+        let progress = language.workspace || !statuses.isEmpty || has("task", "status", "progress", "device", "work from", "what changed",
             "working on", "how is", "how's", "how’s", "what about", "任务", "进度", "进展", "状态", "设备", "怎么样", "变化")
         if (progress || attention) && text.split(whereSeparator: { !$0.isLetter }).contains("first") {
             wantsPriority = true
         }
         if !statuses.isEmpty { focus = .progress }
-        else if compare && !exact { focus = .detail; return }
+        else if compare && !exact && !language.workspace { focus = .detail; return }
         else if attention || wantsPriority { focus = .review }
         else if progress || (countOnly && exact) { focus = .progress }
         else if has("why", "next step", "that one", "what now", "tell me more", "为什么", "原因", "怎么办", "这项", "那个", "接下来", "下一步") {
@@ -162,9 +164,11 @@ struct HomeOverviewQuery {
         if text.hasPrefix("check ") { rest.removeFirst(6) }
         if here { rest = rest.replacingOccurrences(of: "this mac", with: " ") }
         if host { rest = rest.replacingOccurrences(of: "host", with: " ") }
-        for phrase in Self.chineseGrammar { rest = rest.replacingOccurrences(of: phrase, with: " ") }
+        if rest.contains(where: { !$0.isASCII }) {
+            for phrase in Self.chineseGrammar { rest = rest.replacingOccurrences(of: phrase, with: " ") }
+        }
         let wordsLeft = rest.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter {
-            !Self.grammar.contains($0) && !(writing && ["draft", "write", "compose", "summary", "report", "update", "on", "help"].contains($0))
+            !Self.grammar.contains($0) && !HomeWorkspaceLanguage.scopeTokens.contains($0) && !(writing && ["draft", "write", "compose", "summary", "report", "update", "on", "help"].contains($0))
         }
         if deviceRole != nil && participant == nil {
             participant = .named(wordsLeft.joined(separator: " "))
@@ -185,7 +189,7 @@ struct HomeOverviewQuery {
         compare summarize summary match matches
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 
-    private static let chineseGrammar = [
+    private static let chineseGrammar = (HomeWorkspaceLanguage.scopeWords + [
         "自动化", "连接", "一共", "共有", "总共", "多少项", "多少", "几项", "几个", "数量", "总数", "最紧急", "紧急", "最急", "最早", "所有", "全部",
         "要我", "等待", "需要处理", "需处理", "哪些事", "处理过", "任何", "过去 24 小时", "过去24小时", "有哪些", "有哪", "有没有", "哪些", "哪个",
         "解释一下", "解释", "说明", "原因", "影响", "建议", "哪一个", "什么", "怎么", "为什么", "怎么样", "下一步", "等我", "等待我", "等待中", "需要我", "该做什么",
@@ -196,7 +200,7 @@ struct HomeOverviewQuery {
         "任务", "设备", "发起", "来自", "请问", "帮我", "看看", "这个", "还有", "目前", "正在", "刚", "在", "上", "有",
         "主机", "本机", "这台电脑", "目标设备", "指定设备", "执行",
         "的", "了", "呢", "吗", "和", "还", "都", "从", "请", "着", "由", "是", "哪项", "事情", "事项", "这台"
-    ].sorted { $0.count > $1.count }
+    ]).sorted { $0.count > $1.count }
 
     func matches(_ names: [String], origin: String?) -> Bool {
         func matches(_ label: String, _ term: String) -> Bool {
@@ -264,6 +268,7 @@ struct HomeOverviewPage: Sendable {
     var wantsPriority = false
     var recent = false
     var continuation = false
+    var hasUnverifiedTerms = false
     var status: WorkStatus?
     var relation: HomeOverviewQuery.Relation?
     var deviceRole: HomeOverviewQuery.DeviceRole?
@@ -344,6 +349,7 @@ extension ServerState {
         var seenItems = Set<String>()
         var seenTasks = Set<UUID>()
         if rechecking {
+            guard previous != nil else { return .init(.choose) }
             for turn in conversation.turns.reversed() {
                 let earlier = HomeOverviewQuery(turn.question)
                 if continuation && (earlier.focus == .more || earlier.focus == .review || earlier.focus == .progress) {
@@ -354,13 +360,14 @@ extension ServerState {
                     query = earlier
                     break
                 }
-                if earlier.focus == .general { break }
+                if earlier.focus == .general || earlier.focus == .choose || earlier.focus == .change { break }
             }
             guard query.focus == .review || query.focus == .progress else { return .init(.choose) }
         }
 
         var page = HomeOverviewPage(absolute != nil || whole ? .detail : query.focus)
         page.continuation = continuation
+        page.hasUnverifiedTerms = !query.exact && !query.terms.isEmpty
         page.wantsPriority = query.wantsPriority && absolute == nil && !whole
         page.countOnly = absolute == nil && (whole ? requestedCount : query.countOnly)
         var scan = HomeOverviewScan(absolute: absolute)

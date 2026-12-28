@@ -69,7 +69,7 @@ extension HomeOverviewQuery {
 }
 
 extension HomeOverviewPage {
-    enum ScopeIssue: Sendable, Equatable { case changed, ambiguous, narrow, unavailable }
+    enum ScopeIssue: Sendable, Equatable { case changed, ambiguous, narrow, unavailable, uncertainFilter }
 
     var completeForModel: Bool {
         guard issue == nil, !hasMore, !continuation, !unresolvedDevice,
@@ -116,7 +116,11 @@ struct HomeOverviewScan {
                                       partial: keys.count > HomeOverviewPage.limit)
         page.scope = scope
         page.totalMatches = keys.count
-        if rechecking && scope != previous {
+        if keys.isEmpty && page.hasUnverifiedTerms && !rechecking {
+            page.scope = nil
+            page.totalMatches = nil
+            page.issue = .uncertainFilter
+        } else if rechecking && scope != previous {
             page.issue = .changed
             page.rows = []
             page.hasMore = false

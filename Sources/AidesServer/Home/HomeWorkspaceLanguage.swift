@@ -1,0 +1,124 @@
+import AidesCore
+import Foundation
+
+/// Parse the question after extracting a quoted label. Scope, predicates
+/// and navigation are separate from the words that may identify a source.
+/// Unknown qualifiers must not become permission to discover more tasks.
+struct HomeWorkspaceLanguage {
+    let text: String
+    let words: Set<String>
+
+    init(_ text: String) {
+        self.text = text
+        self.words = Set(text.split { !$0.isLetter && !$0.isNumber }.map(String.init))
+    }
+
+    private func mentions(_ phrases: String...) -> Bool {
+        phrases.contains { text.contains($0) }
+    }
+
+    var workspace: Bool {
+        !words.isDisjoint(with: ["task", "tasks", "job", "jobs", "workspace", "approvals", "inbox", "queue", "backlog"]) ||
+            mentions("工作区", "任务", "审批", "待办", "待我", "事项", "队列", "排队", "工作进度", "工作清单")
+    }
+
+    var refersToList: Bool {
+        mentions("these tasks", "those tasks", "of those", "of these", "this list", "that list", "the list above",
+                 "these items", "those items", "above tasks", "above items", "these results", "those results",
+                 "这批", "这些", "那些", "前面那些", "这份清单", "这个列表", "上述", "上面的", "刚列出", "刚才列")
+    }
+
+    var continuation: Bool {
+        // Navigation can contain politeness and a list noun but no new
+        // subject filter. Never apply a fresh filter to yesterday's cursor.
+        let rest = Self.stripped(text, removing: Self.pageWords)
+        guard rest.isEmpty else { return false }
+        return mentions("下一页", "下页", "下批", "下一批", "再列", "往下", "继续", "接着", "其余", "剩下", "剩余", "余下",
+                        "还有", "其他", "别的", "更多", "next", "more", "else", "others", "rest", "continue", "remaining")
+    }
+
+    var allDevices: Bool {
+        mentions("所有设备", "全部设备", "各台设备", "各设备", "跨设备", "不同设备", "all devices", "every device", "both devices")
+    }
+
+    var unsupportedFilter: Bool {
+        mentions("排除", "不包括", "不包含", "不含", "除去", "不算", "除了", "不想看", "不要列", "别列", "不显示",
+                 "except ", "excluding ", "exclude ", "other than", "without ", "omit ", "not including")
+    }
+
+    /// “All tasks including failures” has no restrictive status predicate.
+    /// “Completed and failed” has two. A queue waiting to run does not
+    /// imply it is waiting for the user.
+    func predicates() -> Set<WorkStatus> {
+        let inclusive = ["including", "include ", "even the", "even if", "as well as", "包括", "包含", "哪怕", "即使"]
+            .compactMap { text.range(of: $0)?.lowerBound }.min()
+        if workspace, let inclusive {
+            let prefix = String(text[..<inclusive])
+            let explicitAll = mentions("全部", "所有", "整个", "全量", "所有的", "每个", "all ", "every ")
+            if explicitAll && (HomeWorkspaceLanguage(prefix).states.isEmpty ||
+                mentions("也包括", "也包含", "也要包括", "也要包含", "也算", "在内")) { return [] }
+            if HomeWorkspaceLanguage(prefix).workspace && HomeWorkspaceLanguage(prefix).states.isEmpty { return [] }
+        }
+        return states
+    }
+
+    private var states: Set<WorkStatus> {
+        var values = Set<WorkStatus>()
+        if mentions("queue", "backlog", "排队", "队列", "等待运行", "等待执行", "等待开始", "待执行", "尚未开始", "waiting to run") {
+            values.insert(.queued)
+        }
+        let running = text.replacingOccurrences(of: "等待运行", with: "")
+        if ["running", "in progress", "underway", "active tasks", "运行", "进行中", "在跑", "正在执行"].contains(where: running.contains) {
+            values.insert(.running)
+        }
+        if mentions("finished", "completed", "done", "wrapped up", "完成", "结束", "做完") { values.insert(.completed) }
+        if mentions("scheduled", "已安排", "已计划") { values.insert(.scheduled) }
+        if mentions("failed", "failure", "失败", "出错") { values.insert(.failed) }
+        if mentions("canceled", "cancelled", "取消了", "已取消") { values.insert(.cancelled) }
+        if !values.isEmpty && mentions("waiting for me", "waiting for my", "pending approval", "待办", "审批", "等我", "等待我") {
+            values.insert(.waiting)
+        }
+        return values
+    }
+
+    /// Do not strip words from an explicitly named task. These are
+    /// function words only in the unquoted part of a workspace query.
+    static let scopeWords = [
+        "整个工作区", "这个工作区", "当前工作区", "工作区中", "工作区里", "工作区", "所有设备", "全部设备", "各台设备",
+        "各设备", "不同设备", "跨设备", "请问", "麻烦", "帮忙", "烦请", "可否", "能不能", "能否", "可以", "一下", "谢谢",
+        "给我", "为我", "我要看", "我想看", "我想知道", "看下", "查一下", "查看", "查询", "展示", "显示", "列出来", "列出",
+        "列一下", "罗列", "列举", "清单", "列表", "梳理", "概览", "综合", "总览", "统计", "总结", "汇总", "报告", "一份",
+        "包括在内", "也要包括", "也要包含", "包括", "包含", "也算", "在内", "一并", "也要", "每个", "所有", "全部", "全量",
+        "不论状态", "各种状态", "按状态", "进行中的", "仍然", "仍在", "仍", "至今", "到现在", "到目前为止", "已经",
+        "队列中", "队列里", "等待运行", "等待执行", "等待开始", "待执行", "尚未开始", "发出的", "创建", "提交", "下发",
+        "正在排队", "已排入", "我", "把", "将", "并", "及", "与", "或", "也", "中", "里", "下", "全", "吧", "能", "吗"
+    ]
+    static let scopeTokens = Set("""
+        could would may you kindly thanks thank give get fetch find provide return see display list out across
+        entire whole every everything each both all jobs job workspace their full complete overview report
+        including include includes even ones regardless whether well as that have had current far until since
+        also in too yet queue backlog started waiting run for still status all states pending state created
+        originating origin originate originated issued assigned submitted named sent launched summarize summary
+        """.split(whereSeparator: \.isWhitespace).map(String.init))
+
+    private static let pageWords = [
+        "下一页", "下页", "下一批", "下批", "剩下", "剩余", "余下", "其余", "其他", "别的", "继续", "接着", "往下", "还有",
+        "更多", "哪些", "什么", "任务", "结果", "事项", "一页", "再", "列", "请", "的", "吗", "呢", "看", "有", "项"
+    ] + scopeWords
+    private static let pageTokens = Set("""
+        next more else page batch another any others rest continue remaining left results items tasks what which
+        keep going show please the and are there me a of in can do we us is it on
+        """.split(whereSeparator: \.isWhitespace).map(String.init))
+
+    private static func stripped(_ line: String, removing phrases: [String]) -> [String] {
+        var remainder = line
+        if line.contains(where: { !$0.isASCII }) {
+            for phrase in phrases.sorted(by: { $0.count > $1.count }) {
+                remainder = remainder.replacingOccurrences(of: phrase, with: " ")
+            }
+        }
+        return remainder.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter {
+            !pageTokens.contains($0) && !scopeTokens.contains($0)
+        }
+    }
+}

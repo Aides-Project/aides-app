@@ -41,6 +41,10 @@ extension HomeOverviewPage {
             return [zh ? "上次列表的范围或内容有变化。请重新查询，再选择要看的事项。" :
                 "The earlier list changed or can no longer be verified. Run the search again before choosing an item."]
         }
+        if issue == .uncertainFilter {
+            return [zh ? "我无法确认筛选范围。请用引号标出任务名，或只指定状态和设备。" :
+                "I can’t verify the filter. Quote a task title or specify just the status and device."]
+        }
         if issue == .narrow {
             return [zh ? "请先指定要比较或起草的范围。可以提供任务名称或设备，也可以问“还有哪些？”" :
                 "Please narrow the scope by task name or device before comparing or drafting, or ask “What else?”"]
@@ -111,7 +115,7 @@ extension HomeOverviewPage {
                     "I can verify \(total) matches. This page shows \(rows.count).")
             } else {
                 lines.append(zh ? "当前可核实的匹配项共 \(total) 项。" :
-                    "I can verify \(total) matches in the current scope.")
+                    (total == 1 ? "I can verify one match in the current scope." : "I can verify \(total) matches in the current scope."))
             }
         }
         if focus == .change {
