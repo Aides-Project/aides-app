@@ -215,5 +215,21 @@ extension OlderThreadTests {
             return
         }
         #expect(original == change)
+
+        // In the same conversation the user makes a newer decision on
+        // the other device. Old excerpts must not displace its native role.
+        let latest = distance == 28 ? "I decided on silk for the textile museum mobile after all."
+                                    : "鹭岛码头的风铃最终用细铁丝。"
+        let newer = try await chat.reply(latest, peer: true, answer: "Noted.")
+        let (followUp, following) = try await plans(chat, question: ask, old: ids)
+        let snapshot = await chat.service.store.snapshot()
+        for plan in following {
+            #expect(plan.input.history.contains {
+                $0.sourceMessageID == newer.claim.origin && $0.role == .user && $0.text == latest
+            })
+            #expect(!plan.trace.sources.contains { $0.location.id == example.claim.origin })
+            let policy = DispatchPolicy(claim: followUp, model: f.model, plan: plan, registry: chat.registry)
+            try policy.validate(snapshot)
+        }
     }
 }
