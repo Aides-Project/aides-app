@@ -1082,8 +1082,20 @@ extension AgentScaleTests {
         #expect(turn.items.contains { $0.text.contains("WITHDRAWN-V9") })
         #expect((await latest()).agentReceipts(claim.run.id).count == (withReceipt ? 1 : 0))
         let saved = try turn.evidence()
+        // A reply can already have been fitted when the narrower message
+        // arrives. Simply appending it must not expose the original excerpt.
+        let fitted = try turn.plan(.reply, model: f.model)
+        let amend = "Summarize the result in a sentence."
+        try await f.sendFollowUp(to: claim, mode: .steer, amend)
+        let format = try #require((await latest()).context.requests[claim.run.id]?.steering)
+        let formatted = try fitted.incorporating(format, model: f.model)
+        #expect(try formatted.input.reviewableText().contains("WITHDRAWN-V9"))
         try await f.sendFollowUp(to: claim, mode: .steer, "Read Catalog 1 only.")
         let changed = await latest()
+        let narrower = try #require(changed.context.requests[claim.run.id]?.steering)
+        #expect(throws: ApprovalExpired.self) {
+            try fitted.incorporating(narrower, model: f.model)
+        }
         _ = try turn.syncSteering(in: changed)
         #expect(!turn.items.contains { $0.text.contains("WITHDRAWN-V9") })
         let active = try #require(changed.context.requests[claim.run.id])
