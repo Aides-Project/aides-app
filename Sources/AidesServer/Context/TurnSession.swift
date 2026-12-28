@@ -475,8 +475,7 @@ struct ReadConditions: Sendable {
         guard checkPage, let limit = pageLimit(target) else { return false }
         guard let action = operations.first(where: { $0.location == target }) else { return true }
         guard Self.pagedList(action) else { return false }
-        let page = Lookup(op: .read_operation, handle: nil, query: nil, filter: nil, input: .object(["limit": .int(limit)]))
-        return try VerifiedEvidence.Read.key(page, target: target) != read.fingerprint
+        return try !read.isFirstPage(limit: limit)
     }
 
     // Only the built-in storage list has this known first-page contract.
@@ -806,7 +805,7 @@ struct TurnSession: Sendable {
     }
     // A transient fact about a verified local storage page. Never infer
     // that the user's remaining goals, methods or sources are satisfied.
-    private var pageReceipt: (fingerprint: String, count: Int, limit: Int, partial: Bool)?
+    private var pageReceipt: (fingerprint: String, count: Int, limit: Int, partial: Bool, hasNext: Bool)?
     private(set) var completedPageCount: Int?
     private var incompletePageCount: Int?
     private var verifiedPages = Set<SourceLocation>()
@@ -1141,13 +1140,8 @@ struct TurnSession: Sendable {
                   best == nil || total == best?.total,
                   let count = data["items"]?.arrayValue?.count, count > 0, count <= min(total, cap)
             else { return nil }
-            func matches(_ limit: Int) throws -> Bool {
-                let page = Lookup(op: .read_operation, handle: nil, query: nil, filter: nil,
-                                  input: .object(["limit": .int(limit)]))
-                return try Read.key(page, target: target) == read.fingerprint
-            }
             // A shorter collection can also arrive under the requested limit.
-            guard try matches(count) || (count == total && count < cap && matches(cap)) else { return nil }
+            guard try read.isFirstPage(limit: count) || (count == total && count < cap && read.isFirstPage(limit: cap)) else { return nil }
             if count > (best?.count ?? 0) { best = (count, total, index) }
         }
         return best
@@ -1180,7 +1174,6 @@ struct TurnSession: Sendable {
               selection?.record == nil, missingCount == 0,
               let action = try? catalog.operation(target), ReadConditions.pagedList(action),
               !action.mutatingAction, action.effects == "read", !action.privateTurn,
-              action.descriptor["input"]?["properties"]?.objectValue?.count == 1,
               let revision = action.revision, catalog.unambiguous(action),
               conditions?.scope == [target.id] || (conditions?.scope == nil && (action.explicit || catalog.operations.count == 1)),
               conditions?.addressedPage == target && conditions?.requestedPages.count == 1 ||
@@ -2512,7 +2505,8 @@ struct TurnSession: Sendable {
         if local, !empty, !partial, !operation.mutatingAction, ReadConditions.pagedList(operation),
            let limit = input["limit"]?.intValue, let count = value["items"]?.arrayValue?.count,
            count > 0, count <= limit, let total = value["total"]?.intValue, total >= count {
-            pageReceipt = (key, count, limit, total > count)
+            let offset = input["offset"]?.intValue ?? 0
+            pageReceipt = (key, count, limit, offset > 0 || total > count, offset < total - count)
         }
         let text = partial ? excerpt + " [partial result]" : excerpt
         add(.reference, location, operation.title, text, use:operation.dependency, score:50)
@@ -2670,7 +2664,8 @@ struct TurnSession: Sendable {
         }
         return ReadConditions.pagedList(action) && conditions?.rowCeiling == nil &&
             action.descriptor["input"]?["properties"]?["offset"]?["type"] == .string("integer") &&
-            pageReceipt?.partial == true && direct.contains(/\b(?:both|all|every|each|two|remaining) pages?\b|两页|每页|全部页|所有页/)
+            pageReceipt?.fingerprint == checked.last?.fingerprint &&
+            pageReceipt?.hasNext == true && direct.contains(/\b(?:both|all|every|each|two|remaining) pages?\b|两页|每页|全部页|所有页/)
     }
 
     /// The first pass reserves three reads for the planner. Only when the
@@ -2798,9 +2793,7 @@ extension TurnSession {
                       restored.conditions?.needsCount != true else { throw CheckpointError() }
                 if let target = read.target, let count = restored.conditions?.methodPages.selected,
                    ReadConditions.pagedList(try catalog.operation(target)) {
-                    let page = Lookup(op: .read_operation, handle: nil, query: nil, filter: nil,
-                                      input: .object(["limit": .int(count)]))
-                    guard try VerifiedEvidence.Read.key(page, target: target) == read.fingerprint else { throw CheckpointError() }
+                    guard try read.isFirstPage(limit: count) else { throw CheckpointError() }
                 }
                 // Old snapshots could contain a valid list receipt without
                 // the requested procedure. A directory entry, a future read

@@ -27,6 +27,20 @@ struct VerifiedEvidence: Codable, Sendable {
         let points: [Point]
         var automatic = false
 
+        /// The two requests have distinct receipt identities. Both prove a
+        /// plain prefix; a predicate, projection or sort cannot stand in for it.
+        func isFirstPage(limit: Int) throws -> Bool {
+            guard operation == .read_operation, let target else { return false }
+            var fields: [String: CJ] = ["limit": .int(limit)]
+            func matches() throws -> Bool {
+                let lookup = Lookup(op: operation, handle: nil, query: nil, filter: nil, input: .object(fields))
+                return try Self.key(lookup, target: target) == fingerprint
+            }
+            if try matches() { return true }
+            fields["offset"] = .int(0)
+            return try matches()
+        }
+
         // Only normalized parameter digests survive. Never save a filter, user text or a handle.
         static func key(_ op: Lookup, target: SourceLocation?) throws -> String {
             let query = (op.query ?? "").precomposedStringWithCompatibilityMapping
