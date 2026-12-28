@@ -10,6 +10,7 @@ struct EverydayThreadTests {
     enum Story {
         case classTrip, birdCount, ceramics, loan, tasting, ferry
         case canoe, garden, studio, dinner, posters
+        case paint, printer, ferryDock, signal
 
         var turns: [(String, String)] {
             switch self {
@@ -68,6 +69,26 @@ struct EverydayThreadTests {
                 ("There are two spots, one above the café and one inside the station.", "Noted."),
                 ("Only the latter allows tape. Bring clips for the former.", "OK.")
             ]
+            case .paint: [
+                ("观星营地入口的木门准备刷成灰蓝色。", "了解。"),
+                ("改成松绿色。", "好的。"),
+                ("撤回上次修改。", "已撤回。")
+            ]
+            case .printer: [
+                ("The printer for our astronomy book is West Station.", "Noted."),
+                ("Correction, use Hillside instead.", "Understood."),
+                ("Undo the last change.", "OK.")
+            ]
+            case .ferryDock: [
+                ("观星营地的集合地原先定在南河渡口。", "明白。"),
+                ("后来改到东站。", "好。"),
+                ("刚才的修改作废，还是原来的地方。", "收到。")
+            ]
+            case .signal: [
+                ("The entrance sign for the science tent should be silver.", "Thanks."),
+                ("I changed my mind. Use purple.", "Done."),
+                ("Actually, scratch that last change.", "OK.")
+            ]
             }
         }
 
@@ -84,6 +105,10 @@ struct EverydayThreadTests {
             case .studio: "东堤画室练水彩，帮我写个碰面时间地点和工具提醒。"
             case .dinner: "这回靠海小筑的家庭晚餐需要怎么交代忌口和甜点？"
             case .posters: "What should I bring to put up the summer concert posters, and where should I put them?"
+            case .paint: "观星营地入口的木门最后该刷成什么颜色？"
+            case .printer: "Who should print our astronomy book?"
+            case .ferryDock: "观星营地最后在哪里集合？"
+            case .signal: "What color did I finally choose for the entrance sign of the science tent?"
             }
         }
     }
@@ -203,5 +228,12 @@ extension EverydayThreadTests {
         #expect(plan.input.history.contains { $0.sourceMessageID == topic.claim.origin })
         let body = try plan.input.reviewableText()
         #expect(!body.contains("cello") && !body.contains("Tuesday"))
+    }
+}
+
+extension EverydayThreadTests {
+    @Test(arguments: [Story.paint, .printer, .ferryDock, .signal])
+    func rollbackInsideTheRecentWindow(_ story: Story) async throws {
+        try await consecutiveFactsStayWithTheirSpeakers(28, story)
     }
 }
