@@ -16,10 +16,32 @@ private extension HomeOverviewQuery {
     }
 }
 
+/// Snapshot-local only. The version covers exactly the offered IDs and
+/// names, never invisible device metadata or task authorization records.
+struct HomeCorrectionDevices {
+    let devices: [HomeScopeCorrection.Device]
+    let version: String?
+
+    init(in state: ServerState) {
+        // Use the same visible aliases as homeTurn. Neither a revoked board
+        // entry nor a collision after normalization can be used as a choice.
+        let candidates = state.app.devices.compactMap { row -> HomeScopeCorrection.Device? in
+            guard (try? state.requirePairedDevice(row.id)) != nil, let name = state.homeOverviewDeviceName(row.id),
+                  !HomeOverviewQuery.key(name).isEmpty else { return nil }
+            return .init(id: row.id, name: name)
+        }
+        let byName = Dictionary(grouping: candidates) { HomeOverviewQuery.key($0.name) }
+        let unique = candidates.filter { byName[HomeOverviewQuery.key($0.name)]?.count == 1 }
+        devices = unique
+        version = unique.isEmpty ? nil : (try? TaskBasis.fingerprint(unique))
+    }
+}
+
 extension ServerState {
     /// Called only for a conversation that passed the ordinary live history
     /// and source checks. Pending questions never authorize a task lookup.
-    func homeScopeCorrection(_ record: HomeAgentLedger.Conversation, caller: UUID) -> HomeScopeCorrection? {
+    func homeScopeCorrection(_ record: HomeAgentLedger.Conversation, caller: UUID,
+                             choices: inout HomeCorrectionDevices?) -> HomeScopeCorrection? {
         let conversation = record.value
         guard record.owner == caller, !conversation.archived, conversation.itemID == nil,
               conversation.itemVersion == nil, record.pendingOrigin == nil,
@@ -39,20 +61,14 @@ extension ServerState {
         if let title {
             guard HomeOverviewTask.label(title) == title, !title.contains("」"), !title.contains("”") else { return nil }
         }
-        // Use the same visible aliases as homeTurn. Neither a revoked board
-        // entry nor a collision after normalization can be used as a choice.
-        let candidates = app.devices.compactMap { row -> HomeScopeCorrection.Device? in
-            guard (try? requirePairedDevice(row.id)) != nil, let name = homeOverviewDeviceName(row.id),
-                  !HomeOverviewQuery.key(name).isEmpty else { return nil }
-            return .init(id: row.id, name: name)
-        }
-        let byName = Dictionary(grouping: candidates) { HomeOverviewQuery.key($0.name) }
-        let unique = candidates.filter { byName[HomeOverviewQuery.key($0.name)]?.count == 1 }
-        guard !unique.isEmpty else { return nil }
-        let initial = HomeScopeCorrection.Edit(revision: app.revision, turn: conversation.turns.count - 1,
+        if choices == nil { choices = HomeCorrectionDevices(in: self) }
+        guard let choices, let version = choices.version else { return nil }
+        var initial = HomeScopeCorrection.Edit(revision: app.revision, turn: conversation.turns.count - 1,
             origin: missing.role == .origin ? .pending : .unrestricted,
             target: missing.role == .target ? .pending : .unrestricted)
-        return HomeScopeCorrection(title: title, statuses: Array(missing.base.statuses), devices: unique, initial: initial)
+        initial.devicesVersion = version
+        return HomeScopeCorrection(title: title, statuses: Array(missing.base.statuses),
+                                   devices: choices.devices, initial: initial)
     }
 
     /// Execute entirely in the existing Home write transaction. The original
@@ -63,7 +79,7 @@ extension ServerState {
               action.settings == nil, action.until == nil else { throw Abort(.badRequest) }
         try Task.checkCancellation()
         let current = max(now, .now)
-        guard action.workspaceID == workspaceID, edit.revision == app.revision,
+        guard action.workspaceID == workspaceID, edit.revision == app.revision, edit.devicesVersion != nil,
               let offered = try homeSnapshot(for: device, now: current, conversationID: id).scopeCorrections?[id],
               let question = offered.question(for: edit, chinese: action.language?.lowercased().hasPrefix("zh") == true)
         else { throw Abort(.conflict) }

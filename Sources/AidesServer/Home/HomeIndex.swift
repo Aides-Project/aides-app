@@ -336,6 +336,7 @@ extension ServerState {
         let visible = Set(result.items.map(\.version))
         let visibleTasks = Set(result.items.compactMap(\.taskID))
         var cache: [UUID: HomeOverviewTask] = [:]
+        var choices: HomeCorrectionDevices?
         var corrections: [UUID: HomeScopeCorrection] = [:]
         result.conversations = ledger.conversations.compactMap { record in
             guard record.owner == device, conversationID == nil || record.value.id == conversationID,
@@ -344,7 +345,8 @@ extension ServerState {
             guard let current = homeOverviewHistory(record, now: now, cache: &cache),
                   current.values.allSatisfy({ $0.status != .waiting || visibleTasks.contains($0.reference.taskID) })
             else { return nil }
-            if record.pendingLookup != nil, let edit = homeScopeCorrection(record, caller: device) {
+            if record.pendingLookup != nil,
+               let edit = homeScopeCorrection(record, caller: device, choices: &choices) {
                 corrections[record.value.id] = edit
             }
             return record.projecting(current)
