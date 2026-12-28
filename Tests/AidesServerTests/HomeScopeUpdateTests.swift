@@ -5,6 +5,25 @@ import Testing
 @testable import AidesServer
 
 struct HomeScopeUpdateTests {
+    @Test func aMissingScopeHasNoCandidateToSelect() async throws {
+        let story = """
+        {"id":"clarify","fixture":"tasks","tasks":[{"id":"a","title":"Brief"}],"events":[
+          {"op":"ask","conversation":"a","text":"Only the exceptions","language":"en","inspectPlan":true},
+          {"op":"ask","conversation":"b","text":"刚才清单中的第二项呢？","language":"zh","inspectPlan":true}
+        ]}
+        """
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        for step in steps {
+            let plan = try #require(step.plan)
+            #expect(!plan.permitsGeneration && plan.shown == 0)
+            let conversations = try #require(step.snapshot?.conversations)
+            for turn in conversations.flatMap(\.turns) {
+                #expect(!turn.answer.contains("Choose an item") && !turn.answer.contains("请选择"))
+                #expect(turn.answer.contains("originating device") || turn.answer.contains("发起设备"))
+            }
+        }
+    }
+
     @Test func unknownDeviceIsNotAnUnrelatedPrompt() async throws {
         let story = """
         {"id":"pending","fixture":"tasks","tasks":[

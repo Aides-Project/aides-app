@@ -92,9 +92,13 @@ extension HomeReplyPlan {
             return (facts + reason, false)
         }
         if writing == .compose, page.issue == .narrow {
-            let note = chinese ? "未生成或发送草稿。请补充要写入的结果。" :
-                "No draft was created or sent. Please supply the results to include."
-            return (page.answer(chinese: chinese) + " " + note, false)
+            // A request for delivered results may have no verified page.
+            // Do not invite the user to continue through a nonexistent list.
+            return (chinese ? "我只能核实主页可见的任务状态，缺少各项结果的正文。请贴入要写进草稿的结果，或改为汇总任务状态。未生成或发送草稿。" :
+                "I can check task status in Home, but I don’t have the results to include. Paste those results or ask for a status summary. No draft was created or sent.", false)
+        }
+        if page.focus == .choose, page.issue == nil, !page.receiptOnly, !page.unresolvedDevice {
+            return (clarification, false)
         }
         guard writing != .none, page.completeForModel else {
             return (page.answer(chinese: chinese, interpretation: interpretation), false)
@@ -108,5 +112,43 @@ extension HomeReplyPlan {
                     "The local model is unavailable. No draft was created or sent.", false)
         }
         return ((chinese ? "草稿（未发送）\n" : "Draft (not sent)\n") + text, true)
+    }
+
+    /// Describe the missing input without inventing a choice or claiming
+    /// that a failed lookup identified a valid list. These examples start a
+    /// fresh, authorized search. Pending device replies take their own path.
+    private var clarification: String {
+        let intent = requested.request
+        let query = requested.query
+        let language = intent.language
+        if requested.operation == .receipt || intent.asksForExternalProof {
+            return HomeOverviewPage.receiptGuidance().answer(chinese: chinese)
+        }
+        if query.focus == .change {
+            return chinese ? "要更改哪项任务？请用引号标出任务名，再到原任务或审批确认。" :
+                "Which task should change? Put its title in quotes and confirm in the original task or approval."
+        }
+        if language.negatesStatus || language.unsupportedFilter || intent.subject.ambiguous {
+            return chinese ? "我无法核实这组筛选条件。请限定一种任务状态，或用引号标出一个任务名。" :
+                "I can’t verify those filters. Specify one task status or put one title in quotes."
+        }
+        if language.awaitedActor == .other {
+            return chinese ? "你想查等你处理的任务，还是尚未确认有助手回复的任务？" :
+                "Do you mean tasks waiting for you, or tasks with no confirmed assistant reply?"
+        }
+        if query.deviceRole != nil || intent.amendsOrigin {
+            return chinese ? "要按哪台设备查？请说明它是发起设备，还是安排执行的设备。" :
+                "Which device do you mean? Say whether it started the task or was assigned to run it."
+        }
+        if query.focus == .more || query.requiresList || !query.positions.isEmpty || query.absolutePosition != nil ||
+            language.refersToList || language.exceptionsOnly || requested.target == .population {
+            return chinese ? "我还不能确定你指哪批任务。可以问“列出全部任务”，或按发起设备和状态限定范围。" :
+                "Which tasks should I check? Ask for all tasks, or specify an originating device and status."
+        }
+        if intent.quoted {
+            return chinese ? "这次无法核实该任务。请修改条件，或到原对话核对。" :
+                "I couldn’t verify that task. Try different filters or check the original chat."
+        }
+        return page.answer(chinese: chinese)
     }
 }

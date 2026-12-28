@@ -105,7 +105,7 @@ struct HomeOverviewTests {
         let noHit = try await ask("What is the status of “Not in the workspace”?", f)
         #expect(noHit.tasks == nil && !noHit.answer.contains("Alpha"))
         let ambiguous = try await ask("可以", f, language: "zh")
-        #expect(ambiguous.answer.contains("选择"))
+        #expect(ambiguous.tasks == nil && ambiguous.answer.contains("任务名") && ambiguous.answer.contains("原任务"))
         #expect(await f.service.store.snapshot().runs.allSatisfy { $0.status == .waiting })
     }
 

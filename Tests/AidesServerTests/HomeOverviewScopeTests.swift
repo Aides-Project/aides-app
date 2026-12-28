@@ -143,6 +143,12 @@ struct HomeOverviewScopeTests {
             #expect(!broad.supportsGeneration && broad.page.totalMatches == 17)
             let missing = try plan("Draft an update on the task “No such parcel”", in: state, by: f.owner, id: UUID())
             #expect(!missing.supportsGeneration && !missing.answer(interpretation: "fiction").isDraft)
+            for chinese in [true, false] {
+                let answer = missing.page.answer(chinese: chinese)
+                #expect(answer.contains(chinese ? "原对话" : "original chat"))
+                #expect(!answer.contains(chinese ? "提供任务名" : "title in quotes"))
+                #expect(!answer.contains(chinese ? "仅统计" : "Home only counts"))
+            }
         }
     }
 
@@ -260,6 +266,11 @@ struct HomeOverviewScopeTests {
                      "由 Birch 提交的三项任务，助手都回答了吗？还有哪些例外？"] {
             let result = try plan(text, in: state, by: f.owner, id: id)
             #expect(result.page.totalMatches == 3 && result.page.replyCount == 0, "\(text)")
+            for zh in [true, false] {
+                let opening = result.page.answer(chinese: zh).prefix { $0 != "\n" }
+                #expect(opening.contains("Birch") && opening.contains("3"))
+                #expect(result.page.lines(chinese: zh, forModel: true).isEmpty)
+            }
             #expect(result.tasks.count == 3 && !result.supportsGeneration)
         }
         for text in ["Do all four tasks from Birch have answers?", "Have all tasks from Birch Bay received replies?",

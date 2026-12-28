@@ -33,6 +33,8 @@ extension HomeAgentDesktopTests {
         defer { args.setVolatileDomain(old, forName: UserDefaults.argumentDomain) }
         try await DesktopLocalization.$shared.withValue(localization) {
             for sample in Sample.allCases {
+                let replay = ProcessInfo.processInfo.environment["AIDES_HOME_WINDOW_REPLAY"] != nil
+                guard replay == sample.usesReplay else { continue }
                 let language: AppLanguage = sample.english ? .english : .simplifiedChinese
                 var domain = old
                 domain["aides.language"] = language.rawValue
@@ -180,10 +182,12 @@ extension HomeAgentDesktopTests {
         case offline, withdrawn, cited, dependency, queue, editing, history, historyChinese, many, interrupted
         case compactKeyboard, queuedMessage, compactQueuedMessage
         case updatedTask, compactTrimmed, trimmed
+        case scopeChinese, scopeEnglish, deviceChinese, deviceEnglish
+        var usesReplay: Bool { [.scopeChinese, .scopeEnglish, .deviceChinese, .deviceEnglish].contains(self) }
         var settingsPane: Bool { self == .settings || self == .settingsEnglish }
-        var english: Bool { compact && self != .compact || [.englishDark, .noModel, .off, .later, .editing, .history, .dependency, .settingsEnglish].contains(self) }
-        var dark: Bool { [.englishDark, .compactEnglish, .quiet, .details, .later, .withdrawn, .history, .queue, .settingsEnglish, .compactWithdrawn, .compactKeyboard].contains(self) }
-        var compact: Bool { [.compact, .compactEnglish, .compactInterrupted, .compactWithdrawn, .compactUpdatedTask, .compactKeyboard, .compactQueuedMessage, .compactTrimmed].contains(self) }
+        var english: Bool { compact && self != .compact && self != .scopeChinese && self != .deviceChinese || [.englishDark, .noModel, .off, .later, .editing, .history, .dependency, .settingsEnglish].contains(self) }
+        var dark: Bool { [.scopeEnglish, .deviceEnglish, .englishDark, .compactEnglish, .quiet, .details, .later, .withdrawn, .history, .queue, .settingsEnglish, .compactWithdrawn, .compactKeyboard].contains(self) }
+        var compact: Bool { usesReplay || [.compact, .compactEnglish, .compactInterrupted, .compactWithdrawn, .compactUpdatedTask, .compactKeyboard, .compactQueuedMessage, .compactTrimmed].contains(self) }
         var sourceWithdrawn: Bool { self == .withdrawn || self == .compactWithdrawn }
         var theme: DesktopTheme {
             switch self {
@@ -201,7 +205,7 @@ extension HomeAgentDesktopTests {
         let model = ModelProfile(name: "Workspace MLX", kind: .mlx, endpoint: "", model: "test", downloadAvailable: true)
         let reading = HomeAgentReading()
         var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 8)
-        if sample.settingsPane {
+        if sample.settingsPane || sample.usesReplay {
             let studio = PairedDevice(name: "Studio")
             let laptop = PairedDevice(name: "MacBook")
             workspace.previewConnection(.init(mode: .remote("https://home.example.invalid")))
@@ -217,7 +221,7 @@ extension HomeAgentDesktopTests {
             workspace.state.areas = [area]
             workspace.state.chats = [home, chat]
         }
-        if sample != .noModel && sample != .settingsEnglish {
+        if sample != .noModel && sample != .settingsEnglish && !sample.usesReplay {
             workspace.state.models = [model]
             snapshot.settings.modelID = model.id
             snapshot.modelAvailable = true
@@ -237,6 +241,25 @@ extension HomeAgentDesktopTests {
         waiting.isRead = true
         snapshot.items = [linked, grouped, waiting]
         switch sample {
+        case .scopeChinese, .scopeEnglish, .deviceChinese, .deviceEnglish:
+            // Keep the synthetic host's turn verbatim. Translate its one
+            // citation to the isolated preview's existing source identity.
+            let url = directory.appending(path: sample.rawValue + ".json")
+            var turn = try JSONDecoder().decode(HomeAgentConversation.Turn.self, from: Data(contentsOf: url))
+            let coverage = sample == .scopeChinese || sample == .scopeEnglish
+            try #require((turn.tasks?.count ?? 0) == (coverage ? 1 : 0))
+            if let source = turn.tasks?.first {
+                let message = Message(chat.title, role: .user)
+                workspace.state.chats[1].messages = [message]
+                let task = RunSummary(title: message.text, chatID: chat.id, inputMessageID: message.id)
+                workspace.state.tasks = [task]
+                turn.tasks = [.init(chatID: chat.id, taskID: task.id, messageID: message.id, version: source.version)]
+            }
+            var thread = HomeAgentConversation()
+            thread.turns = [turn]
+            snapshot.conversations = [thread]
+            snapshot.items = []
+            reading.select(thread)
         case .quiet: snapshot.items = []
         case .paused, .settingsEnglish:
             snapshot.items = []

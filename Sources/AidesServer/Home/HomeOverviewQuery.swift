@@ -458,6 +458,9 @@ struct HomeOverviewPage: Sendable {
     var relation: HomeOverviewQuery.Relation?
     var attentionQuery: HomeAttentionQuery?
     var deviceRole: HomeOverviewQuery.DeviceRole?
+    // Set only while scanning rows authorized for this caller, before a
+    // coverage check omits the answered rows. Never echo a proposed alias.
+    var verifiedOrigin: String?
     var unresolvedDevice = false
     var pendingOrigin: HomeOverviewAnchor?
     var pendingLookup: Int?

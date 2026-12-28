@@ -150,6 +150,7 @@ struct HomeOverviewScan {
             let related = item.flatMap { state.homeAgent?.entries[$0.version]?.hold?.related } ?? []
             page.scopeEpochs.merge(state.homeSourceEpochs([task] + related)) { _, latest in latest }
         }
+        if keys.isEmpty, page.deviceRole == .origin { page.verifiedOrigin = row.task?.origin }
         if page.origins != nil {
             if let name = row.task?.origin, let task = reference?.taskID, let id = state.context.requests[task]?.deviceID,
                (originIDs[name] == nil || originIDs[name] == id), (originIDs[name] != nil || originIDs.count < HomeOverviewPage.limit) {
