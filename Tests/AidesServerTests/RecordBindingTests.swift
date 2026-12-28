@@ -167,6 +167,33 @@ struct RecordBindingTests {
         #expect((await store.snapshot()).agentReceipts(claim.run.id).isEmpty)
     }
 
+    @Test
+    func constraintsCannotDisappearOutsideTheSupportedShape() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let ordinary = "Read the first two rows of Harbor Index."
+        let (seed, _) = try await prepare(f, ordinary)
+        let ops = seed.catalog.operations
+        let list = try #require(ops.first { $0.component == "Harbor Index" })
+        let page: CJ = .object(["limit": .int(2)])
+        for text in ["In Harbor Index, which title belongs to Q74?",
+                     "Harbor Index 中，Q74 对应的标题是什么？",
+                     "Show records in Harbor Index whose hue is green.",
+                     "Read Harbor Index where hue != green."] {
+            let rule = ReadConditions(text, operations: ops)
+            #expect(rule.recordRestriction != nil)
+            #expect(!rule.permitsPage(list, input: page))
+        }
+        for text in [ordinary, "Read the first two rows of Harbor Index. Include the title and hue.",
+                     "在 Harbor Index 里，查看前两条记录，给出标题。"] {
+            let rule = ReadConditions(text, operations: ops)
+            #expect(rule.recordRestriction == nil && rule.permitsPage(list, input: page))
+        }
+        let exact = ReadConditions("Check record ID Q74 in Harbor Index.", operations: ops)
+        let selection: CJ = .object(["ids": .array([.string("Q74")]), "offset": .int(1), "limit": .int(2)])
+        #expect(!exact.permitsPage(list, input: selection))
+    }
+
     @Test(arguments: ["Change the ID from Q17 to Q74.", "编号从 Q17 改成 Q74。"])
     func replacementUsesTheSameOperation(_ update: String) async throws {
         let f = try await OperationFixture()
