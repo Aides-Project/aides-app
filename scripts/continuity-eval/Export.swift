@@ -200,7 +200,7 @@ struct OfflineContinuityExport {
                             try #require(frames.count == trims + 1)
                             let initial = FittedInput.Initial(session, policy: policy, state: state, transcript: messages)
                             samples.append(try TurnTrace(initial, frames: frames, model: model, small: profile,
-                                policy: policy, pin: pin, state: state, offsets: offsets))
+                                history: session.history, policy: policy, pin: pin, state: state, offsets: offsets))
                         }
                         #else
                         func source(_ id: UUID?, _ text: String, _ position: String) -> Source {

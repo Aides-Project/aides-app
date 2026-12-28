@@ -145,6 +145,7 @@ python3 -B "$DRIVER/run.py" export --repo "$PKG" --lock "$LOCK" --jobs 2 \
 `turnTrace` 按输入顺序每题一行。例中应有 5 轮、1 轮，首题可检查 8192 转 4096 的删减，次题可检查附件标志与受限回放。每轮 `turn` 从 1 开始，`user`、`assistant` 对应零起始消息位置 `2*(turn-1)` 与下一位。入口先核对回复归属。所有标记均来自合成回放，未判定某句是否构成有效约束。
 
 - `indexed` 只表示本轮允许进入历史索引，`restrictedPair` 仍可能允许受限本机回放。`notIndexed` 不推断原因。另记 `excludesHistory`、`excluded`、`attachment`、`restrictedReply` 与上文各候选阶段。
+- `originalBytes` 仅统计本轮两段原文的 UTF-8 总字节数。计数不包含角色模板。对准备完成的消息，`outsideKeyRange` 表示落在当前编号所指片段之外，`beforeRecentGap` 表示位于近期缺口的另一侧。两个标记只解释来源所在的位置，不把所有未入选都归因为容量不足。
 - `messageGroupPriority` 按首次拟合中实际存在的消息组记录证据、较低、普通、未出现或未知。`decisionGroup` 标出须同时保留的来源，`priorityReference` 单列引用优先级。读取不到引用优先标记时 `referencePriorityObserved` 为假。
 - `initialMessage`、`initialReference` 和对应的 `small…` 分开表示消息与摘录。`ChangedReference` 后缀表示至少一处摘录与原话不同。首次拟合内部步骤不可见，`initialFitSteps` 固定为 `unobserved`。之后每次实际裁剪记录在 `trims`，其中数组为消息位置。同一步移除消息又新增对应引用时，原话可能仍以摘录保留。没有历史差异的步骤也记账。Cost 是主机估算值，Bytes 是实发格式的估算字节。末步 `afterCost` 应等于 `smallCost` 且不超过 `smallLimit`。没有真实分词或推理。
 

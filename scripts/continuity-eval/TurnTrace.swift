@@ -33,7 +33,7 @@ private struct TurnTrace: Encodable {
         let removedMessages, removedReferences, addedReferences: [Int]
     }
     struct Turn: Encodable {
-        let turn: Int
+        let turn, originalBytes: Int
         let user, assistant: [String]
         let messageGroupPriority: String
     }
@@ -44,7 +44,8 @@ private struct TurnTrace: Encodable {
     let trims: [Trim]
 
     init(_ start: FittedInput.Initial, frames: [Frame], model: ModelProfile, small: ModelProfile,
-         policy: DispatchPolicy, pin: ContextRequest, state: ServerState, offsets: [UUID: Int]) throws {
+         history: ChatHistory, policy: DispatchPolicy, pin: ContextRequest, state: ServerState,
+         offsets: [UUID: Int]) throws {
         let first = try #require(frames.first)
         let last = try #require(frames.last)
         initialWindow = model.contextLength ?? 65536
@@ -80,6 +81,15 @@ private struct TurnTrace: Encodable {
         mark("recent", start.recent.compactMap { offsets[$0] })
         mark("earlier", start.earlier.compactMap { offsets[$0] })
         mark("prepared", start.prepared.compactMap { offsets[$0] })
+        if let key = history.keyed {
+            mark("outsideKeyRange", start.prepared.compactMap { id -> Int? in
+                guard let position = history.order[id], !key.range.contains(position) else { return nil }
+                return offsets[id]
+            })
+        }
+        if let count = history.recentSinceGap, !s.queryHistorical {
+            mark("beforeRecentGap", start.prepared.dropLast(count).compactMap { offsets[$0] })
+        }
         mark("ranked", s.rank.map(\.offset))
         mark("required", s.rank.filter(\.required).map(\.offset))
         mark("task", s.taskTurns)
@@ -109,7 +119,8 @@ private struct TurnTrace: Encodable {
                 if high.contains(i) || (first.messages.contains(i + 1) && high.contains(i + 1)) { priority = "evidence" }
                 else { priority = low.contains(i) ? "lower" : "ordinary" }
             } else { priority = "unknown" }
-            return Turn(turn: i / 2 + 1, user: flags[i], assistant: flags[i + 1], messageGroupPriority: priority)
+            return Turn(turn: i / 2 + 1, originalBytes: user.text.utf8.count + reply.text.utf8.count,
+                        user: flags[i], assistant: flags[i + 1], messageGroupPriority: priority)
         }
     }
 }
