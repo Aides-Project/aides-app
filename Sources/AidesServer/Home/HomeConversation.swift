@@ -79,6 +79,7 @@ struct HomeReplyPlan: Sendable {
         guard current.settingsVersion == settingsVersion, current.draft == draft, current.conversation == conversation,
               current.model?.id == model?.id, current.model?.model == model?.model,
               current.page.focus == page.focus, current.page.hasMore == page.hasMore,
+              current.page.rows.map({ $0.task?.authorization }) == page.rows.map({ $0.task?.authorization }),
               current.items == items, current.tasks == tasks else {
             throw Abort(.conflict, reason: "The workspace changed. Check Home before continuing.")
         }
