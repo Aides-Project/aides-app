@@ -53,6 +53,20 @@ struct HomeWorkspaceLanguageTests {
         }
     }
 
+    @Test func apostrophesAndIncompleteTitlesCannotTurnASpecificSearchIntoABroadList() {
+        let short = HomeOverviewQuery("What's the status of task 'A'?")
+        #expect(short.focus == .progress && short.matches(["A"], origin: nil))
+        #expect(!short.matches(["AA"], origin: nil))
+        let embedded = HomeOverviewQuery("Which tasks are named 'O'Neill'?")
+        #expect(embedded.terms == ["O'Neill"] && embedded.focus == .progress)
+        for question in ["Compare tasks 'A' and 'B'", "列出名为“鹿的任务", "Which tasks are called ''?"] {
+            #expect(HomeOverviewQuery(question).focus == .choose)
+        }
+        #expect(HomeOverviewQuery("请替我列出已完成的任务").focus == .progress)
+        #expect(HomeOverviewQuery("请替我批准这个任务").focus == .change)
+        #expect(HomeOverviewQuery("List every task, including items waiting for approval").focus == .progress)
+    }
+
     @Test func noUnanchoredPageOrUnknownScopeMayGenerateOrClaimTheListIsExhausted() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
