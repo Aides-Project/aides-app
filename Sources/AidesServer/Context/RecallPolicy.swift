@@ -182,6 +182,9 @@ struct LookupIntent {
     func excludes(_ name: String) -> Bool {
         excluded.contains { denied in
             denied == name || name.hasSuffix(" " + denied) ||
+                // In long text "A.txt.Next" can also be the end of a
+                // sentence without a space. Never grant through that doubt.
+                (unparsedTitle && denied.hasPrefix(name + ".")) ||
                 (denied.hasSuffix(name) && denied.dropLast(name.count).last?.isASCII == false)
         }
     }
@@ -332,7 +335,7 @@ enum RecallPolicy: String, Codable, Sendable {
     static func direct(_ text: String, preservingNames: Bool = false, quoteMarker: String? = nil) -> String {
         let quotes = quotePattern
         guard preservingNames, text.contains(".") else {
-            return text.replacingOccurrences(of:quotes,with:" ",options:.regularExpression)
+            return text.replacingOccurrences(of:quotes,with:quoteMarker ?? " ",options:.regularExpression)
         }
         // Only an entire single filename can survive a quotation. A quoted
         // sentence mentioning a file is never an instruction to open it.
@@ -424,7 +427,10 @@ enum RecallPolicy: String, Codable, Sendable {
             conversation + #"(?:都|全部|一律)?\s*"# + negative + action
         // Scope belongs to a direct positive clause. "Do not only use
         // the attachment" is a comparison, not a restriction.
-        let affirmative = direct.replacingOccurrences(
+        // Keep the object position in "Ignore <quotation>. Only use …".
+        // Removing it entirely makes "ignore" negate the next instruction.
+        let objects = direct == text ? direct : Self.direct(text, quoteMarker:"\u{FFFC}")
+        let affirmative = objects.replacingOccurrences(
             of:veto + #"\s*(?:仅仅|仅|只|\#(Self.limitAnswer)|(?:use |read |look at )?(?:only|just))"#,
             with:" ",options:[.regularExpression,.caseInsensitive])
             .replacingOccurrences(of:LookupIntent.listHeader + "[:：]",with:"",options:[.regularExpression,.caseInsensitive])
@@ -465,7 +471,7 @@ enum LookupScope: String, Codable, Sendable {
     }
 
     init(_ original: String, limitedToNames: Bool = false, selectedMethod: Bool = false, selectedOnly: Bool = false,
-         timeLimitedMaterial: Bool = false, hasMaterial: Bool = false) {
+         timeLimitedMaterial: Bool = false, hasMaterial: Bool = false, attachmentsOnly: Bool = false) {
         let direct = RecallPolicy.direct(original)
         let text = direct.lowercased()
         let veto = #"(?:禁[止用]|不(?:允许|要|可|准|得|使用|用|调用|必|希望|需要|是让)|没有让|请勿|(?<!分)别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
@@ -549,10 +555,13 @@ enum LookupScope: String, Codable, Sendable {
                 if !has(object,#"记忆|\b(?:memory|memories|notes?)\b"#),
                    has(object,lookup) || (has(object,assets) && has(object,#"其他|其它|别的|\bother\b"#)) ||
                     has(object,#"资料|记录|聊天|\b(?:find|chats?|conversations?|records?)\b"#) { vetoedSource = true }
+                let other = (limitedToNames || hasMaterial) && has(object,#"其他|其它|别的|\bother\b"#)
+                let library = attachmentsOnly && has(object,#"资料库|知识库|\blibrary\b"#) && !has(object,copies)
                 if has(object,assets) && (has(object,lookup) || has(object,use) || object.hasPrefix("去")) &&
-                    !(limitedToNames && has(object,#"其他|其它|别的|\bother\b"#)) {
+                    !other && !library {
                     files = true
                 }
+                if other || library { vetoedSource = true }
                 if has(object,lookup) && has(object,#"(?:任何(?:东西)?|\banything\b)"#) { toolsOff = true }
             } else if has(clause,lookup) || (has(clause,use) && has(clause,"(?:\(assets)|\(method)|\(tools))")) {
                 read = true

@@ -210,7 +210,8 @@ extension ContextRequest {
             (intent.conflictingNames || !intent.filenames.isEmpty)
         var lookup = LookupScope(instruction, limitedToNames:literal,
                                  selectedMethod:selection?.skill != nil, selectedOnly:selection?.selectedOnly == true,
-                                 timeLimitedMaterial:temporary != nil, hasMaterial:supplied)
+                                 timeLimitedMaterial:temporary != nil, hasMaterial:supplied,
+                                 attachmentsOnly:attached && copies.isEmpty && selection?.workspaceSources?.isEmpty != false)
         if !intent.excluded.isEmpty || intent.unparsedTitle {
             // Required material cannot be silently removed. A provider
             // approval never overrides the user's current exclusion.
