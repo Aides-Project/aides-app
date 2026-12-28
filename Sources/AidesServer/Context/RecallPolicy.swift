@@ -209,7 +209,7 @@ struct LookupIntent {
     /// scan masks that punctuation along with the quoted command. Recover
     /// only a complete new read outside the quotation, never its contents.
     private func independentRead(in text: String, quotes: [Range<String.Index>]) -> String? {
-        guard supplied, !documents, !methods, !requestsSource, let first = quotes.first, let last = quotes.last,
+        guard !documents, !methods, !requestsSource, let first = quotes.first, let last = quotes.last,
               quotes.count <= 2, quotes.allSatisfy({ "“‘「『《\"'".contains(text[$0.lowerBound]) })
         else { return nil }
         let before = text[..<first.lowerBound].trimmingCharacters(in:.whitespacesAndNewlines)
@@ -217,6 +217,17 @@ struct LookupIntent {
         let stop = CharacterSet(charactersIn:"。.;；").union(.whitespacesAndNewlines)
         let outside = tail.trimmingCharacters(in:stop)
         guard !outside.isEmpty else { return nil }
+        if !supplied {
+            // A neutral title may precede a first-person request. Do not
+            // promote a reported request, example or text to be edited.
+            guard quotes.count == 1,
+                  let label = outside.range(of:#"(?:^|[。.;；])\s*(?:我的请求|my request)[:：]\s*"#,options:.regularExpression)
+            else { return nil }
+            let frame = (before + " " + String(outside[..<label.lowerBound])).trimmingCharacters(in:.whitespacesAndNewlines)
+            guard frame.isEmpty || frame.wholeMatch(of:/(?:the )?(?:heading|title|quote) (?:was|is)|(?:只是|是)(?:引文|标题)/) != nil
+            else { return nil }
+            return String(outside[label.upperBound...])
+        }
         // A colon followed by unquoted source text is not a closed list.
         let sentenceEnd = text[last].dropLast().last.map { "。.!！？?".contains($0) } == true
         guard sentenceEnd || tail.first.map({ "。.;；".contains($0) }) == true,
