@@ -294,7 +294,7 @@ struct HomeWorkspaceLanguage {
     }
 
     static let exclusions = [
-        "排除", "不包括", "不包含", "不含", "除去", "不算", "除了", "不想看", "不要列", "别列", "不显示",
+        "排除", "不包括", "不包含", "不含", "除去", "不算", "除了", "不想看", "不要列", "别列", "不要看", "别看", "不显示",
         "except ", "excluding ", "exclude ", "other than", "without ", "omit ", "not including", "去掉", "移除"
     ]
 

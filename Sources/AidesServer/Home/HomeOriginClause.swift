@@ -223,7 +223,7 @@ extension HomeOriginClause {
         } else if hasOrigin { return .invalid }
         predicate = predicate.replacing(/^(?:check\s+|核对|查一下|查看|改(?:查|看|为))|\binstead\b/, with: " ")
             .replacing(/并且|且|其中|任务里|那一项|这一项|哪一项|反过来|重新|安排/, with: " ")
-        guard HomeListIntent.containsOnlyPredicates(predicate) else { return .invalid }
+        guard HomeListIntent.containsOnlyPredicates(HomeWorkspaceLanguage(predicate).withoutListReferences) else { return .invalid }
         return .resolved(source, id)
     }
 }

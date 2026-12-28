@@ -37,6 +37,103 @@ struct HomeFilterContinuityTests {
         }
     }
 
+    // A negative predicate and a positive predicate can temporarily
+    // describe an empty set. Clearing only the negative must expose the
+    // specific positive intersection, not the old list or the workspace.
+    private func zero(_ steps: [HomeReplay.Step], at indices: [Int], for query: String) throws {
+        for i in indices {
+            let plan = try #require(steps[i].plan)
+            #expect(!plan.permitsGeneration && plan.totalMatches == 0 && plan.shown == 0 && !plan.hasMore,
+                    "\(query) step \(i), total \(plan.totalMatches ?? -1), \(plan.clarification?.rawValue ?? "-")")
+            #expect(steps[i].snapshot?.conversations.first?.turns.last?.tasks?.isEmpty != false)
+        }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func aStatusIntersectionKeepsThePriorOriginAndTarget(_ chinese: Bool, _ explicit: Bool) async throws {
+        let only = chinese ? (explicit ? "这批任务只看失败的。" : "只看失败的任务。") :
+            (explicit ? "Of those tasks, show only the failed ones." : "Only failed tasks.")
+        let steps = try await story(["List all tasks", "Only from Studio", "Target device MacBook",
+            chinese ? "排除失败的任务。" : "Exclude failed tasks.", only, "", "How many in total?",
+            "Show the next page", chinese ? "解除排除条件。" : "Remove the exclusion.",
+            "Change the status filter to queued.", "", "How many in total?"])
+        try check(steps[2], ["Orchid", "Robin"], "two roles")
+        try check(steps[3], ["Robin"], "exclude failed")
+        try zero(steps, at: [4, 6, 7], for: only)
+        try check(steps[8], ["Orchid"], "release exception after \(only)")
+        try check(steps[9], ["Robin"], "change state while retaining roles")
+        #expect(steps[11].plan?.totalMatches == 1)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func aTargetIntersectionAfterPagingDoesNotStartOver(_ chinese: Bool, _ explicit: Bool) async throws {
+        let only = chinese ? (explicit ? "这批任务只看分配给 MacBook 的。" : "只看分配给 MacBook 的任务。") :
+            (explicit ? "Of those tasks, show only those assigned to MacBook." : "Only tasks assigned to MacBook.")
+        let steps = try await story(["List failed tasks from Studio",
+            chinese ? "分配给 MacBook 的除外。" : "Except those assigned to MacBook.", "", "Show the next page",
+            only, "", "How many in total?", "Show the next page", "Remove the exclusion.",
+            "Drop the target filter.", "", "Show the next page"], extra: HomeOverviewPage.limit)
+        let total = HomeOverviewPage.limit + 1
+        #expect(steps[1].plan?.totalMatches == total && steps[1].plan?.hasMore == true)
+        #expect(steps[3].plan?.totalMatches == total && steps[3].plan?.shown == 1 && steps[3].plan?.continuation == true)
+        try zero(steps, at: [4, 6, 7], for: only)
+        try check(steps[8], ["Orchid"], "release exception after \(only)")
+        #expect(steps[9].plan?.totalMatches == total + 1 && steps[9].plan?.hasMore == true)
+        #expect(steps[11].plan?.totalMatches == total + 1 && steps[11].plan?.shown == 2 && steps[11].plan?.continuation == true)
+    }
+
+    @Test(arguments: [false, true])
+    func anExplicitSubsetCannotReplaceTheAlreadyBoundRole(_ chinese: Bool) async throws {
+        let subset = chinese ? "这批任务只看分配给 Studio 的。" : "Of those tasks, show only those assigned to Studio."
+        let steps = try await story(["List failed tasks from Studio assigned to MacBook", subset, "",
+                                     "How many in total?", "Show the next page"])
+        try check(steps[0], ["Orchid"], "original target")
+        for i in [1, 3, 4] {
+            let plan = try #require(steps[i].plan)
+            // A conjunction of two different positive targets has no
+            // representable selector. A safe clarification is acceptable.
+            #expect(!plan.permitsGeneration && plan.shown == 0 && (plan.totalMatches ?? 0) == 0,
+                    "\(subset) step \(i), total \(plan.totalMatches ?? -1)")
+            #expect(steps[i].snapshot?.conversations.first?.turns.last?.tasks?.isEmpty != false)
+        }
+    }
+
+    @Test(arguments: ["Only tasks from Studio.", "只看由 Studio 发起的任务。"])
+    func originDifferenceAlsoKeepsTheTargetAndState(_ only: String) async throws {
+        let steps = try await story(["List failed tasks assigned to Studio", "Exclude tasks from Studio.",
+                                     only, "", "How many in total?", "Remove the exclusion.", "The origin is MacBook."])
+        try check(steps[0], ["Jasper", "Laurel"], "original")
+        try check(steps[1], ["Laurel"], "difference")
+        try zero(steps, at: [2, 4], for: only)
+        try check(steps[5], ["Jasper"], "release exception after \(only)")
+        try check(steps[6], ["Laurel"], "replace only origin")
+    }
+
+    @Test(arguments: ["其中目标是 Studio 的。", "其中目标是 Studio 的任务。", "改看目标是 Studio 的。"])
+    func anExplicitRetargetAloneCanLeaveTheOriginalSet(_ edit: String) async throws {
+        // Studio -> MacBook has one failure. MacBook -> MacBook has
+        // none. Both senders have a different failed task on Studio.
+        for (sender, prior, replacement) in [("Studio", ["Orchid"], "Jasper"), ("MacBook", [], "Laurel")] {
+            let initial = "List failed tasks from \(sender) assigned to MacBook"
+            let steps = try await story([initial, edit, "", "How many in total?", "Show the next page"])
+            try check(steps[0], prior, initial)
+            if edit.hasPrefix("改看") {
+                try check(steps[1], [replacement], edit)
+                #expect(steps[3].plan?.totalMatches == 1 && steps[4].plan?.shown == 0)
+            } else {
+                try zero(steps, at: [1, 3, 4], for: initial + edit)
+            }
+        }
+    }
+
+    @Test(arguments: ["排除从 Studio 发起的。", "别看从 Studio 发起的。"])
+    func anOmittedOriginDoesNotBecomeAnAffirmativeSource(_ omit: String) async throws {
+        let steps = try await story(["List failed tasks", omit, "", "How many in total?", "Remove the exclusion."])
+        try check(steps[1], ["Laurel"], omit)
+        #expect(steps[3].plan?.totalMatches == 1)
+        try check(steps[4], ["Orchid", "Jasper", "Laurel"], "remove exclusion after \(omit)")
+    }
+
     @Test(arguments: [false, true])
     func changeOneConditionAtATimeAfterTheLastPage(_ chinese: Bool) async throws {
         let steps = try await story(["List failed tasks from Studio assigned to Studio", "Show the next page", "",

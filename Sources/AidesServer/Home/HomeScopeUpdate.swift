@@ -1,6 +1,13 @@
 import AidesCore
 import Foundation
 
+extension HomeListIntent {
+    var subsetRequest: Bool {
+        language.refersToList || earlierPopulation || restrictsList ||
+            language.text.contains(/其中|之中|里面|\b(?:within|among|of those|of them)\b/)
+    }
+}
+
 /// What part of the previous search, if any, the user is changing.
 /// Only a subset or a page can reuse the previous membership proof.
 /// Changing the source starts a fresh authorized scan of that search.
@@ -13,8 +20,7 @@ enum HomeScopeUpdate {
             self = .removeOrigin
         } else if intent.quoted || intent.wholeWorkspace {
             self = .independent
-        } else if intent.language.refersToList || intent.earlierPopulation ||
-                    intent.language.text.contains(/其中|之中|里面|\b(?:within|among|of those|of them)\b/) {
+        } else if intent.subsetRequest {
             self = .subset
         } else if intent.sourceArgument != nil || intent.originCorrection != nil || intent.localDevice ||
                     query.deviceRole == .origin && intent.language.text.contains(/换|改为|改成|\binstead\b/) {

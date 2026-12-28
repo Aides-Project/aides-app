@@ -251,21 +251,29 @@ extension HomeOverviewPage {
 }
 
 extension HomeTurnIntent {
-    var updatesTarget: Bool {
+    func updatesTarget(inList: Bool = false) -> Bool {
         guard !request.quoted, !request.subject.ambiguous, !request.wholeWorkspace,
-              !request.language.workspace || request.language.refersToList,
+              !request.language.workspace || request.language.refersToList || (inList && request.subsetRequest),
               operation == .progress, !query.replyCheck,
               request.language.states.isEmpty else { return false }
         return request.assignedTarget != nil && request.originClause.name == nil
     }
 
     func addingTarget(to previous: HomeOverviewQuery) -> HomeOverviewQuery? {
-        guard updatesTarget, let id = request.assignedTarget, previous.focus == .progress,
+        guard updatesTarget(inList: true), let id = request.assignedTarget, previous.focus == .progress,
               !previous.replyCheck, !previous.retryAdvice, !query.recent,
               previous.deviceRole != .execution, query.positions.isEmpty,
               query.absolutePosition == nil, !query.currentPage, !query.compare else { return nil }
         var amended = previous
-        amended.assignedTarget = id
+        if request.subsetRequest, let bound = previous.assignedTarget {
+            // Keep the original binding in the cursor. Replay resolves
+            // the second operand again from the target edit itself.
+            guard previous.intersectingTarget == nil || previous.intersectingTarget == id else { return nil }
+            amended.intersectingTarget = id == bound ? nil : id
+        } else {
+            amended.assignedTarget = id
+            amended.intersectingTarget = nil
+        }
         if previous.deviceRole == nil { amended.deviceRole = .target }
         amended.countOnly = query.countOnly
         return amended

@@ -37,6 +37,7 @@ struct HomeOverviewQuery {
     var participant: Participant?
     var conflictingDeviceRoles = false
     var assignedTarget: UUID?
+    var intersectingTarget: UUID?
     var exclusion: HomeExclusion?
 
     init(_ question: String, initial: Bool = false, parsed: HomeListIntent? = nil) {
@@ -435,6 +436,7 @@ struct HomeOverviewQuery {
         guard let deviceRole else { return true }
         guard let selected, let request else { return false }
         if let assignedTarget, request.deviceTurn?.target != assignedTarget { return false }
+        if let intersectingTarget, request.deviceTurn?.target != intersectingTarget { return false }
         switch deviceRole {
         case .origin: return request.deviceID == selected
         case .target: return request.deviceTurn?.target == selected
@@ -773,7 +775,7 @@ extension ServerState {
             else { return .unverifiedDevice() }
             return missing.waiting(for: conversation.turns.count, in: self, caller: device)
         }
-        let changeTarget = turn.updatesTarget && record?.pendingLookup == nil
+        let changeTarget = record?.pendingLookup == nil && turn.updatesTarget(inList: saved != nil && !general)
         if changeTarget {
             guard saved != nil, bound == nil else { return .unverifiedDevice() }
             query.focus = .progress
@@ -787,7 +789,7 @@ extension ServerState {
         // prompt. An unrelated prompt does not start a new search.
         var directDevice = !newTopic && (awaitingDevice || intent.deviceAnswerOnly)
             ? homeDeviceAnswer(intent, caller: device) : nil
-        if !newTopic, record?.pendingLookup != nil, turn.updatesTarget, let id = intent.assignedTarget,
+        if !newTopic, record?.pendingLookup != nil, turn.updatesTarget(), let id = intent.assignedTarget,
            let name = homeOverviewDeviceName(id) {
             directDevice = .named(HomeOverviewQuery.key(name))
         }
