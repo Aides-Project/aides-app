@@ -1060,9 +1060,16 @@ extension ServerState {
         let priorFocus = prior?.query.focus
         let fromList = priorFocus == .progress || priorFocus == .review || priorFocus == .more
         if query.focus == .general, fromList, query.implicitDraft {
-            var result = HomeOverviewPage(.choose)
-            result.issue = .narrow
-            return result
+            // An exact status check also uses .progress. It is not a list
+            // to summarize, and an independent draft gets none of its rows.
+            let single = prior?.query.exact == true && saved?.page == conversation.turns.indices.last &&
+                saved?.shown == 1 && saved?.exceptions == false && conversation.turns.last?.tasks?.count == 1
+            if !single || turn.operation != .draft || turn.target != .independent ||
+                intent.language.workspace || HomeReplyHistory.dependsOnEarlierTurns(question) {
+                var result = HomeOverviewPage(.choose)
+                result.issue = .narrow
+                return result
+            }
         }
         if query.focus == .general && (intent.sourceArgument != nil || intent.originCorrection != nil ||
             query.deviceRole != nil || intent.originVerb) { return .init(.choose) }
