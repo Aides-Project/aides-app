@@ -753,6 +753,8 @@ extension BindingAuditTests {
         ("在 Cedar desk 里只查编号 record-loans-3，不要读别的。", false),
         ("在 Cedar desk 里查一下编号 record-loans-3。", false),
         ("Check record ID record-loans-3 in Cedar desk.", false),
+        ("Check record ID: record-loans-3 in Cedar desk.", false),
+        ("在 Cedar desk 里查编号：record-loans-3。", false),
         ("Show the first two records in Cedar desk by descending ID.", true),
         ("Check Cedar desk. Sort by descending ID and show the first two records.", true)
     ])
@@ -793,9 +795,16 @@ extension BindingAuditTests {
             }
         }
         let fitted = try turn.plan(.reply, model: f.model)
-        try await f.sendFollowUp(to: claim, mode: .steer, "Check record ID record-loans-1 in Cedar desk.")
+        try await f.sendFollowUp(to: claim, mode: .steer, "Check record ID: record-loans-1 in Cedar desk.")
         let update = try turn.syncSteering(in: await latest())
         #expect(throws: ApprovalExpired.self) { try fitted.fittedReads?.validate(update) }
+        var replay = seed
+        try await replay.restore(evidence, latest: latest)
+        for var result in [turn, replay] {
+            let reply = try result.plan(.reply, model: f.model)
+            #expect(reply.fittedReads?.results.isEmpty != false)
+            #expect(try !reply.input.reviewableText().contains("record-loans-5"))
+        }
         #expect((await latest()).agentReceipts(claim.run.id).count == 1)
     }
 }
@@ -868,6 +877,8 @@ extension BindingAuditTests {
         "在 Cedar desk 里只查编号：record-loans-3。",
         "Check the first two records in Cedar desk sorted by ID descending.",
         "Show the first two records in Cedar desk by descending ID, with title Wild Fern.",
+        "Show the first two records in Cedar desk by descending ID where title equals Wild Fern.",
+        "Show the first two records in Cedar desk. Do not sort by descending ID.",
         "Show the first two records in Cedar desk by descending ID, record ID: record-loans-2."
     ])
     func unsupportedRecordSelectorsDoNotBecomeBroadReads(_ text: String) async throws {
