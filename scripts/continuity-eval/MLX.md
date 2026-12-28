@@ -36,6 +36,8 @@ python3 -B scripts/continuity-eval/score-plans.py "$OUT/plan-mlx.json" --key "$K
 
 使用同一份合成 JSONL 输入。CPU 入口为 `scripts/test-about-me.sh 输入.jsonl 输出.jsonl`，仅使用调试构建的进程内接收器。模型版在预留时段运行以下命令。
 
+CPU 脚本在检测到已有 MLX 调试模块时自动复用独立的 `.build/about-me-cpu`。首次切换需单独编译，离线环境可用 `AIDES_SWIFT_CACHE` 指向隔离准备好的 Swift 包缓存。原有 MLX 产物不会被移动或清除。
+
 ```sh
 python3 -B scripts/continuity-eval/about-me.py --repo "$PWD" --lock "$LOCK" \
   --cases "$CASES" --mlx-dir "$MODEL" --mlx-metal "$METALLIB" \
