@@ -13,12 +13,14 @@ import enum MLXLMCommon.GenerateStopReason
 import enum MLXLMCommon.QwenReasoningProtocol
 
 private func finishLocalStream(
-    _ reason: GenerateStopReason?, chunk: String? = nil, strict: Bool = false, draft: LocalReplyDraft? = nil
+    _ reason: GenerateStopReason?, chunk: String? = nil, strict: Bool = false, draft: LocalReplyDraft? = nil,
+    hosted: Bool = false
 ) async throws -> ModelOutput {
     let context = ModelContext(applicationInstructions: "Test", currentMessage: .init(role: .user, text: "Hello"))
     var request = ModelRequest(provider: .mlx, endpoint: URL(fileURLWithPath: "/"), model: "fixture",
                                context: context, maxOutputTokens: 19, requiresCompleteOutput: strict)
     request.localDraft = draft
+    request.recordsLocalFailureUsage = hosted
     let events = AsyncStream<Generation> { stream in
         stream.yield(.reasoning("private fixture"))
         if let chunk { stream.yield(.chunk(chunk)) }
@@ -49,6 +51,29 @@ private func finishLocalStream(
     }
     let result = try await finishLocalStream(.length, chunk: "partial")
     #expect(result.text == "partial" && result.inputTokens == 31 && result.outputTokens == 19)
+}
+
+@Test func ordinaryHostedRepliesRequireAnActualEnd() async throws {
+    // A normal chat can use the installed reasoning mode. A non-empty
+    // preview does not establish that the model finished its answer.
+    for draft in [nil, LocalReplyDraft()] as [LocalReplyDraft?] {
+        for chunk in [nil, "first part"] as [String?] {
+            do {
+                _ = try await finishLocalStream(.length, chunk: chunk, draft: draft, hosted: true)
+                Issue.record("Incomplete answer was accepted by the chat host")
+            } catch let usage as StoppedLocalDraft {
+                #expect(usage.reachedLimit && usage.inputTokens == 31 && usage.outputTokens == 19)
+            }
+        }
+        let finished = try await finishLocalStream(.stop, chunk: "Done", draft: draft, hosted: true)
+        #expect(finished.text == "Done" && finished.outputTokens == 19)
+        do {
+            _ = try await finishLocalStream(.stop, draft: draft, hosted: true)
+            Issue.record("No answer can be inferred from hidden events")
+        } catch let usage as StoppedLocalDraft {
+            #expect(!usage.reachedLimit && usage.outputTokens == 19)
+        }
+    }
 }
 
 @Test func correctedLocalStreamBeforeFirstTextKeepsUsageOnly() async throws {
