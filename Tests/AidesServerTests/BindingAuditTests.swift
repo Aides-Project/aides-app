@@ -8,6 +8,7 @@ struct BindingAuditTests {
                          reversed: Bool = false, granting only: String? = nil,
                          identical: Bool = false, manual: Bool = false, picked: Bool = false,
                          secondGuide: Bool = false,
+                         guideRule: String = "Read details.md first.",
                          appendix: String = "Reference K-51. Respect the user's limit.") async throws -> (TurnSession, ClaimedReply) {
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
@@ -34,7 +35,7 @@ struct BindingAuditTests {
             {"datasets":[{"id":"rows","version":1,"collections":[\(collections.joined(separator:","))]}],
              "operations":[\(ops.joined(separator:","))]}
             """
-            let guide = "---\nname: desk-audit\ndescription: Check the sample.\n---\nRead details.md first. Guide V-76."
+            let guide = "---\nname: desk-audit\ndescription: Check the sample.\n---\n\(guideRule) Guide V-76."
             var files = ["component.json": Data(manifest.utf8), "connector/records.json": Data(connector.utf8),
                          "skills/desk-audit/SKILL.md": Data(guide.utf8),
                          "skills/desk-audit/references/details.md": Data(appendix.utf8)]
@@ -534,5 +535,52 @@ extension BindingAuditTests {
         #expect(receipts.count == 1 && receipts.first?.1["actionKey"]?.text == evidence.first?.fingerprint)
         let wire = try turn.plan(.reply, model: f.model).input.reviewableText()
         #expect(wire.contains("record-loans-2") && !wire.contains("record-loans-3"))
+    }
+}
+
+extension BindingAuditTests {
+    @Test(arguments: [
+        ("Read details.md first.", true),
+        ("The prerequisite for this lookup is [the checklist](references/details.md).", true),
+        ("本轮取样的前置条件见[规则](references/details.md)。", true),
+        ("Return the requested records in their original order.", false)
+    ])
+    func manualGuideWithAnotherAccount(_ rule: String, _ prerequisite: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await AgentScaleTests().install(1, enabled: 1, perPackage: 1, on: f, paged: true)
+        let (seed, claim) = try await prepare(f, "Inspect the first two rows of Cedar desk.",
+                                             manual: true, picked: true, guideRule: rule)
+        var turn = seed
+        let store = f.service.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        guard case .request(let initial) = try turn.prepareLookup(model: f.model) else {
+            Issue.record("A selected method has its own entry and a valid target")
+            return
+        }
+        let wire = try initial.input.reviewableText()
+        #expect(wire.contains("Guide V-76") && !wire.contains("Catalog 0"))
+        if prerequisite {
+            #expect(turn.offers.allSatisfy { $0.op == "read_resource" })
+            if let early = turn.offers.first(where: { $0.op == "read_operation" }) {
+                await #expect(throws: LookupFailure.self) { try await turn.evaluate(page(early.handle, 1), latest: latest) }
+            }
+            #expect((await latest()).agentReceipts(claim.run.id).isEmpty)
+            let ref = try #require(turn.offers.first { $0.op == "read_resource" })
+            _ = try await turn.evaluate(#"{"requests":[{"op":"read_resource","handle":"\#(ref.handle)"}]}"#, latest: latest)
+            guard case .request(let ready) = try turn.prepareLookup(model: f.model) else {
+                Issue.record("Required reference delivered but no data offer")
+                return
+            }
+            let current = try ready.input.reviewableText()
+            #expect(current.contains("Reference K-51") && !current.contains("Catalog 0"))
+        }
+        let read = try #require(turn.offers.first { $0.op == "read_operation" })
+        #expect(turn.offers.filter { $0.op == "read_operation" }.count == 1)
+        _ = try await turn.evaluate(page(read.handle, 2), latest: latest)
+        let receipts = (await latest()).agentReceipts(claim.run.id)
+        #expect(receipts.count == 1 && receipts.first?.1["binding"]?.uuid == turn.request.selection?.approved.first)
+        let reply = try turn.plan(.reply, model: f.model).input.reviewableText()
+        #expect(reply.contains("record-loans-2") && reply.contains("Reference K-51") == prerequisite)
     }
 }
