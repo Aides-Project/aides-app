@@ -347,6 +347,16 @@ struct LookupIntent {
         let listFollows = before.hasSuffix(":") || before.hasSuffix("：")
         if after.isEmpty, listFollows {
             choice = intro
+        } else if let separator = after.firstIndex(of:";") {
+            // Only a complete output-format clause may follow the choice.
+            // Other actions, conditions and further clauses stay unresolved.
+            // The full question, including the format, goes to the model.
+            let format = after[after.index(after:separator)...]
+            guard format.wholeMatch(of:/请?(?:简[短洁要]|用(?:一句话|一行|[中英]文))(?:回答|回复|作答)(?:即可)?/) != nil ||
+                  format.wholeMatch(of:/请?[只仅](?:给出?|要|输出|回答|回复|返回)(?:答案|结果|结论)(?:即可)?/) != nil ||
+                  format.wholeMatch(of:/(?:please )?(?:answer|reply|respond) (?:briefly|in one (?:sentence|line))/) != nil
+            else { return false }
+            choice = String(after[..<separator])
         } else {
             choice = after
         }
