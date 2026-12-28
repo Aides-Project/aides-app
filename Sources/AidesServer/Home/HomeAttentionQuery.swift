@@ -23,7 +23,7 @@ enum HomeAttentionQuery: Equatable, Sendable {
     init?(_ language: HomeWorkspaceLanguage) {
         let text = language.text
         let tasks = text.contains("任务") || !language.words.isDisjoint(with: ["task", "tasks", "job", "jobs"])
-        let approvals = text.contains(/审批|批准|approvals?/)
+        let approvals = text.contains(/审批|批准|\bapprovals?\b/)
         guard tasks || approvals || text.contains("工作区") || language.words.contains("workspace"),
               !language.priorReplyGroup, !language.inclusiveScope else { return nil }
 
