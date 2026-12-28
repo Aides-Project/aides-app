@@ -5,9 +5,9 @@ import Testing
 @testable import AidesServer
 
 extension AgentScaleTests {
-    // Zero in the second step means a schema description, not another page.
+    // Nonpositive second steps read the directory or schema, not another page.
     @Test(arguments: [(1, 2, 4), (2, 1, 4), (1, 3, 4), (1, 1, 4),
-                      (1, 0, 4), (1, 3, 2), (1, 2, 2)])
+                      (1, 0, 4), (1, -1, 4), (1, 3, 2), (1, 2, 2)])
     func repeatedFirstPage(_ first: Int, _ second: Int, _ total: Int) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -39,6 +39,7 @@ extension AgentScaleTests {
             registry: chat.registry, base: base, componentStore: store)
         var loop = AgentLoop()
         func command(_ handle: String, _ limit: Int) -> String {
+            if limit < 0 { return #"{"requests":[{"op":"search_operations","query":"*"}]}"# }
             if limit == 0 { return #"{"requests":[{"op":"describe_operation","handle":"\#(handle)"}]}"# }
             return #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":\#(limit)}}]}"#
         }
@@ -55,7 +56,7 @@ extension AgentScaleTests {
         _ = loop.observe(end)
         let covered = min(total, max(first, second))
         let full = covered == min(total, 3)
-        let distinct = second == 0 || second == first ? 1 : 2
+        let distinct = second <= 0 || second == first ? 1 : 2
         #expect(end.duplicateOnly == (first == second))
         #expect(end.missing == (full ? 0 : 1))
         #expect(loop.finished == (full || end.duplicateOnly))
