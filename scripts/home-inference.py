@@ -60,7 +60,7 @@ if __name__ == "__main__":
     for name in ("binary", "models", "input", "output", "lock"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--model", required=True)
-    parser.add_argument("--competition", choices=["soloCold", "cold", "soloHot", "hot"])
+    parser.add_argument("--competition", choices=["soloCold", "cold", "soloHot", "hot", "prefill"])
     parser.add_argument("--foreground")
     parser.add_argument("--timeout", type=int, default=300)
     args = parser.parse_args()
