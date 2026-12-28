@@ -6,6 +6,37 @@ import struct Vapor.Abort
 @testable import AidesServer
 
 struct LookupScopeTests {
+    @Test(arguments:["本条消息只禁用方法。请查阅 Standard.md 和 Broken.md。",
+                     "这条消息仅禁止使用 review-spec 技能，请分别读取 Standard.md 和 Broken.md。",
+                     "按本条消息要求别用技能，请直接核对 Standard.md 和 Broken.md。",
+                     "This message only disables skills. Check Standard.md and Broken.md.",
+                     "For this message only, don't use skills. Compare Standard.md and Broken.md.",
+                     "不用技能，核对这两份资料：Standard.md、Broken.md。",
+                     "No method. Read Standard.md, then Broken.md."])
+    func aMethodRestrictionIsNotASourceRestriction(_ text: String) throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try LookupFixture(root, question:text, manual:false)
+        let basis = try #require(f.pin.basis)
+        #expect(basis.lookupScope?.named == true)
+        #expect(Set(basis.documents.keys) == [f.first.id.uuidString, f.missing.id.uuidString])
+        #expect(Set(basis.bindings.keys) == [f.first.binding.uuidString])
+        #expect(basis.operationGrants == nil)
+    }
+
+    @Test(arguments:["请只依据本条消息并禁止使用技能。请查阅 Standard.md。",
+                     "Use only this message without skills. Check Standard.md.",
+                     "This message only. No methods. Consult Standard.md.",
+                     "Do not use methods or read any documents. Read Standard.md."])
+    func anIndependentSourceRestrictionStillApplies(_ text:String) throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try LookupFixture(root, question:text, manual:false)
+        let basis = try #require(f.pin.basis)
+        #expect(basis.blocksDiscovery && basis.documents.isEmpty)
+        #expect(basis.operationGrants == nil)
+    }
+
     @Test func commandAndFolderQualifiersDoNotShortenOrdinaryLibraryNames() throws {
         let diff = "Check the diff for Summer Day.txt."
         let path = try #require(LookupIntent(diff).filenames.first)
