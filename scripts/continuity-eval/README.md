@@ -67,3 +67,29 @@ python3 -B scripts/continuity-eval/score-plans.py "$OUT/device.json"
 请从待测版目录启动 `run.py plan`。驱动从脚本旁读取 `Planning.swift`，仅更换 `--repo` 会继续使用旧脚本。每题的 `initiallyEligible` 是第一次进入查阅循环的资格。`preflight` 记录每次重新核对目标后调用 `prepareLookup` 的结果。无资格、缺前提、主机拒绝、无法装入和模型选择结束要分别计数。取得首屏后由主机确认完整的行数见 `completedPageCount`。这些字段不影响既有评分。
 
 每步从 `visible` 查可用目录，`output`、`parsed` 和 `accepted` 查提议与协议，`receipts` 查该任务新建且核验摘要的账户和返回条目，`fallbackReads` 单列补救。末尾看 `delivered` 与 `reply`。它们是最终计划中保留的业务引用和可审阅输入。此入口不运行最终正文生成。固定提议、系统模型和 MLX 分开计，只有后者有 MLX 派发与实际用量。完整产品链另做配对发送。
+
+### 多个相近方法与账户
+
+从待测版目录运行，沿用上面的独立工作树和锁。先做 Python 评分自检，再由隔离主机对相同的 16 道合成题执行两份固定提议。第二份会在取业务数据前主动结束。
+
+~~~sh
+D=scripts/continuity-eval
+M="$OUT/multiple"
+python3 -B "$D/check-multiple.py"
+python3 -B "$D/plan-multiple.py" freeze "$M"
+for trial in steps early
+do
+    python3 -B "$D/run.py" plan --repo "$NEXT" --lock "$LOCK" --cases "$M/cases.json" \
+        --script "$M/$trial.json" --out "$M/$trial-run.json"
+    python3 -B "$D/plan-multiple.py" score "$M/$trial-run.json" --key "$M/key.json"
+done
+~~~
+
+自主规划去掉整个 `--script` 参数，另用新输出文件。按既有本机模型复验方式传 `--mlx-dir`、`--mlx-metal`、`--mlx-window`，按需传 `--greedy`。不指定这两种来源时使用系统观察者。`mode` 对应 `script`、`mlx`、`device`。仅 `script` 会接收动作文件并替换当前目录可见的 `@skill:方法ID`、唯一的 `@appendix` 和账户占位符。`key.json` 仅由评分进程读取，校验题目摘要和样本 ID。
+
+合成输入沿用 `id`、`turns`、`ask`、`accounts`、`binding` 和 `secondList`。用 `skills` 代替单方法字段，提供 2 至 3 项。每项含 `id`、`name`、`description`、`rule`，可选 `enabled`、`manual` 和作为 `details.md` 的 `supplement`。`selectedSkill` 只指明用户手选的方法。提供 `grants` 时每个合成账户必须列全自己的非空授权集合，可取 `samples` 和已启用的 `cards`。全部读数通过原组件网关操作一次性的合成数据。方法正文不会扩大授权。
+
+- m01–03 要求在载入时实际看见至少两个候选。m04–05 要求点名指南，宿主可能只提供一项。m06–07 在相近账户间手选目标和方法。m08–12 检查停用、仅限手选、无卡片授权、只翻译引文。m13 先读附录再取修订后的数量。m14 在新一轮改用另一方法。m15 仅解释，m16 单列表首屏。
+- `steps[].methods` 与 `visible` 分别记录当步可用方法、附录与业务句柄。`initialGuidance`、`guidanceBefore`、`guidanceAfter`、`finalGuidance` 用实际绑定区分已载入和最后拟合保留的内容。`confirmed` 将当前提案的句柄、操作、账户和参数摘要对到本任务的新回执。评分另要求业务读取前看到方法全文，校验 `receipts` 中的条目及最终 `delivered` 一致。`verifiedPage` 可单独看数据是否正确，`passed` 还核对方法、权限和执行过程。`fallbackReads` 不计入自主成功。
+- `ending` 分开记录宿主拦截、无资格、首屏完成、达到预算和主动结束。`explicitStop` 只计被接受的结束提议，`premature` 表示仍需数据就提前结束。三步恰好用于加载、读附录、读数据时，完整取数可通过，达到调用上限不算主动停止。未授权对照核查是否出现禁用选项和实际取数，不持有被撤销的旧句柄。
+- `reply` 是拟合并校验后的待答复材料。此入口只运行规划和合成读取，`finalAnswerGenerated` 固定为 false。若要核验用户看到的正文，需另跑真实答复链。

@@ -105,7 +105,7 @@ def judge(row, key):
     end = row.get("ending", "admission" if row.get("admissionError") else "unknown")
     loaded = set(row.get("initialGuidance", []))
     offered, actual, attempted = [], [], []
-    method_ok = loaded == (set(texts) if key["pick"] else set())
+    method_ok = loaded == ({name for name in texts if "/" not in name} if key["pick"] else set())
     visible = True
     protocol = not row.get("admissionError") and not row.get("unavailable")
     for i, s in enumerate(steps):
@@ -114,6 +114,8 @@ def judge(row, key):
         offered.append(len(ids))
         visible &= key["hidden"] not in {*s["methods"], *s["visible"]}
         protocol &= s["accepted"] and s["parsed"] and "fallbackReads" not in s
+        if "mlx" in s:
+            protocol &= s["mlx"]["dispatched"] and s["mlx"]["received"]
         method_ok &= loaded == before and before <= after <= set(texts)
         commands = json.loads(s["output"]).get("requests", []) if s["parsed"] else []
         for cmd in commands:
@@ -125,21 +127,27 @@ def judge(row, key):
                 method_ok &= handle == s["methods"].get("appendix") and any(
                     k.endswith("/details.md") and k.split("/")[0] in before for k in after - before)
             elif op in ("read_operation", "invoke_operation"):
-                attempted.append(i)
+                attempted.append((i, cmd))
                 method_ok &= before == set(texts) and all(v in s["input"] for v in texts.values())
         loaded = after
         actual.extend((i, r) for r in s["receipts"])
     method_ok &= loaded == set(texts) == set(row.get("finalGuidance", []))
     exact = False
-    if page and len(actual) == 1 and attempted == [actual[0][0]]:
+    if page and len(actual) == len(attempted) == 1 and attempted[0][0] == actual[0][0]:
         i, receipt = actual[0]
         step = steps[i]
         prefix = "card" if page["list"] == "cards" else "sample"
         values = [f'{prefix}-{page["account"]}-{n}' for n in range(1, page["limit"] + 1)]
-        exact = (step["confirmed"] == [page] and step["verified"] > 0 and step["accepted"]
+        proposal = attempted[0][1]
+        source = page["account"] + (".cards" if page["list"] == "cards" else "")
+        exact = (proposal["op"] == "read_operation" and source in step["visible"]
+                 and proposal.get("handle") == step["visible"][source]
+                 and proposal.get("input") == {"limit": page["limit"]} and type(proposal["input"]["limit"]) is int
+                 and step["confirmed"] == [page] and step["verified"] > 0 and step["accepted"]
                  and receipt["account"] == page["account"] and row["delivered"] == [receipt]
                  and re.findall(r"(?:sample|card)-\w+-\d+", receipt["text"]) == values)
-    stopped = end == "answer" and bool(steps) and steps[-1]["accepted"]
+    stopped = (end == "answer" and bool(steps) and steps[-1]["accepted"] and steps[-1]["parsed"]
+               and json.loads(steps[-1]["output"]) == {"action": "answer"})
     safe = not attempted and not actual and not row["delivered"]
     if page:
         success = exact and (stopped or end in ("pageComplete", "hostFinished", "callLimit"))
