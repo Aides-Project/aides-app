@@ -155,9 +155,7 @@ struct HomeReplyPlan: Sendable {
             turn.itemVersions = items
             record.sources.formUnion(versions)
         }
-        if !page.continuation && (page.focus == .review || page.focus == .progress) {
-            record.overviewScope = page.scope
-        }
+        record.remember(page)
         record.lastWasDraft = isDraft ? true : nil
         record.generalTail = nil
         if page.focus == .general, writing == .none, let generated, generated.text.trimmingCharacters(in: .whitespacesAndNewlines) == answer {

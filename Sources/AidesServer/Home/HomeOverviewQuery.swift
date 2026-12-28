@@ -20,6 +20,8 @@ struct HomeOverviewQuery {
     var replyCheck = false
     var retryAdvice = false
     var absolutePosition: Int?
+    var positionPage: Int?
+    var refresh = false
     var countOnly = false
     var wantsPriority = false
     var implicitDraft = false
@@ -67,6 +69,17 @@ struct HomeOverviewQuery {
         }
         if language.unsupportedFilter && language.workspace && !replyCheck {
             focus = .choose
+            return
+        }
+        if !exact && language.refresh && !language.workspace {
+            refresh = true
+            focus = .more
+            return
+        }
+        if !exact && language.asksForTotal {
+            countOnly = true
+            requiresList = true
+            focus = .detail
             return
         }
         if !exact && language.continuation {
@@ -122,6 +135,12 @@ struct HomeOverviewQuery {
               let ranks = Self.ordinals(in: selection, comparing: compare),
               ranks.isEmpty || !exact else { focus = .choose; return }
         if let pageNumber {
+            if ranks.count > 1, ranks.allSatisfy({ $0 <= HomeOverviewPage.limit }) {
+                positions = ranks.map { $0 - 1 }
+                positionPage = pageNumber
+                focus = .detail
+                return
+            }
             guard !compare, ranks.count == 1, let rank = ranks.first, rank <= HomeOverviewPage.limit else {
                 focus = .choose
                 return
@@ -282,6 +301,7 @@ struct HomeOverviewPage: Sendable {
     var wantsPriority = false
     var recent = false
     var continuation = false
+    var refreshedSearch: Int?
     var hasUnverifiedTerms = false
     var replyCount: Int?
     var retryAdvice = false
@@ -345,12 +365,13 @@ extension ServerState {
         }
 
         let absolute = query.absolutePosition
-        let continuation = query.focus == .more
+        let refresh = query.refresh
+        let continuation = query.focus == .more && !refresh
         let requestedCount = query.countOnly
         let comparing = query.compare
         let retry = query.retryAdvice
         var exceptions = query.replyCheck
-        let whole = query.focus == .detail && query.positions.isEmpty && absolute == nil && (fromList || exceptions)
+        let whole = query.focus == .detail && query.positions.isEmpty && absolute == nil && (fromList || exceptions || query.countOnly)
         if query.focus == .detail && absolute == nil && !whole {
             guard !conversation.turns.isEmpty else {
                 if !query.requiresList, !query.countOnly, query.positions.isEmpty, items.count == 1 { return .init(.detail, rows: [row(items[0])]) }
@@ -365,35 +386,27 @@ extension ServerState {
         }
 
         let rechecking = continuation || whole || absolute != nil
-        let previous = rechecking ? homeAgent?.conversations.first {
-            $0.owner == device && $0.value.id == conversation.id
-        }?.overviewScope : nil
-        var seenItems = Set<String>()
-        var seenTasks = Set<UUID>()
-        if rechecking {
-            guard previous != nil else { return .init(.choose) }
-            var collecting = continuation
-            for turn in conversation.turns.reversed() {
-                let earlier = HomeOverviewQuery(turn.question)
-                if collecting && (earlier.replyCheck || earlier.focus == .more || earlier.focus == .review || earlier.focus == .progress) {
-                    seenItems.formUnion(turn.itemVersions ?? [])
-                    seenTasks.formUnion((turn.tasks ?? []).map(\.taskID))
-                }
-                if collecting && earlier.replyCheck {
-                    exceptions = true
-                    collecting = false
-                }
-                if earlier.focus == .review || earlier.focus == .progress {
-                    query = earlier
-                    break
-                }
-                if earlier.focus == .general || earlier.focus == .choose || earlier.focus == .change { break }
+        var previous: HomeOverviewScope?
+        var offset = 0
+        var refreshedSearch: Int?
+        if rechecking || refresh {
+            guard let prior = homeAgent?.conversations.first(where: { $0.owner == device && $0.value.id == conversation.id }),
+                  let cursor = prior.overviewCursor, let scope = prior.overviewScope,
+                  conversation.turns.indices.contains(cursor.search), cursor.shown >= 0 else { return .init(.choose) }
+            let search = HomeOverviewQuery(conversation.turns[cursor.search].question)
+            guard search.focus == .review || search.focus == .progress else { return .init(.choose) }
+            previous = scope
+            query = search
+            if refresh { refreshedSearch = cursor.search }
+            if continuation {
+                exceptions = cursor.exceptions
+                offset = cursor.shown
             }
-            guard query.focus == .review || query.focus == .progress else { return .init(.choose) }
         }
 
         var page = HomeOverviewPage(absolute != nil || whole ? .detail : query.focus)
         page.continuation = continuation
+        page.refreshedSearch = refreshedSearch
         page.retryAdvice = retry
         if exceptions {
             guard query.focus == .progress else { return .init(.choose) }
@@ -402,7 +415,7 @@ extension ServerState {
         page.hasUnverifiedTerms = !query.exact && !query.terms.isEmpty
         page.wantsPriority = query.wantsPriority && absolute == nil && !whole
         page.countOnly = absolute == nil && (whole ? requestedCount : query.countOnly)
-        var scan = HomeOverviewScan(absolute: absolute)
+        var scan = HomeOverviewScan(absolute: absolute, start: offset)
         page.relation = query.relation
         page.deviceRole = query.deviceRole
         let selected = query.resolveDevice(in: self, caller: device)
@@ -426,9 +439,7 @@ extension ServerState {
                 let names = (query.exact || selected != nil ? topic : task?.names ?? []) + (candidate.item?.sourceNames ?? [])
                 guard query.matches(names, origin: task?.origin) else { return }
             }
-            let seen = candidate.item.map { seenItems.contains($0.version) } == true ||
-                task.map { seenTasks.contains($0.reference.taskID) } == true
-            scan.add(candidate, seen: seen, to: &page, in: self)
+            scan.add(candidate, to: &page, in: self)
         }
         if query.focus == .review || bound != nil {
             var matches: [String: HomeConnectionMatch] = [:]

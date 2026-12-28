@@ -84,6 +84,17 @@ struct HomeWorkspaceLanguage {
         mentions("these two", "those two", "both of", "those items", "相比较", "相比", "两项", "这两个", "那两个")
     }
 
+    var refresh: Bool {
+        mentions("重新列", "重列", "刷新", "从头列", "重新查", "refresh", "relist", "start over", "list again") &&
+            mentions("清单", "列表", "上次", "刚才", "原来", "之前", "previous", "same", "this list", "the list")
+    }
+
+    var asksForTotal: Bool {
+        guard !workspace && !mentions("of the ", "minutes", "hours") else { return false }
+        return mentions("总共", "总数", "一共有", "一共几", "共多少", "合计", "加起来", "the total", "in total", "altogether") &&
+            (refersToList || mentions("多少", "几项", "总数", "the total", "how many"))
+    }
+
     var continuation: Bool {
         // Navigation can contain politeness and a list noun but no new
         // subject filter. Never apply a fresh filter to yesterday's cursor.
@@ -143,7 +154,7 @@ struct HomeWorkspaceLanguage {
     static let scopeWords = [
         "整个工作区", "这个工作区", "当前工作区", "工作区中", "工作区里", "工作区", "所有设备", "全部设备", "各台设备",
         "各设备", "不同设备", "跨设备", "请问", "替我", "麻烦", "帮忙", "烦请", "可否", "能不能", "能否", "可以", "一下", "谢谢",
-        "给我", "为我", "我要看", "我想看", "我想知道", "看下", "查一下", "查看", "查询", "展示", "显示", "列出来", "列出",
+        "给我", "为我", "重新", "从头", "刷新", "重列", "我要看", "我想看", "我想知道", "看下", "查一下", "查看", "查询", "展示", "显示", "列出来", "列出",
         "列一下", "罗列", "列举", "清单", "列表", "梳理", "概览", "综合", "总览", "统计", "总结", "汇总", "报告", "一份",
         "包括在内", "也要包括", "也要包含", "包括", "包含", "也算", "在内", "一并", "也要", "每个", "所有", "全部", "全量",
         "不论状态", "各种状态", "按状态", "进行中的", "仍然", "仍在", "仍", "至今", "到现在", "到目前为止", "已经",
@@ -153,7 +164,7 @@ struct HomeWorkspaceLanguage {
         "正在排队", "已排入", "我", "把", "将", "并", "及", "与", "或", "也", "中", "里", "下", "全", "吧", "能", "吗"
     ]
     static let scopeTokens = Set("""
-        d like want please could would may you kindly thanks thank give get fetch find provide return see display list out across
+        refresh again relist d like want please could would may you kindly thanks thank give get fetch find provide return see display list out across
         name altogether ended came even only entire whole every everything each both all jobs job workspace their full complete overview report
         including include includes even ones regardless whether well as that have had current far until since
         also in too yet queue backlog started waiting run for still status all states pending state created
@@ -161,7 +172,7 @@ struct HomeWorkspaceLanguage {
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 
     private static let pageWords = ([
-        "后面", "往后", "接下来", "最后", "一批", "再看", "刚才", "上次", "前面", "清单", "先前", "刚刚", "延续", "未列", "补全", "完", "完了", "完毕", "请给", "看看", "后续", "下面", "没", "翻", "下一页", "下页", "下一批", "下批", "剩下", "剩余", "余下", "其余", "其他", "别的", "继续", "接着", "往下", "还有",
+        "后面", "往后", "延续", "接上", "上次", "上回", "接续", "上一个", "过的", "接下来", "最后", "一批", "再看", "刚才", "上次", "前面", "清单", "先前", "刚刚", "延续", "未列", "补全", "完", "完了", "完毕", "请给", "看看", "后续", "下面", "没", "翻", "下一页", "下页", "下一批", "下批", "剩下", "剩余", "余下", "其余", "其他", "别的", "继续", "接着", "往下", "还有",
         "更多", "哪些", "什么", "任务", "结果", "事项", "一页", "再", "列", "请", "的", "吗", "呢", "看", "有", "项"
     ] + scopeWords).sorted { $0.count > $1.count }
     private static let pageTokens = Set("""

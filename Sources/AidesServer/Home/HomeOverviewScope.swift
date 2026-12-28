@@ -108,13 +108,18 @@ extension HomeOverviewPage {
 /// source bodies or labels. A continuation counts earlier matches as well.
 struct HomeOverviewScan {
     let absolute: Int?
+    private let start: Int
+    private var matches = 0
     private var keys: [String] = []
     private var firstDue: Date?
     private var tied = false
 
-    init(absolute: Int?) { self.absolute = absolute }
+    init(absolute: Int?, start: Int) {
+        self.absolute = absolute
+        self.start = start
+    }
 
-    mutating func add(_ row: HomeOverviewRow, seen: Bool, to page: inout HomeOverviewPage, in state: ServerState) {
+    mutating func add(_ row: HomeOverviewRow, to page: inout HomeOverviewPage, in state: ServerState) {
         let item = row.item
         let reference = row.task?.reference
         let key = [item?.version ?? "", reference?.version ?? "", row.task?.authorization ?? ""]
@@ -132,9 +137,12 @@ struct HomeOverviewScan {
             page.replyCount? += 1
         } else if let absolute {
             if keys.count == absolute { page.rows = [row] }
-        } else if !seen {
-            if page.rows.count < HomeOverviewPage.limit { page.rows.append(row) }
-            else { page.hasMore = true }
+        } else {
+            if matches >= start {
+                if page.rows.count < HomeOverviewPage.limit { page.rows.append(row) }
+                else { page.hasMore = true }
+            }
+            matches += 1
         }
         keys.append(key.joined(separator: "/"))
     }
@@ -173,5 +181,35 @@ extension HomeAgentItem {
     var homeDecisionDeadline: Date? {
         guard kind == .meeting || kind == .approval else { return nil }
         return [eventDate, expiresAt].compactMap { $0 }.min()
+    }
+}
+
+/// Indexes into the device's own committed turns. This cannot authorize a
+/// read. The host reconstructs the exact search and verifies the complete
+/// ordered scope before treating an offset as a continuation.
+struct HomeOverviewCursor: Codable, Equatable, Sendable {
+    let search: Int
+    var page: Int
+    var shown: Int
+    var exceptions: Bool
+}
+
+extension HomeAgentLedger.Conversation {
+    mutating func remember(_ page: HomeOverviewPage) {
+        let index = value.turns.count
+        if page.continuation {
+            guard page.issue == nil, !page.rows.isEmpty, var cursor = overviewCursor else { return }
+            cursor.page = index
+            cursor.shown += page.rows.count
+            overviewCursor = cursor
+        } else if page.focus == .review || page.focus == .progress {
+            let original = page.refreshedSearch ?? index
+            overviewScope = page.scope
+            overviewCursor = page.scope.map { _ in
+                HomeOverviewCursor(search: original, page: index, shown: page.rows.count, exceptions: page.replyCount != nil)
+            }
+        } else if page.replyCount != nil, page.issue == nil, let saved = overviewCursor {
+            overviewCursor = HomeOverviewCursor(search: saved.search, page: index, shown: page.rows.count, exceptions: true)
+        }
     }
 }

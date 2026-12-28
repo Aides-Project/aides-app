@@ -7,7 +7,15 @@ extension ServerState {
     /// or a free-form turn ends that reference scope.
     func homeOverviewDetail(_ query: HomeOverviewQuery, conversation: HomeAgentConversation,
                             items: [HomeAgentItem], device: UUID, now: Date) -> HomeOverviewPage {
-        for turn in conversation.turns.reversed() {
+        let cursor = homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }?.overviewCursor
+        var turns = conversation.turns[...]
+        if !query.positions.isEmpty, let cursor {
+            guard turns.indices.contains(cursor.page), cursor.shown > 0,
+                  query.positionPage == nil || query.positionPage == (cursor.shown - 1) / HomeOverviewPage.limit + 1
+            else { return .init(.choose) }
+            turns = turns[cursor.page...cursor.page]
+        } else if query.positionPage != nil { return .init(.choose) }
+        for turn in turns.reversed() {
             let versions = turn.itemVersions ?? []
             let tasks = turn.tasks ?? []
             let count = max(versions.count, tasks.count)

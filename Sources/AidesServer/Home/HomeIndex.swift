@@ -37,6 +37,7 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         var taskAccess: [String: String]?
         // Only the latest whole-query digest and coverage, never undisplayed rows.
         var overviewScope: HomeOverviewScope?
+        var overviewCursor: HomeOverviewCursor?
     }
 
     /// The workspace's ISO-8601 date format omits fractional seconds. Losing a
