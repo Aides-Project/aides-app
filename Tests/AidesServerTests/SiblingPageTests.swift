@@ -88,10 +88,19 @@ extension AgentScaleTests {
         func page(_ handle: String, _ limit: Int) -> String {
             #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":\#(limit)}}]}"#
         }
+        // Excerpt receipts intentionally retain an action key rather than
+        // the raw operation and input. Validate its target and limit together.
+        func expectedKey(_ id: String, _ limit: Int) throws -> String {
+            let action = try #require(chosen.first { $0.id == id })
+            let read = Lookup(op: .read_operation, handle: nil, query: nil, filter: nil,
+                              input: .object(["limit": .int(limit)]))
+            return try VerifiedEvidence.Read.key(read, target: action.location)
+        }
         let observed = try await turn.evaluate(page(handle, 2), latest: latest)
         let rows = (await latest()).agentReceipts(claim.run.id).map(\.1)
-        try #require(rows.count == 1 && rows.first?["binding"]?.uuid == selected &&
-                     rows.first?["operation"]?.text == target)
+        let firstKey = try expectedKey(target, 2)
+        try #require(rows.count == 1 && rows.first?["binding"]?.uuid == selected)
+        try #require(rows.first?["status"] == .string("excerpt") && rows.first?["actionKey"]?.text == firstKey)
         let reply = try turn.plan(.reply, model: f.model)
         let wire = try reply.input.reviewableText()
         #expect(wire.contains("East-\(target)-2") && !wire.contains("East-\(target)-3") && !wire.contains("West-"))
@@ -108,7 +117,9 @@ extension AgentScaleTests {
             do {
                 let next = try await turn.evaluate(page(second.handle, 5), latest: latest)
                 let secondRows = (await latest()).agentReceipts(claim.run.id).map(\.1)
+                let secondKey = try expectedKey("returns", 5)
                 #expect(secondRows.count == 2 && secondRows.allSatisfy { $0["binding"]?.uuid == selected })
+                #expect(Set(secondRows.compactMap { $0["actionKey"]?.text }) == [firstKey, secondKey])
                 let sent = try turn.plan(.reply, model: f.model).input.reviewableText()
                 #expect(sent.contains("East-returns-5") && !sent.contains("East-returns-6"))
                 print("SIBLING_PAGE mixed_second=permitted missing=\(next.missing)")
