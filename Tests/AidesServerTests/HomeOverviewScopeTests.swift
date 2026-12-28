@@ -29,6 +29,71 @@ struct HomeOverviewScopeTests {
         return try HomeReplyPlan(action, in: state, device: device, now: .now)
     }
 
+    /// Local CPU diagnostic on a copied synthetic state. Timings overlap
+    /// (a complete plan already contains the projection and parse).
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_HOME_SCOPE_COST"] == "1"))
+    func measureScopePlanning() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(12, in: f)
+        var state = await f.service.store.snapshot()
+        var board = state.devices ?? DeviceBoard()
+        board.aliases = [DeviceAlias(f.owner, value: "Harbor"), DeviceAlias(f.peer, value: "Cloudberry")]
+        state.devices = board
+        let devices = [(id: f.owner, name: "Harbor"), (id: f.peer, name: "Cloudberry")]
+        let now = Date()
+        let id = UUID()
+        let source = HomeAgentConversation(id: id)
+        let snapshot = try state.homeSnapshot(for: f.owner, now: now, conversationID: id)
+        let questions = [
+            ("ordinary", "Explain photosynthesis."),
+            ("tasks", "Which tasks are queued?"),
+            ("origin", "Which queued tasks were started from Harbor?"),
+            ("target", "List queued tasks assigned to Cloudberry."),
+            ("both", "Which queued tasks from Harbor were assigned to Cloudberry?"),
+            ("missing", "Which queued tasks from Harbor were assigned to a laptop?"),
+            ("bilingual", "列出从 Harbor 发起、目标设备为 Cloudberry 的排队任务。")
+        ]
+        for (kind, text) in questions {
+            var action = HomeAgentAction(workspaceID: try #require(state.workspaceID), action: .ask)
+            action.question = text
+            action.conversationID = id
+            let resolved = state.homeTurn(text, initial: true)
+            let prepared = try HomeReplyPlan(action, in: state, device: f.owner, now: now)
+            let answer = prepared.answer(interpretation: nil).text
+            var results = [String: [Double]]()
+            for n in -2..<20 {
+                func measure<T>(_ stage: String, _ block: () throws -> T) rethrows {
+                    let before = DispatchTime.now().uptimeNanoseconds
+                    let value = try block()
+                    let elapsed = Double(DispatchTime.now().uptimeNanoseconds - before) / 1e6
+                    withExtendedLifetime(value) {}
+                    if n >= 0 { results[stage, default: []].append(elapsed) }
+                }
+                measure("roles") { HomeOriginClause.assignment(text.lowercased(), devices: devices) }
+                measure("subject") { HomeListIntent(text, devices: devices) }
+                measure("turn") { state.homeTurn(text, initial: true) }
+                try measure("snapshot") { try state.homeSnapshot(for: f.owner, now: now, conversationID: id) }
+                measure("page") {
+                    state.homeOverviewPage(question: text, snapshot: snapshot, conversation: source, device: f.owner,
+                                           now: now, parsed: resolved)
+                }
+                try measure("plan") { try HomeReplyPlan(action, in: state, device: f.owner, now: now) }
+                var next = state
+                try measure("save") { try prepared.save(answer, in: &next, now: now) }
+                var end = state
+                try measure("request") {
+                    let fresh = try HomeReplyPlan(action, in: end, device: f.owner, now: now)
+                    try fresh.save(fresh.answer(interpretation: nil).text, in: &end, now: now)
+                }
+            }
+            for stage in results.keys.sorted() {
+                let sample = try #require(results[stage]?.sorted())
+                print("HomeScopeCost \(kind) \(stage) n=\(sample.count) median_ms=\((sample[9]+sample[10])/2) p95_ms=\(sample[18])")
+            }
+        }
+    }
+
     @Test func aTitleCannotSelectTheOperationOrRecoverAnUnrelatedDraft() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
