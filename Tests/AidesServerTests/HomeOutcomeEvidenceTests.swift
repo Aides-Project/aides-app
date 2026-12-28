@@ -180,6 +180,11 @@ struct HomeOutcomeEvidenceTests {
         let status = try ask("Check the status of “Marlin”.", f, state, thread: thread)
         try #require(status.tasks.map(\.taskID) == [task])
         try status.save(status.answer(interpretation: nil).text, in: &state, now: .now)
+        for request in ["Write a short update on the results for the client.", "给客户写一份简短的结果说明。"] {
+            let message = try ask(request, f, state, thread: thread)
+            #expect(message.supportsGeneration && message.answer(interpretation: "Pending review.").isDraft, "\(request)")
+            #expect(!message.page.receiptOnly && !message.page.needsExternalReceipt, "\(request)")
+        }
         for prompt in ["Did the assistant reply?", "Draft a short update on “Marlin”."] {
             var copy = state
             let step = try ask(prompt, f, copy, thread: thread)
@@ -216,6 +221,19 @@ struct HomeOutcomeEvidenceTests {
             let back = try ask(question, f, state, thread: thread)
             #expect(!back.supportsGeneration && !back.page.receiptOnly && back.tasks.map(\.taskID) == [task], "\(question)")
         }
+        // A projection refreshes both copies of a pin to the same current
+        // version. The update marker still disqualifies the old detail.
+        let saved = try #require(state.homeAgent?.conversations.first { $0.value.id == thread })
+        let question = "Did the assistant reply?"
+        let turn = state.homeTurn(question, initial: false)
+        for index in [0, 1] {
+            var projected = saved.value
+            projected.turns[index].updatedTaskIDs = [task]
+            let check = turn.resolvingFollowUp(in: projected, question: question, prior: saved)
+            #expect(check.replySelection == nil)
+        }
+        state.disabledMemory = [.chat(f.chat.id)]
+        #expect(throws: (any Error).self) { try ask(question, f, state, thread: thread) }
     }
 
     @Test func askingForWordingOrAnExplanationDoesNotAttestToAnOutcome() async throws {
