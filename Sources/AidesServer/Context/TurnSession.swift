@@ -1310,19 +1310,18 @@ struct TurnSession: Sendable {
         let goal = conditions?.requestedPages[target] ?? ReadConditions.firstPageGoal(
             question, action: action, method: method?.entry.name, selected: selected, returned: best.count)
         let addressed = method == nil && conditions?.addressedPage == target
-        // A verified branch in a limit-only directory leaves no other
-        // admissible input. The account, method and all required references
-        // have already been checked above. A page is not a claim that the
-        // user's full task succeeded, or that an open search is complete.
-        // The scope and same-binding checks above rule out all other
-        // operations in this exact request, even when the catalog is wider.
+        // The branch fixes the requested prefix. verifiedPrefix already
+        // checked that the actual input was limit alone or offset zero.
+        // A cursor is harmless here, unlike a filter, sort or another goal.
+        let properties = action.descriptor["input"]?["properties"]?.objectValue
+        let plainPage = properties?.count == 1 ||
+            (properties?.count == 2 && properties?["offset"]?["type"] == .string("integer"))
         let onlyTarget = catalog.operations.count == 1 || (conditions?.scope == [target.id] &&
             catalog.operations.allSatisfy { $0.location == target || conditions?.blocks($0) == true })
         let solePage = onlyTarget && branch == cap && selection?.onlyPlanningMethod == true &&
             method?.binding.id == selection?.skill && catalog.skills.count == 1 &&
             !targetAvailable && catalog.resources.isEmpty && workspaceDirectory.isEmpty &&
-            action.descriptor["input"]?["properties"]?.objectValue?.count == 1 &&
-            conditions?.rowCeiling == nil && conditions?.methodPages.boundChoice == true &&
+            plainPage && conditions?.rowCeiling == nil && conditions?.methodPages.boundChoice == true &&
             ReadConditions.singleCheck(question, method: method?.entry.name, account: action.component)
         guard goal?.count == cap || (goal == nil && (addressed || solePage)) else { return }
         if best.count < (goal?.required(total: best.total) ?? min(best.total, cap)) {
