@@ -6,17 +6,19 @@ import Testing
 struct BindingAuditTests {
     private func prepare(_ f: OperationFixture, _ question: String, siblings: Bool = false,
                          reversed: Bool = false, granting only: String? = nil,
-                         identical: Bool = false, manual: Bool = false, picked: Bool = false) async throws -> (TurnSession, ClaimedReply) {
+                         identical: Bool = false, manual: Bool = false, picked: Bool = false,
+                         secondGuide: Bool = false) async throws -> (TurnSession, ClaimedReply) {
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
         let area = try #require(f.chat.areaID)
         let keys = siblings ? (reversed ? ["holds", "loans"] : ["loans", "holds"]) : ["loans"]
         let granted = keys.filter { only == nil || only == $0 }
         let (account, method) = try await store.update { state in
+            let extra = secondGuide ? #",{"id":"sample-layout","name":"Layout guide","description":"Review the sample.","entry":"skills/sample-layout/SKILL.md"}"# : ""
             let manifest = """
             {"id":"archive","name":"Cedar desk","schemaVersion":1,"minAidesVersion":"0.7.0","version":"1.0.0",
              "connectors":[{"id":"records","name":"Records","entry":"connector/records.json"}],
-             "skills":[{"id":"desk-audit","name":"Batch guide","description":"Check the sample.","entry":"skills/desk-audit/SKILL.md"}]}
+             "skills":[{"id":"desk-audit","name":"Batch guide","description":"Check the sample.","entry":"skills/desk-audit/SKILL.md"}\(extra)]}
             """
             let collections = keys.map { #"{"id":"\#($0)","schema":{"type":"object"}}"# }
             let ops = keys.map { key in
@@ -32,9 +34,12 @@ struct BindingAuditTests {
              "operations":[\(ops.joined(separator:","))]}
             """
             let guide = "---\nname: desk-audit\ndescription: Check the sample.\n---\nRead details.md first. Guide V-76."
-            let files = ["component.json": Data(manifest.utf8), "connector/records.json": Data(connector.utf8),
+            var files = ["component.json": Data(manifest.utf8), "connector/records.json": Data(connector.utf8),
                          "skills/desk-audit/SKILL.md": Data(guide.utf8),
                          "skills/desk-audit/references/details.md": Data("Reference K-51. Respect the user's limit.".utf8)]
+            if secondGuide {
+                files["skills/sample-layout/SKILL.md"] = Data("---\nname: sample-layout\ndescription: Review the sample.\n---\nLayout Z-84.".utf8)
+            }
             try chat.registry.install(LocalImport(source: "fixture", files: files), state: &state)
             let pack = try #require(state.installed?.values.first { $0.manifest.id == "archive" })
             state.components.areaMembers?[area, default: []].append(pack.storageKey)
@@ -53,6 +58,9 @@ struct BindingAuditTests {
             var guideBinding = ComponentBinding(area: area, component: pack.storageKey, kind: .skill, entry: "desk-audit")
             guideBinding.manual = manual
             try state.bind(guideBinding)
+            if secondGuide {
+                try state.bind(.init(area: area, component: pack.storageKey, kind: .skill, entry: "sample-layout"))
+            }
             state.revise()
             return (binding.id, guideBinding.id)
         }
@@ -424,5 +432,55 @@ extension BindingAuditTests {
         }
         let wire = try turn.plan(.reply, model: f.model).input.reviewableText()
         #expect(!wire.contains("record-\(absent)-") && !wire.contains("record-\(allowed)-3"))
+    }
+}
+
+extension BindingAuditTests {
+    @Test(arguments: [false, true])
+    func rejectedMixedBatchCannotSwitchMethod(_ readFirst: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let ask = "Review the sample. Inspect Cedar desk."
+        let (seed, claim) = try await prepare(f, ask, secondGuide: true)
+        let store = f.service.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        var staged = seed
+        guard case .request = try staged.prepareLookup(model: f.model) else {
+            Issue.record("The unselected guides and the direct read should both be available")
+            return
+        }
+        // Both descriptions overlap. Choose the second real directory
+        // entry so a first-match fallback would retrieve the other guide.
+        let choices = staged.catalog.skills.filter { !$0.binding.manual && ContextBuilder.score(ask, in: $0.entry.searchable) > 0 }
+        try #require(choices.count == 2)
+        let chosen = choices[1], unrelated = choices[0]
+        let method = try #require(staged.offers.first { $0.op == "load_skill" && $0.handle == chosen.handle })
+        let read = try #require(staged.offers.first { $0.op == "read_operation" })
+        let load = #"{"op":"load_skill","handle":"\#(method.handle)"}"#
+        let guess = #"{"op":"read_operation","handle":"\#(read.handle)","input":{"limit":2}}"#
+        let body = (readFirst ? [guess, load] : [load, guess]).joined(separator: ",")
+        let mixed = #"{"requests":[\#(body)]}"#
+        try #require(try Lookup.parse(mixed).count == 2)
+        var turn = staged
+        let failure = await #expect(throws: LookupFailure.self) { try await turn.evaluate(mixed, latest: latest) }
+        try #require(failure != nil)
+        #expect(turn.reads == 0 && !turn.items.contains { $0.kind == .skill })
+        #expect((await latest()).agentReceipts(claim.run.id).isEmpty)
+
+        // TurnPreparation rolls back the speculative session on failure.
+        turn = staged
+        var loop = AgentLoop()
+        let fallback = loop.beginFallback()
+        try #require(fallback)
+        turn.planningIncomplete = true
+        try await turn.fallback(latest: latest)
+        let reads = try turn.evidence().checked(for: turn.request).operations
+        #expect(!reads.contains { $0.operation == .read_operation || $0.target?.id == unrelated.binding.id })
+        #expect(!turn.items.contains { $0.kind == .skill && $0.source.id == unrelated.binding.id })
+        #expect((await latest()).agentReceipts(claim.run.id).isEmpty)
+        let plan = try turn.plan(.reply, model: f.model)
+        #expect(plan.coverage.verified == 0 && plan.coverage.missing > 0)
+        let marker = unrelated.entry.id == "desk-audit" ? "V-76" : "Z-84"
+        #expect(try !plan.input.reviewableText().contains(marker))
     }
 }
