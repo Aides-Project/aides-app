@@ -216,6 +216,10 @@ extension AgentScaleTests {
         ("Just show me the first two rows of Marlin register Archives.", false),
         ("Do not read Marlin. Just show me the first two rows of Marlin.", false),
         ("If approved, just show me the first two rows of Marlin.", false),
+        ("Just show me the first two rows of Marlin, if the meeting takes place.", false),
+        ("Once confirmed, show me the first two rows of Marlin register.", false),
+        ("若获批准，请查看 Marlin register 的前两条。", false),
+        ("Do not write. Do not read. Just show me the first two rows of Marlin.", false),
         ("Rewrite ‘Just show me the first two rows of Marlin.’", false)
     ])
     func boundedFirstPageKeepsItsAddressAcrossModifiers(_ ask: String, _ allowed: Bool) async throws {

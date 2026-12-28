@@ -24,7 +24,7 @@ struct ReadConditions: Sendable {
 
     private static let previousLimit = #"\b(?:row )?(?:limit|count) (?:we|i) (?:set|gave) (?:earlier|previously)\b|(?:刚才|上次)的(?:条数|行数|笔数)?上限"#
 
-    fileprivate static let deferred = #"\b(?:(?:after|until|once) (?:I|we) (?:approve|confirm)|(?:wait for|after) my (?:approval|confirmation))\b|(?:等|经)?我(?:同意|批准|确认)(?:之?后|再)"#
+    fileprivate static let deferred = #"\b(?:(?:if|when|after|until|once) (?:(?:I|we) (?:approve|confirm)|approved|confirmed)|(?:wait for|after) my (?:approval|confirmation))\b|(?:等|经)?我(?:同意|批准|确认)(?:之?后|再)|(?:若|如果|待)(?:获|得到|我)?(?:批准|确认)[后再，,。]"#
 
     init(_ raw: String, operations: [ComponentContextRead], singleList: Bool = false, methodLists: Bool = false) {
         let text = RecallPolicy.direct(raw)
@@ -117,7 +117,8 @@ struct ReadConditions: Sendable {
         let selectedIDs = Set(bindings.values.filter(\.explicit).map { $0.binding.id })
         let pinnedList = selectedList && selectedIDs.count == 1 &&
             operations.allSatisfy { !$0.explicit || Self.pagedList($0) }
-        let onlyList = !quoted && !stop && !conditional && page && selectedIDs.isEmpty &&
+        let onlyList = !quoted && !stop && !conditional && !matches(#"\b(?:if|when|once|until)\b|如果|假如|若"#) &&
+            page && selectedIDs.isEmpty &&
             operations.count == 1 && Self.pagedList(operations[0]) &&
             operations[0].effects == "read" && !operations[0].mutatingAction
         var allowed = Set<UUID>(), excludedIDs = Set<UUID>()
