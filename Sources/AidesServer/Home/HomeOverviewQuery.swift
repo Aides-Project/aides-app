@@ -686,10 +686,11 @@ extension ServerState {
                 guard source.exclusion != nil else { return .unverifiedDevice() }
                 reduced.exclusion = nil
                 refresh = true
-            case .predicate(let subject, let predicate):
-                guard source.exclusion == nil,
+            case .predicate(let subject, let predicate, let replacing):
+                guard replacing == (source.exclusion != nil),
                       let omission = homeExclusion((subject, predicate), caller: device) else { return .unverifiedDevice() }
                 reduced.exclusion = omission
+                refresh = replacing
             case .title(let label):
                 guard source.exclusion == nil, !source.exact,
                       intent.language.states.isEmpty || intent.language.states == source.statuses else { return .unverifiedDevice() }

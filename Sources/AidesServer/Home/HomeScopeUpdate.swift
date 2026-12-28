@@ -483,7 +483,7 @@ extension HomeListIntent {
 
 extension HomeTurnIntent {
     enum FilterEdit {
-        case title(String), predicate(String, String), refresh, unsupported
+        case title(String), predicate(String, String, replacing: Bool), refresh, unsupported
         case status(Set<WorkStatus>), removeExclusion
     }
 
@@ -537,7 +537,13 @@ extension HomeTurnIntent {
             else { return .unsupported }
             return .refresh
         }
-        if let parts = subtraction { return .predicate(parts.subject, parts.predicate) }
+        if let parts = subtraction {
+            // Only an explicit switch may displace an existing exclusion.
+            // A second ordinary subtraction would need both predicates.
+            let prefix = parts.subject.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            let replacing = prefix.wholeMatch(of: /(?:please )?instead|请?改(?:为|成)/) != nil
+            return .predicate(replacing ? "" : parts.subject, parts.predicate, replacing: replacing)
+        }
         return nil
     }
 
