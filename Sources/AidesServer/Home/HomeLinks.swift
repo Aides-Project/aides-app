@@ -89,6 +89,19 @@ struct HomeEventLink: Codable, Sendable {
 
     func visible(to device: UUID) -> Bool { !localOnly || actor == device }
 
+    /// While Home is off, verify only the calendar grant and row identity.
+    /// Keep the last reviewed time and revision frozen until reactivation.
+    fileprivate func retainsCalendar(in state: ServerState, now: Date) -> Bool {
+        guard state.workspaceID == workspace, expires > now,
+              let calendar = try? state.homeCalendar(binding, now: now),
+              calendar.installationGeneration == installationGeneration,
+              calendar.binding.generation == generation, state.componentEpoch(calendar.binding) == epoch,
+              calendar.dataset.id == dataset, calendar.dataset.revision >= revision,
+              let rows = calendar.dataset.records["events"] else { return false }
+        if rows.indices.contains(offset), Self.key(rows[offset]) == rowKey { return true }
+        return calendar.dataset.revision > revision && rows.contains { Self.key($0) == rowKey }
+    }
+
     /// The signed locator identifies an exact record in its original revision.
     /// Later revisions use its opaque row key only inside the same active grant.
     /// Deletion or loss of authority retires the pin in that same transaction.
@@ -171,8 +184,7 @@ extension ServerState {
                 // componentReview would resolve the user's original input.
                 guard homeReviewRetained(task: task, receipt: link.receipt, now: now),
                       (try? requirePairedDevice(link.actor)) != nil,
-                      let binding = try? activeBinding(link.binding), binding.generation == link.generation,
-                      componentEpoch(binding) == link.epoch, components.datasets[link.dataset] != nil else {
+                      enabled || link.retainsCalendar(in: self, now: now) else {
                     homeEventLinks?[task] = nil
                     continue
                 }

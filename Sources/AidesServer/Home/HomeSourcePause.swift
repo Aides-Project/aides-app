@@ -93,6 +93,7 @@ extension ServerState {
               chat.messages[index].role == .user, chat.messages[index].privateReplyExpiry == nil,
               chat.messages[index].notificationKind == nil, chat.messages[index].attachments?.isEmpty != false
         else { return nil }
+        if run.status == .waiting, !homeProjectGrantRetained(request, in: chat) { return nil }
         for item in request.followUps ?? [] where item.display.mode == .steer {
             guard (try? requirePairedDevice(item.deviceID)) != nil else { return nil }
         }
@@ -109,6 +110,7 @@ extension ServerState {
         guard let id = row["binding"]?.uuid, let binding = try? activeBinding(id),
               let basis = context.requests[task]?.basis, let settings = components.settings[id],
               basis.epoch(for: binding) == componentEpoch(binding),
+              let stamp = try? TaskBasis.fingerprint(binding), basis.bindings[id.uuidString] == stamp,
               let grant = try? agentGrant(binding, settings),
               basis.operationGrants?[id.uuidString] == grant else { return false }
         return true

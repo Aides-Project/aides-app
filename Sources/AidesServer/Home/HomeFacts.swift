@@ -126,17 +126,22 @@ extension ServerState {
 
         // The check and edit journals, not the text of an error, own their
         // approval and expiry details. Offer only a link back to the task.
-        if request.projectWork != nil, (try? Policy().current(request, in: self)) == nil { return nil }
-        if let edit = request.editIntent {
-            guard let grant = editFolders?[edit.project], grant.workspace == workspaceID,
-                  grant.area == edit.area, grant.grantor == edit.target, grant.binding.revision == edit.revision,
-                  edit.setting == chat.approval, (try? requirePairedDevice(grant.grantor)) != nil else { return nil }
-        }
+        guard homeProjectGrantRetained(request, in: chat) else { return nil }
         guard run.error != "componentUnknown", request.handoffDigest == nil else { return nil }
         return HomeCandidate(id: key, version: request.followUps?.last?.requestID.uuidString ?? attempt.uuidString,
                              kind: .waiting, chatID: chat.id, taskID: run.id,
                              areaID: scope.areaID, projectID: scope.projectID,
                              interrupted: run.error == Self.interruptedReplyReason)
+    }
+
+    func homeProjectGrantRetained(_ request: ContextRequest, in chat: Chat) -> Bool {
+        if request.projectWork != nil, (try? Policy().current(request, in: self)) == nil { return false }
+        if let edit = request.editIntent {
+            guard let grant = editFolders?[edit.project], grant.workspace == workspaceID,
+                  grant.area == edit.area, grant.grantor == edit.target, grant.binding.revision == edit.revision,
+                  edit.setting == chat.approval, (try? requirePairedDevice(grant.grantor)) != nil else { return false }
+        }
+        return true
     }
 
     private func homePage(_ id: UUID, for device: UUID, now: Date) -> HomeCandidate? {
