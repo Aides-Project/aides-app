@@ -6,7 +6,7 @@ import Testing
 
 struct DistanceEvidenceTests {
     enum Story {
-        case orchard, orchestra, curtains
+        case orchard, orchestra, curtains, adoption
 
         var turns: [(String, String)] {
             switch self {
@@ -19,6 +19,11 @@ struct DistanceEvidenceTests {
                 ("Sunday orchestra rehearsal needs a place to store the spare bows.", "Any preference?"),
                 ("The bows belong in the narrow drawer under the counter.", "Noted."),
                 ("Correction, use the wide one instead, same place.", "Understood.")
+            ]
+            case .adoption: [
+                ("周末旧书集市，谁来负责搬运展板？", "我建议请单颖。"),
+                ("我采纳你的建议。", "明白。"),
+                ("改为许怡，时间不变。", "周末旧书集市的展板搬运由许怡负责。")
             ]
             case .curtains: [
                 ("小剧场落幕后，谁负责收好布景和幕布？", "我可以记下交接安排。"),
@@ -33,6 +38,7 @@ struct DistanceEvidenceTests {
             case .orchard: "秋收义卖的两篮梨谁来收货，几点来？"
             case .orchestra: "For Sunday orchestra rehearsal, where should I put the spare bows?"
             case .curtains: "小剧场落幕后，幕布该交给谁？"
+            case .adoption: "周末旧书集市搬运展板的人，我先接受了哪条建议，后来又交给了谁？"
             }
         }
     }
@@ -44,7 +50,7 @@ struct DistanceEvidenceTests {
         }
     }
 
-    @Test(arguments: [3, 19, 28, 64], [Story.orchard, .orchestra, .curtains])
+    @Test(arguments: [3, 19, 28, 64], [Story.orchard, .orchestra, .curtains, .adoption])
     func theOriginalAndTheCorrectionSurviveAnotherTemplateFit(_ distance: Int, _ story: Story) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
