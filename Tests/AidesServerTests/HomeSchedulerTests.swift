@@ -1,5 +1,7 @@
 import AidesCore
+@testable import AidesExecution
 import Foundation
+import Synchronization
 import Testing
 @testable import AidesServer
 
@@ -68,5 +70,110 @@ struct HomeSchedulerTests {
         #expect(retries.blocked(model: first, now: now) == ["v2"])
         retries.retain([], model: first)
         #expect(retries.next(after: now) == nil)
+    }
+
+    private func queuedComparison(_ f: OperationFixture) async throws -> HomeObservation {
+        let parent = try await ContinuityConversation(fixture: f).submit("Prepare a notice for Thursday.")
+        try await f.sendFollowUp(to: parent, mode: .queue, "Correction: the notice is for Friday.", by: f.owner)
+        let model = ModelProfile(name: "Local", kind: .mlx, endpoint: "", model: "fixture",
+                                 downloadAvailable: true, contextLength: 512)
+        let store = f.service.store
+        try await store.update { state in
+            try state.stopReply(parent, status: .waiting, reason: "needsInput")
+            state.app.models.append(model)
+            state.revise()
+        }
+        try await store.update { state in
+            state.homeAgent?.settings.modelID = model.id
+            state.revise()
+        }
+        let state = await store.snapshot()
+        return try #require(HomeObservation.next(in: state, model: model, now: .now, excluding: []))
+    }
+
+    @Test func oversizedObservationStopsBeforeDispatchAndSurvivesRestartUntilCapacityChanges() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let store = f.service.store
+        let first = try await queuedComparison(f)
+        let revision = await store.snapshot().app.revision
+        let loads = Mutex<[Int]>([])
+        let dispatches = Mutex(0)
+        // Count synthetic cold loads at the point where MLX would prepare the
+        // template. A 480-token prompt leaves fewer than 48 tokens at 512.
+        func run(_ work: HomeObservation) async throws {
+            let capacity = try #require(work.model.contextLength)
+            try await work.perform(in: store) {
+                let windows = HomeInference.observationWindows(requiredEvidence: work.requiredEvidence,
+                                                                allowExtendedWindow: work.hasComparison)
+                let fit = try await HomeInference.fit(windows: windows, capacity: capacity, validate: {}) { window, dispatch in
+                    loads.withLock { $0.append(window) }
+                    _ = try MLXRuntime.generationLimit(promptTokens: 480, contextLength: window, requested: 48)
+                    try await dispatch()
+                    dispatches.withLock { $0 += 1 }
+                    return ModelOutput(text: "QUIET", inputTokens: 480, outputTokens: 1)
+                }
+                return HomeAssessment(reason: .quiet, references: [], inputTokens: 480, outputTokens: 1, window: fit.window)
+            }
+        }
+        try await run(first)
+        let restored = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
+        let entry = try #require(restored.homeAgent?.entries[first.item.version])
+        #expect(entry.capacityFailure != nil && entry.assessedBy == nil && !entry.suggested)
+        #expect(restored.app.revision == revision)
+        for seconds in [0, 60, 900, 1_801, 86_400] {
+            let time = Date.now.addingTimeInterval(Double(seconds))
+            if let work = HomeObservation.next(in: restored, model: first.model, now: time, excluding: []) {
+                try await run(work)
+            }
+        }
+        #expect(loads.withLock { $0 } == [512])
+        #expect(dispatches.withLock { $0 } == 0)
+
+        try await store.update { state in
+            let index = try #require(state.app.models.firstIndex { $0.id == first.model.id })
+            state.app.models[index].contextLength = 1_024
+            state.revise()
+        }
+        let larger = await store.snapshot()
+        #expect(!first.valid(in: larger, now: .now))
+        let model = try #require(larger.app.models.first { $0.id == first.model.id })
+        let retry = try #require(HomeObservation.next(in: larger, model: model, now: .now, excluding: []))
+        try await run(retry)
+        #expect(loads.withLock { $0 } == [512, 1_024])
+        #expect(dispatches.withLock { $0 } == 1)
+        let after = await store.snapshot()
+        #expect(after.homeAgent?.entries[first.item.version]?.capacityFailure == nil)
+        #expect(after.homeAgent?.entries[first.item.version]?.assessedBy == model.id)
+        #expect(HomeObservation.next(in: after, model: model, now: .now, excluding: []) == nil)
+    }
+
+    @Test func capacityFailureBelongsToOneVersionAndModelAndExcludesTemporaryErrors() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let store = f.service.store
+        let work = try await queuedComparison(f)
+        await #expect(throws: HomeInferenceError.timeout) {
+            try await work.perform(in: store) { throw HomeInferenceError.timeout }
+        }
+        await #expect(throws: MLXRuntimeError.self) {
+            try await work.perform(in: store) { throw MLXRuntimeError.insufficientMemory }
+        }
+        let deferred = await store.snapshot()
+        #expect(work.valid(in: deferred, now: .now))
+        try await work.perform(in: store) { throw ModelExecutionError.inputLimit }
+        let failed = await store.snapshot()
+        #expect(!work.valid(in: failed, now: .now))
+        var changed = failed
+        let replacement = ModelProfile(id: work.model.id, name: "Replacement", kind: .mlx, endpoint: "",
+                                       model: "other", downloadAvailable: true, contextLength: 512)
+        let index = try #require(changed.app.models.firstIndex { $0.id == work.model.id })
+        changed.app.models[index] = replacement
+        #expect(HomeObservation.next(in: changed, model: replacement, now: .now, excluding: []) != nil)
+        var fresh = failed
+        let old = try #require(failed.homeAgent?.entries[work.item.version])
+        fresh.homeAgent?.entries = ["prior-source-version": old]
+        fresh.reconcileHome(now: .now, force: true)
+        #expect(HomeObservation.next(in: fresh, model: work.model, now: .now, excluding: []) != nil)
     }
 }
