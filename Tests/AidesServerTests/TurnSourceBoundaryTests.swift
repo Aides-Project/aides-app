@@ -105,6 +105,10 @@ struct TurnSourceBoundaryTests {
         "Read the attachment for the current turn only.",
         "This file is for this turn alone. Do not read it in later replies.",
         "Read the file. Use the attachment only in the current turn.",
+        "Review the attached note for this turn alone.",
+        "Use the supplied material this turn only.",
+        "请核对所附资料，仅限本轮。",
+        "随附材料只供本轮使用。",
         "仅本轮可读这份附件，下轮不要再使用。",
         "本次查阅所附文件，下一轮不要再读。",
         "附件只在本次使用，之后请不要沿用。"
@@ -137,6 +141,7 @@ struct TurnSourceBoundaryTests {
                      "Only this turn: no files. Answer the question.",
                      "Use the attachment this turn only. Actually, do not open it.",
                      "Use the attachment this turn only. Do not use any files.",
+                     "For this turn only, ignore the attached note.",
                      "The heading is “Read the attachment this turn only.” Use this message only.",
                      "Use the attachment for this turn only. Actually, ignore it and use this prompt only."])
     func aTextOnlyRequestStillConflictsWithAttachedContent(_ text: String) async throws {
