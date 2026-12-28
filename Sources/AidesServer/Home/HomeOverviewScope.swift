@@ -242,7 +242,7 @@ struct HomeSearchRestrictions: Codable, Equatable, Sendable {
     let role: HomeOverviewQuery.DeviceRole?
     let device: UUID?
     let assignedTarget: UUID?
-    let exclusion: HomeExclusion?
+    var exclusion: HomeExclusion?
 
     init(query: HomeOverviewQuery, selected: UUID?) {
         states = query.statuses.sorted { $0.rawValue < $1.rawValue }

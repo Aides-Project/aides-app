@@ -401,9 +401,54 @@ extension HomeListIntent {
 enum HomeExclusion: Codable, Equatable, Sendable {
     case status(WorkStatus)
     case origin(UUID)
+    case task(UUID)
 }
 
 extension HomeTurnIntent {
+    enum Omission {
+        case title(String), predicate(String, String), refresh, unsupported
+    }
+
+    /// Only a literal governed by an exclusion is a negative operand.
+    /// The host will resolve that name inside the entire verified list.
+    /// Never reinterpret an unverified negative operand as a selection.
+    func omission(in question: String, previous: HomeExclusion?) -> Omission? {
+        guard writing == .none, operation != .explanation else { return nil }
+        let language = request.language
+        if let title = request.subject.label, !request.subject.ambiguous,
+           let range = question.range(of: title, options: .literal) {
+            let trim = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+            let left = question[..<range.lowerBound].lowercased().trimmingCharacters(in: trim)
+            let right = question[range.upperBound...].lowercased().trimmingCharacters(in: trim)
+            let separated = left.hasSuffix("leave") && right.contains(/^out\b/)
+            let next = right.replacing(/^(?:先|暂时|暂且)\s*/, with: "")
+            let adjacent = HomeWorkspaceLanguage.exclusions.contains { value in
+                let marker = value.trimmingCharacters(in: .whitespaces)
+                return left.hasSuffix(marker) || next.hasPrefix(marker)
+            }
+            guard separated || adjacent else { return language.unsupportedFilter ? .unsupported : nil }
+            guard !request.originVerb, !request.containsTargetRestriction, !request.localDevice,
+                  !request.originClause.blocked, !language.replyPredicate, !language.negatesStatus,
+                  !language.wantsComparison, !query.recent else { return .unsupported }
+            // Reject other free labels rather than silently dropping them.
+            let body = HomeWorkspaceLanguage.exclusions.reduce(language.withoutListReferences) {
+                $0.replacingOccurrences(of: $1, with: " ")
+            }.replacing(/\b(?:leave|out|now|other|others|rest)\b|暂时|暂且|先|其余|其他|剩下/, with: " ")
+            return HomeListIntent.containsOnlyPredicates(body) ? .title(title) : .unsupported
+        }
+        // Refresh is explicitly distinct from paging. A new conversation
+        // has no exclusion to refresh, even with the same search text.
+        if previous != nil, language.text.contains(/\b(?:refresh|latest)\b|刷新|最新/),
+           language.unsupportedFilter || language.text.contains(/\bleav(?:e|ing)\b.*\bout\b/) {
+            guard !request.quoted, !request.originVerb, !request.containsTargetRestriction,
+                  !request.localDevice, !language.replyPredicate, !language.negatesStatus,
+                  !query.recent, !language.wantsComparison else { return .unsupported }
+            return .refresh
+        }
+        if let parts = subtraction { return .predicate(parts.subject, parts.predicate) }
+        return nil
+    }
+
     /// Keep both sides of the operator. In particular, a status on
     /// the left must not silently become part of the negated predicate.
     var subtraction: (subject: String, predicate: String)? {

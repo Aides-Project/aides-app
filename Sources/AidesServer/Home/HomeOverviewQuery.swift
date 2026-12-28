@@ -150,6 +150,10 @@ struct HomeOverviewQuery {
             }
             return
         }
+        if !exact && intent.pageOnly && language.continuation {
+            focus = .more
+            return
+        }
         if !exact && (intent.pageOnly || intent.lastOnPage) {
             lastOnPage = intent.lastOnPage
             currentPage = true
@@ -546,6 +550,8 @@ extension ServerState {
             }
             let task = candidate.task
             switch query.exclusion {
+            case .task(let id):
+                guard let task, task.reference.taskID != id else { return false }
             case .status(let state):
                 guard let task, task.status != state else { return false }
             case .origin(let id):
@@ -565,8 +571,12 @@ extension ServerState {
         func projectTasks(_ query: HomeOverviewQuery,
                           parent: (search: HomeOverviewQuery, scope: HomeOverviewScope)?,
                           page initial: HomeOverviewPage, scan initialScan: HomeOverviewScan,
-                          previous: HomeOverviewScope? = nil, rechecking: Bool = false) -> HomeOverviewPage {
+                          previous: HomeOverviewScope? = nil, rechecking: Bool = false,
+                          excludingTitle: String? = nil) -> HomeOverviewPage {
             var page = initial
+            var omitted: UUID?
+            var duplicate = false
+            var confirmed = false
             var scan = initialScan
             let selected = query.resolveDevice(in: self, caller: device)
             // Filter inexpensive status and time fields before resolving a
@@ -597,9 +607,15 @@ extension ServerState {
                       let chat = index.chats[run.chatID],
                       let task = homeOverviewTask(at: offset, device: device, now: now, chatIndex: chat) else { continue }
                 let candidate = item.map { row($0, resolved: task) } ?? .init(item: nil, task: task)
+                if case .task(let id) = population.exclusion, id == run.id { confirmed = true }
                 if parent != nil {
                     guard matches(candidate, population, origin) else { continue }
                     proof.add(candidate, to: &original, in: self)
+                    if let excludingTitle, task.title?.localizedCaseInsensitiveCompare(excludingTitle) == .orderedSame {
+                        duplicate = omitted != nil
+                        omitted = run.id
+                        continue
+                    }
                     guard query.statuses.isEmpty || query.statuses.contains(run.status),
                           !query.recent || (earliest...now).contains(run.updatedAt) else { continue }
                 }
@@ -613,6 +629,15 @@ extension ServerState {
                     return changed
                 }
             }
+            if excludingTitle != nil {
+                guard let omitted, !duplicate else { return .unverifiedDevice() }
+                page.restrictions?.exclusion = .task(omitted)
+            }
+            if case .task = population.exclusion, !confirmed {
+                var changed = HomeOverviewPage(.choose)
+                changed.issue = .changed
+                return changed
+            }
             scan.finish(&page, previous: previous, rechecking: rechecking, exact: query.exact)
             return page
         }
@@ -620,25 +645,41 @@ extension ServerState {
         if turn.operation == .explanation { return .init(.general) }
         let newTopic = HomeReplyHistory.freshTopic(question)
         let record = newTopic ? nil : homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }
-        if let subtraction = turn.subtraction {
+        if let edit = turn.omission(in: question, previous: record?.overviewCursor?.restrictions?.exclusion) {
             guard bound == nil, let cursor = record?.overviewCursor, let scope = record?.overviewScope,
                   !cursor.exceptions, record?.generalIndices?.isEmpty != false, (record?.generalTail ?? 0) == 0,
                   let source = originalHomeSearch(cursor, in: conversation, device: device),
-                  source.focus == .progress, source.exclusion == nil, !source.replyCheck,
-                  let omission = homeExclusion(subtraction, caller: device) else { return .unverifiedDevice() }
+                  source.focus == .progress, !source.replyCheck else { return .unverifiedDevice() }
             var reduced = source
-            reduced.exclusion = omission
+            var title: String?
+            var refresh = false
+            switch edit {
+            case .unsupported: return .unverifiedDevice()
+            case .predicate(let subject, let predicate):
+                guard source.exclusion == nil,
+                      let omission = homeExclusion((subject, predicate), caller: device) else { return .unverifiedDevice() }
+                reduced.exclusion = omission
+            case .title(let label):
+                guard source.exclusion == nil, !source.exact,
+                      intent.language.states.isEmpty || intent.language.states == source.statuses else { return .unverifiedDevice() }
+                title = label
+            case .refresh:
+                guard source.exclusion != nil, intent.language.states.isEmpty || intent.language.states == source.statuses
+                else { return .unverifiedDevice() }
+                refresh = true
+            }
             var result = HomeOverviewPage(.progress)
             result.refreshedSearch = cursor.search
             result.originFilter = cursor.originFilter
             result.targetFilter = cursor.targetFilter
             result.statusFilter = cursor.statusFilter
             result.deviceRole = source.deviceRole
-            result.countOnly = intent.language.asksForTotal || query.countOnly
+            result.countOnly = intent.language.asksForTotal || query.countOnly || (refresh && intent.language.text.contains("数"))
             result.namedLookup = source.exact
             result.recent = source.recent
             result.restrictions = HomeSearchRestrictions(query: reduced, selected: source.resolveDevice(in: self, caller: device))
-            return projectTasks(reduced, parent: (source, scope), page: result, scan: .init(absolute: nil, start: 0))
+            return projectTasks(reduced, parent: refresh ? nil : (source, scope), page: result,
+                                scan: .init(absolute: nil, start: 0), excludingTitle: title)
         }
         // An unresolved target must stop both this projection and the
         // reuse of a wider cursor, even when the quoted title is unique.

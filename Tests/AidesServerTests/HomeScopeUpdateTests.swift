@@ -5,6 +5,64 @@ import Testing
 @testable import AidesServer
 
 struct HomeScopeUpdateTests {
+    @Test func scopeOfThePromptIsTheScopeRestoredAfterABareName() async throws {
+        for (request, expected) in [
+            ("How many failed tasks were assigned to a particular computer?", 2),
+            ("List failed tasks from a particular computer.", 1),
+            ("分配给某台电脑的失败任务有几项？", 2),
+            ("列出从某台设备发起的失败任务。", 1),
+            ("Show the failed task “Stone” from MacBook assigned to a specific computer.", 1)
+        ] {
+            let input = """
+            {"id":"gap","fixture":"tasks","tasks":[
+              {"id":"a","title":"Stone","status":"failed","device":"peer","target":"owner"},
+              {"id":"b","title":"Lilac","status":"failed","device":"owner","target":"owner"},
+              {"id":"c","title":"Flora","status":"queued","device":"peer","target":"owner"},
+              {"id":"d","title":"Stone","status":"failed","device":"peer","target":"peer"}],"events":[
+              {"op":"ask","conversation":"p","text":"\(request)","inspectPlan":true},
+              {"op":"restart"},
+              {"op":"ask","conversation":"p","text":"Studio","inspectPlan":true},
+              {"op":"restart"},
+              {"op":"ask","conversation":"p","text":"How many in total?","inspectPlan":true}
+            ]}
+            """
+            let steps = try await HomeReplay.run(Data(input.utf8)).steps
+            let first = try #require(steps[0].plan)
+            #expect(first.pendingDevice && first.shown == 0 && !first.permitsGeneration, "\(request)")
+            let text = try #require(steps[0].snapshot?.conversations.first?.turns.last?.answer)
+            #expect(text.contains("full name"), "\(request) \(text)")
+            for index in [2,4] {
+                let step = try #require(steps[index].plan)
+                #expect(step.totalMatches == expected && !step.permitsGeneration, "\(request) \(index)")
+            }
+        }
+    }
+
+    @Test func omitAnObjectFromTheVerifiedListAndNeverItsNamesake() async throws {
+        for duplicate in [false, true] {
+            let story = """
+            {"id":"named-omission","fixture":"tasks","tasks":[
+              {"id":"a","title":"Stone","status":"failed","device":"peer"},
+              {"id":"b","title":"\(duplicate ? "Stone" : "Lilac")","status":"failed","device":"owner"},
+              {"id":"c","title":"Stone","status":"queued","device":"owner"}],"events":[
+              {"op":"ask","conversation":"p","text":"List all failed tasks","inspectPlan":true},
+              {"op":"ask","conversation":"p","text":"Exclude “Stone”.","inspectPlan":true},
+              {"op":"restart"},
+              {"op":"ask","conversation":"p","text":"How many in total?","inspectPlan":true},
+              {"op":"ask","conversation":"new","text":"List all failed tasks","inspectPlan":true}
+            ]}
+            """
+            let steps = try await HomeReplay.run(Data(story.utf8)).steps
+            for index in [1,3] {
+                let plan = try #require(steps[index].plan)
+                #expect(!plan.permitsGeneration && plan.totalMatches == (duplicate ? nil : 1))
+            }
+            let answer = try #require(steps[1].snapshot?.conversations.first?.turns.last?.answer)
+            #expect(!answer.contains("Stone") && answer.contains("Lilac") == !duplicate)
+            #expect(steps[4].plan?.totalMatches == 2)
+        }
+    }
+
     @Test func subtractionRequiresATaskPredicate() {
         for plain in ["Describe a garden without bees", "如果去掉水，土壤会怎样？",
                       "Show only those without one.", "请只显示例外。",
