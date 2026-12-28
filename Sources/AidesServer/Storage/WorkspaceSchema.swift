@@ -75,6 +75,42 @@ private struct MessageIndex {
 }
 
 extension ServerState: WorkspaceMigration {
+    // The component permission format and its edit variant have separate
+    // on-disk versions once they also contain a private Home ledger. A host
+    // that would silently drop these fields must stop before its first write.
+    // Keep the in-memory permission version unchanged for grant validation.
+    static let homeSchema = 10
+    static let homeEditSchema = 11
+
+    private static func permissionFormat(_ version: Int?) -> Int? {
+        switch version {
+        case homeSchema: componentSchema
+        case homeEditSchema: componentEditSchema
+        default: version
+        }
+    }
+
+    mutating func protectHomeStorage() throws {
+        guard homeAgent != nil || homeEventLinks != nil else { return }
+        guard let workspaceID, homeAgent?.workspace == workspaceID else {
+            throw StorageError("Home data belongs to another workspace.")
+        }
+        switch schemaVersion {
+        case Self.componentSchema: schemaVersion = Self.homeSchema
+        case Self.componentEditSchema: schemaVersion = Self.homeEditSchema
+        default: break // A pre-component upgrade keeps its original permission format.
+        }
+    }
+
+    mutating func restoreHomeStorage() throws {
+        guard let format = Self.permissionFormat(schemaVersion), format != schemaVersion else { return }
+        guard let workspaceID, homeAgent?.workspace == workspaceID,
+              homeEventLinks?.values.allSatisfy({ $0.workspace == workspaceID }) != false else {
+            throw StorageError("Home preferences could not be verified. The workspace was preserved.")
+        }
+        schemaVersion = format
+    }
+
     private struct Header: Decodable {
         struct Components: Decodable {
             let pauseMigrationVersion: Int?
@@ -88,7 +124,7 @@ extension ServerState: WorkspaceMigration {
     static func migrate(_ payload: Data, rows: [String: Data]) throws -> Data? {
         let old: Data
         let header = try AppJSON.decoder().decode(Header.self, from: payload)
-        let version = header.schemaVersion
+        let version = permissionFormat(header.schemaVersion)
         let migrated = version == Self.componentSchema || version == Self.componentEditSchema
         guard header.components?.pauseMigrationVersion == (migrated ? 1 : nil) else {
             throw StorageError("Unsupported component permissions. Update Aides before reopening this workspace.")

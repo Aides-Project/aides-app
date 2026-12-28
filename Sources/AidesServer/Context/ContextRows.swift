@@ -83,6 +83,7 @@ extension ServerState: WorkspaceRows {
     }
     func workspaceSnapshot() throws -> Data {
         var snapshot = self
+        try snapshot.protectHomeStorage()
         for (id,row) in components.receipts where row["mail"] == .bool(true) {
             snapshot.components.receipts[id] = MailTurn.durableReceipt(row.objectValue ?? [:])
         }
@@ -121,6 +122,7 @@ extension ServerState: WorkspaceRows {
     }
 
     mutating func restoreRows(_ rows: [String: Data]) throws {
+        try restoreHomeStorage()
         try validateComponentStorage(after: nil)
         let decoder = AppJSON.decoder()
         for (key, data) in rows {

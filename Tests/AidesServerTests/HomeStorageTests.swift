@@ -49,7 +49,7 @@ struct HomeStorageTests {
         if let binary = ProcessInfo.processInfo.environment["AIDES_HOME_LEGACY_HOST"] {
             let old = Process()
             old.executableURL = URL(fileURLWithPath: binary)
-            old.arguments = ["workspace-stopped"]
+            old.arguments = ["workspace-identity", "inspect"]
             old.environment = ["PATH": "/usr/bin:/bin", "TMPDIR": root.path, "HOME": root.path,
                 "CFFIXED_USER_HOME": root.path, "AIDES_DATA_DIR": f.service.host.directory.path,
                 "AIDES_MODEL_CACHE_DIR": root.appending(path: "weights").path]
