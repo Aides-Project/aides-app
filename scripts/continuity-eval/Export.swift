@@ -210,7 +210,7 @@ struct OfflineContinuityExport {
                     }
                     // Never charge the normal-window diagnostics to the small-window timer.
                     if captureInput {
-                        let initial = FittedInput.Initial(session, policy: policy, transcript: messages)
+                        let initial = FittedInput.Initial(session, policy: policy, state: state, transcript: messages)
                         for (index, plan, profile, refitMS) in captures {
                             samples[index].fittedInput = try FittedInput(plan, from: initial, model: profile,
                                 hostMS: hostMS, refitMS: refitMS)

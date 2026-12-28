@@ -23,8 +23,10 @@ private struct FittedInput: Encodable {
         let transcript: [Message]
         let eligible, recent, earlier, prepared, ranked, initial: [UUID]
         let responseLimit: Int
+        let stages: Stages
 
-        init(_ turn: TurnSession, policy: DispatchPolicy, transcript: [Message]) {
+        init(_ turn: TurnSession, policy: DispatchPolicy, state: ServerState, transcript: [Message]) {
+            stages = Stages(turn, state: state, plan: policy.plan, transcript: transcript)
             self.transcript = transcript
             eligible = Array(turn.history.order.keys)
             recent = turn.history.recent.map(\.id)
@@ -38,6 +40,48 @@ private struct FittedInput: Encodable {
         static func ids(_ plan: ContextPlan) -> [UUID] {
             plan.input.history.compactMap(\.sourceMessageID) +
                 plan.trace.sources.filter { $0.kind == .history }.map(\.location.id)
+        }
+    }
+
+    // Only for synthetic probes. Report positions in the fixture, never real IDs or pin contents.
+    struct Stages: Encodable {
+        struct Rank: Encodable {
+            let offset, score: Int
+            let required: Bool
+        }
+        let deviceAction, attachment, restrictedReply, echo: [Int]
+        let derived, blockedHistory, taskTurns, revisionCandidates, revisions, related: [Int]
+        let rank: [Rank]
+        let priority, lowerPriority, priorityReferences: [Int]?
+
+        init(_ turn: TurnSession, state: ServerState, plan: ContextPlan, transcript: [Message]) {
+            let prior = transcript.prefix { $0.id != plan.input.currentMessage.sourceMessageID }
+            let index = Dictionary(uniqueKeysWithValues: prior.enumerated().map { ($1.id, $0) })
+            func offsets(_ ids: [UUID]) -> [Int] { Set(ids.compactMap { index[$0] }).sorted() }
+            let pins = prior.compactMap { state.context.requests[$0.id] }
+            deviceAction = offsets(pins.filter { $0.deviceTurn?.action != nil }.map(\.origin))
+            attachment = offsets(pins.filter { $0.basis?.attachmentDigest != nil }.map(\.origin))
+            restrictedReply = offsets(pins.filter { state.context.traces[$0.taskID]?.restricted == true }.map(\.taskID))
+            echo = offsets(pins.filter { $0.echoOrigins != nil }.map(\.taskID))
+            let history = turn.history
+            derived = offsets(history.localPairs.compactMap { $1.derived ? $0 : nil })
+            blockedHistory = offsets(Array(history.restrictedIDs))
+            taskTurns = offsets(history.taskTurns.flatMap { $0.map(\.id) })
+            revisionCandidates = offsets(history.revisionOriginals.map(\.id))
+            revisions = offsets(turn.revisions.map(\.id))
+            related = offsets(turn.relatedOriginals)
+            rank = turn.items.compactMap { item in
+                guard item.kind == .history, let offset = index[item.source.id] else { return nil }
+                return Rank(offset: offset, score: item.score, required: item.required)
+            }
+            // Keep the optional priority sets out of the production interface. Missing fields
+            // on older hosts are omitted rather than interpreted as empty.
+            let input = Mirror(reflecting: plan.input)
+            priority = (input.descendant("evidenceMessages") as? Set<UUID>).map { offsets(Array($0)) }
+            lowerPriority = (input.descendant("lowerPriorityTurns") as? Set<UUID>).map { offsets(Array($0)) }
+            priorityReferences = (input.descendant("evidenceCitations") as? Set<String>).map { citations in
+                offsets(plan.trace.sources.filter { $0.kind == .history && citations.contains($0.id) }.map(\.location.id))
+            }
         }
     }
 
@@ -56,12 +100,14 @@ private struct FittedInput: Encodable {
     let references: [Source]
     let omitted: [String]
     let history: History
+    let stages: Stages
     let budget: Budget
     let hostMS, refitMS: Double
 
     init(_ plan: ContextPlan, from start: Initial, model: ModelProfile, hostMS: Double,
          refitMS: Double, requestedOutput: Int? = nil, inputTokens: Int? = nil) throws {
         let context = plan.input
+        stages = start.stages
         let transcript = start.transcript
         let last = try #require(transcript.firstIndex { $0.id == context.currentMessage.sourceMessageID })
         let prior = transcript.prefix(last)

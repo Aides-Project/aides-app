@@ -90,7 +90,7 @@ extension OfflineQAProbe {
             let hostMS = milliseconds(assembly.duration(to: .now))
             row.assemblyMS = hostMS
             if batch.captureInput == true {
-                let provenance = FittedInput.Initial(turn, policy: initial, transcript: state.app.chats[0].messages)
+                let provenance = FittedInput.Initial(turn, policy: initial, state: state, transcript: state.app.chats[0].messages)
                 captured = (initial.plan, provenance, model, hostMS)
             }
 

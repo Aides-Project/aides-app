@@ -119,6 +119,7 @@ done
 - `history.count` 和 `bytes` 统计所有历史消息及其 UTF-8 正文字节。`eligible` 是主机历史索引中的消息，`recent` 和 `recentBytes` 反映近期池，`earlier` 是早期检索池。各池用途不同。
 - `prepared` 是准备好的近史，`ranked` 是进入会话的历史检索项。`candidates` 合并这两个可观察集合。组装时还会抑制部分条目，或从合格原话补入任务摘录。`initial` 是初次主机拟合结果，不能把所有候选差额都归因于窗口。
 - `entered` 是该样本最终留下的历史 ID，含摘录。`trimmed` 是首次结果里有、再拟合后已消失的 ID。`neverEntered` 是两次结果中均未出现的历史 ID，可能出于授权、相关性或首次预算。摘录若只保留一部分，仍算进入，具体看引用的 `truncated`。
+- 仅合成回放的 `stages` 用同一组消息下标定位首次组装。deviceAction、attachment 标出旧请求对应的用户轮，restrictedReply、echo 标出受限或已登记复述的助手轮。derived 包含有来源依赖的本机问答双方，blockedHistory 是历史策略标出的受限项。taskTurns、revisionCandidates、revisions、related 分别表示任务候选、可回查的修订原话、召回的修订与关联项。rank 仅报告会话已经给分的历史项及其必选标记。priority、priorityReferences、lowerPriority 是首次拟合后的优先保留、优先引用及可优先移除位置，读取不到则省略。优先项仍会受窗口约束。对照 history.initial 和 entered 可分辨后续裁剪，不从空集推断具体拒绝理由。这些诊断不进入模型请求。
 - `budget.window` 是本样本窗口，`hostInputLimit` 和 `hostInputCost` 是主机预算与估计用量。`responseLimit` 为宿主回复上限，MLX 另记请求上限 `requestedOutput` 和按模板计量后可用的 `effectiveOutput`。实际用量见外层 `inputTokens` 和 `outputTokens`。
 - `hostMS` 从末问准备计至首次校验，CPU 两档共享。`refitMS` 在 CPU 侧计缩窗检查和裁剪，在 MLX 侧计最后一次重试前的累计耗时，已包含在生成侧 `ms` 中。原有 CPU `assemblyMS` 仍累计至当档审阅完成。以上均不含前面固定对话的创建耗时。
 
