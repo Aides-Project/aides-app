@@ -6,6 +6,9 @@ import Foundation
 struct RecordRestriction: Equatable, Sendable {
     private enum Kind: String { case title, identifier, order }
     private var kind = Kind.title
+    #if DEBUG
+    var probeKind: String { kind.rawValue }
+    #endif
     private var value: String
     private var qualifier: [String: String] = [:]
     var singleID: Bool { kind == .identifier && resolved }
