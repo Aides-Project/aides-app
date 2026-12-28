@@ -34,6 +34,7 @@ struct ChatReadingScrollTests {
             try await Task.sleep(for: .milliseconds(400))
             #expect(scroll.contentView.bounds.minY < start - 500)
             #expect(peer.reads["canvas-start"] == nil && peer.reads["commands-display"] == nil)
+            #expect(peer.reads["home"] == 1)
         }
     }
 

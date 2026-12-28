@@ -238,6 +238,12 @@ struct ReadingIntegratedTests {
         #expect(reply.text.contains("280") && reply.text.contains("110") && reply.text.contains("40"))
         #expect(blocks.filter { $0.kind == "gallery" }.count == 3)
         try output.write(bootstrap, "bootstrap")
+        if output.folder != nil {
+            let home = try await service.homeSnapshot(viewer)
+            #expect(home.workspaceID == bootstrap.cursor.workspaceID && home.revision == bootstrap.state.revision)
+            #expect(home.conversations.isEmpty && home.items.isEmpty)
+            try output.write(home, "home")
+        }
         try output.write(bootstrap.state, "state")
         try output.write(viewer, "viewer")
         try output.write(task, "task")
