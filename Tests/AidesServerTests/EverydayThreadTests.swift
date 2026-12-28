@@ -273,3 +273,32 @@ extension EverydayThreadTests {
         try await consecutiveFactsStayWithTheirSpeakers(28, story)
     }
 }
+
+extension EverydayThreadTests {
+    @Test(arguments: [
+        "另一栋楼 LT72 的集合地点换成石桥，门禁码另发。",
+        "帮我翻译“把集合地点换成石桥，门禁码另发”。",
+        "新任务，集合地点换成石桥，门禁码另发。"
+    ])
+    func matchingFieldOfAnUnrelatedChangeDoesNotMakeItPartOfTheDecision(_ other: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let initial = Story.key.turns[0]
+        let original = try await chat.reply(initial.0, answer: initial.1)
+        let foreign = try await chat.reply(other, answer: "好。")
+        try await chat.reply("地点这项变更作废，号码还是按更新的。", answer: "知道了。")
+        try await background(chat, 28)
+        let claim = try await chat.submit(Story.key.question, peer: true)
+        var plan = try await chat.plan(claim)
+        var model = f.model
+        model.contextLength = 4096
+        while !ContextBudget(model: model, purpose: .reply).accommodates(plan.input) {
+            try #require(try plan.trimOptional())
+        }
+        let visible = Set(plan.input.history.compactMap(\.sourceMessageID))
+        #expect(!visible.contains(foreign.claim.origin))
+        #expect(try !plan.input.reviewableText().contains("石桥"))
+        if !TaskContext.startsScope(other) { #expect(visible.contains(original.claim.origin)) }
+    }
+}
