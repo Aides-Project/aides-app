@@ -284,4 +284,106 @@ struct HomeFilterContinuityTests {
         }
     }
 }
+
+/// Same titles, same counts, opposite flows. Expected pins come only
+/// from the fixture's post-event observations, never from another query.
+struct HomeRoleIntersectionTests {
+    private func grid(_ prompts: [String], peer: Bool) async throws -> [HomeReplay.Step] {
+        let devices = ["owner", "peer"]
+        var tasks = [[String:String]]()
+        var events = [[String:Any]]()
+        let client = peer ? "peer" : "owner"
+        for from in devices {
+            for to in devices {
+                let id = "\(from)-\(to)"
+                tasks.append(["id":id, "title":"Cuttings", "status":"failed", "device":from, "target":to])
+                events.append(["op":"snapshot", "task":id, "device":client])
+            }
+        }
+        tasks.append(["id":"extra", "title":"Cuttings", "status":"queued", "device":"owner", "target":"peer"])
+        for text in prompts {
+            if text.isEmpty { events.append(["op":"restart"]) }
+            else {
+                events.append(["op":"ask", "device":client, "language":peer ? "zh" : "en",
+                               "conversation":"q", "text":text, "inspectPlan":true])
+            }
+        }
+        let data = try JSONSerialization.data(withJSONObject: ["id":"pin", "fixture":"tasks", "tasks":tasks, "events":events])
+        return try await HomeReplay.run(data).steps
+    }
+
+    private func members(_ steps: [HomeReplay.Step], _ index: Int, _ ids: [Int], _ label: String) throws {
+        let step = steps[index + 4]
+        let plan = try #require(step.plan)
+        let expected = try ids.map { i in try #require(steps[i].taskVersion) }
+        let turn = try #require(step.snapshot?.conversations.first?.turns.last)
+        let pins = turn.tasks?.map(\.version) ?? []
+        #expect(!plan.permitsGeneration && plan.clarification == nil && plan.totalMatches == ids.count,
+                "\(label) step \(index), \(plan.clarification?.rawValue ?? "-") result \(plan.totalMatches ?? -1)")
+        #expect(Set(pins) == Set(expected) && pins.count == ids.count, "\(label) step \(index)")
+        #expect(step.calls == 0)
+    }
+
+    enum Edit: CaseIterable, Sendable {
+        case change, subset, clear, omit
+
+        func phrase(_ zh: Bool) -> String {
+            switch self {
+            case .change: zh ? "把目标设备改为 MacBook。" : "Change the target filter to MacBook."
+            case .subset: zh ? "刚才的清单里，哪些目标是 MacBook？" : "Among those tasks, which were assigned to MacBook?"
+            case .clear: zh ? "解除目标设备限制。" : "Drop the target filter."
+            case .omit: zh ? "不要列出从 Studio 发起的任务。" : "Don't show tasks from Studio."
+            }
+        }
+    }
+
+    @Test(arguments: Edit.allCases, [false, true])
+    func sameTitleKeepsTheRightEndOfThePair(_ edit: Edit, _ peer: Bool) async throws {
+        let first = edit == .omit ? "List failed tasks assigned to Studio" :
+            "List failed tasks from Studio assigned to Studio"
+        let expected: [Int] = switch edit {
+        case .change: [1]
+        case .subset: []
+        case .clear: [0, 1]
+        case .omit: [2]
+        }
+        let text = edit.phrase(peer)
+        let steps = try await grid([first, text, "", "How many in total?", "Show the next page"], peer: peer)
+        try members(steps, 0, edit == .omit ? [0, 2] : [0], first)
+        #expect(steps[5].plan?.priorAnchor == .list)
+        try members(steps, 1, expected, text)
+        try members(steps, 3, expected, text)
+        #expect(steps[8].plan?.totalMatches == expected.count && steps[8].plan?.shown == 0)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func anUnqualifiedCorrectionNeedsOnlyTheRole(_ target: Bool, _ peer: Bool) async throws {
+        let name = peer ? "我指的是 MacBook。" : "I meant MacBook."
+        let role = peer ? (target ? "目标设备" : "发起端") : (target ? "Target" : "Origin")
+        let steps = try await grid(["List failed tasks from Studio assigned to Studio", name, "", role,
+                                    "", "How many in total?"], peer: peer)
+        let plan = try #require(steps[5].plan)
+        #expect(plan.priorAnchor == .list && plan.clarification == .roleUnresolved && plan.pendingDevice &&
+                plan.totalMatches == nil && plan.shown == 0 && !plan.permitsGeneration, "\(name)")
+        try members(steps, 3, [target ? 1 : 2], name + role)
+        try members(steps, 5, [target ? 1 : 2], name + role)
+    }
+
+    @Test(arguments: [false, true])
+    func typedTargetConditionsWorkIndependentlyOfPhrasing(_ peer: Bool) throws {
+        let a = UUID(), b = UUID()
+        let labels = [(a, "Studio"), (b, "MacBook")]
+        let first = HomeTurnIntent("List failed tasks from Studio assigned to Studio", initial: true, devices: labels)
+        for subset in [false, true] {
+            let simple = subset ? "Of those tasks, show only those assigned to MacBook." : "Target device MacBook."
+            let direct = HomeTurnIntent(simple, initial: false, devices: labels)
+            let expected = try #require(direct.addingTarget(to: first.query))
+            #expect(expected.assignedTarget == (subset ? a : b))
+            #expect(expected.intersectingTarget == (subset ? b : nil))
+            let natural = HomeTurnIntent((subset ? Edit.subset : Edit.change).phrase(peer), initial: false, devices: labels)
+            let actual = try #require(natural.addingTarget(to: first.query))
+            #expect(actual.assignedTarget == expected.assignedTarget && actual.intersectingTarget == expected.intersectingTarget)
+        }
+    }
+}
 #endif
