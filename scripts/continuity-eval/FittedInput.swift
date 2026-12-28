@@ -24,9 +24,11 @@ private struct FittedInput: Encodable {
         let eligible, recent, earlier, prepared, ranked, initial: [UUID]
         let responseLimit: Int
         let stages: Stages
+        let observed: [String: Set<UUID>]?
 
         init(_ turn: TurnSession, policy: DispatchPolicy, state: ServerState, transcript: [Message]) {
             stages = Stages(turn, state: state, plan: policy.plan, transcript: transcript)
+            observed = Mirror(reflecting: turn).descendant("debugSelection") as? [String: Set<UUID>]
             self.transcript = transcript
             eligible = Array(turn.history.order.keys)
             recent = turn.history.recent.map(\.id)

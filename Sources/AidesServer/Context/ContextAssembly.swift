@@ -214,10 +214,23 @@ extension TurnSession {
                     }
                 }
                 if !gap, dependencies.authored.isEmpty {
+                    #if DEBUG
+                    let beforeGroup = debugSelection == nil ? nil : retained.union(task.quotes.map(\.original.id))
+                    #endif
                     task.retainSharedSubject(question, in: history, recent: recentIDs, selected: &retained)
                     dependencies.decisionGroup = task.decisionGroup
+                    #if DEBUG
+                    if let beforeGroup {
+                        debugSelection?["linkedOriginal"] = retained.union(task.quotes.map(\.original.id)).subtracting(beforeGroup)
+                    }
+                    #endif
                 }
             }
+            #if DEBUG
+            debugSelection?["taskSuppressed"] = task.suppressed
+            debugSelection?["taskSelected"] = task.retained
+            debugSelection?["taskQuote"] = Set(task.quotes.map(\.original.id))
+            #endif
             candidates.removeAll { $0.kind == .history && task.suppressed.contains($0.source.id) }
             if task.clarify {
                 let facts = direct ? catalog.notes.filter {
@@ -403,6 +416,15 @@ extension TurnSession {
             preference: lookup ? nil : base.preference, history: lookup ? [] : recent,
             currentMessage: base.currentMessage, attachments: lookup ? [] : base.attachments)
         let budget = ContextBudget(model: model, purpose: purpose)
+        #if DEBUG
+        if debugSelection != nil {
+            debugSelection?["beforeFit"] = Set(recent.compactMap(\.sourceMessageID))
+            debugSelection?["promoted"] = retained
+            debugSelection?["deprioritized"] = lowerPriority
+            debugSelection?["beforeReferenceFit"] = Set(selected.filter { $0.kind == .history }.map(\.source.id))
+            debugSelection?["favored"] = Set(favored.map(\.id))
+        }
+        #endif
         let chosen = try budget.fit(input, blocks: blocks, scores: Dictionary(uniqueKeysWithValues: optional),
                  evidence: priority, messages: retained, lowerPriority: lowerPriority,
                  comparisonSources: comparison ? dependencies.blocks : [:])
