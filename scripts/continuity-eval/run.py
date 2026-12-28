@@ -189,7 +189,7 @@ def _run_probe(args, repo, directory, probe, src, mlx):
     try:
         if split:
             return compiled_probe.execute(args, repo, directory, lock, environment, selector, args.probe_revision)
-        subprocess.run([lock, "swift", "test", "--disable-automatic-resolution", "-j", "6",
+        subprocess.run([lock, "swift", "test", "--disable-automatic-resolution", "-j", str(getattr(args, "jobs", 6)),
                         "--no-parallel", "--filter", probe], cwd=repo, check=True,
                        env=environment)
     finally:
@@ -206,6 +206,9 @@ def export(args):
     src = (HERE / ("Planning.swift" if planning else "Export.swift")).read_text()
     materials = args.mode == "materials"
     if args.mode == "export":
+        src = src.replace("__TURN_TRACE__", str(args.turn_trace).lower())
+        if args.turn_trace:
+            src = src.replace("// INCLUDE TURN TRACE", (HERE / "TurnTrace.swift").read_text())
         src = src.replace("__CAPTURE_INPUT__", str(args.capture_input).lower())
         src = src.replace("__INITIAL_WINDOW__", str(args.initial_window or "nil"))
         src = src.replace("__FITTED_HISTORY__", str(args.fitted_history).lower())
@@ -254,6 +257,12 @@ def export(args):
         if args.prepare_probe:
             return
         samples = load(directory / "samples.json")
+        if args.mode == "export" and args.turn_trace:
+            if len(samples) != len(cases) or any(len(s.get("turns", [])) != len(c["turns"]) or
+                    "trims" not in s or "text" in s for s, c in zip(samples, cases)):
+                raise SystemExit("Unexpected turn trace from synthetic probe.")
+            save(args.out, {"fittedHistory": args.fitted_history, "turnTrace": samples})
+            return
         assert len(samples) == len(cases) * (1 if planning else 2)
         extra = {} if not planning else {"mode": "script" if args.script else "device",
                 "date": time.strftime("%Y-%m-%d %H:%M:%S %Z"), "os": platform.mac_ver()[0]}
@@ -369,12 +378,16 @@ def main():
     for mode in ("export", "plan", "materials"):
         x = sub.add_parser(mode)
         compiled_probe.options(x)
+        x.add_argument("--jobs", type=int, choices=range(1, 7), default=6,
+                       help="Swift jobs for regular builds only (default 6)")
         x.add_argument("--repo", type=Path, required=True)
         x.add_argument("--archive-revision", help="Full declared SHA for an isolated git archive")
         x.add_argument("--lock", type=Path, default=HERE.parents[3] / "with-aides-lock")
         x.add_argument("--cases", type=Path, required=mode == "materials",
                        default=HERE / ("plans.json" if mode == "plan" else "cases.json"))
         if mode == "export":
+            x.add_argument("--turn-trace", action="store_true",
+                           help="Write only paired history positions and trim steps, superseding --capture-input")
             x.add_argument("--capture-input", action="store_true",
                            help="Include the fitted synthetic role texts and reference metadata (no inference)")
             x.add_argument("--fitted-history", action="store_true",

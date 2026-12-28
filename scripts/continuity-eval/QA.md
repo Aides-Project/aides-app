@@ -124,6 +124,32 @@ done
 - `budget.window` 是本样本窗口，`hostInputLimit` 和 `hostInputCost` 是主机预算与估计用量。`responseLimit` 为宿主回复上限，MLX 另记请求上限 `requestedOutput` 和按模板计量后可用的 `effectiveOutput`。实际用量见外层 `inputTokens` 和 `outputTokens`。
 - `hostMS` 从末问准备计至首次校验，CPU 两档共享。`refitMS` 在 CPU 侧计缩窗检查和裁剪，在 MLX 侧计最后一次重试前的累计耗时，已包含在生成侧 `ms` 中。原有 CPU `assemblyMS` 仍累计至当档审阅完成。以上均不含前面固定对话的创建耗时。
 
+### 只导出逐轮保留与裁剪记录
+
+CPU 的 `--turn-trace` 单独生成一份计量文件，优先于 `--capture-input`。不写正文、题号、工作区 ID、内容摘要或版本指纹，不能拿去评分。沿用上面的隔离包和锁，`OUT` 用新目录。`--jobs 2` 只影响普通构建，省略时仍为 6。
+
+```sh
+python3 -B - "$OUT/probe.json" <<'PY'
+import json, sys
+turns = [["Compare two folds.", "A opens flat. B fits a pocket."], ["保留第二款，版面双列。", "收到。"]]
+turns += [[f"Describe layout {n}.", "A broad margin. " * 140 + str(n)] for n in range(3)]
+cases = [dict(id="alpha", turns=turns, ask="折页保留哪款，几列？", peer=True),
+         dict(id="beta", turns=[["概括附件。", "已看。", "模拟附件。"]], ask="上一轮写了什么？")]
+with open(sys.argv[1], "x") as out:
+    json.dump(cases, out)
+PY
+python3 -B "$DRIVER/run.py" export --repo "$PKG" --lock "$LOCK" --jobs 2 \
+  --cases "$OUT/probe.json" --initial-window 8192 --turn-trace --out "$OUT/counts.json"
+```
+
+`turnTrace` 按输入顺序每题一行。例中应有 5 轮、1 轮，首题可检查 8192 转 4096 的删减，次题可检查附件标志与受限回放。每轮 `turn` 从 1 开始，`user`、`assistant` 对应零起始消息位置 `2*(turn-1)` 与下一位。入口先核对回复归属。所有标记均来自合成回放，未判定某句是否构成有效约束。
+
+- `indexed` 只表示本轮允许进入历史索引，`restrictedPair` 仍可能允许受限本机回放。`notIndexed` 不推断原因。另记 `excludesHistory`、`excluded`、`attachment`、`restrictedReply` 与上文各候选阶段。
+- `messageGroupPriority` 按首次拟合中实际存在的消息组记录证据、较低、普通、未出现或未知。`decisionGroup` 标出须同时保留的来源，`priorityReference` 单列引用优先级。读取不到引用优先标记时 `referencePriorityObserved` 为假。
+- `initialMessage`、`initialReference` 和对应的 `small…` 分开表示消息与摘录。`ChangedReference` 后缀表示至少一处摘录与原话不同。首次拟合内部步骤不可见，`initialFitSteps` 固定为 `unobserved`。之后每次实际裁剪记录在 `trims`，其中数组为消息位置。同一步移除消息又新增对应引用时，原话可能仍以摘录保留。没有历史差异的步骤也记账。Cost 是主机估算值，Bytes 是实发格式的估算字节。末步 `afterCost` 应等于 `smallCost` 且不超过 `smallLimit`。没有真实分词或推理。
+
+### 核对近史上限
+
 分别核对近史的两个上限。先运行字节组，5 对合计 24000 字节应保留 5 对，加一个字节应保留末 4 对，4 对合计 25200 字节仍应保留 4 对。单独加 `--pairs` 生成并检查 512 对短对话，合计 6034 字节，近期池应有末 511 对。检查的是 `recent`，早期原件仍可能按问题相关性以摘录形式进入。长组会逐轮写入和校验，耗时较长。
 
 ```sh

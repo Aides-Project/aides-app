@@ -6,6 +6,7 @@ import Testing
 @testable import AidesServer
 
 // INCLUDE FITTED INPUT
+// INCLUDE TURN TRACE
 
 struct OfflineContinuityExport {
     struct Row: Decodable {
@@ -107,9 +108,13 @@ struct OfflineContinuityExport {
     @Test func exportSyntheticContextOnly() async throws {
         let directory = URL(fileURLWithPath: __SYNTHETIC_DIRECTORY__)
         let cases = try JSONDecoder().decode([Row].self, from: Data(contentsOf: directory.appending(path: "input.json")))
-        let captureInput = __CAPTURE_INPUT__
         let initialWindow: Int? = __INITIAL_WINDOW__
+        #if __TURN_TRACE__
+        var samples = [TurnTrace]()
+        #else
+        let captureInput = __CAPTURE_INPUT__
         var samples = [Sample]()
+        #endif
         for row in cases {
             let f = try await OperationFixture()
             defer { f.cleanup() }
@@ -162,7 +167,14 @@ struct OfflineContinuityExport {
                     try policy.validateMaterial(state)
                     let hostMS = Date().timeIntervalSince(start) * 1000
                     let messages = state.app.chats[0].messages
+                    #if __TURN_TRACE__
+                    let count = row.turns.count * 2
+                    try #require(messages.indices.contains(count) && messages[count].id == pin.origin)
+                    let offsets = Dictionary(uniqueKeysWithValues: messages.prefix(count).enumerated().map { ($1.id, $0) })
+                    var frames = [try TurnTrace.Frame(fitted, offsets: offsets, transcript: messages)]
+                    #else
                     var captures = [(Int, ContextPlan, ModelProfile, Double)]()
+                    #endif
                     for window in ["normal", "small"] {
                         var plan = fitted
                         var trims = 0
@@ -175,11 +187,22 @@ struct OfflineContinuityExport {
                             let budget = ContextBudget(model: profile, purpose: .reply)
                             while !budget.accommodates(plan.input) {
                                 try #require(try plan.trimOptional())
+                                #if __TURN_TRACE__
+                                frames.append(try TurnTrace.Frame(plan, offsets: offsets, transcript: messages))
+                                #endif
                                 trims += 1
                             }
                             refitMS = Date().timeIntervalSince(refit) * 1000
                         }
                         try DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry).validate(state)
+                        #if __TURN_TRACE__
+                        if window == "small" {
+                            try #require(frames.count == trims + 1)
+                            let initial = FittedInput.Initial(session, policy: policy, state: state, transcript: messages)
+                            samples.append(try TurnTrace(initial, frames: frames, model: model, small: profile,
+                                policy: policy, pin: pin, state: state, offsets: offsets))
+                        }
+                        #else
                         func source(_ id: UUID?, _ text: String, _ position: String) -> Source {
                             guard let offset = messages.firstIndex(where: { $0.id == id }) else {
                                 return Source(offset: -1, role: "other", position: position, truncated: false)
@@ -207,7 +230,9 @@ struct OfflineContinuityExport {
                             reviewBytes: review.utf8.count, trims: trims, extraCalls: plan.trace.calls - 1,
                             assemblyMS: Int(Date().timeIntervalSince(start) * 1000),
                             fittedInput: nil))
+                        #endif
                     }
+                    #if !__TURN_TRACE__
                     // Never charge the normal-window diagnostics to the small-window timer.
                     if captureInput {
                         let initial = FittedInput.Initial(session, policy: policy, state: state, transcript: messages)
@@ -219,6 +244,7 @@ struct OfflineContinuityExport {
                     #if __FITTED_HISTORY__
                     let audit = try HistoryAudit(state: state, chat: f.chat.id, messages: messages)
                     for index in samples.indices.suffix(2) { samples[index].historyAudit = audit }
+                    #endif
                     #endif
                 }
                 // Only the provider response is synthetic. Commit the fixed transcript,
