@@ -1,0 +1,61 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct HomeWorkspaceLanguageTests {
+    @Test func scopesAreSeparateFromNamesAndTense() {
+        let samples: [(String, Set<WorkStatus>)] = [
+            ("麻烦帮我把整个工作区里的所有任务列出来，谢谢。", []),
+            ("请给我一份任务汇总，失败的也包括在内。", []),
+            ("Could you list all workspace tasks, including failed ones, please?", []),
+            ("Show me every job in this workspace, even the ones that failed.", []),
+            ("Which jobs have been completed so far?", [.completed]),
+            ("请问，目前都有哪些任务还在队列中等待运行？", [.queued]),
+            ("Which tasks are still in the queue?", [.queued]),
+            ("列出已完成的任务和失败的任务。", [.completed, .failed]),
+            ("Show completed tasks, including failed ones.", [.completed, .failed])
+        ]
+        for (question, expected) in samples {
+            let query = HomeOverviewQuery(question)
+            #expect(query.focus == .progress && query.terms.isEmpty, "\(question) \(query.terms)")
+            #expect(query.statuses == expected, "\(question)")
+        }
+        for phrase in ["接着往下列。", "请显示下一页", "剩下的呢？", "Could you show me the next page?", "Continue the list", "Show the rest, please"] {
+            #expect(HomeOverviewQuery(phrase).focus == .more, "\(phrase)")
+        }
+    }
+
+    @Test func roleAndQuotedTitleSurviveScaffolding() {
+        for (text, device) in [("请列出这台电脑上发起的所有任务。", HomeOverviewQuery.DeviceRole.origin),
+                                ("Which jobs were submitted from this Mac?", .origin),
+                                ("Which tasks have been executed on the workspace host?", .execution),
+                                ("请列出由主机执行的任务。", .execution)] {
+            let query = HomeOverviewQuery(text)
+            #expect(query.deviceRole == device && query.terms.isEmpty)
+        }
+        for (question, title) in [("麻烦查一下「云」这个任务的进度", "云"), ("List the tasks called ‘In’", "In"),
+                                  ("Show tasks named 'A'", "A"), ("请列出“运行”任务。", "运行")] {
+            let query = HomeOverviewQuery(question)
+            #expect(query.focus == .progress && query.terms == [title] && query.statuses.isEmpty)
+            #expect(!query.matches([title + "x"], origin: nil))
+        }
+    }
+
+    @Test func noUnanchoredPageOrUnknownScopeMayGenerateOrClaimTheListIsExhausted() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let state = await f.service.store.snapshot()
+        for text in ["继续列出剩余任务", "How many of those?", "Please draft an update for all those tasks",
+                     "What about the remaining ones?", "请总结前面那些任务", "Which tasks except the urgent ones?",
+                     "Show the workspace report for the east region", "请汇总不含失败的所有任务。"] {
+            var action = HomeAgentAction(workspaceID: try #require(state.workspaceID), action: .ask)
+            action.question = text
+            action.conversationID = UUID()
+            let plan = try HomeReplyPlan(action, in: state, device: f.owner, now: .now)
+            #expect(!plan.supportsGeneration && plan.tasks.isEmpty, "\(text)")
+            let answer = plan.answer(interpretation: nil).text
+            #expect(!answer.contains("no more") && !answer.contains("0 match"), "\(text)")
+        }
+    }
+}
