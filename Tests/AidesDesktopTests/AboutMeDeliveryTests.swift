@@ -8,8 +8,25 @@ import Testing
 extension FollowUpInteractionTests {
     /// The same composer, route chooser state and HTTP encoder as a paired
     /// desktop. The peer intercepts every request, including failed attempts.
-    @Test(arguments: ["positive", "switch", "interrupted", "legacy", "conflict", "slow"])
+    @Test(arguments: ["local", "switch", "interrupted", "lost"])
     func aboutMePairedDelivery(_ scenario: String) async throws {
+        let suite = "draft-retirement-" + UUID().uuidString
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let language = DesktopLocalization(preferences: prefs)
+        language.language = ["switch", "lost"].contains(scenario) ? .simplifiedChinese : .english
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var arguments = original
+        arguments["aides.language"] = language.language.rawValue
+        defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
+        try await DesktopLocalization.$shared.withValue(language) {
+            try await assertRetiredDraft(scenario)
+        }
+    }
+
+    private func assertRetiredDraft(_ scenario: String) async throws {
         let peer = try FollowWindowPeer()
         defer { peer.close() }
         peer.state.tasks = []
@@ -29,7 +46,7 @@ extension FollowUpInteractionTests {
             let view = ChatTimelineFixture(workspace: workspace, chat: chat)
             defer { view.window.close() }
             try await view.waitForElement { $0.accessibilityIdentifier?() == "chat-attachments" }
-            let text = "Write a short introduction for me."
+            let text = ccText("Write a short introduction for me.", "帮我写一段简短的自我介绍。")
             let editor = try await type(text, in: view)
             let local = try #require(ChatModelRoute(peer.model, in: workspace.state))
             try await view.settle { workspace.chatRoutesSeen[chat.id] == local }
@@ -38,117 +55,55 @@ extension FollowUpInteractionTests {
                     try view.capture(to: URL(fileURLWithPath: root).appending(path: name + ".png"))
                 }
             }
-            @MainActor func selectName(hold: Bool = false) async throws {
-                let target = try #require(ChatTurnTarget(workspace, chat: chat, model: peer.model))
-                let picker = ChatContextPicker(workspace: workspace, chat: chat, model: peer.model,
-                                               target: target, consume: { _ in })
-                let panel = NSHostingView(rootView: picker.frame(width: 648, height: 696).desktopWindowStyle())
-                panel.frame = CGRect(x: 0, y: 0, width: 648, height: 696)
-                view.host.addSubview(panel)
-                defer { panel.removeFromSuperview() }
-                @MainActor func button(_ key: String, enabled: Bool, press: Bool) async throws {
-                    try await view.settle {
-                        panel.layoutSubtreeIfNeeded()
-                        _ = panel.accessibilityHitTest(view.window.convertPoint(toScreen: .init(x: 20, y: 20)))
-                        return element(in: panel) { item in
-                            guard item.accessibilityIdentifier?() == key,
-                                  item.isAccessibilityEnabled?() == enabled else { return false }
-                            return !press || item.accessibilityPerformPress?() == true
-                        }
-                    }
-                }
-                peer.holdNamePreview = hold
-                try await button("name-review", enabled: true, press: true)
-                if hold {
-                    try await view.settle { peer.resumeNamePreview != nil }
-                    try await button("chat-context-use-once", enabled: false, press: false)
-                    try #require(view.window.makeFirstResponder(nil))
-                    let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber,
-                        context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
-                    panel.keyDown(with: event)
-                    try await view.settle()
-                    try await button("chat-context-use-once", enabled: false, press: false)
-                    #expect(workspace.turnSelections.isEmpty && peer.initialPaths.isEmpty)
-                    if let root = ProcessInfo.processInfo.environment["AIDES_ABOUT_SCREENSHOTS"] {
-                        let pixels = try #require(panel.bitmapImageRepForCachingDisplay(in: panel.bounds))
-                        panel.cacheDisplay(in: panel.bounds, to: pixels)
-                        let file = URL(fileURLWithPath: root).appending(path: "waiting.png")
-                        try #require(pixels.representation(using: .png, properties: [:])).write(to: file)
-                    }
-                    return
-                }
-                try await button("chat-context-use-once", enabled: true, press: true)
-                try await view.settle { workspace.turnSelections[chat.id]?.preferredName != nil }
-            }
-            if scenario == "slow" { try await selectName(hold: true) }
-            try await selectName()
-            try await view.waitForElement { $0.accessibilityIdentifier?() == "name-local-draft" }
-            try #require(workspace.canSendName(in: chat.id, route: local, attached: false))
-            let original = try #require(workspace.turnSelections[chat.id]?.preferredName)
-            if scenario == "slow" {
-                try peer.resumeNamePreview?()
-                peer.resumeNamePreview = nil
+            let target = try #require(ChatTurnTarget(workspace, chat: chat, model: peer.model))
+            var legacy = target.initialSelection(8)
+            legacy.preferredName = PreferredNameUse(workspace: peer.cursor.workspaceID, device: peer.device,
+                                                     chat: chat.id, revision: 1, ticket: UUID())
+            let available = try #require(peer.contextOptions)
+            #expect(!target.accepts(legacy, in: available))
+            workspace.turnSelections[chat.id] = legacy
+            try await view.waitForElement { $0.accessibilityIdentifier?() == "name-draft-remove" }
+            if scenario == "switch" {
+                let other = try #require(ChatModelRoute(cloud, in: workspace.state))
+                workspace.chatRoutesSeen[chat.id] = other
+                workspace.state.chats[0].modelID = cloud.id
+            } else if scenario == "interrupted" {
+                workspace.connectionError = "Disconnected"
                 try await view.settle()
-                #expect(workspace.turnSelections[chat.id]?.preferredName == original)
+                workspace.connectionError = nil
+            } else if scenario == "lost" {
+                workspace.turnSelections[chat.id] = nil
             }
-            if scenario == "positive" { try capture("attached") }
-            var failed = [String]()
-            let path = "/api/v1/chats/" + chat.id.uuidString + "/preferred-name"
-            if scenario == "switch" || scenario == "interrupted" || scenario == "legacy" || scenario == "conflict" {
-                if scenario == "switch" {
-                    let other = try #require(ChatModelRoute(cloud, in: workspace.state))
-                    workspace.chatRoutesSeen[chat.id] = other
-                    workspace.state.chats[0].modelID = cloud.id
-                } else if scenario == "interrupted" {
-                    workspace.connectionError = "Disconnected"
-                    try await view.settle()
-                    workspace.connectionError = nil
-                } else {
-                    peer.preferredNameResponse = scenario == "legacy" ? 404 : 409
-                    try pressReturn(editor)
-                    try await view.settle { !workspace.isWorking && !peer.initialPaths.isEmpty }
-                    failed = [path]
-                    let denial: NameDraftIssue = scenario == "legacy" ? .legacy : .changed
-                    #expect(workspace.error == denial.text && workspace.nameDraftIssues[chat.id] == denial)
-                    workspace.error = nil
-                    peer.preferredNameResponse = 200
-                }
-                try await view.waitForElement { $0.accessibilityIdentifier?() == "name-draft-reselect" }
-                #expect(workspace.nameDrafts.contains(chat.id) && workspace.turnSelections[chat.id] == nil)
-                try await view.waitForElement {
-                    $0.accessibilityIdentifier?() == "chat-send-draft" && $0.isAccessibilityEnabled?() == false
-                }
-                if scenario == "switch" {
-                    try capture("switched")
-                    try await view.waitForElement { $0.accessibilityIdentifier?() == "name-choose-local" }
-                }
-                try pressReturn(editor)
-                try await view.settle()
-                #expect(editor.string == text && peer.initialPaths == failed)
-                try capture(scenario == "switch" ? "switched" : "blocked-" + scenario)
-                if scenario == "switch" {
-                    workspace.chatRoutesSeen[chat.id] = local
-                    workspace.state.chats[0].modelID = local.modelID
-                    try await view.settle()
-                    try pressReturn(editor)
-                    try await view.settle()
-                    #expect(editor.string == text && peer.initialPaths.isEmpty)
-                }
-                try await selectName()
-                try await view.waitForElement { $0.accessibilityIdentifier?() == "name-local-draft" }
-                let fresh = try #require(workspace.turnSelections[chat.id]?.preferredName)
-                #expect(fresh.ticket != original.ticket)
-                #expect(workspace.canSendName(in: chat.id, route: local, attached: false))
+            try await view.settle()
+            try await view.waitForElement {
+                $0.accessibilityIdentifier?() == "chat-send-draft" && $0.isAccessibilityEnabled?() == false
             }
             try pressReturn(editor)
-            try await view.settle { !workspace.isWorking && editor.string.isEmpty }
-            #expect(peer.initialPaths == failed + [path])
-            #expect(peer.attempts.isEmpty && !workspace.nameDrafts.contains(chat.id))
-            let body = try #require(peer.initialBodies.last)
-            let data = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
-            #expect(data["text"] as? String == text && data["approveCloud"] as? Bool == false)
-            #expect(!String(decoding: body, as: UTF8.self).contains("Clover"))
+            try await view.settle()
+            #expect(editor.string == text && peer.initialPaths.isEmpty && peer.attempts.isEmpty)
+            #expect(workspace.hasRetiredName(in: chat.id))
+            try capture("draft-" + scenario)
+            if scenario == "switch" {
+                workspace.chatRoutesSeen[chat.id] = local
+                workspace.state.chats[0].modelID = local.modelID
+                try await view.settle()
+            }
+            try await view.waitForElement {
+                $0.accessibilityIdentifier?() == "name-draft-remove" && $0.accessibilityPerformPress?() == true
+            }
+            try await view.settle { !workspace.hasRetiredName(in: chat.id) }
+            #expect(editor.string == text && peer.initialPaths.isEmpty && peer.attempts.isEmpty)
+            if scenario == "local" {
+                // Removing a stale selection never sends. Only a fresh,
+                // explicit message-only choice and Return can send this turn.
+                workspace.turnSelections[chat.id] = target.messageOnlySelection(8)
+                try await view.waitForElement { $0.accessibilityIdentifier?() == "chat-message-only-review" }
+                try pressReturn(editor)
+                try await view.settle { !workspace.isWorking && editor.string.isEmpty }
+                #expect(peer.initialPaths == ["/api/v1/chats/" + chat.id.uuidString + "/message-only"])
+                let body = try #require(peer.initialBodies.last)
+                #expect(!String(decoding: body, as: UTF8.self).contains("preferredName"))
+            }
         }
     }
 }

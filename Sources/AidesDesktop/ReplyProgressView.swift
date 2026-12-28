@@ -318,7 +318,8 @@ struct ReplyRecovery: View {
                 }
             } else if task.status == .failed {
                 if task.error == RunSummary.reselectForNewMessage {
-                    Text(L10n.error(RunSummary.reselectForNewMessage))
+                    Text(ccText("This one-time selection has expired. This reply can’t be retried.",
+                                "这次选用已失效，无法重试这条回复。"))
                     if canReview { reviewAction }
                 } else {
                     Text(L10n.text("Check the model and your connection, then send a new message."))

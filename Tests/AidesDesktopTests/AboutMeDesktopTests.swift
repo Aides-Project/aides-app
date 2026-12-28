@@ -4,21 +4,6 @@ import Testing
 @testable import AidesDesktop
 
 struct AboutMeDesktopTests {
-    @Test func nameConfirmationFailsClosedUntilLoaded() {
-        let blank = TurnSelection(revision: 1)
-        let use = PreferredNameUse(workspace: UUID(), device: UUID(), chat: UUID(), revision: 1, ticket: UUID())
-        var selected = blank
-        selected.preferredName = use
-        for review in [NameReview.loading(UUID()), .unavailable] {
-            #expect(!review.allows(blank, constrained: false))
-            #expect(!review.allows(selected, constrained: true))
-        }
-        #expect(!NameReview.idle.allows(blank, constrained: true))
-        #expect(NameReview.selected(use).allows(selected, constrained: true))
-        #expect(!NameReview.selected(use).allows(blank, constrained: true))
-        #expect(NameReview.removing.allows(blank, constrained: true))
-    }
-
     @Test func searchAndConflictResolution() {
         for key in ["Preferred name", "time zone", "姓名", "关于我", "时区", "About Me", "称呼"] {
             #expect(SettingsPane.aboutMe.matches(key))
@@ -142,9 +127,9 @@ struct AboutMeDesktopTests {
         #expect(selection.hasChoices && selection.excludesProjectCheck)
         workspace.turnSelections.removeAll()
         #expect(workspace.nameDrafts == [id])
-        #expect(workspace.canSendName(in: other, route: nil, attached: false))
-        #expect(!workspace.canSendName(in: id, route: nil, attached: false))
+        #expect(!workspace.hasRetiredName(in: other))
+        #expect(workspace.hasRetiredName(in: id))
         workspace.clearSources(in: id)
-        #expect(workspace.canSendName(in: id, route: nil, attached: false))
+        #expect(!workspace.hasRetiredName(in: id))
     }
 }

@@ -58,7 +58,7 @@ struct ChatView: View {
     }
 
     private var contextReady: Bool {
-        workspace.canSendName(in: chat.id, route: route, attached: !draftAttachments.isEmpty) &&
+        !workspace.hasRetiredName(in: chat.id) &&
             (!messageOnly || workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty)) &&
             documentRequest.wrappedValue?.chatID != chat.id && materialIssue == nil &&
             sources.checked(workspace.turnSelections[chat.id], for: turnTarget, in: workspace.state)
@@ -484,12 +484,9 @@ struct ChatView: View {
                         .desktopLink().disabled(workspace.isWorking)
                 }.desktopUIFont(.caption)
             }
-            if workspace.nameDrafts.contains(chat.id), workspace.turnSelections[chat.id]?.preferredName == nil {
-                NameDraftWarning(workspace: workspace, draft: chat.id, available: turnTarget != nil,
-                    needsLocalModel: changedRoute || route?.kind.supportsPreferredName != true,
-                    chooseModel: showModelPicker) { reviewContext() }
-            }
-            if workspace.turnSelections[chat.id] != nil || sources.mention != nil ||
+            if workspace.hasRetiredName(in: chat.id) {
+                NameDraftWarning(workspace: workspace, draft: chat.id)
+            } else if workspace.turnSelections[chat.id] != nil || sources.mention != nil ||
                 documentRequest.wrappedValue?.chatID == chat.id {
                 ChatTurnBar(workspace: workspace, chat: chat, target: turnTarget, sources: sources,
                             editor: editor, document: documentRequest) { target in

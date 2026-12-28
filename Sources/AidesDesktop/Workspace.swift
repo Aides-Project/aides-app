@@ -98,31 +98,23 @@ final class Workspace {
     // Keep no name, host credential or ticket in this marker. Losing the
     // grant (including a reconnect) must never enable an ordinary send.
     private(set) var nameDrafts = Set<UUID>()
-    private(set) var nameDraftIssues = [UUID: NameDraftIssue]()
     func invalidateName(in draft: UUID) {
         if turnSelections[draft]?.preferredName != nil { turnSelections[draft] = nil }
     }
 
     func clearSources(in draft: UUID) {
         nameDrafts.remove(draft)
-        nameDraftIssues[draft] = nil
         turnSelections[draft] = nil
     }
 
-    func canSendName(in draft: UUID, route: ChatModelRoute?, attached: Bool) -> Bool {
-        guard nameDrafts.contains(draft) else { return turnSelections[draft]?.preferredName == nil }
-        guard let selection = turnSelections[draft], let use = selection.preferredName, let route else { return false }
-        return selection.compatibleWithPreferredName && use.workspace == currentWorkspaceID &&
-            use.chat == draft && use.device == deviceID && route.kind.supportsPreferredName &&
-            route.modelID == selection.modelID && canUseMessageOnly(in: draft, attached: attached) &&
-            ChatSession(self) != nil && !isPreview
+    func hasRetiredName(in draft: UUID) -> Bool {
+        nameDrafts.contains(draft) || turnSelections[draft]?.preferredName != nil
     }
 
     var turnSelections: [UUID: TurnSelection] = [:] {
         didSet {
             for (draft, selection) in turnSelections where selection.preferredName != nil {
                 nameDrafts.insert(draft)
-                nameDraftIssues[draft] = nil
             }
             // Clearing and then reselecting the very same scope is a new
             // choice. A delayed receipt cannot consume that later decision.
@@ -1337,27 +1329,21 @@ final class Workspace {
             if try await reconcile(previous) { return }
             attempt = previous
         }
+        guard input.selection?.preferredName == nil, !hasRetiredName(in: source), !hasRetiredName(in: id) else {
+            throw ServerError.response(status: 409, message: NameDraftWarning.reason)
+        }
         var body = input
         body.requestID = attempt.requestID
         pendingSends[id] = PendingSend(attempt: attempt, source: input.selection == nil ? nil : source)
         do {
             let action: ChatRoutes.Action
-            if input.selection?.preferredName != nil { action = .preferredName }
-            else if input.selection?.messageOnly == true { action = .messageOnly }
+            if input.selection?.messageOnly == true { action = .messageOnly }
             else if input.selection?.selectedOnly == true { action = .selected }
             else { action = labels.isEmpty ? .messages : .attachments }
             try await update(chatRoutes.path(action, in: id), body)
             pendingSends[id] = nil
         } catch let ServerError.response(status, message) where (400..<500).contains(status) {
             pendingSends[id] = nil
-            if input.selection?.preferredName != nil {
-                let issue: NameDraftIssue = [404, 405].contains(status) ? .legacy : .changed
-                if turnSelections[source]?.preferredName == input.selection?.preferredName {
-                    invalidateName(in: source)
-                    nameDraftIssues[source] = issue
-                }
-                throw ServerError.response(status: status, message: issue.text)
-            }
             if input.selection?.messageOnly == true, status == 404 || status == 405 {
                 throw ServerError.response(status: status, message: L10n.text("This host cannot guarantee a reply limited to this message."))
             }
@@ -1525,9 +1511,8 @@ final class Workspace {
                 throw ChatModelProblem.changed
             }
             let selection = turnSelections[source]
-            guard canSendName(in: source, route: route, attached: !attachments.isEmpty),
-                  selection?.preferredName == nil || (chatID == source && !approveCloud) else {
-                throw ServerError.response(status: 409, message: NameDraftIssue.reselect.text)
+            guard !hasRetiredName(in: source), !hasRetiredName(in: chatID) else {
+                throw ServerError.response(status: 409, message: NameDraftWarning.reason)
             }
             if let issue = selectedMaterialIssue(selection, in: source, attached: !attachments.isEmpty) {
                 throw ServerError.response(status: 400, message: issue)
