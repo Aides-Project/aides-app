@@ -5,6 +5,36 @@ import Testing
 @testable import AidesServer
 
 struct HomeScopeUpdateTests {
+    @Test func aSingleNameGoverningTwoRolesRequiresBothOnOneRecord() async throws {
+        for includeJoint in [true, false] {
+            let joint = includeJoint ? #",{"id":"c","title":"Both","device":"peer","target":"peer"}"# : ""
+            let story = """
+            {"id":"shared","fixture":"tasks","tasks":[
+              {"id":"a","title":"Origin only","device":"peer","target":"owner"},
+              {"id":"b","title":"Target only","device":"owner","target":"peer"}\(joint)],"events":[
+              {"op":"ask","conversation":"a","text":"List the queued jobs with MacBook as the target and the origin","inspectPlan":true},
+              {"op":"ask","conversation":"b","text":"MacBook 既是发起端又是目标设备的排队任务有哪些？","inspectPlan":true},
+              {"op":"ask","conversation":"c","text":"Which queued jobs have a missing device as origin and target?","inspectPlan":true},
+              {"op":"ask","conversation":"d","text":"List queued jobs from Studio with MacBook as the target","inspectPlan":true},
+              {"op":"ask","conversation":"e","text":"List queued jobs from MacBook with Studio as the target","inspectPlan":true}
+            ]}
+            """
+            let s = try await HomeReplay.run(Data(story.utf8)).steps
+            for i in [0, 1] {
+                let plan = try #require(s[i].plan)
+                #expect(plan.totalMatches == (includeJoint ? 1 : 0), "request \(i)")
+                let turn = try #require(s[i].snapshot?.conversations.first?.turns.last)
+                #expect(turn.answer.contains("Both") == includeJoint)
+                #expect(!turn.answer.contains("Target only") && !turn.answer.contains("Origin only"))
+            }
+            #expect(s[2].plan?.shown == 0 && s[2].plan?.permitsGeneration == false)
+            for (i, name) in [(3, "Target only"), (4, "Origin only")] {
+                #expect(s[i].plan?.totalMatches == 1)
+                #expect(s[i].snapshot?.conversations.first?.turns.last?.answer.contains(name) == true)
+            }
+        }
+    }
+
     @Test func aMissingScopeHasNoCandidateToSelect() async throws {
         let story = """
         {"id":"clarify","fixture":"tasks","tasks":[{"id":"a","title":"Brief"}],"events":[
