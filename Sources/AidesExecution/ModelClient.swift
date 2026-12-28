@@ -16,6 +16,10 @@ package enum ContextFixtureTiming: String {
 #endif
 
 public struct ModelClient: Sendable {
+    #if DEBUG
+    /// In-process fixture only. Runs after the same dispatch authorization as MLX.
+    @TaskLocal package static var stubReceiver: (@Sendable (ModelRequest) async throws -> ModelOutput)?
+    #endif
     typealias Exchange = @Sendable (URLRequest) async throws -> HTTPPayload
 
     typealias LineExchange = @Sendable (URLRequest, @escaping @Sendable (Data) async throws -> Void) async throws -> Int
@@ -80,6 +84,7 @@ public struct ModelClient: Sendable {
         case .stub:
             try await beforeDispatch()
             #if DEBUG
+            if let receive = Self.stubReceiver { return try await receive(request) }
             ContextFixtureTiming.dispatch.record(request.model)
             if ContextFixtureTiming.enabled, request.model == "context-stream-fixture", let onText {
                 let first = "We begin at noon."
