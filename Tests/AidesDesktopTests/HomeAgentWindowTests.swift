@@ -475,6 +475,18 @@ extension HomeAgentDesktopTests {
                 #expect(reading.draft == text && editor.string == text && editor.selectedRange() == range)
                 try save(sample.rawValue + (adjusted ? "Adjusted" : "Expanded"))
             }
+            // A renamed alias can invalidate this form without changing the
+            // workspace revision or removing the current correction offer.
+            var renamed = scope.initial
+            renamed.devicesVersion = "renamed"
+            snapshot.scopeCorrections = [thread: .init(title: scope.title, statuses: scope.statuses,
+                                                       devices: scope.devices, initial: renamed)]
+            workspace.home.preview(snapshot)
+            try await Task.sleep(for: .milliseconds(135))
+            host.layoutSubtreeIfNeeded()
+            #expect(hasControl("home-agent-adjust-scope", in: host))
+            #expect(!hasControl("home-agent-scope-origin", in: host))
+            #expect(reading.scopeEdit == nil && reading.draft == text)
             snapshot.scopeCorrections = nil
             workspace.home.preview(snapshot)
             try await Task.sleep(for: .milliseconds(135))

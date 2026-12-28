@@ -2,6 +2,10 @@ import AidesCore
 import SwiftUI
 
 extension HomeScopeCorrection {
+    func acceptsSelection(_ edit: Edit) -> Bool {
+        edit.turn == initial.turn && edit.revision == initial.revision && edit.devicesVersion == initial.devicesVersion
+    }
+
     func wideningNotice(for edit: Edit) -> String? {
         let anyOrigin = edit.origin == .unrestricted
         let anyTarget = edit.target == .unrestricted
@@ -42,22 +46,24 @@ struct HomeScopeAdjustment: View {
     @Environment(\.desktopPalette) private var palette
 
     private var selection: Edit? {
-        guard let edit = reading.scopeEdit, edit.turn == scope.initial.turn,
-              edit.revision == scope.initial.revision else { return nil }
+        guard let edit = reading.scopeEdit, scope.acceptsSelection(edit) else { return nil }
         return edit
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button {
-                guard current else { return }
-                reading.scopeEdit = selection == nil ? scope.initial : nil
-            } label: {
+            Button(action: toggle) {
                 Label(L10n.text("Adjust scope"), systemImage: selection == nil ? "chevron.right" : "chevron.down")
                     .desktopUIFont(.body, weight: .medium)
             }
             .desktopLink()
+            .focusable(true)
             .focused($toggleFocused)
+            .onKeyPress(keys: [.return, .space]) { press in
+                guard press.modifiers.intersection([.command, .control, .option]).isEmpty else { return .ignored }
+                toggle()
+                return .handled
+            }
             .accessibilityValue(selection == nil ? L10n.text("Collapsed") : L10n.text("Expanded"))
             .accessibilityIdentifier("home-agent-adjust-scope")
             if let edit = selection {
@@ -80,6 +86,12 @@ struct HomeScopeAdjustment: View {
                 }
                 Button(L10n.text("Search again")) { submit(edit) }
                     .buttonStyle(.desktopFlatProminent)
+                    .focusable(true)
+                    .onKeyPress(keys: [.return, .space]) { press in
+                        guard press.modifiers.intersection([.command, .control, .option]).isEmpty else { return .ignored }
+                        submit(edit)
+                        return .handled
+                    }
                     .disabled(!workspace.home.canRequery(edit, conversationID: conversationID, workspaceID: workspaceID))
                     .accessibilityHint(L10n.text("Searches with these devices and keeps your draft."))
                     .accessibilityIdentifier("home-agent-requery")
@@ -99,8 +111,15 @@ struct HomeScopeAdjustment: View {
     }
 
     private var options: [DesktopOption<Choice>] {
-        [DesktopOption<Choice>(.unrestricted, L10n.text("Any"))] +
-            scope.devices.map { DesktopOption<Choice>(.device($0.id), $0.name) }
+        // For a pending choice the menu highlights the first enabled entry.
+        // Avoid focusing the widest possible search by default.
+        scope.devices.map { DesktopOption<Choice>(.device($0.id), $0.name) } +
+            [DesktopOption<Choice>(.unrestricted, L10n.text("Any"))]
+    }
+
+    private func toggle() {
+        guard current else { return }
+        reading.scopeEdit = selection == nil ? scope.initial : nil
     }
 
     private func field(_ key: WritableKeyPath<Edit, Choice>) -> Binding<Choice> {

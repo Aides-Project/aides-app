@@ -28,8 +28,12 @@ extension HomeAgentDesktopTests {
         #expect(reading.scopeCorrection(in: snapshot) == current)
         #expect(reading.scopeEdit == nil)
         reading.scopeEdit = current.initial
+        var previousNames = current.initial
+        previousNames.devicesVersion = "previous"
+        #expect(!current.acceptsSelection(previousNames))
         #expect(current.wideningNotice(for: current.initial) == nil)
         reading.scopeEdit?.origin = .unrestricted
+        #expect(current.acceptsSelection(reading.scopeEdit ?? current.initial))
         #expect(current.wideningNotice(for: reading.scopeEdit ?? current.initial) != nil)
         #expect(reading.draft == "Unsent follow-up")
         #expect(reading.question(in: snapshot)?.scopeEdit == nil)

@@ -85,7 +85,7 @@ struct HomeAgentPage: View {
     private var scopeStillCurrent: Bool {
         guard let edit = reading.scopeEdit, !checking else { return true }
         guard let snapshot = workspace.home.snapshot, let scope = reading.scopeCorrection(in: snapshot) else { return false }
-        return scope.initial.turn == edit.turn && scope.initial.revision == edit.revision
+        return scope.acceptsSelection(edit)
     }
 
     /// Keep only the user's own unsent text. A cached source, an old answer
@@ -725,7 +725,7 @@ private extension HomeAgentPage {
                 return
             } catch {
                 if stillReading(), reading.scopeEdit == edit {
-                    reading.failure = HomeAgentCopy.failure(error, asking: true)
+                    reading.failure = HomeAgentCopy.failure(error)
                 }
             }
         }
