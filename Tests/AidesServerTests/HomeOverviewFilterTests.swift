@@ -161,6 +161,7 @@ struct HomeOverviewFilterTests {
         let second = try await submit("Proof", in: f, by: f.peer, target: f.owner)
         let third = try await submit("Etching", in: f, by: f.owner, target: f.owner)
         for (question, expected) in [
+            ("What is the status of the Etching task?", [third]),
             ("Which tasks came from Orchid and were assigned to Dahlia?", [first]),
             ("列出由 Dahlia 发起、目标设备为 Orchid 的任务。", [second]),
             ("Show task “Proof” submitted by Orchid and assigned to Dahlia", [first]),

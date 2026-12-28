@@ -57,7 +57,10 @@ struct HomeWorkspaceLanguage {
                !text.contains(/\b(?:means?|translate|define|explain the (?:term|word))\b/) {
                 let noun = String(phrase.1)
                 let language = Self(noun)
-                if !language.workspace, language.states.isEmpty, !language.replyPredicate, !language.refersToList,
+                // Nested determiners can attach to different nouns. Leave
+                // those requests to the ordinary term search rather than
+                // treating the entire outer phrase as a nonexistent title.
+                if !language.words.contains("the"), !language.workspace, language.states.isEmpty, !language.replyPredicate, !language.refersToList,
                    !language.negatesStatus, !language.unsupportedFilter,
                    language.words.isDisjoint(with: ["another", "next", "previous", "current", "latter", "former", "other", "same", "assigned", "original"]),
                    !HomeListIntent.containsOnlyPredicates(noun),
