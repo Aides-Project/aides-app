@@ -50,10 +50,17 @@ struct WorkspaceMessagePermissionTests {
         #expect(chosen.localOnly && chosen.chat == f.chat.id && sibling.chat == chosen.chat && sibling.id != chosen.id)
         #expect(try await gateway.readWorkspace(chosen, caller: page, in: snapshot).contains("cedar red"))
 
+        let cloud = ModelProfile(name: "Synthetic cloud", kind: .openAI, endpoint: "", model: "test")
+        var proposed = TurnSelection(revision: snapshot.contextRevision ?? 0)
+        proposed.modelID = cloud.id
+        proposed.workspaceSources = [chosen]
+        #expect(throws: (any Error).self) { try snapshot.validateSelection(proposed, chat: destination, model: cloud) }
+
         let claim = try await submit(f, in: destination, selected: chosen)
         let state = await f.service.store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
         #expect(pin.basis?.workspaceRead?.hasSearchTargets == false)
+        #expect(try await gateway.searchWorkspace(search, caller: .run(pin), in: state).hits.isEmpty)
         #expect(try await gateway.searchWorkspace(other, caller: .run(pin), in: state).hits.isEmpty)
         await #expect(throws: (any Error).self) { try await gateway.readWorkspace(sibling, caller: .run(pin), in: state) }
         let plan = try await chat.plan(claim)
@@ -62,6 +69,14 @@ struct WorkspaceMessagePermissionTests {
         let text = try plan.input.reviewableText()
         #expect(text.contains("cedar red") && !text.contains("DUSK53"))
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+        let restored = try AppJSON.decoder().decode(ContextRequest.self, from: AppJSON.encoder().encode(pin))
+        var reopened = state
+        reopened.context.requests[claim.run.id] = restored
+        try reopened.editMemory(.init(reopened.contextRevision ?? 0, .automatic(.chat(f.chat.id), true)), device: f.owner)
+        try policy.validate(reopened)
+        try reopened.validateWorkspaceSource(chosen, for: restored)
+        #expect(throws: (any Error).self) { try reopened.validateWorkspaceSource(sibling, for: restored) }
+
         var revoked = state
         try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(chosen.id, true)), device: f.owner)
         #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
@@ -117,11 +132,20 @@ struct WorkspaceMessagePermissionTests {
         }
 
         try await restore(state)
+        var unrelated = state
+        let third = Chat(title: "Unrelated", role: .task)
+        unrelated.app.chats.append(third)
+        try unrelated.editMemory(.init(unrelated.contextRevision ?? 0, .automatic(.chat(third.id), false)), device: f.owner)
+        try policy.validate(unrelated)
+        try await restore(unrelated)
+
         let path: [ContextScope] = [.chat(f.chat.id), .project(f.project.id), .area(try #require(f.project.areaID)), .global]
         for scope in path {
             var current = state
             for enabled in [false, true] {
                 try current.editMemory(.init(current.contextRevision ?? 0, .automatic(scope, enabled)), device: f.owner)
+                let refreshed = try MemoryWorkspaceAdapter().freeze(in: current)
+                #expect(MemoryWorkspaceAdapter().allows(source, frozen: refreshed, in: current) == enabled)
                 #expect(throws: ApprovalExpired.self) { try policy.validate(current) }
                 await #expect(throws: (any Error).self) { try await gateway.readWorkspace(source, caller: .run(pin), in: current) }
                 await #expect(throws: (any Error).self) { try await restore(current) }
