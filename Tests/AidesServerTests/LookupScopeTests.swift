@@ -66,9 +66,34 @@ struct LookupScopeTests {
         #expect(LookupIntent("Use lab-audit to compare the records.").namedMethod == "lab-audit")
     }
 
+    @Test(arguments:["请用review-spec核对样张.md与Broken.md。","使用 review-spec 技能检查样张.md和Broken.md。",
+                     "Use review-spec to compare 样张.md and Broken.md."])
+    func anAddressedMethodDoesNotBecomePartOfTheFirstTitle(_ question: String) throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try LookupFixture(root,question:question,file:"样张.md",manual:false)
+        let basis = try #require(f.pin.basis)
+        let method = try #require(f.state.bindings?.first(where: { $0.kind == .skill }))
+        #expect(Set(basis.documents.keys) == [f.first.id.uuidString,f.missing.id.uuidString])
+        #expect(Set(basis.bindings.keys) == [f.first.binding.uuidString,method.id.uuidString])
+        #expect(basis.operationGrants == nil)
+    }
+
+    @Test(arguments:["Use review-spec to compare Standard.md and Broken.md.",
+                     "用 review-spec-extra 核对Standard.md和Broken.md。"])
+    func aMissingOrManualMethodDoesNotTriggerAnAutomaticRead(_ question: String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try LookupFixture(root,question:question,manual:true)
+        var turn = try await f.session()
+        try await turn.fallback(latest:fixedState(f.state))
+        #expect(turn.catalog.resources.isEmpty && f.audit.physicalReads.isEmpty)
+    }
+
     @Test(arguments: [
         "请仅核对项目内的备料.md。", "不要使用任何方法，直接读取备料.md。",
         "请核查工作区的 备料.md。", "请先查阅资料库里的 备料.md。",
+        "请依据资料库中名为“备料.md”的文件。", "请从资料库中查阅备料.md。",
         "请在不使用 review-spec 技能的情况下查阅备料.md。",
         "别用Broken.md，请核对备料.md。",
         "请阅读一下这份备料.md。", "翻阅项目里的备料.md。", "帮我看一看名为备料.md的文件。",
