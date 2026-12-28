@@ -6,7 +6,7 @@ import Testing
 
 extension AgentScaleTests {
     enum PagePair: CaseIterable, Sendable {
-        case identicalRequest, equalResults, distinctResults, separateBindings
+        case identicalRequest, equalResults, distinctResults, separateBindings, narrowWindow
     }
 
     @Test(arguments: PagePair.allCases)
@@ -14,15 +14,17 @@ extension AgentScaleTests {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let accounts = pair == .separateBindings ? 2 : 1
+        let different = pair == .distinctResults || pair == .narrowWindow
         try await install(accounts, enabled: accounts, perPackage: 1, on: f, paged: true)
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
         let latest: @Sendable () async -> ServerState = { await store.snapshot() }
         try await store.update { state in
             for id in Array(state.components.datasets.keys) {
-                state.components.datasets[id]?.records["rows"] = ["entry-G42", "entry-F35"].map {
-                    .object(["id": .string($0)])
-                }
+                let second: CJ = pair == .narrowWindow
+                    ? .object(["id": .string("entry-F35"), "note": .string(String(repeating: "sample ", count: 900))])
+                    : .object(["id": .string("entry-F35")])
+                state.components.datasets[id]?.records["rows"] = [.object(["id": .string("entry-G42")]), second]
             }
             state.revise()
         }
@@ -38,7 +40,7 @@ extension AgentScaleTests {
             _ = try turn.plan(.lookup, model: f.model)
             let title = "Catalog \(accounts == 2 ? index : 0) ·"
             let handle = try #require(turn.offers.first { $0.name.hasPrefix(title) }?.handle)
-            let size = index == 0 ? 2 : pair == .equalResults ? 3 : pair == .distinctResults ? 1 : 2
+            let size = index == 0 ? 2 : pair == .equalResults ? 3 : different ? 1 : 2
             let cmd = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":\#(size)}}]}"#
             let facts = try await turn.evaluate(cmd, latest: latest)
             #expect(facts.duplicateOnly == (index == 1 && pair == .identicalRequest))
@@ -53,7 +55,7 @@ extension AgentScaleTests {
         let rows = live.agentReceipts(claim.run.id).map(\.1)
         #expect(rows.count == expected && Set(rows.compactMap { $0["actionKey"]?.text }) == keys)
         let results = rows.compactMap { $0["preview"]?.text }
-        #expect(Set(results).count == (pair == .distinctResults ? 2 : 1))
+        #expect(Set(results).count == (different ? 2 : 1))
         var plan = try turn.plan(.reply, model: f.model)
         func sources(_ plan: ContextPlan) -> [String] {
             plan.trace.sources.filter { $0.location.position.hasPrefix("operation/") }.map(\.id)
@@ -78,6 +80,36 @@ extension AgentScaleTests {
         var stale = live
         for id in Array(stale.components.datasets.keys) { stale.components.datasets[id]?.revision += 1 }
         #expect(throws: (any Error).self) { try recovered.dependencies.validate(pin, state: stale, registry: chat.registry) }
+
+        if pair == .narrowWindow {
+            var narrow = f.model
+            narrow.contextLength = 4096
+            let fitted = try turn.plan(.reply, model: narrow)
+            #expect(sources(fitted).count == 1)
+            #expect(fitted.coverage.verified == 1 && fitted.coverage.missing == 1)
+            #expect(try fitted.input.reviewableText().contains("entry-G42"))
+            #expect(try !fitted.input.reviewableText().contains("entry-F35"))
+        }
+        if pair == .equalResults {
+            // Both citations can reopen the same title and digest, but
+            // neither receipt can be substituted for the other at restore.
+            var finished = live
+            finished.context.traces[claim.run.id] = plan.trace
+            let index = try #require(finished.runs.firstIndex { $0.id == claim.run.id })
+            finished.runs[index].status = .completed
+            let gateway = OperationGateway(registry: chat.registry)
+            let reopened = try citations.map {
+                try gateway.citation(claim.run.id, key: $0, device: pin.deviceID, in: finished)
+            }
+            #expect(Set(reopened).count == 1 && reopened.first?.contains("SHA-256 ") == true)
+            var incomplete = live
+            let receipt = try #require(incomplete.agentReceipts(claim.run.id).first)
+            incomplete.components.receipts[receipt.0] = nil
+            let missing = fixedState(incomplete)
+            var blocked = try await TurnSession(pin, latest: missing, work: claim.run, model: f.model,
+                registry: chat.registry, base: base, recovering: true, componentStore: store, componentHost: f.service.host)
+            await #expect(throws: (any Error).self) { try await blocked.restore(proof, latest: missing) }
+        }
 
         // Exercise the same retry as a narrower template, first retaining
         // exactly one result, then none. The issuer alone proves no coverage.
