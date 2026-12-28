@@ -291,7 +291,7 @@ enum RecallPolicy: String, Codable, Sendable {
         guard direct.range(of:#"附件|(?:所附|随附|上传的)(?:文件|文档)|\b(?:attachments?|files?|documents?|pdfs?)\b"#,
                            options:options) != nil else { return nil }
         let turn = #"(?:this|the current) turn"#
-        let period = #"\b(?:(?:only |just )?for (?:\#(turn)|this message)(?: only| alone)?|\#(turn) (?:alone|only)|(?:only|just) \#(turn)|(?:this |(?<=attachment )|(?<=file ))once)\b"# +
+        let period = #"\b(?:(?:only |just )?for (?:\#(turn)|this message)(?: only| alone)?|\#(turn) (?:alone|only)|(?:only|just) (?:(?:in|during) )?\#(turn)|(?:this |(?<=attachment )|(?<=file ))once)\b"# +
             #"|[只仅](?:限|在|允许)?(?:本|这|当前)(?:一?[次轮]|条消息)(?=可|才|使用|读取?|查)|[本这][轮次]才可|只限本次|只读一次"#
         let future = #"(?:下(?:一)?[次轮]|以后|之后)(?:请)?(?:不要|别|勿)(?:再)?(?:使用|读取?|打开|用|查)"# +
             #"|\b(?:do not|don['’]t|never) (?:read|use|consult|open) it next time\b"#
@@ -378,14 +378,15 @@ enum LookupScope: String, Codable, Sendable {
         return String(subject.prefix(128)).components(separatedBy:". ")[0].trimmingCharacters(in:.whitespaces)
     }
 
-    init(_ original: String, limitedToNames: Bool = false, selectedMethod: Bool = false, selectedOnly: Bool = false) {
+    init(_ original: String, limitedToNames: Bool = false, selectedMethod: Bool = false, selectedOnly: Bool = false,
+         timeLimitedMaterial: Bool = false) {
         let direct = RecallPolicy.direct(original)
         let text = direct.lowercased()
         let veto = #"(?:禁[止用]|不(?:允许|要|可|准|得|使用|用|调用|必|希望|需要|是让)|没有让|请勿|(?<!分)别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
         // The user can put the source before or after its restriction.
         // Keep the two close: asking for "only a number" is an output format.
         let current = #"(?:this|(?:the|my) (?:current|present)) (?:message|prompt|turn|request|question)\b(?!['’]s\b)"#
-        let here = #"(?:下文|我?(?:发的?|这|本|当前这?)(?:一?[条轮]|则)?的?纯?(?:消息|信息|输入|请求|提问|提供|内容|文本))"#
+        let here = #"(?:下文|我?(?:发的?|这|本|当前这?)(?:一?[条轮]|则)?的?纯?(?:消息|信息|输入|请求|提问|提供|内容|文本|文字))"#
         let exclusive = #"(?:[只仅](?:用|以|凭|使用|根据|依据|按|看|基于)|单凭|限(?:定|制)?[在于])\s*\#(here)|\#(here)(?:是|作?为)唯一(?:依据|来源)"# +
             #"|\b(?:only|just|solely|strictly|exclusively|nothing but|\#(RecallPolicy.limitAnswer)) (?:what i (?:wrote|said) )?(?:(?:use|using|from|in|on|within) )?\#(current)"# +
             #"|\b\#(current) (?:alone|only|(?:as|is) (?:the |your )?(?:sole|only) source)\b"#
@@ -411,6 +412,15 @@ enum LookupScope: String, Codable, Sendable {
         let clauses = RecallPolicy.lookupClauses(text)
         for part in clauses.split(whereSeparator:{ "。！？,，;；!?\n".contains($0) }) {
             let clause = String(part)
+            // A time limit alone never grants access. A current denial
+            // must still conflict with sending the supplied file.
+            if timeLimitedMaterial {
+                let denied = #"(?:忽略|\b(?:ignore|disregard)\b|\#(veto)(?:\#(lookup)|\#(use))?)\s*"#
+                if has(RecallPolicy.vetoText(clause), denied + #"(?:[^\n.]{0,20}\#(assets)|(?:it|them|它)[. ]*$)"#) {
+                    self = .messageOnly
+                    return
+                }
+            }
             // In “use only the attachment to explain this sentence”, the
             // sentence is the object of the question, not its only source.
             if has(clause, exclusive) || (has(clause,limited) &&
@@ -464,7 +474,7 @@ enum LookupScope: String, Codable, Sendable {
         else if !read && vetoedSource && !methods && (selectedMethod || has(text,#"指南|方法|\b(?:guide|method)\b"#)) {
             self = .noTools
         }
-        else if !files && !methods, direct != original || vetoedSource, selectedOnly || RecallPolicy(original) == .selectedOnly {
+        else if !files && !methods, direct != original || vetoedSource, selectedOnly || timeLimitedMaterial || RecallPolicy(original) == .selectedOnly {
             // A quotation or an exclusion of other sources must not turn
             // the one permitted attachment into a conflicting source.
             self = .noDiscovery

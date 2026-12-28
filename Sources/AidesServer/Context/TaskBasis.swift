@@ -174,7 +174,8 @@ extension ContextRequest {
         let literal = fileLookup && requestedRecall != .selectedOnly &&
             (intent.conflictingNames || !intent.filenames.isEmpty)
         var lookup = LookupScope(instruction, limitedToNames:literal,
-                                 selectedMethod:selection?.skill != nil, selectedOnly:selection?.selectedOnly == true)
+                                 selectedMethod:selection?.skill != nil, selectedOnly:selection?.selectedOnly == true,
+                                 timeLimitedMaterial:temporary != nil)
         if temporary != nil, lookup == .standard { lookup = .noDiscovery }
         if temporary != nil, lookup == .noDocuments { lookup = .messageOnly }
         if selection?.messageOnly == true || intent.suspended { lookup = .messageOnly }
