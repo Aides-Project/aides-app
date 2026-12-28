@@ -126,7 +126,7 @@ struct HomeInferenceBenchmarkTests {
                 requests.withLock { $0.append(request) }
                 MLXCompetitionEvent.report?(.visible)
                 return ModelOutput(text: request.homePurpose == .conversation ? "Synthetic result" : "No",
-                                   inputTokens: location.contextLength == 8_192 ? 500 :
+                                   inputTokens: location.contextLength == 4_096 ? 500 :
                                      location.contextLength == 16_384 ? 9_000 : 17_000, outputTokens: 4)
             })
         let inference = HomeInference(library: library, client: client, allowsBackground: { true })
@@ -169,7 +169,7 @@ struct HomeInferenceBenchmarkTests {
 
         let production = try await run(["mode": "reply", "question": "Review the blocked tasks.",
                                         "evidence": ["Task one", "Task two"]], profile: model)
-        #expect(production.requestedWindow == nil && production.attemptedWindows == [8_192])
+        #expect(production.requestedWindow == nil && production.attemptedWindows == [4_096])
         #expect(production.dispatches == 1 && production.inputTokens == 500)
         let excluded = try await run(["mode": "reply", "question": "Which one?"], profile: model)
         #expect(excluded.dispatches == 0 && excluded.error != nil)

@@ -24,12 +24,12 @@ Use synthetic JSON Lines. IDs can repeat across comparison modes. A fixed window
 | --- | --- | --- |
 | No extra fields | default | Try 1,024 and then 2,048 if the rendered template exceeds the first limit. |
 | window | fixed | Fit once at 512, 1,024, 2,048, 4,096, 8,192, 16,384, 32,768 or 65,536. An unsupported model capacity fails before dispatch. |
-| mode and window | queuedCorrection | Compare two unwrapped synthetic requests at the fixed window. The host applies the live comparison prompt and verifies the result. |
+| mode and window | queuedCorrection | Compare two unwrapped synthetic requests at the fixed window. This offline diagnostic cannot produce a Home proposal. |
 | mode and question, optional window | reply | Answer a local Home question using up to 12 ordered evidence records. Optional fields are language, history and includeReply. |
 | requiredEvidence | adaptive | Use distinct one-based indexes of live sources necessary for an action. Only these sources may exceed 8 KiB. On a template overflow, try up to 4,096 and 8,192. A missing or redundant citation blocks positive advice. |
-| candidate | connection, handoff or queuedCorrection | Run the same classification, citation check, permitted reason and window policy as the live coordinator. Supply neither window nor requiredEvidence. |
+| candidate | connection, handoff or queuedCorrection | Connection and handoff use the live coordinator’s classification and window policy. The queue arm retains the earlier diagnostic comparison for measuring errors. Supply neither window nor requiredEvidence. |
 
-The candidate arm starts **after** source authorization. It cannot test a workspace grant, submit a decision or deliver a notification. For a connection or handoff, supply the projected records in order. For a queued correction, supply the two synthetic user requests directly. The runner applies the same wrappers as the task comparison. Only this live comparison can expand past 2,048 and only when the complete near-side and far-side requirements do not otherwise fit. The interactive Home answer path has a separate 8,192 limit.
+The candidate arm starts **after** source authorization. It cannot test a workspace grant, submit a decision or deliver a notification. For a connection or handoff, supply the projected records in order. For a queued correction, supply the two synthetic user requests directly. The diagnostic comparison can expand past 2,048 before dispatch. The product never sends those pending messages to the classifier. It links to the exact queued message for its author after checking the receipt, parent and current permissions. It makes no claim of a contradiction. The interactive Home answer path tries 4,096 then 8,192 if the full template requires it, with the same output allowance and one shared deadline.
 
 ```json
 {"id":"queue","candidate":"queuedCorrection","evidence":["Draft a notice for Tuesday.","Correction: the notice should say Friday, not Tuesday."]}

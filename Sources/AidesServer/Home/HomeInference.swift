@@ -269,8 +269,10 @@ struct HomeInference: Sendable {
         let context = ModelContext(applicationInstructions: rules, history: messages,
                                    currentMessage: .init(role: .user, text: question, localOnly: true))
             .including(blocks, localOnly: true, removalOrder: [])
+        // Both sizes preserve the full reply allowance. Only the tokenizer
+        // may request the second fit, before a single generation is started.
         let result = try await generate(model: model, purpose: .conversation, context: context,
-                                        windows: [8_192], validate: validate)
+                                        windows: [4_096, 8_192], validate: validate)
         // A template that emitted internal reasoning as visible text cannot
         // supply the answer, even if a second part looks like a normal reply.
         let markers = ["<think>", "</think>", "<|im_start|>", "<|im_end|>", "<tool_call>", "</tool_call>"]

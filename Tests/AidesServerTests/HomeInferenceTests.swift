@@ -252,7 +252,7 @@ struct HomeInferenceTests {
                 history: [("上次问了什么？", "导出格式。")], language: "zh-Hans") {}
         #expect(answer.networkBytes == 0 && answer.text.contains("导出"))
         let request = try #require(test.calls.withLock { $0.first })
-        #expect(request.homePurpose == .conversation && request.localModel?.contextLength == 8_192)
+        #expect(request.homePurpose == .conversation && request.localModel?.contextLength == 4_096 && request.maxOutputTokens == 1_024)
         #expect(request.context.history.map(\.text) == ["上次问了什么？", "导出格式。"])
         #expect(request.context.history.allSatisfy { $0.localOnly == true })
         #expect(request.context.currentMessage.text == "为什么？" && request.context.localOnly)
