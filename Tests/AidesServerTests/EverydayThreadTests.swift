@@ -9,6 +9,7 @@ import Testing
 struct EverydayThreadTests {
     enum Story {
         case classTrip, birdCount, ceramics, loan, tasting, ferry
+        case canoe, garden, studio, dinner, posters
 
         var turns: [(String, String)] {
             switch self {
@@ -42,6 +43,31 @@ struct EverydayThreadTests {
                 ("Nia chose half pints for this one.", "Got it."),
                 ("Each of those fits inside a reed sleeve.", "Half pints in sleeves.")
             ]
+            case .canoe: [
+                ("We have a family canoe trip on Fox River this weekend.", "Lovely."),
+                ("But the south gate is closed until noon.", "Good to know."),
+                ("Use the paved path behind the school for access.", "I will keep that in mind.")
+            ]
+            case .garden: [
+                ("楼顶菜园的番茄已经移栽了。", "好的。"),
+                ("西边一排还没浇水。", "我记下了。"),
+                ("东边的不用浇，小于已经浇过了。", "清楚了。")
+            ]
+            case .studio: [
+                ("周末几位朋友在东堤画室练水彩。", "了解。"),
+                ("The meeting point is the corner kiosk next to the tram.", "OK."),
+                ("Meet at nine, bring two wide brushes.", "Understood.")
+            ]
+            case .dinner: [
+                ("每月的家庭晚餐定在靠海小筑。", "收到了。"),
+                ("一桌不要花生，小赵会过敏。", "我会提醒。"),
+                ("甜点也算，换成桂花冻吧。", "好。")
+            ]
+            case .posters: [
+                ("The park office asked me to hang the summer concert posters.", "All right."),
+                ("There are two spots, one above the café and one inside the station.", "Noted."),
+                ("Only the latter allows tape. Bring clips for the former.", "OK.")
+            ]
             }
         }
 
@@ -53,6 +79,11 @@ struct EverydayThreadTests {
             case .loan: "北窗旁那套彩铅归还时还要配什么，怎么认出来？"
             case .ferry: "For the spring ferry crossing to Windmill Island, where are the outbound and return seats?"
             case .tasting: "For our seasonal jam on ticket RD72, who chose the size, which size and how is it packed?"
+            case .canoe: "How do we get to the Fox River canoe trip? Mention any obstacle."
+            case .garden: "楼顶菜园的番茄，今天浇水时具体该注意些什么？"
+            case .studio: "东堤画室练水彩，帮我写个碰面时间地点和工具提醒。"
+            case .dinner: "这回靠海小筑的家庭晚餐需要怎么交代忌口和甜点？"
+            case .posters: "What should I bring to put up the summer concert posters, and where should I put them?"
             }
         }
     }
@@ -144,5 +175,33 @@ extension EverydayThreadTests {
         }
         #expect(!plan.input.history.contains { $0.sourceMessageID == other.claim.origin })
         #expect(try !plan.input.reviewableText().contains("knee operation"))
+    }
+}
+
+extension EverydayThreadTests {
+    @Test(arguments: [Story.canoe, .garden, .studio, .dinner, .posters])
+    func shortDetailsInAnAlreadyAvailableThread(_ story: Story) async throws {
+        try await consecutiveFactsStayWithTheirSpeakers(28, story)
+    }
+
+    @Test func aSharedPronounDoesNotTieTwoSubjectsTogether() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let anchor = Story.canoe.turns[0]
+        let topic = try await chat.reply(anchor.0, answer: anchor.1)
+        try await chat.reply("We bought a cello this morning.", answer: "Congratulations.")
+        try await chat.reply("It will arrive on Tuesday.", answer: "Great.")
+        try await background(chat, 28)
+        let claim = try await chat.submit(Story.canoe.question, peer: true)
+        var small = f.model
+        small.contextLength = 4096
+        var plan = try await chat.plan(claim)
+        while !ContextBudget(model: small, purpose: .reply).accommodates(plan.input) {
+            try #require(try plan.trimOptional())
+        }
+        #expect(plan.input.history.contains { $0.sourceMessageID == topic.claim.origin })
+        let body = try plan.input.reviewableText()
+        #expect(!body.contains("cello") && !body.contains("Tuesday"))
     }
 }
