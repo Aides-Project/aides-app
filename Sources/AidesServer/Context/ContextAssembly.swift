@@ -188,9 +188,15 @@ extension TurnSession {
                     if recent.count > 8, retained.isEmpty ||
                         (retained.count == 1 && task.acknowledgement == retained.first) {
                         let allowed = history.recent.filter { recentIDs.contains($0.id) }
+                        var background = Set<UUID>()
                         let originals = TaskContext.recentEvidence(question, recent: allowed, related: relatedOriginals,
-                            history: history, revisionsOnly: !retained.isEmpty, alongsideEarlier: earlier)
-                        if !originals.isEmpty { retained = originals }
+                            history: history, revisionsOnly: !retained.isEmpty, alongsideEarlier: earlier) {
+                                background.insert($0)
+                            }
+                        if !originals.isEmpty {
+                            retained = originals
+                            lowerPriority.formUnion(background)
+                        }
                     }
                     if !earlier || !retained.isEmpty {
                         TaskContext.retainRecentThread(question, in: history, recent: recentIDs, selected: &retained)

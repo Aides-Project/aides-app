@@ -504,7 +504,8 @@ extension TaskContext {
     /// This never authorizes a history lookup or copies text into a block.
     static func recentEvidence(_ question: String, recent: [Message], related: [UUID],
                                history: ChatHistory? = nil, revisionsOnly: Bool = false,
-                               alongsideEarlier: Bool = false) -> Set<UUID> {
+                               alongsideEarlier: Bool = false,
+                               background: (UUID) -> Void = { _ in }) -> Set<UUID> {
         guard recent.count > 8, question.utf8.count <= 1024, !continues(question),
               !endsScope(question), !hasChoice(question),
               question.contains(where:{ "?？".contains($0) }) || recalls(question) || historical(question) ||
@@ -550,6 +551,15 @@ extension TaskContext {
             guard cost <= budget else { continue }
             var words = [String]()
             let score = subject.score(user.text,matches:&words)
+            // Use scores we already computed. After a concrete subject is
+            // found, a large unrelated note with a brief acknowledgement
+            // can yield space before a short exchange in another language.
+            // Never nominate the latest exchange or a recalled original.
+            if cost > 1200, i + 2 < recent.count, words.isEmpty, score == 0,
+               recent[i+1].text.utf8.count <= 96, !related.contains(user.id),
+               subject.score(recent[i+1].text) == 0 {
+                background(user.id)
+            }
             if alongsideEarlier {
                 guard let history, let pair = history.localPairs[user.id], pair.reply == recent[i+1].id,
                       !pair.derived, !history.restrictedIDs.contains(pair.reply),
