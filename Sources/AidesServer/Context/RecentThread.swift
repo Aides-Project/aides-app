@@ -87,7 +87,7 @@ extension TaskContext {
                   // A direct amendment stands with the original even if
                   // the next turn is a quotation, not part of the decision.
                   let next = thread.dropFirst().first,
-                  thread.count == 3 || DecisionResponse(next[0].text) != nil || Self.amendment(next[0].text),
+                  thread.count >= 3 || DecisionResponse(next[0].text) != nil || Self.amendment(next[0].text),
                   thread.contains(where: { !ranked.contains($0[0].id) }) else { continue }
             var group = [(Message, DecisionRelation?)]()
             for index in thread.indices {
@@ -296,7 +296,21 @@ extension TaskContext {
                 }
             }
             if group.count > selected.count, selected.isSubset(of: group) {
-                return turns[root..<(root + group.count)]
+                let end = root + group.count
+                // An explicit adoption can itself be withdrawn. Preserve
+                // just the adjacent qualification with the same evidence.
+                // Do not promote the proposal or compute a replacement.
+                if turns.indices.contains(end),
+                   case .adopt? = DecisionResponse(turns[end - 1][0].text),
+                   eligible(turns[end], rollback: true),
+                   let position = history.order[turns[end - 1][1].id],
+                   history.order[turns[end][0].id] == position + 1,
+                   adjacentResponse(turns[end - 1][1], reply: turns[end][0], allowingRollback: true),
+                   bytes + turns[end][0].text.utf8.count + turns[end][1].text.utf8.count <= budget,
+                   turns[end][0].text.contains(/^(?:我(?:们)?只?)?撤[回销][^，。]{0,10}(?:采纳|接受)|^(?i:(?:I |we )?(?:withdraw|retract) (?:my |that |the |our )?acceptance\b)/) {
+                    return turns[root...end]
+                }
+                return turns[root..<end]
             }
         }
         return nil
