@@ -397,8 +397,13 @@ enum RecallPolicy: String, Codable, Sendable {
             #"|[只仅](?:在|允许|供)?(?:本|这|当前)(?:一?[次轮]|条消息)(?=可|才|使用|读取?|查)|[本这][轮次]才可|[只仅]限[本这][轮次]|只读一次"#
         let future = #"(?:下(?:一)?[次轮]|以后|之后)(?:请)?(?:不要|别|勿)(?:再)?(?:使用|读取?|打开|用|查)"# +
             #"|\b(?:do not|don['’]t|never) (?:read|use|consult|open) it next time\b"#
-        let scoped = direct.replacingOccurrences(of:period + "|" + future, with:" ", options:options)
-        return scoped == direct ? nil : scoped
+        let timing = period + "|" + future
+        let scoped = direct.replacingOccurrences(of:timing, with:" ", options:options)
+        guard scoped != direct else { return nil }
+        // Having found a real time limit outside quotations, remove only
+        // that timing. The address parser still needs exact quoted titles.
+        if direct == text { return scoped }
+        return text.replacingOccurrences(of:"(\(quotePattern))|\(timing)", with:"$1 ", options:options)
     }
 
     init(_ text: String) {
