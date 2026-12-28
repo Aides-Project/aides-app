@@ -53,6 +53,7 @@ final class HomeAgentClient {
         var delivering: Task<Void, Never>?
         var reconcile = false
         var previousNotices: Set<String>?
+        var awaitingConfirmation = Set<String>()
         var attempted = Set<String>()
         var checkPermissionAfter = Date.distantPast
 
@@ -90,6 +91,7 @@ final class HomeAgentClient {
     }
 
     private func withdrawAll(_ session: Session) {
+        session.awaitingConfirmation.removeAll()
         if let prior = session.previousNotices {
             session.notices.withdraw(prior)
             session.previousNotices = []
@@ -401,23 +403,42 @@ final class HomeAgentClient {
     }
 
     private func updateNotices(_ session: Session) async {
+        guard available(session), !isRechecking else { return }
         let notices = session.notices
-        if session.previousNotices == nil {
-            let prior = await notices.delivered()
-            guard self.session === session else { return }
-            session.previousNotices = prior.filter { $0.hasPrefix(HomeAgentNotices.prefix) }
+        let generation = session.generation
+        func current() -> Bool {
+            available(session) && session.generation == generation && !isRechecking
+        }
+        // add() only means the OS accepted the request. Report a receipt
+        // solely for an observed delivery of our current, claimed version.
+        var delivered = Set<String>()
+        if session.previousNotices == nil || !session.awaitingConfirmation.isEmpty {
+            delivered = await notices.delivered()
+            guard current() else { return }
+            if session.previousNotices == nil {
+                session.previousNotices = delivered.filter { $0.hasPrefix(HomeAgentNotices.prefix) }
+            }
         }
         let enabled = snapshot?.settings.notifications == true
         let permission = enabled ? await notices.permission() : nil
-        guard available(session), !isRechecking else { return }
+        guard current() else { return }
         notificationPermission = permission
         session.checkPermissionAfter = now.addingTimeInterval(60)
         let active = activeItems
         let keep = active.filter { $0.notificationClaimedHere && permission == "authorized" }
-        let stale = (session.previousNotices ?? []).subtracting(keep.map { session.identifier($0) })
+        let identifiers = Set(keep.map { session.identifier($0) })
+        let stale = (session.previousNotices ?? []).subtracting(identifiers)
         notices.withdraw(stale)
         session.previousNotices?.subtract(stale)
+        session.awaitingConfirmation.formIntersection(identifiers)
         session.attempted.formIntersection(active.map { session.identifier($0) })
+        let confirmed = session.awaitingConfirmation.intersection(delivered)
+        if let item = keep.first(where: { confirmed.contains(session.identifier($0)) }) {
+            session.awaitingConfirmation.remove(session.identifier(item))
+            _ = try? await perform(.init(workspaceID: session.workspaceID, action: .delivered, item: item))
+            session.reconcile = true
+            return
+        }
         guard permission == "authorized", viewing.isEmpty,
               let item = active.first(where: { $0.eligible && !$0.notificationClaimedHere &&
                   !session.attempted.contains(session.identifier($0)) })
@@ -426,7 +447,7 @@ final class HomeAgentClient {
         session.attempted.insert(identifier)
         let request = HomeAgentAction(workspaceID: session.workspaceID, action: .claim, item: item)
         let claim = try? await session.api.claim(request)
-        guard self.session === session else { return }
+        guard current() else { return }
         if claim?.granted != true {
             // A different Mac may already have handled this question. A lost
             // receipt is also ambiguous, so refresh without replaying the claim.
@@ -436,25 +457,29 @@ final class HomeAgentClient {
 
         // An acknowledgement can race the claim, permission dialog or the
         // add itself. Eligibility ends at claim, validity ends at withdrawal.
-        var result = HomeAgentAction.Action.failed
-        let verified = await refresh() != nil
-        guard self.session === session else { return }
+        guard await refresh() != nil, current() else { return }
         let access = await notices.permission()
-        guard self.session === session else { return }
+        guard current() else { return }
         notificationPermission = access
-        if verified, access == "authorized", canPresent(identifier) {
+        if access == "authorized", canPresent(identifier) {
+            session.previousNotices?.insert(identifier)
             do {
                 try await notices.post(identifier)
-                if self.session === session, canPresent(identifier) {
-                    session.previousNotices?.insert(identifier)
-                    result = .delivered
-                } else {
+                guard current(), canPresent(identifier) else {
                     notices.withdraw([identifier])
+                    return
                 }
-            } catch { notices.withdraw([identifier]) }
+                session.awaitingConfirmation.insert(identifier)
+                session.reconcile = true
+                return
+            } catch {
+                notices.withdraw([identifier])
+                session.previousNotices?.remove(identifier)
+            }
         }
-        guard self.session === session,
-              snapshot?.items.contains(where: { $0.version == item.version && $0.id == item.id }) == true else { return }
-        _ = try? await perform(.init(workspaceID: session.workspaceID, action: result, item: item))
+        guard current(), activeItems.contains(where: {
+            $0.notificationClaimedHere && session.identifier($0) == identifier
+        }) else { return }
+        _ = try? await perform(.init(workspaceID: session.workspaceID, action: .failed, item: item))
     }
 }
