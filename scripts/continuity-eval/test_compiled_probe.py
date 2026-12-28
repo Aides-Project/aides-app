@@ -80,6 +80,22 @@ class SplitProbeTests(unittest.TestCase):
         self.assertEqual(self.commands, ["build", "run", "build", "exclusive", "run"])
         self.assertFalse(list(self.tests.iterdir()))
 
+    def test_regular_trace_is_separate_and_jobs_are_explicit(self):
+        def probe(args, repo, directory, name, src, mlx):
+            self.assertIn("private struct TurnTrace:", src)
+            self.assertNotIn("__TURN_TRACE__", src)
+            with patch("subprocess.run") as launch:
+                run._run_probe(args, repo, directory, name, src, mlx)
+            argv = launch.call_args.args[0]
+            self.assertEqual(argv[argv.index("-j") + 1], "2")
+            run.save(directory / "samples.json", [{"turns": [], "trims": []}])
+
+        options = ["--turn-trace", "--capture-input", "--jobs", "2"]
+        with patch.object(sys, "argv", self.argv + options), patch.object(run, "run_probe", probe):
+            run.main()
+        self.assertEqual(run.load(self.out), {"fittedHistory": False, "turnTrace": [{"turns": [], "trims": []}]})
+        self.assertFalse(list(self.tests.iterdir()))
+
     def test_stale_source_selector_and_binary(self):
         self.invoke("--prepare-probe", self.receipt)
         with self.assertRaises(SystemExit):
