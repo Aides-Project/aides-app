@@ -6,6 +6,35 @@ import struct Vapor.Abort
 @testable import AidesServer
 
 struct LookupScopeTests {
+    @Test func commandAndFolderQualifiersDoNotShortenOrdinaryLibraryNames() throws {
+        let diff = "Check the diff for Summer Day.txt."
+        let path = try #require(LookupIntent(diff).filenames.first)
+        #expect(path == "the diff for summer day.txt")
+        let git = try #require(TaskBasis.NamedFile(path, in:diff))
+        #expect(git.matchesGitPath("Summer Day.txt"))
+        #expect(!git.matchesGitPath("Day.txt") && !git.repositoryStatus)
+        let comparison = "Compare Alpine and Coral Summer Day.txt."
+        let title = try #require(LookupIntent(comparison).filenames.first)
+        #expect(title == "alpine and coral summer day.txt")
+        let file = try #require(TaskBasis.NamedFile(title, in:comparison, folderNames:["Coral", "Alpine"]))
+        #expect(file.matches("Summer Day.txt") && !file.matches("Day.txt"))
+        for names in [["Alpine"], ["Alpine", "Coral Bay"], ["Alpine", "Alpine"], ["Alpine", "Coral", "Bay"]] {
+            #expect(TaskBasis.NamedFile(title, in:comparison, folderNames:names)?.matches("Summer Day.txt") != true)
+        }
+        #expect(TaskBasis.NamedFile(path, in:diff, folderNames:[])?.matches("Summer Day.txt") != true)
+        #expect(TaskBasis.NamedFile(title, in:"Read Alpine and Coral Summer Day.txt.", folderNames:["Alpine", "Coral"])?.matches("Summer Day.txt") != true)
+        #expect(TaskBasis.NamedFile(path, in:"Check the diff for branch/Summer Day.txt.") == nil)
+        #expect(LookupIntent("Check the diff for Summer Day.txt. Do not use Summer Day.txt.").conflictingNames)
+    }
+
+    @Test func explicitSourceListDoesNotPermitASelectedSubstitute() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        #expect(throws:Abort.self) {
+            _ = try LookupFixture(root, question:"根据 Minutes.csv 和 Log.md 制作图表。", file:"Other.csv", chooseBoth:true)
+        }
+    }
+
     @Test func missingEvidenceIsAConditionNotARequestToIgnoreIt() {
         #expect(LookupScope("Show my agreed sample. If you have no record of my choice, ask me.") == .standard)
         #expect(LookupScope("If you have no record of the choice, do not open any documents.").canDiscover == false)
