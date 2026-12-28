@@ -20,6 +20,19 @@ struct HomeInferenceBenchmarkTests {
         }
     }
 
+    @Test func adaptiveCoverageNeverLeaksIntoTheFixedComparisonArm() throws {
+        let cases = try HomeInferenceBenchmark.cases(Data("""
+        {"id":"pair","evidence":["A","B"]}
+        {"id":"pair","evidence":["A","B"],"requiredEvidence":[2,1]}
+        {"id":"pair","evidence":["A","B"],"window":4096}
+        """.utf8))
+        #expect(cases.map(\.policy) == ["default","adaptive","fixed"])
+        for invalid in ["[]", "[0]", "[3]", "[1,1]", "[1],\"window\":4096"] {
+            let json = #"{"id":"x","evidence":["A","B"],"requiredEvidence":\#(invalid)}"#
+            #expect(throws: StorageError.self) { try HomeInferenceBenchmark.cases(Data(json.utf8)) }
+        }
+    }
+
     @Test func isolatedOutputNeverClobbersExistingFiles() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
