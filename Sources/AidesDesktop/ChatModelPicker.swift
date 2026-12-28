@@ -119,7 +119,10 @@ struct ChatModelCatalog: Equatable {
             if let context, context > 0 {
                 let locale = language == .system ? Locale.autoupdatingCurrent : Locale(identifier: language.rawValue)
                 let count = context.formatted(.number.locale(locale))
-                values.append(L10n.lookup("[[1]] tokens", language: language).replacingOccurrences(of: "[[1]]", with: count))
+                let template = route.method == .chatGPTSubscription
+                    ? L10n.lookup("Estimated usable context of [[1]] tokens", language: language)
+                    : L10n.lookup("[[1]] tokens", language: language)
+                values.append(template.replacingOccurrences(of: "[[1]]", with: count))
             }
             return values
         }

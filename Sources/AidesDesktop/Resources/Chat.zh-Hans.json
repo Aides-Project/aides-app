@@ -41,6 +41,7 @@
   "The model or its connection changed. Choose a model again.": "模型或连接已更改，请重新选择模型。",
   "Image input": "图像输入",
   "[[1]] tokens": "[[1]] 个 token",
+  "Estimated usable context of [[1]] tokens": "估算可用上下文为 [[1]] 个 token",
   "Manage models…": "管理模型…",
   "Model series": "模型系列",
   "Search results": "搜索结果",
