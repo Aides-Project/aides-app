@@ -152,7 +152,7 @@ struct OlderThreadTests {
             let text = try plan.input.reviewableText()
             #expect(!text.contains("private elm") && !text.contains("private oak"))
             #expect(!plan.trace.sources.contains { $0.label.contains("adoption") || $0.location.id == third.claim.origin })
-            #expect(!plan.trace.omissions.isEmpty)
+            #expect(plan.trace.omissions.contains { $0.contains("unavailable") })
             #expect(plan.input.applicationInstructions.contains("unavailable"))
         }
     }
@@ -209,12 +209,11 @@ extension OlderThreadTests {
         let final = try #require(variants.last)
         try await chat.complete(claim, final)
         let state = await chat.service.store.snapshot()
-        if let ref = final.trace.sources.first(where: { $0.location.id == update.claim.origin }) {
-            guard case let .text(original) = try state.citation(claim.run.id, key: ref.id) else {
-                Issue.record("Expected the original replacement to reopen")
-                return
-            }
-            #expect(original == change)
+        let ref = try #require(final.trace.sources.first { $0.location.id == update.claim.origin })
+        guard case let .text(original) = try state.citation(claim.run.id, key: ref.id) else {
+            Issue.record("Expected the original replacement to reopen")
+            return
         }
+        #expect(original == change)
     }
 }

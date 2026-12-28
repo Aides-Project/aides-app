@@ -27,8 +27,10 @@ extension TaskContext {
             guard let anchor = history.localPairs[id], anchor.reply != id,
                   anchor.slot < turns.endIndex - Self.nearbyTurns,
                   let thread = Self.linkedThread(subject, in: history, recent: recent, selected: [id], earlier: true),
+                  // A direct amendment stands with the original even if
+                  // the next turn is a quotation, not part of the decision.
                   let next = thread.dropFirst().first,
-                  thread.count == 3 || DecisionResponse(next[0].text) != nil,
+                  thread.count == 3 || DecisionResponse(next[0].text) != nil || Self.amendment(next[0].text),
                   thread.contains(where: { !ranked.contains($0[0].id) }) else { continue }
             var group = [(Message, DecisionRelation?)]()
             for index in thread.indices {
