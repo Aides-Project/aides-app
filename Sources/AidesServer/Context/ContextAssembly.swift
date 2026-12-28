@@ -341,6 +341,11 @@ extension TurnSession {
         } else if request.basis?.recall == .selectedOnly {
             instructions += "\nUse only this turn's selected materials as evidence. A selected skill can guide formatting only. Say if the materials do not establish the answer."
         }
+        if !lookup, history.unresolvedOmission {
+            instructions += "\nThe excluded exchange cannot be identified. Ask the user to clarify which exchange to omit or provide the permitted details. Do not infer them."
+        } else if !lookup, !history.omittedTurns.isEmpty {
+            instructions += "\nExchanges excluded by the user are unavailable. Use the remaining evidence only. If it is insufficient, ask for the missing fact."
+        }
         if !lookup && (!base.attachments.isEmpty || selected.contains(where: { $0.source.position.hasPrefix("p. ") })) {
             instructions += "\nIf the user asks for just a value, give only the value. Otherwise cite relevant pages, lines or times. Use locations as references unless asked for them. Use only included evidence. OCR and transcripts can be wrong. Never infer visual properties without matching images."
         }

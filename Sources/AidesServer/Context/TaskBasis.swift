@@ -351,6 +351,18 @@ extension ContextRequest {
                 if local, matches.count == 1 { namedIDs.insert(matches[0].id) }
             }
         }
+        // A turn-specific veto is not permanent forgetting. An unscoped
+        // workspace search or a message-derived note could reintroduce the
+        // excluded pair before ChatHistory gets to check it.
+        let omitTurns = TurnOmission(message.text) != nil
+        if omitTurns {
+            guard selection?.reference == nil, selection?.workspaceSources?.contains(where: {
+                $0.kind == .message || $0.kind == .memory
+            }) != true else {
+                throw Abort(.badRequest, reason:"Remove the prior source or clarify which material to use.")
+            }
+            if lookup.canDiscover && !lookup.named { lookup = .noToolsOrMethods }
+        }
         let pickedFolders = namedFile != nil
         let messageOnly = lookup == .messageOnly || lookup.named || listOnly
         let recall: RecallPolicy = selection?.selectedOnly == true ? .selectedOnly :
@@ -405,6 +417,7 @@ extension ContextRequest {
         // Recover the passage without turning its title into a note query.
         let priorText = lookup == .noToolsOrMethods && LookupScope.priorTextClause(in: instruction) != nil
         for note in state.context.notes.values where !priorText && scope.path.contains(note.scope) &&
+            (!omitTurns || note.source == nil) &&
             (!recall.excludesHistory || (!exclusive && !messageOnly && note.type == .instruction)) &&
             note.availableForRead(through: cutoff) &&
             (local || (note.eligible && approved.contains(note.id))) {

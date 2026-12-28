@@ -144,18 +144,19 @@ extension ServerState {
     // permission from adjacency. When an original was excluded, withhold
     // an immediate, demonstrable repeat through the same visibility floor.
     // Compute once for the chat, without rewriting the ledger or past traces.
-    func excludedLegacyCopies(in chat: Chat) -> Set<UUID> {
-        guard let changes = contextVisibility, !changes.isEmpty else { return [] }
+    func excludedLegacyCopies(in chat: Chat, omitting omitted: Set<UUID> = []) -> Set<UUID> {
+        let changes = contextVisibility ?? [:]
+        guard !changes.isEmpty || !omitted.isEmpty else { return [] }
         let rows = chat.messages
         var blocked = Set<UUID>()
         for i in rows.indices.dropFirst(2).dropLast() where rows[i].role == .user {
             let first = rows[i-2], previous = rows[i-1], answer = rows[i+1]
             guard first.role == .user, previous.role == .assistant, answer.role == .assistant,
-                  changes[first.id] != nil || blocked.contains(previous.id),
+                  omitted.contains(first.id) || changes[first.id] != nil || blocked.contains(previous.id),
                   let pin = context.requests[answer.id], pin.origin == rows[i].id,
                   pin.echoOrigins == nil, pin.echoDigest == nil, pin.scope.chatID == chat.id,
                   pin.basis?.recall?.excludesHistory != true,
-                  !includesOriginal(first.id, through: pin.cutoff) || blocked.contains(previous.id),
+                  omitted.contains(first.id) || !includesOriginal(first.id, through: pin.cutoff) || blocked.contains(previous.id),
                   context.requests[previous.id]?.origin == first.id,
                   let end = context.traces[previous.id]?.completedAtRevision, end <= pin.historyEnd,
                   Self.repeatsLabel(answer.text, question: rows[i].text, user: first.text, reply: previous.text)

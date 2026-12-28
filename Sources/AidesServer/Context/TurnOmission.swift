@@ -1,0 +1,93 @@
+import AidesCore
+import Foundation
+
+/// A negative address on the current request only. Count original user
+/// exchanges, never ranked hits, eligible pairs or the model's rolling tail.
+/// An address can remove data but can never make a source eligible.
+struct TurnOmission {
+    private var ordinals = Set<Int>()
+    private var last = false
+    private var ambiguous = false
+
+    init?(_ text: String) {
+        guard text.contains("轮") || text.contains("回合") || text.contains("条消息") ||
+              text.localizedCaseInsensitiveContains("turn") || text.localizedCaseInsensitiveContains("exchange") ||
+              text.localizedCaseInsensitiveContains("message") else { return nil }
+        let direct = RecallPolicy.vetoText(RecallPolicy.direct(text)).lowercased()
+        let address = #"(?:第\s*[0-9一二两三四五六七八九十百零〇、和及至到第\s-]+|上一?|前一)(?:轮|回合|条消息)|\b(?:turns?|exchanges?|messages?)\s*(?:number\s*)?#?\s*\d+|\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|previous|\d+(?:st|nd|rd|th))\s+(?:turn|exchange|message)\b"#
+        let names = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]
+        let veto = #"(?:忽略|跳过|排除|略过|撇开|不(?:用|采纳|计入|考虑|参考|引用|看|算|使用)|(?:请勿|不要|禁止|别)(?:再)?(?:用|看|读(?:取)?|引用|参考|采纳|考虑|使用|依据|根据|计入|包含)|\b(?:ignore|exclude|omit|skip|disregard|without|leave out|(?:do not|don['’]t|never) (?:use|read|include|rely on|refer to|consider|count|cite|look at))\b)"#
+        for piece in direct.split(whereSeparator: { "。.!！?？;；\n".contains($0) }) {
+            let clause = String(piece)
+            let targets: String
+            if let denial = clause.range(of: veto, options: .regularExpression) {
+                let object = String(clause[denial.upperBound...])
+                if object.range(of: address, options: .regularExpression) != nil {
+                    targets = object
+                } else {
+                    // A topicalized object must end at the prohibition.
+                    let lead = clause[..<denial.lowerBound]
+                    guard let title = lead.range(of: "(?:\(address))(?:的?(?:内容|问答|回复))?[,， ]*(?:本次|这次|请|先)?$",
+                                                 options: .regularExpression) else { continue }
+                    targets = String(lead[title])
+                }
+            } else if clause.contains(/\bleave (?:the )?.{1,48} out\b/),
+                      clause.range(of: address, options: .regularExpression) != nil {
+                targets = clause
+            } else { continue }
+            let refs = targets.matches(of: /(?:\b(?:turns?|exchanges?|messages?)\s*(?:number\s*)?#?\s*|第\s*(?=[0-9一二两三四五六七八九十百零〇、和及至到第\s-]+(?:轮|回合|条消息)))([0-9一二两三四五六七八九十百零〇]+)|\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d+(?:st|nd|rd|th))\s+(?:turn|exchange|message)\b/)
+            if targets.contains(/(?:上一?|前一)(?:轮|回合|条消息)|\b(?:last|previous) (?:turn|exchange|message)\b/) { last = true }
+            for hit in refs {
+                let number: Int?
+                if let raw = hit.1 { number = Self.ordinal(raw) }
+                else if let raw = hit.2, let n = names.firstIndex(of: String(raw)) { number = n + 1 }
+                else { number = hit.2.flatMap { Int($0.dropLast(2)) } }
+                guard let number, number > 0 else { ambiguous = true; continue }
+                ordinals.insert(number)
+                var tail = targets[hit.range.upperBound...]
+                while let next = tail.prefixMatch(of: /\s*(?:,|and\b|&|、|和|及)\s*([0-9一二两三四五六七八九十百零〇]+)/) {
+                    if let n = Self.ordinal(next.1), n > 0 { ordinals.insert(n) } else { ambiguous = true }
+                    tail = tail[next.range.upperBound...]
+                }
+            }
+            if targets.contains(/\d\s*(?:[-–]|through|to\b)\s*#?\d|[一二两三四五六七八九十\d]轮?\s*(?:至|到|[-–])\s*第?[一二两三四五六七八九十\d]/) {
+                ambiguous = true
+            }
+        }
+        if !last && ordinals.isEmpty && !ambiguous { return nil }
+    }
+
+    private static func ordinal(_ raw: Substring) -> Int? {
+        if let n = Int(raw) { return n }
+        let digits = Array("零一二三四五六七八九")
+        func digit(_ s: Substring) -> Int? {
+            guard s.count == 1, let c = s.first else { return nil }
+            return c == "两" ? 2 : digits.firstIndex(of: c)
+        }
+        let parts = raw.split(separator: "十", omittingEmptySubsequences: false)
+        if parts.count == 1 { return digit(raw) }
+        guard parts.count == 2, let tens = parts[0].isEmpty ? 1 : digit(parts[0]),
+              let units = parts[1].isEmpty ? 0 : digit(parts[1]) else { return nil }
+        return tens * 10 + units
+    }
+
+    /// nil means an unresolved restriction. A missing or interrupted pair
+    /// must not renumber the following turns.
+    func resolve(_ messages: ArraySlice<Message>) -> Set<UUID>? {
+        guard !ambiguous else { return nil }
+        var omitted = Set<UUID>()
+        if last {
+            guard messages.count >= 2, messages.last?.role == .assistant,
+                  messages[messages.endIndex - 2].role == .user else { return nil }
+        }
+        var position = 0
+        for i in messages.indices where messages[i].role == .user {
+            position += 1
+            guard ordinals.contains(position) || (last && i + 2 == messages.endIndex) else { continue }
+            guard messages.indices.contains(i+1), messages[i+1].role == .assistant else { return nil }
+            omitted.insert(messages[i].id)
+        }
+        guard ordinals.allSatisfy({ $0 <= position }), !omitted.isEmpty else { return nil }
+        return omitted
+    }
+}

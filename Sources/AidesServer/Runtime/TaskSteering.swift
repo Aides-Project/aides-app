@@ -111,7 +111,7 @@ struct SteeringSnapshot: Sendable, Equatable {
     static func restrictions(_ direct: String) -> (noLookup: Bool, readOnly: Bool, excludesHistory: Bool) {
         let limits = ReadConditions(direct, operations: [])
         let scope = LookupScope(direct)
-        let excludesHistory = scope == .messageOnly || RecallPolicy(direct).excludesHistory
+        let excludesHistory = scope == .messageOnly || RecallPolicy(direct).excludesHistory || TurnOmission(direct) != nil
         let noLookup = limits.forbidden || !scope.canDiscover || excludesHistory || ReadConditions.reuseOnly(direct)
         let readOnly = noLookup || limits.readOnly || direct.range(
             of: #"(?:不要|别|不再|不许|禁止|勿)(?:再)?(?:写|改|删|发|建|创建|保存|执行)|\b(?:no (?:writes?|edits?|changes?)|(?:do not|don['’]t|never|without) (?:save|delete|send|create|edit|run))\b"#,

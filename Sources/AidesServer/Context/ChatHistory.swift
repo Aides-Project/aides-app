@@ -32,6 +32,9 @@ struct ChatHistory {
     // A projection only. Keep the unabridged catalog for explicit reads,
     // adjacency checks, source reopening and dependency validation.
     private let repetitions: Set<UUID>
+    let omittedTurns: Set<UUID>
+    let omittedCopies: Set<UUID>
+    let unresolvedOmission: Bool
     let previousUnavailable: Bool
     let recentSinceGap: Int?
     let localPairs: [UUID: LocalPair]
@@ -310,7 +313,14 @@ struct ChatHistory {
     init(_ state: ServerState, chat: Chat, before index: Int, work: Run, local: Bool,
          validatingRecent: Set<UUID>? = nil) {
         let request = state.context.requests[work.id]
-        let messages = chat.messages.prefix(request?.basis?.recall?.excludesHistory == true ? 0 : index)
+        let prior = chat.messages.prefix(index)
+        let omission = chat.messages.indices.contains(index) && chat.messages[index].id == work.inputMessageID
+            ? TurnOmission(chat.messages[index].text) : nil
+        let denied = omission?.resolve(prior)
+        let omittedTurns = denied ?? []
+        self.omittedTurns = omittedTurns
+        unresolvedOmission = omission != nil && denied == nil
+        let messages = request?.basis?.recall?.excludesHistory == true || unresolvedOmission ? prior.prefix(0) : prior
         let replies = state.runs.filter { $0.chatID == chat.id }
         var byUser: [UUID: Run] = [:]
         for task in replies {
@@ -345,11 +355,28 @@ struct ChatHistory {
         var lastGap: Int?
         var queueGap = false
         var legacy: [Message] = []
-        let excludedCopies = messages.isEmpty ? [] : state.excludedLegacyCopies(in: chat)
-        let offset = Self.validationStart(validatingRecent, in: messages, state: state)
+        let excludedCopies = messages.isEmpty ? [] : state.excludedLegacyCopies(in: chat, omitting: omittedTurns)
+        let persistentCopies = omittedTurns.isEmpty || state.contextVisibility?.isEmpty != false ? [] : state.excludedLegacyCopies(in: chat)
+        var copies = Set<UUID>()
+        var withheldReplies = Set<UUID>()
+        // Validate copies from their parents even when fitting kept only a suffix.
+        let offset = omission == nil ? Self.validationStart(validatingRecent, in: messages, state: state) : 0
         for i in messages.indices.dropFirst(offset) where messages[i].role == .user {
             let user = messages[i]
-            let included = state.includesOriginal(user.id, through: request?.cutoff ?? state.app.revision) &&
+            if !omittedTurns.isEmpty, let id = byUser[user.id]?.id {
+                if omittedTurns.contains(user.id) {
+                    withheldReplies.insert(id)
+                } else if (excludedCopies.contains(id) && !persistentCopies.contains(id)) ||
+                    state.context.requests[id]?.echoOrigins.map({ !withheldReplies.isDisjoint(with: $0) }) == true ||
+                    state.context.traces[id]?.localHistory.map({ !withheldReplies.isDisjoint(with: $0.keys) }) == true {
+                    copies.insert(user.id)
+                    withheldReplies.insert(id)
+                }
+            }
+            // Do not backfill the cloud tail with an older exchange.
+            let inWindow = local || omission == nil || i >= index - 12
+            let included = inWindow && !omittedTurns.contains(user.id) && !copies.contains(user.id) &&
+                state.includesOriginal(user.id, through: request?.cutoff ?? state.app.revision) &&
                 (byUser[user.id].map { state.permitsEcho($0.id, replayed: positions, legacy: excludedCopies) } ?? true)
             let next = i + 1 < index ? messages[i + 1] : nil
             let before = turns.count
@@ -379,7 +406,14 @@ struct ChatHistory {
                 if turns.count == before, localRequest != nil || !local, let next, next.role == .assistant,
                    let trace = state.context.traces[next.id], trace.restricted || !included,
                    let end = trace.completedAtRevision, end <= (request?.historyEnd ?? -1) {
-                    lastGap = turns.count
+                    // Leave a genuine gap in task continuity. An explicit
+                    // per-turn omission need not erase independent earlier
+                    // pairs, but it cannot undo a persistent restriction.
+                    if !local || (!omittedTurns.contains(user.id) && !copies.contains(user.id)) ||
+                        !state.includesOriginal(user.id, through: request?.cutoff ?? 0) || trace.restricted ||
+                        persistentCopies.contains(next.id) {
+                        lastGap = turns.count
+                    }
                 }
             }
             // Exclude both sides of the exchange before ranking or truncation.
@@ -446,6 +480,7 @@ struct ChatHistory {
         } else {
             planningTail = tail.last?.1.last?.id == messages.last?.id ? tail : []
         }
+        omittedCopies = copies
         order = positions
         var cost = 0
         var count = 0
@@ -463,7 +498,7 @@ struct ChatHistory {
             lastGap = turns.count
         } else if let request, let last = messages.last, last.role == .assistant,
            let trace = state.context.traces[last.id],
-           trace.restricted || (messages.count >= 2 &&
+           trace.restricted || withheldReplies.contains(last.id) || (messages.count >= 2 &&
              !state.includesOriginal(messages[messages.count - 2].id, through: request.cutoff)) ||
              !state.permitsEcho(last.id, replayed: positions, legacy: excludedCopies),
            let end = trace.completedAtRevision, end <= request.historyEnd {
