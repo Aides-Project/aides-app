@@ -513,6 +513,7 @@ extension ServerState {
                           device: UUID, now: Date, parsed: HomeTurnIntent? = nil) -> HomeOverviewPage {
         guard snapshot.workspaceID == workspaceID, (try? requirePairedDevice(device)) != nil else { return .init(.choose) }
         let turn = parsed ?? homeTurn(question, initial: conversation.turns.isEmpty)
+            .resolvingFollowUp(in: conversation, question: question)
         let intent = turn.request
         var query = turn.query
         let items = snapshot.items
@@ -707,7 +708,8 @@ extension ServerState {
             waiting.pendingOrigin = pending
             return waiting
         }
-        let coverage = turn.operation == .draft ? nil : HomeCoverageIntent.resolve(intent, query: query, cursor: correction?.cursor ?? record?.previousList?.cursor ?? saved)
+        let selectedReply = turn.target == .single && turn.operation == .replies && !query.replyCheck
+        let coverage = turn.operation == .draft || selectedReply ? nil : HomeCoverageIntent.resolve(intent, query: query, cursor: correction?.cursor ?? record?.previousList?.cursor ?? saved)
         if coverage == .clarify { return .init(.choose) }
         let askedCount = query.replyCheck || coverage == .replies ? intent.language.replyPopulation : nil
         if askedCount?.invalidCount == true { return .init(.choose) }

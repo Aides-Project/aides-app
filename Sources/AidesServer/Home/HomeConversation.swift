@@ -63,6 +63,7 @@ struct HomeReplyPlan: Sendable {
             }
         }
         let turn = state.homeTurn(question, initial: conversation.turns.isEmpty)
+            .resolvingFollowUp(in: conversation, question: question)
         let intent = turn.request
         requested = turn
         let candidate = state.homeOverviewPage(question: question, snapshot: snapshot, conversation: conversation,
