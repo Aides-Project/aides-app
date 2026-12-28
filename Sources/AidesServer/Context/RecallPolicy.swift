@@ -283,7 +283,7 @@ struct LookupIntent {
         guard let first = ranges.first, let last = ranges.last, ranges.contains(where: { text[$0].contains(".") })
         else { return false }
         let grouped = ranges.count == 1
-        if grouped, original.utf8.count > 512 || !text[first].dropLast().contains(/[,，。;；\n]\s*\S|\.\s+\S/) { return false }
+        if grouped, (filenames.isEmpty && original.utf8.count > 512) || !text[first].dropLast().contains(/[,，。;；\n]\s*\S|\.\s+\S/) { return false }
         let outer = RecallPolicy.direct(text)
         let execute = #"执行|\b(?:execute|carry out)\b"#
         let action = "(?:\(Self.read)|\(Self.examine)|\(execute))"
@@ -293,7 +293,11 @@ struct LookupIntent {
             // A separate filename cannot bypass a choice or veto by position.
             // Ignore quoted actions and unrelated ordering in other clauses.
             suspended = outer.split(whereSeparator: { "，,。.；;\n".contains($0) }).contains { clause in
-                clause.contains(position) && clause.range(of:execute,options:.regularExpression) != nil
+                guard clause.contains(position) else { return false }
+                if clause.range(of:execute,options:.regularExpression) != nil { return true }
+                guard let verb = clause.range(of:action,options:.regularExpression) else { return false }
+                let object = clause[verb.upperBound...]
+                return object.contains(position) && object.contains(/文件|文档|\b(?:file|document)\b/)
             }
             return false
         }
