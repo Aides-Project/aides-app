@@ -181,7 +181,7 @@ extension HomeAgentDesktopTests {
         snapshot.conversations = [thread]
         let reading = HomeAgentReading()
         reading.select(thread)
-        let action = try #require(reading.openTask(task, conversation: thread.id, in: snapshot))
+        let action = try #require(reading.openTask(task, conversation: thread.id, turn: 0, in: snapshot))
         #expect(action.action == .openTask)
         #expect(action.task == task)
         #expect(action.conversationID == thread.id)
@@ -194,10 +194,10 @@ extension HomeAgentDesktopTests {
         snapshot.conversations[0].turns[0].tasks = [
             .init(chatID: chat.id, taskID: run.id, messageID: input.id, version: "v2")
         ]
-        #expect(reading.openTask(task, conversation: thread.id, in: snapshot) == nil)
+        #expect(reading.openTask(task, conversation: thread.id, turn: 0, in: snapshot) == nil)
         snapshot.conversations = [thread]
         reading.overview()
-        #expect(reading.openTask(task, conversation: thread.id, in: snapshot) == nil)
+        #expect(reading.openTask(task, conversation: thread.id, turn: 0, in: snapshot) == nil)
     }
 
     @Test @MainActor func aVerifiedDependencyGoesBackToTheCompletedSourceOnly() {

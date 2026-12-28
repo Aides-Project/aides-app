@@ -131,5 +131,7 @@
   "Ask locally…": "在本地提问…",
   "Ask about task progress…": "可以问任务进度…",
   "Moved to Later": "已移到稍后",
-  "Home checks these items when they change. Following doesn’t turn on notifications.": "这些事项有变化时，主页会再次核对。关注不会自动开启通知。"
+  "Home checks these items when they change. Following doesn’t turn on notifications.": "这些事项有变化时，主页会再次核对。关注不会自动开启通知。",
+  "This answer reflects the status at the time. Some tasks have changed. Ask for the latest progress.": "这是当时的状态。部分任务已有更新，可追问最新进度。",
+  "View current task in [[1]]": "查看“[[1]]”中的当前任务"
 }

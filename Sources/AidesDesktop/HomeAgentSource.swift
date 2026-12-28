@@ -38,11 +38,11 @@ extension ComponentReceipts {
 extension HomeAgentReading {
     /// The answer, the requesting conversation, and the exact citation must
     /// still belong together when the host returns from its source check.
-    func openTask(_ task: HomeAgentTaskReference, conversation id: UUID,
+    func openTask(_ task: HomeAgentTaskReference, conversation id: UUID, turn index: Int,
                   in snapshot: HomeAgentSnapshot) -> HomeAgentAction? {
         guard !history, !managing, snapshot.settings.enabled,
               let thread = conversation(in: snapshot), thread.id == id,
-              thread.turns.contains(where: { $0.tasks?.contains(task) == true }) else { return nil }
+              thread.turns.indices.contains(index), thread.turns[index].tasks?.contains(task) == true else { return nil }
         var request = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .openTask)
         request.conversationID = id
         request.task = task
@@ -90,7 +90,9 @@ extension HomeAgentConversation.Turn {
         return (itemVersions ?? []).compactMap { version in
             guard !version.isEmpty, seen.insert(version).inserted else { return nil }
             let matches = snapshot.items.filter { $0.version == version && ($0.expiresAt ?? .distantFuture) > .now }
-            return matches.count == 1 ? matches.first : nil
+            guard matches.count == 1, let current = matches.first else { return nil }
+            if let id = current.taskID, updatedTaskIDs?.contains(id) == true { return nil }
+            return current
         }
     }
 }

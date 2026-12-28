@@ -410,7 +410,7 @@ struct HomeAgentPage: View {
             Spacer()
             conversationMenu(conversation, in: snapshot)
         }
-        ForEach(Array(conversation.turns.enumerated()), id: \.offset) { _, turn in
+        ForEach(Array(conversation.turns.enumerated()), id: \.offset) { index, turn in
             Text(verbatim: turn.question)
                 .desktopContentFont()
                 .padding(.horizontal, 14).padding(.vertical, metrics.bubbleVerticalInset)
@@ -423,44 +423,61 @@ struct HomeAgentPage: View {
                 .lineSpacing(ChatReadingMetrics.extraLineSpacing(font: .systemFont(ofSize: metrics.bodySize),
                                                                 target: metrics.bodyLineHeight))
                 .textSelection(.enabled)
-            let items = turn.citedItems(in: snapshot)
-            ForEach(items.filter { $0.version != conversation.itemVersion }) { item in
-                Button {
-                    handle(.source, item: item, snapshot: snapshot)
-                } label: {
-                    Label { Text(verbatim: "\(item.nextStep) · \(item.source(in: workspace.state))") }
-                        icon: { Image(systemName: "arrow.up.right") }
-                        .multilineTextAlignment(.leading)
-                }
-                .desktopLink()
-                .accessibilityIdentifier("home-agent-item-source")
+            citations(turn, index: index, in: conversation, snapshot: snapshot)
+        }
+    }
+
+    @ViewBuilder private func citations(_ turn: HomeAgentConversation.Turn, index: Int,
+                                        in conversation: HomeAgentConversation, snapshot: HomeAgentSnapshot) -> some View {
+        if turn.updatedTaskIDs?.isEmpty == false {
+            Text(L10n.text("This answer reflects the status at the time. Some tasks have changed. Ask for the latest progress."))
+                .desktopUIFont(.callout)
+                .foregroundStyle(palette.secondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("home-agent-task-updates")
+        }
+        let items = turn.citedItems(in: snapshot)
+        ForEach(items.filter { $0.version != conversation.itemVersion }) { item in
+            Button {
+                handle(.source, item: item, snapshot: snapshot)
+            } label: {
+                Label { Text(verbatim: "\(item.nextStep) · \(item.source(in: workspace.state))") }
+                    icon: { Image(systemName: "arrow.up.right") }
+                    .multilineTextAlignment(.leading)
             }
-            if let tasks = turn.tasks {
-                ForEach(tasks.filter { task in !items.contains { $0.taskID == task.taskID } }) { task in
-                    if let chat = workspace.state.chats.first(where: { $0.id == task.chatID }),
-                       task.link(in: workspace.state) != nil {
-                        Button {
-                            openCitation(task, in: conversation.id)
-                        } label: {
-                            Label(L10n.text("Open task in \(chatTitle(chat))"), systemImage: "arrow.up.right")
-                                .multilineTextAlignment(.leading)
-                        }
-                        .desktopLink()
-                        .accessibilityIdentifier("home-agent-task-source")
-                    } else {
-                        Text(L10n.text("This item is no longer available."))
-                            .foregroundStyle(palette.secondary.color)
+            .desktopLink()
+            .accessibilityIdentifier("home-agent-item-source")
+        }
+        if let tasks = turn.tasks {
+            ForEach(tasks.filter { task in
+                turn.updatedTaskIDs?.contains(task.taskID) == true || !items.contains { $0.taskID == task.taskID }
+            }) { task in
+                if let chat = workspace.state.chats.first(where: { $0.id == task.chatID }),
+                   task.link(in: workspace.state) != nil {
+                    Button {
+                        openCitation(task, in: conversation.id, turn: index)
+                    } label: {
+                        let title = turn.updatedTaskIDs?.contains(task.taskID) == true
+                            ? L10n.text("View current task in \(chatTitle(chat))")
+                            : L10n.text("Open task in \(chatTitle(chat))")
+                        Label(title, systemImage: "arrow.up.right")
+                            .multilineTextAlignment(.leading)
                     }
+                    .desktopLink()
+                    .accessibilityIdentifier("home-agent-task-source")
+                } else {
+                    Text(L10n.text("This item is no longer available."))
+                        .foregroundStyle(palette.secondary.color)
                 }
             }
         }
     }
 
-    private func openCitation(_ task: HomeAgentTaskReference, in id: UUID) {
+    private func openCitation(_ task: HomeAgentTaskReference, in id: UUID, turn index: Int) {
         guard let current = workspace.home.snapshot,
-              let request = reading.openTask(task, conversation: id, in: current) else { return }
+              let request = reading.openTask(task, conversation: id, turn: index, in: current) else { return }
         perform(request) { updated in
-            guard mounted, !covered, reading.openTask(task, conversation: id, in: updated) != nil else { return }
+            guard mounted, !covered, reading.openTask(task, conversation: id, turn: index, in: updated) != nil else { return }
             guard let link = task.link(in: workspace.state), let chatNavigation else {
                 reading.failure = L10n.text("This item is no longer available.")
                 return
