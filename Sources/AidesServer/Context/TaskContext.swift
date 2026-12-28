@@ -635,7 +635,10 @@ extension TaskContext {
         let ranked = hits.sorted {
             $0.score != $1.score ? $0.score > $1.score : (original ? $0.index < $1.index : $0.index > $1.index)
         }
-        if let first = ranked.first, let group = revision(endingAt: first.index + 4) { return group }
+        // The strongest direct user hit can itself be the revision.
+        // A matching assistant aside does not outrank its adjacent undo.
+        if let first = ranked.first,
+           let group = revision(endingAt: first.index + 4) ?? revision(endingAt: first.index + 2) { return group }
         if revisionsOnly { return [] }
         var evidence = Set<UUID>()
         var room = budget
