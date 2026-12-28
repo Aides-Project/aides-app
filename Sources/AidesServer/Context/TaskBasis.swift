@@ -170,13 +170,16 @@ extension ContextRequest {
         let supplied = selection?.hasSelectedMaterial(attachments:attached) ?? attached
         let temporary = RecallPolicy.limitedMaterial(message.text, supplied:supplied)
         let instruction = temporary ?? message.text
-        let intent = LookupIntent(instruction)
+        var intent = LookupIntent(instruction)
         let approved = Set(selection?.approved ?? [])
         let selectedMethodRead = local && !work.approvedCloud && intent.methodLeadsRead && selection?.documentMethodOnly == true
         let fileLookup = (selection == nil || selectedMethodRead || ((local || selection?.lookup == true) && selection?.documents.isEmpty == true &&
             selection?.selectedOnly != true && selection?.skill == nil && selection?.workspaceSources?.isEmpty != false)) &&
             projectWork == nil && editIntent == nil && work.handoffID == nil && sensitiveReply == nil &&
             state.pendingChatAttachments?[taskID] == nil
+        if fileLookup, local, !work.approvedCloud, selection == nil {
+            intent.chooseLocalTitle(in:message.text)
+        }
         // A library copy with a matching name cannot replace a required
         // selection or attachment that was never supplied.
         let requestedRecall: RecallPolicy = temporary == nil ? RecallPolicy(message.text) : .selectedOnly

@@ -161,6 +161,39 @@ struct LookupIntent {
         var ambiguous = false
     }
 
+    /// A current user can choose one of two literal reads in the same
+    /// message. Treat the pair as labels only: no general instruction
+    /// evaluation, no prior turns, no connector access and no other actions.
+    mutating func chooseLocalTitle(in original: String) {
+        guard filenames.isEmpty, !documents, !methods, !suspended, !supplied,
+              original.utf8.count <= 512, original.contains("."),
+              original.range(of:#"执行|\b(?:execute|carry out)\b"#,options:[.caseInsensitive,.regularExpression]) != nil,
+              let quotes = try? NSRegularExpression(pattern:RecallPolicy.quotePattern) else { return }
+        let text = original.lowercased()
+        let pair = quotes.matches(in:text,range:NSRange(text.startIndex...,in:text)).compactMap { Range($0.range,in:text) }
+        guard pair.count == 2 else { return }
+        let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn:"，,。.：:；;"))
+        let intro = text[..<pair[0].lowerBound].trimmingCharacters(in:trim)
+        let join = text[pair[0].upperBound..<pair[1].lowerBound].trimmingCharacters(in:trim)
+        let choice = text[pair[1].upperBound...].trimmingCharacters(in:trim)
+        guard intro.isEmpty || intro.wholeMatch(of:/(?:here are )?two requests|两条请求/) != nil,
+              join.wholeMatch(of:/和|与|、|and/) != nil,
+              choice.wholeMatch(of:/(?:这两[句条])?(?:请)?[只仅]执行(?:前者|后者|前一个|后一个|第[一二][个条项])|(?:please )?(?:execute|carry out) only the (?:first|second)(?: one)?/) != nil else { return }
+        let titles = pair.compactMap { range -> (String, String)? in
+            guard "“‘「『\"'".contains(text[range.lowerBound]) else { return nil }
+            let value = text[range].dropFirst().dropLast().trimmingCharacters(in:.whitespaces)
+            let body = value.last.map { ".。".contains($0) } == true ? String(value.dropLast()) : value
+            guard let verb = body.range(of:#"^(?:请|please )?(?:打开|阅读|查阅|读取?|open |read )\s*"#,options:.regularExpression),
+                  let title = body[verb.upperBound...].wholeMatch(of:/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-z][a-z0-9]{0,9}/)
+            else { return nil }
+            return (String(title.output),body)
+        }
+        guard titles.count == 2, titles[0].0 != titles[1].0 else { return }
+        let index = choice.contains(/前|第一|first/) ? 0 : 1
+        filenames = [titles[index].0]
+        unsplitNames = [titles[index].1]
+    }
+
     /// Keep literal addresses separate from the title search. A later clause
     /// can extend an explicit list only if it consists of names and joiners.
     private static func addresses(in clause:String, outer:String? = nil, directive:Bool, listing:Bool, command:String?) -> Addresses {
