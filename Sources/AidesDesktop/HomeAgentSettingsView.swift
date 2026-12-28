@@ -15,6 +15,15 @@ extension HomeAgentItem.Kind {
 }
 
 enum HomeAgentCopy {
+    @MainActor static func hostName(in workspace: Workspace) -> String {
+        if workspace.isLocalMode { return L10n.text("This Mac") }
+        guard let id = workspace.files.board.host, workspace.state.devices.contains(where: { $0.id == id })
+        else { return L10n.text("Unknown") }
+        let label = workspace.deviceLabel(id, includeHost: false)
+        guard ModelContent.classify(label) == .ordinary, !label.contains("://") else { return L10n.text("Unknown") }
+        return label
+    }
+
     static func time(_ date: Date) -> String {
         date.formatted(.dateTime.hour().minute().locale(L10n.locale))
     }
@@ -37,6 +46,7 @@ enum HomeAgentCopy {
 
 struct HomeAgentSettingsView: View {
     let workspace: Workspace
+    let manageMemory: (() -> Void)?
     let manageModels: () -> Void
     @ViewState private var busy = false
     @ViewState private var failure: String?
@@ -93,37 +103,60 @@ struct HomeAgentSettingsView: View {
                     }
                     Button(L10n.text("Cancel"), role: .cancel) {}
                 } message: {
-                    Text(L10n.text("This keeps event links, snoozed items, follows and conversations. When you turn Home back on, it rechecks sources, access and expiration before showing them."))
+                    Text(L10n.text("Home stops checking for changes, answering questions and sending notifications on every device. Chats, approvals and reminders stay in place. Home keeps event links, snoozed items, follows and conversations, and rechecks access and expiration when you turn it back on."))
                 }
+            } header: {
+                DesktopSectionHeader(L10n.text("Across this workspace"))
             } footer: {
-                Text(L10n.text("Applies to all devices in this workspace. Turning it off leaves chats, approvals and scheduled reminders in place."))
+                Text(L10n.text("The host checks for authorized changes even when Home isn’t open. Turning Home off stops checks, answers and Home notifications on all devices."))
                     .fixedSize(horizontal: false, vertical: true)
             }
             Section {
-                DesktopPicker(L10n.text("Home model"), selection: binding(snapshot, \.modelID),
-                              options: Self.options(current: settings.modelID, models: workspace.state.models))
-                    .accessibilityIdentifier("home-agent-model")
-                SettingsActions {
-                    if settings.modelID != nil && !snapshot.modelAvailable {
-                        Text(L10n.text("Model unavailable")).foregroundStyle(DesktopWarning())
-                    }
-                    Button(L10n.text("Manage models"), action: manageModels)
+                SettingsPairLayout {
+                    DesktopSectionHeader(L10n.text("Home sources"))
+                    Button(L10n.text("Open memory settings")) { manageMemory?() }
+                        .disabled(manageMemory == nil)
+                        .accessibilityIdentifier("home-agent-memory")
                 }
             } footer: {
-                Text(L10n.text("Choose a model installed on the workspace host. Home never switches to a cloud model."))
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L10n.text("Pausing automatic memory for the workspace, an Area, a project or a chat hides affected tasks and answers in Home. Home rechecks sources when you resume."))
+                    Text(L10n.text("Home skips tasks limited to one message or selected material. Page approvals and automations use their own permissions."))
+                    Text(L10n.text("If you revoke access or archive, permanently delete or forget a source, its related Home records can’t be restored."))
+                }
+                .fixedSize(horizontal: false, vertical: true)
             }
             Section {
-                Toggle(L10n.text("Review related changes with the local model."), isOn: binding(snapshot, \.suggestions))
-                    .accessibilityIdentifier("home-agent-suggestions")
-                if settings.enabled {
+                VStack(alignment: .leading, spacing: 8) {
+                    SettingsDetail(L10n.text("Workspace host"), value: HomeAgentCopy.hostName(in: workspace))
+                        .accessibilityIdentifier("home-agent-host")
+                    DesktopPicker(L10n.text("Home model"), selection: binding(snapshot, \.modelID),
+                                  options: Self.options(current: settings.modelID, models: workspace.state.models))
+                        .accessibilityIdentifier("home-agent-model")
                     SettingsActions {
-                        if let paused {
-                            Text(L10n.text("Paused until \(HomeAgentCopy.date(paused))"))
-                            Button(L10n.text("Resume now")) { change(snapshot) { $0.pausedUntil = nil } }
-                        } else {
-                            Button(L10n.text("Pause for one hour")) {
-                                change(snapshot) { $0.pausedUntil = Date.now.addingTimeInterval(3600) }
+                        if settings.modelID != nil && !snapshot.modelAvailable {
+                            Text(L10n.text("Model unavailable")).foregroundStyle(DesktopWarning())
+                        }
+                        Button(L10n.text("Manage models"), action: manageModels)
+                    }
+                }
+            } footer: {
+                Text(L10n.text("Home runs its own model locally on the workspace host. Without a model, you can still check tasks and approvals. Home never uses a cloud model."))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle(L10n.text("Use the Home model to assess related changes"), isOn: binding(snapshot, \.suggestions))
+                        .accessibilityIdentifier("home-agent-suggestions")
+                    if settings.enabled {
+                        SettingsActions {
+                            if let paused {
+                                Text(L10n.text("Paused until \(HomeAgentCopy.date(paused))"))
+                                Button(L10n.text("Resume now")) { change(snapshot) { $0.pausedUntil = nil } }
+                            } else {
+                                Button(L10n.text("Pause for one hour")) {
+                                    change(snapshot) { $0.pausedUntil = Date.now.addingTimeInterval(3600) }
+                                }
                             }
                         }
                     }
@@ -131,7 +164,22 @@ struct HomeAgentSettingsView: View {
             } header: {
                 DesktopSectionHeader(L10n.text("Proactive suggestions"))
             } footer: {
-                Text(L10n.text("Pausing hides suggestions and stops Home notifications. You can still ask questions."))
+                Text(L10n.text("Turning off model review keeps confirmed items and questions available. Pausing hides items and stops Home notifications on all devices. You can still ask about other tasks."))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Section {
+                ForEach(HomeAgentItem.Kind.allCases, id: \.self) { kind in
+                    Toggle(kind.preferenceTitle, isOn: Binding(get: { !settings.muted.contains(kind) }, set: { enabled in
+                        change(snapshot) {
+                            if enabled { $0.muted.remove(kind) }
+                            else { $0.muted.insert(kind) }
+                        }
+                    }))
+                }
+            } header: {
+                DesktopSectionHeader(L10n.text("Show items in Home"))
+            } footer: {
+                Text(L10n.text("Choose “Why now?” to check a link or deadline. Hiding a category stops its suggestions, follow-ups and notifications on all devices. Permissions stay the same."))
                     .fixedSize(horizontal: false, vertical: true)
             }
             Section {
@@ -147,20 +195,8 @@ struct HomeAgentSettingsView: View {
             } header: {
                 DesktopSectionHeader(L10n.text("On this Mac"))
             } footer: {
-                Text(L10n.text("Only for time-sensitive items. Turning this off keeps the same items in Home."))
+                Text(L10n.text("This Mac may notify you when an event moves up to within an hour and its linked approval is still pending. Turning this off leaves the inbox and other devices unchanged."))
                     .fixedSize(horizontal: false, vertical: true)
-            }
-            Section {
-                ForEach(HomeAgentItem.Kind.allCases, id: \.self) { kind in
-                    Toggle(kind.preferenceTitle, isOn: Binding(get: { !settings.muted.contains(kind) }, set: { enabled in
-                        change(snapshot) {
-                            if enabled { $0.muted.remove(kind) }
-                            else { $0.muted.insert(kind) }
-                        }
-                    }))
-                }
-            } header: {
-                DesktopSectionHeader(L10n.text("Show items in Home"))
             }
             Section {
                 Button(L10n.text("Clear Home data…"), role: .destructive) { clearing = true }
@@ -171,9 +207,14 @@ struct HomeAgentSettingsView: View {
                         }
                         Button(L10n.text("Cancel"), role: .cancel) {}
                     } message: {
-                        Text(L10n.text("This clears Home conversations on this Mac and shared links and item history across the workspace. Other devices keep their private Home conversations unless a source becomes unavailable. Original tasks and chats stay in place. Active items may reappear."))
+                        Text(L10n.text("This clears Home conversations for this Mac and resets event links, follows, snoozes and item history across the workspace. Other devices keep their private conversations unless a source becomes unavailable. Original tasks, chats and settings stay in place. Active items may reappear."))
                     }
                 if cleared { Text(L10n.text("Home data cleared.")) }
+            } header: {
+                DesktopSectionHeader(L10n.text("Home history"))
+            } footer: {
+                Text(L10n.text("Home conversations are visible only on the device that started them. Clearing data also removes shared event links and item history on all devices."))
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .formStyle(.desktopSettings)
