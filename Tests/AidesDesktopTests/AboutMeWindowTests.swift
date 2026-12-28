@@ -9,6 +9,7 @@ import Testing
 private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
     static let record = Mutex(AboutMeValue())
     static let writes = Mutex(0)
+    static let readUnavailable = Mutex(false)
     static let device = UUID(), workspace = UUID(), chat = UUID()
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -17,14 +18,16 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
         do {
             guard let url = request.url, url.host == "127.0.0.1", url.port == 53843 else { throw ServerError.invalidResponse }
             let token = request.value(forHTTPHeaderField: "Authorization")
+            let editable = ["Bearer blank", "Bearer same-zh", "Bearer unreadable"].contains(token ?? "")
             let response = try #require(HTTPURLResponse(url: url, statusCode: token == "Bearer legacy" ? 404 : 200,
                                                         httpVersion: nil, headerFields: nil))
             let data: Data
-            if url.path.hasSuffix("/about-me/edit"), token == "Bearer blank" {
+            if url.path.hasSuffix("/about-me/edit"), editable {
                 // A real write with a lost acknowledgement. The client must
                 // read again, never submit a second time by itself.
                 Self.writes.withLock { $0 += 1 }
                 Self.record.withLock { $0 = AboutMeValue("Aurora", revision: 1) }
+                Self.readUnavailable.withLock { $0 = token == "Bearer unreadable" }
                 throw URLError(.networkConnectionLost)
             } else if url.path.hasSuffix("/schedule-zone") {
                 guard token == "Bearer clock" else { throw ServerError.invalidResponse }
@@ -45,7 +48,10 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
             } else {
                 let id = try #require(UUID(uuidString: url.lastPathComponent))
                 var value = AboutMe(workspace: id)
-                if token == "Bearer blank" { value.preferredName = Self.record.withLock { $0 } }
+                if editable {
+                    if Self.readUnavailable.withLock({ $0 }) { throw URLError(.notConnectedToInternet) }
+                    value.preferredName = Self.record.withLock { $0 }
+                }
                 if token == "Bearer populated" {
                     value.preferredName = .init("Orchid-兰", revision: 1)
                     value.scheduleTimeZone = .init("Asia/Tokyo", revision: 1)
@@ -64,8 +70,6 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
     func syntheticWindows() async throws {
         let output = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["AIDES_ABOUT_SCREENSHOTS"]))
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-        AboutMeTransport.writes.withLock { $0 = 0 }
-        AboutMeTransport.record.withLock { $0 = AboutMeValue() }
         let suite = "about-me-" + UUID().uuidString
         let prefs = try #require(UserDefaults(suiteName: suite))
         defer { prefs.removePersistentDomain(forName: suite) }
@@ -80,9 +84,12 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
             NSApplication.shared.finishLaunching()
         }
         try await DesktopLocalization.$shared.withValue(locale) {
-            for mode in ["blank","populated","legacy","offline","sources","cloud","clock","empty","failed","changed","cleared"] {
-                let zh = ["populated","offline","sources"].contains(mode)
-                let narrow = mode == "populated"
+            for mode in ["blank","same-zh","unreadable","populated","legacy","offline","sources","cloud","clock","empty","failed","changed","cleared"] {
+                AboutMeTransport.writes.withLock { $0 = 0 }
+                AboutMeTransport.record.withLock { $0 = AboutMeValue() }
+                AboutMeTransport.readUnavailable.withLock { $0 = false }
+                let zh = ["populated","offline","sources","same-zh"].contains(mode)
+                let narrow = mode == "populated" || mode == "same-zh"
                 locale.language = zh ? .simplifiedChinese : .english
                 let prefsDomain = UserDefaults.argumentDomain
                 let defaults = UserDefaults.standard
@@ -147,7 +154,7 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                     view.cacheDisplay(in: view.bounds, to: image)
                     try #require(image.representation(using: .png, properties: [:])).write(to: output.appending(path: name + ".png"))
                 }
-                @MainActor func control(_ id: String) throws -> AnyObject {
+                @MainActor func find(_ id: String) -> AnyObject? {
                     var windows: CFTypeRef?
                     _ = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows)
                     _ = view.accessibilityHitTest(window.convertPoint(toScreen: .init(x: 22, y: 22)))
@@ -161,7 +168,16 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                         }
                         pending += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
                     }
-                    return try #require(result, "Missing control: \(id)")
+                    return result
+                }
+                @MainActor func control(_ id: String) throws -> AnyObject {
+                    try #require(find(id), "Missing control: \(id)")
+                }
+                @MainActor func checkNotice(_ expected: String) throws {
+                    let element = try control("about-notice")
+                    let labels = [element.accessibilityLabel?(), element.accessibilityTitle?(),
+                                  (element.accessibilityValue?() as Any?) as? String].compactMap { $0 }
+                    #expect(labels.contains(expected))
                 }
                 @MainActor func settle() async throws {
                     try await Task.sleep(for: .milliseconds(380))
@@ -194,38 +210,70 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                     try capture(mode)
                 } else if mode == "clock" {
                     _ = try control("schedule-civil-time")
-                } else if mode == "blank" {
+                } else if ["blank","same-zh","unreadable"].contains(mode) {
                     try await press("about-edit-preferredName")
-                    try capture("editing")
+                    if mode == "blank" { try capture("editing") }
                     @MainActor func inputs(in node: NSView) -> [NSTextField] {
                         if let field = node as? NSTextField, field.isEditable { return [field] }
                         return node.subviews.flatMap { inputs(in: $0) }
                     }
-                    let field = try #require(inputs(in: view).first)
-                    try #require(window.makeFirstResponder(field))
-                    let editor = try #require(field.currentEditor() as? NSTextView)
-                    editor.insertText("Aurora", replacementRange: editor.selectedRange())
-                    try await settle()
+                    @MainActor func typeName(_ value: String) async throws {
+                        let field = try #require(inputs(in: view).first)
+                        try #require(window.makeFirstResponder(field))
+                        let editor = try #require(field.currentEditor() as? NSTextView)
+                        editor.insertText(value, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+                        try await settle()
+                    }
+                    try await typeName("Aurora")
                     let save = try control("about-save")
                     try #require(save.isAccessibilityEnabled?() == true)
-                    workspace.connectionError = "Offline"
-                    try await settle()
-                    try capture("interrupted")
-                    workspace.connectionError = nil
-                    try await settle()
-                    let restored = try #require(inputs(in: view).first)
-                    #expect(restored.stringValue == "Aurora")
-                    try capture("restored")
+                    if zh {
+                        // A second device can reach the same value without this editor ever saving.
+                        AboutMeTransport.record.withLock { $0 = .init("Aurora", revision: 1) }
+                        workspace.state.revision += 1
+                        try await settle()
+                        try checkNotice("当前值已一致，无需再次保存。")
+                        #expect(inputs(in: view).isEmpty && find("about-keep-draft") == nil)
+                        try capture("matched-zh")
+                        AboutMeTransport.record.withLock { $0 = .init("Birch", revision: 2) }
+                        workspace.state.revision += 1
+                        try await settle()
+                        #expect(find("about-notice") == nil)
+                        #expect(AboutMeTransport.writes.withLock { $0 } == 0)
+                        continue
+                    }
+                    if mode == "blank" {
+                        workspace.connectionError = "Offline"
+                        try await settle()
+                        try capture("interrupted")
+                        workspace.connectionError = nil
+                        try await settle()
+                        let restored = try #require(inputs(in: view).first)
+                        #expect(restored.stringValue == "Aurora")
+                        try capture("restored")
+                    }
                     try await press("about-save")
-                    try capture("unconfirmed")
+                    if mode == "unreadable" {
+                        try capture("unconfirmed")
+                        try checkNotice("Save not confirmed. Check the latest value before retrying.")
+                        #expect(AboutMeTransport.writes.withLock { $0 } == 1)
+                        AboutMeTransport.readUnavailable.withLock { $0 = false }
+                        try await press("about-read-retry")
+                    }
+                    try checkNotice("Your draft matches the value on the host. No need to save again.")
+                    try capture(mode == "blank" ? "matched" : "matched-retry")
+                    #expect(inputs(in: view).isEmpty, "Matching host readback should close the editor.")
+                    #expect(find("about-keep-draft") == nil && find("about-save") == nil)
                     #expect(AboutMeTransport.writes.withLock { $0 } == 1)
-                    try await press("about-keep-draft")
+                    if mode == "unreadable" { continue }
+                    try await press("about-edit-preferredName")
+                    try await typeName("Dawn")
                     AboutMeTransport.record.withLock { $0 = .init("Briar", revision: 2) }
                     workspace.state.revision += 1
                     try await settle()
                     try capture("conflict")
                     try await press("about-keep-draft")
-                    #expect(inputs(in: view).first?.stringValue == "Aurora")
+                    #expect(inputs(in: view).first?.stringValue == "Dawn")
                     AboutMeTransport.record.withLock { $0 = .init(nil, revision: 3) }
                     workspace.state.revision += 1
                     try await settle()

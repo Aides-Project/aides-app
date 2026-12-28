@@ -210,8 +210,13 @@ struct AboutMeGatewayTests {
     }
 
     @Test func selectedAndRevokedWithPositiveControls() async throws {
-        for mode in ["selected","changed","clear","ordinary","cloud","switched"] {
-            let writes: [String?] = mode == "changed" ? ["Orchid", "Amber"] : mode == "clear" ? ["Orchid",nil] : ["Orchid"]
+        for mode in ["selected","changed","same","clear","ordinary","cloud","switched"] {
+            let writes: [String?] = switch mode {
+            case "changed": ["Orchid", "Amber"]
+            case "same": ["Orchid", "Orchid"]
+            case "clear": ["Orchid", nil]
+            default: ["Orchid"]
+            }
             let receipt = try await evaluate(Row(id: "a", kind: "draft", language: "en",
                 userText: "Draft an introduction.", profileWrites: writes,
                 selectedRevision: ["ordinary","cloud"].contains(mode) ? nil : 1, replayUsedSelection: true,
