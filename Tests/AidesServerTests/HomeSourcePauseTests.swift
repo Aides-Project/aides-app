@@ -141,6 +141,33 @@ struct HomeSourcePauseTests {
         #expect(paused.homeEventLinks?[f.target.task]?.id == linked.linked)
         #expect(paused.components.receipts[f.target.receipt]?["status"] == .string("waiting"))
         #expect(paused.homeCandidates(for: f.owner, now: .now).isEmpty)
+        let details = try await f.service.operationDetails(f.target.task, device: f.owner)
+        #expect(details.componentReview != nil && details.homeEvent == nil)
+        await #expect(throws: (any Error).self) {
+            try await f.service.homeEvents(.init(target: linked, query: "Presentation"), device: f.owner)
+        }
+        let taskBinding = try #require(paused.bindings?.firstIndex { $0.id == f.approval.binding.id })
+        let origin = try #require(paused.context.requests[f.target.task]?.origin)
+        let index = try #require(paused.app.chats.firstIndex { $0.id == chat })
+        func revoked(stopped: Bool = false, _ revoke: (inout ServerState) -> Void) -> Bool {
+            var state = paused
+            state.homeAgent?.settings.enabled = !stopped
+            revoke(&state)
+            state.pruneHomeEventLinks()
+            state.reconcileHome(now: .now, force: true)
+            return state.homeEventLinks == nil && state.homeAgent?.entries[item.version] == nil
+                && state.homeAgent?.conversations.isEmpty == true && state.homeAgent?.following[item.id] == nil
+        }
+        for stopped in [false, true] {
+            #expect(revoked(stopped: stopped) { $0.app.chats[index].archivedAt = .now })
+            #expect(revoked(stopped: stopped) { $0.context.forgotten[origin] = true })
+            #expect(revoked(stopped: stopped) { $0.bindings?[taskBinding].generation = UUID() })
+            #expect(revoked(stopped: stopped) { $0.components.settings[f.binding] = nil })
+            #expect(revoked(stopped: stopped) {
+                $0.components.datasets[f.dataset]?.records["events"]?.removeLast()
+                $0.components.datasets[f.dataset]?.revision += 1
+            })
+        }
         let reopened = try await AidesService(host: f.service.host)
         #expect(try await reopened.homeSnapshot(f.peer).snoozed.isEmpty)
         try await change(reopened, .chat(chat), enabled: true, by: f.owner)
