@@ -10,9 +10,9 @@ import Synchronization
 /// Home conversation. The only thing allowed to preempt is the MLX arbiter.
 enum HomeCompetition {
     enum Arm: String, Codable, Sendable {
-        case soloCold, cold, soloHot, hot
-        var warm: Bool { self == .soloHot || self == .hot }
-        var competing: Bool { self == .cold || self == .hot }
+        case soloCold, cold, soloHot, hot, prefill
+        var warm: Bool { self == .soloHot || self == .hot || self == .prefill }
+        var competing: Bool { self == .cold || self == .hot || self == .prefill }
     }
 
     struct Timing: Encodable, Sendable {
@@ -67,6 +67,7 @@ enum HomeCompetition {
                 case .prefill(let input):
                     value.prefillMS = now
                     value.inputTokens = input
+                    return arm == .prefill
                 case .generated(let input):
                     value.generationMS = now
                     value.inputTokens = input
@@ -117,6 +118,7 @@ enum HomeCompetition {
             guard let read = back.reportedWeightBytes, let total = back.totalWeightBytes else { return false }
             return back.loadedMS == nil && read > 0 && read < total
         case .hot: return back.stopped == true
+        case .prefill: return back.prefillMS != nil && back.generationMS == nil
         }
     }
 
@@ -177,8 +179,15 @@ enum HomeCompetition {
             let meter = Meter()
             let (events, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
             async let background = measure(meter, arm: arm, wake: wake) {
-                _ = try await HomeInference(library: library).benchmark(
-                    model: model, evidence: sample.evidence, window: sample.window)
+                let inference = HomeInference(library: library)
+                if sample.mode == .reply, let window = sample.window, let prompt = sample.question {
+                    let fixed = try inference.benchmark(at: window)
+                    _ = try await fixed.reply(model: model, question: prompt, evidence: sample.evidence,
+                        history: (sample.history ?? []).map { ($0.question, $0.answer) },
+                        language: sample.language ?? "en") {}
+                } else {
+                    _ = try await inference.benchmark(model: model, evidence: sample.evidence, window: sample.window)
+                }
             }
             // A failed or completed background call also finishes this stream.
             // Record that case, but never score it as an actual preemption.

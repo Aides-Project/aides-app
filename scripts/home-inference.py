@@ -51,7 +51,7 @@ def run(args, tmp):
                         str(args.binary.resolve(strict=True)), "benchmark-home-inference"],
                        env=env, cwd=tmp, check=True, timeout=args.timeout)
     print("MLX released", datetime.datetime.now().astimezone().isoformat(), flush=True)
-    with args.output.open("xb") as target:
+    with open(args.output, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as target:
         target.write(output.read_bytes())
 
 

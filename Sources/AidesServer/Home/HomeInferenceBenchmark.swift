@@ -146,7 +146,7 @@ enum HomeInferenceBenchmark {
         let arm: HomeCompetition.Arm?
         if let mode = environment["AIDES_HOME_COMPETITION"] {
             guard let selected = HomeCompetition.Arm(rawValue: mode) else {
-                throw StorageError("Choose soloCold, cold, soloHot or hot.")
+                throw StorageError("Choose soloCold, cold, soloHot, hot or prefill.")
             }
             arm = selected
         } else { arm = nil }
