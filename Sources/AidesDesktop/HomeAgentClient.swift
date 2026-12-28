@@ -149,6 +149,7 @@ final class HomeAgentClient {
         guard session.suspended != blocked || (recheck && !blocked) else { return }
         session.suspended = blocked
         session.generation += 1
+        session.validatingTap = nil
         session.minimumRevision = max(session.minimumRevision, snapshot?.revision ?? 0)
         session.reading?.cancel()
         session.reading = nil
@@ -337,7 +338,7 @@ final class HomeAgentClient {
     }
 
     func canPresent(_ identifier: String) -> Bool {
-        guard let session, available(session), viewing.isEmpty else { return false }
+        guard let session, available(session), viewing.isEmpty, notificationPermission == "authorized" else { return false }
         return activeItems.contains { $0.notificationClaimedHere && session.identifier($0) == identifier }
     }
 
@@ -354,12 +355,12 @@ final class HomeAgentClient {
               session.validatingTap != id else { return }
         let generation = session.generation
         session.validatingTap = id
-        defer { if session.validatingTap == id { session.validatingTap = nil } }
+        defer { if generation == session.generation, session.validatingTap == id { session.validatingTap = nil } }
         let target: HomeAgentItem?
         if session.openedTap == id {
             // Already marked read by our first .open. Recheck the projection
             // rather than repeat the mutation on a window change.
-            let current = await refresh() != nil
+            let current = await mayFollowTap(session) ? await refresh() != nil : false
             target = current ? noticeItems.first { $0.notificationClaimedHere && session.identifier($0) == id } : nil
         } else {
             target = await resolveNotification(id)
@@ -379,11 +380,22 @@ final class HomeAgentClient {
         return true
     }
 
+    private func mayFollowTap(_ session: Session) async -> Bool {
+        guard available(session) else { return false }
+        guard session.notices.device != nil else { return true }
+        let generation = session.generation
+        let access = await session.notices.permission()
+        guard generation == session.generation, available(session) else { return false }
+        notificationPermission = access
+        if access != "authorized" { scheduleNotices(session) }
+        return access == "authorized"
+    }
+
     /// Tapping a notification never follows a cached destination. Re-fetch
     /// the device projection, then open that exact version on the host.
     func resolveNotification(_ identifier: String) async -> HomeAgentItem? {
         guard let session, identifier.hasPrefix(HomeAgentNotices.prefix),
-              await refresh() != nil, self.session === session,
+              await mayFollowTap(session), await refresh() != nil, self.session === session,
               let item = activeItems.first(where: { $0.notificationClaimedHere && session.identifier($0) == identifier }),
               let updated = try? await perform(.init(workspaceID: session.workspaceID, action: .open, item: item)),
               self.session === session else { return nil }
@@ -423,6 +435,10 @@ final class HomeAgentClient {
         let permission = enabled ? await notices.permission() : nil
         guard current() else { return }
         notificationPermission = permission
+        if notices.device != nil, permission != "authorized" {
+            pendingSelection = nil
+            session.openedTap = nil
+        }
         session.checkPermissionAfter = now.addingTimeInterval(60)
         let active = activeItems
         let keep = active.filter { $0.notificationClaimedHere && permission == "authorized" }
@@ -447,7 +463,10 @@ final class HomeAgentClient {
         session.attempted.insert(identifier)
         let request = HomeAgentAction(workspaceID: session.workspaceID, action: .claim, item: item)
         let claim = try? await session.api.claim(request)
-        guard current() else { return }
+        // Our own claim increments the workspace revision. The subscriber
+        // may already have masked the projection; the fresh GET below
+        // verifies that revision before allowing any system submission.
+        guard available(session), session.generation == generation else { return }
         if claim?.granted != true {
             // A different Mac may already have handled this question. A lost
             // receipt is also ambiguous, so refresh without replaying the claim.
