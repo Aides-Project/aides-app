@@ -42,12 +42,16 @@ struct LookupIntent {
     fileprivate static let listHeader = "^" + lead + "(?:\(read)|\(examine))" +
         #"(?:\s+(?:these|the following) (?:files?|documents?) only|\s*(?:以下|这些)(?:文件|文档))\s*"#
 
+    static let use = #"(?:使用|用|按|依照|遵循|借助|运行|\b(?:use|using|with|follow|apply)\b)"#
+    static let methodUse = use + #"\s*(?:the\s+)?(?:(?:技能|方法|\bskill\b)\s*)?"#
+
     fileprivate static func methodID(in clause: String) -> String? {
-        guard let id = clause.firstMatch(of: /(?:使用|运行|用|按|\b(?:use|using|apply|follow)\s+)(?:the )?\s*([a-z0-9]+(?:-[a-z0-9]+)+)(?![a-z0-9_-]|\.[a-z0-9])/) else { return nil }
+        guard let match = clause.range(of:methodUse + #"[a-z0-9]+(?:-[a-z0-9]+)+(?![a-z0-9_-]|\.[a-z0-9])"#, options:.regularExpression),
+              let id = clause[match].firstMatch(of:/[a-z0-9]+(?:-[a-z0-9]+)+$/) else { return nil }
         let tail = clause[id.range.upperBound...]
         if let next = tail.first, next.isLetter || next.isNumber,
            tail.range(of:"^(?:技能|方法|\(read)|\(examine))",options:.regularExpression) == nil { return nil }
-        return String(id.output.1)
+        return String(id.output)
     }
 
     init(_ original: String, hasPickedCopies: Bool = false, allowLocalCondition: Bool = false) {
@@ -83,7 +87,7 @@ struct LookupIntent {
         let examine = Self.examine
         let read = Self.read
         let origin = #"(?:文件|文档|资料|规范|标准|报告|原件|工作区|\b(?:document|doc|file|report|library|archive|workspace|specification|standard|manual)s?\b)"#
-        let use = #"(?:使用|用|按|依照|遵循|借助|运行|\b(?:use|using|with|follow|apply)\b)"#
+        let use = Self.use
         let source = #"(?:根据|按照?|依据|从|使用|以|用|在|\b(?:based on|according to|from|using|use|i need)\b)"#
         var clauses = RecallPolicy.lookupClauses(direct.lowercased())
         if markQuotes && quoted {
@@ -164,7 +168,7 @@ struct LookupIntent {
             } else if addresses.contains(".") {
                 var command = start + "(?:\(examine)|\(read)|\(source))"
                 if let method {
-                    let prefix = start + use + #"\s*(?:the )?"# + NSRegularExpression.escapedPattern(for:method) +
+                    let prefix = start + methodUse + NSRegularExpression.escapedPattern(for:method) +
                         #"\s*(?:(?:技能|方法|skill|to)\s*)?"# + "(?:\(examine)|\(read))"
                     if has(head,prefix) {
                         command = prefix

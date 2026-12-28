@@ -1072,7 +1072,7 @@ struct TurnSession: Sendable {
                case .load(let id) = readBarrier,
                let index = methods.firstIndex(where: { $0.binding.id == id }), index >= cap {
                 let name = NSRegularExpression.escapedPattern(for: conditions?.methodID ?? methods[index].entry.name)
-                let use = #"^\s*(?:请|please\s+)?\#(Self.methodUse)\#(name)(?=$|[\s.,!?;:。！？，；：])"#
+                let use = #"^\s*(?:请|please\s+)?\#(LookupIntent.methodUse)\#(name)(?=$|[\s.,!?;:。！？，；：])"#
                 if RecallPolicy.direct(question).range(of: use, options: [.regularExpression, .caseInsensitive]) != nil {
                     methods.swapAt(cap - 1, index)
                 }
@@ -1333,13 +1333,11 @@ struct TurnSession: Sendable {
         return available.intersection(selected.lazy.filter { $0.kind == .reference }.map(\.source.id)).count < 2
     }
 
-    private static let methodUse = #"(?:使?用|按|遵循|依照|\b(?:use|using|follow|apply)\b)\s*(?:the\s+)?(?:(?:技能|方法|\bskill\b)\s*)?"#
-
     private func namedLibraryMethod(_ direct: String) -> TurnCatalog.Skill? {
         guard request.basis?.lookupScope?.permitsMethod != false else { return nil }
         let named = catalog.skills.filter { skill in
             let id = NSRegularExpression.escapedPattern(for:skill.entry.id)
-            return direct.range(of:Self.methodUse + "(?<![a-z0-9_-])" + id + "(?![a-z0-9_-])",
+            return direct.range(of:LookupIntent.methodUse + "(?<![a-z0-9_-])" + id + "(?![a-z0-9_-])",
                                 options:[.regularExpression,.caseInsensitive]) != nil
         }
         return named.count == 1 && named.first?.binding.manual == false ? named.first : nil
