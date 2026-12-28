@@ -56,7 +56,7 @@ extension HomeAgentDesktopTests {
         var body: some View {
             if route.overview {
                 HomeAgentPage(workspace: workspace, reading: route.reading, covered: false,
-                              settings: {}, open: { _ in })
+                              settings: {}, open: { _, _ in })
             } else {
                 ChatView(workspace: workspace, chat: chat, draft: $route.draft,
                          draftAttachments: .constant([]), composition: nil)

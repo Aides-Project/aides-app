@@ -6,7 +6,7 @@ struct HomeAgentPage: View {
     @Bindable var reading: HomeAgentReading
     let covered: Bool
     let settings: () -> Void
-    let open: (HomeAgentItem) -> Void
+    let open: (HomeAgentItem, Bool) -> Void
     @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopTypography) private var type
     @Environment(\.appearsActive) private var active
@@ -611,13 +611,15 @@ private extension HomeAgentPage {
                 if mounted && !covered && reading.target == target { focus.restore() }
             }
             if !item.isRead { perform(.init(workspaceID: snapshot.workspaceID, action: .read, item: item)) }
-        case .source:
+        case .source, .queuedMessage:
+            let queued: Bool
+            if case .queuedMessage = event { queued = true } else { queued = false }
             let destination = reading.target
             perform(.init(workspaceID: snapshot.workspaceID, action: .open, item: item)) { result in
                 guard mounted, !covered, reading.target == destination, !reading.history, !reading.managing,
                       reading.valid(in: result), let current = result.items.first(where: ref.matches),
                       workspace.home.snapshot?.items.contains(current) == true else { return }
-                open(current)
+                open(current, queued)
             }
         case let .change(action, end):
             var request = HomeAgentAction(workspaceID: snapshot.workspaceID, action: action, item: item)

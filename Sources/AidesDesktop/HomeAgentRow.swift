@@ -3,7 +3,7 @@ import SwiftUI
 
 struct HomeAgentRow: View {
     enum Event {
-        case source, reply, expand
+        case source, queuedMessage, reply, expand
         case change(HomeAgentAction.Action, Date? = nil)
     }
 
@@ -107,6 +107,11 @@ struct HomeAgentRow: View {
     private var evidence: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: item.explanation)
+            if item.queuedMessageID != nil {
+                Button(L10n.text("View queued message")) { event(.queuedMessage) }
+                    .buttonStyle(.link)
+                    .accessibilityIdentifier("home-agent-queued")
+            }
             ForEach(Array(item.sourceNames.enumerated()), id: \.offset) { _, name in
                 Label { Text(verbatim: name) } icon: { Image(systemName: "arrow.turn.down.right") }
             }

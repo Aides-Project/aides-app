@@ -61,6 +61,17 @@ extension HomeAgentTaskReference {
 }
 
 extension HomeAgentItem {
+    func queuedSource(in state: AppState) -> UUID? {
+        guard let message = queuedMessageID, let parent = sourceTask(in: state),
+              let chatID = parent.chatID, parent.status == .waiting, message != parent.inputMessageID,
+              let chat = state.chats.first(where: { $0.id == chatID && $0.archivedAt == nil }),
+              chat.messages.contains(where: { $0.id == message && $0.role == .user }),
+              state.tasks.contains(where: {
+                  $0.chatID == chatID && $0.id != parent.id && $0.inputMessageID == message && $0.status == .queued
+              }) else { return nil }
+        return message
+    }
+
     func sourceTask(in state: AppState) -> RunSummary? {
         guard let chatID, let taskID, WorkspaceLocation.searchDestination(chat: chatID, in: state) != nil,
               let run = state.tasks.first(where: { $0.id == taskID }), run.chatID == chatID,

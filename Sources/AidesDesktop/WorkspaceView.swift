@@ -783,17 +783,19 @@ struct WorkspaceView: View {
         navigation.openHome()
     }
 
-    private func openHomeSource(_ item: HomeAgentItem) {
+    private func openHomeSource(_ item: HomeAgentItem, queued: Bool) {
         guard navigation.page == .homeAgent, !showsSettings, !showsChatSearch, !errorBlocked,
               let snapshot = workspace.home.snapshot, snapshot.items.contains(item),
               snapshot.workspaceID == workspace.currentWorkspaceID, let session = ChatSession(workspace) else { return }
         let state = workspace.state
+        let pending = queued ? item.queuedSource(in: state) : nil
+        guard !queued || pending != nil else { return }
         if let id = item.chatID, let run = item.sourceTask(in: state),
            let destination = WorkspaceLocation.searchDestination(chat: id, in: state) {
             navigate(to: destination)
             selectChat(id)
-            if item.receiptID != nil { homeReview.request(item) }
-            if let origin = run.inputMessageID {
+            if !queued && item.receiptID != nil { homeReview.request(item) }
+            if let origin = pending ?? run.inputMessageID {
                 chatJump = ChatMessageJump(link: .init(chat: id, message: origin))
             }
         } else if item.kind == .connection, let id = item.connectionID {
