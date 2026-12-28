@@ -211,7 +211,16 @@ struct HomeListIntent {
         if let match = line.wholeMatch(of: /(?:the )?(.+?) (?:is|was) the (?:source|origin|originating device)/) {
             return HomeOverviewQuery.key(String(match.1))
         }
-        let expression = /^(?:(?:i (?:mean|meant)|from|only from)\s+|(?:我?(?:指|说|问)(?:的)?是|来自|从)\s*)(.+)$/
+        if let nominalCorrection { return nominalCorrection }
+        let expression = /^(?:(?:only )?from\s+|(?:来自|从)\s*)(.+)$/
+        guard let value = language.text.wholeMatch(of: expression) else { return nil }
+        return HomeOverviewQuery.key(String(value.1))
+    }
+
+    /// "I meant X" can repair a single slot but cannot tell two
+    /// already-bound roles apart. Keep the same noun when replaying.
+    private var nominalCorrection: String? {
+        let expression = /(?:i (?:mean|meant)\s+|我?(?:指|说|问)(?:的)?是\s*)(.+)/
         guard let value = language.text.wholeMatch(of: expression) else { return nil }
         return HomeOverviewQuery.key(String(value.1))
     }
@@ -230,7 +239,7 @@ struct HomeListIntent {
     /// lookup even if it is unknown. Keep it out of free-form inference.
     func bareDeviceAnswer(_ selection: HomeOverviewQuery.Participant?) -> Bool {
         guard case .named(let key) = selection else { return false }
-        return HomeOverviewQuery.key(subject.label ?? language.text) == key
+        return nominalCorrection == key || HomeOverviewQuery.key(subject.label ?? language.text) == key
     }
 
     var deviceAnswerOnly: Bool { deviceFragment(whileWaiting: false) }

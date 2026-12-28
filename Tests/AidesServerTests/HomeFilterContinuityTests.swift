@@ -369,6 +369,25 @@ struct HomeRoleIntersectionTests {
         try members(steps, 5, [target ? 1 : 2], name + role)
     }
 
+    @Test func choosingARoleCannotReauthorizeTheSuppliedDevice() async throws {
+        let input = """
+        {"id":"loss","fixture":"tasks","tasks":[
+          {"id":"a","title":"North","status":"failed","device":"owner","target":"owner"},
+          {"id":"b","title":"South","status":"failed","device":"owner","target":"peer"}],"events":[
+          {"op":"ask","conversation":"q","text":"List failed tasks from Studio assigned to Studio","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"I meant MacBook.","inspectPlan":true},
+          {"op":"revoke"},{"op":"restart"},
+          {"op":"ask","conversation":"q","text":"Target","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"How many in total?","inspectPlan":true}]}
+        """
+        let steps = try await HomeReplay.run(Data(input.utf8)).steps
+        #expect(steps[1].plan?.clarification == .roleUnresolved && steps[2].status == 200)
+        for step in steps.suffix(2) {
+            #expect(step.plan?.totalMatches == nil && step.plan?.permitsGeneration != true)
+            #expect(step.snapshot?.conversations.first?.turns.last?.tasks?.isEmpty != false)
+        }
+    }
+
     @Test(arguments: [false, true])
     func typedTargetConditionsWorkIndependentlyOfPhrasing(_ peer: Bool) throws {
         let a = UUID(), b = UUID()
