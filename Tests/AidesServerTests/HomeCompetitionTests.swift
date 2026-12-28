@@ -21,6 +21,17 @@ struct HomeCompetitionTests {
         #expect(outcome.stopped == true && outcome.error == "cancelled")
     }
 
+    @Test func ordinaryWorkCanInterruptAHomeQuestionDuringPrefill() {
+        let front = HomeCompetition.Meter()
+        front.record(.preempt)
+        let back = HomeCompetition.Meter()
+        #expect(back.record(.prefill(21_000), for: .prefill))
+        #expect(HomeCompetition.interrupted(.prefill, front.finish(), back.finish(error: "modelInUse")))
+        #expect(!HomeCompetition.interrupted(.prefill, front.finish(), back.finish(error: "timeout")))
+        back.record(.generated(21_000))
+        #expect(!HomeCompetition.interrupted(.prefill, front.finish(), back.finish(error: "modelInUse")))
+    }
+
     @Test func aCancelledPrefillDoesNotInventAZeroTokenReceipt() {
         let meter = HomeCompetition.Meter()
         meter.record(.weights(128, 1_024))

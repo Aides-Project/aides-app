@@ -4,6 +4,13 @@ import Testing
 @testable import AidesDesktop
 
 struct HomeAgentDesktopTests {
+    @Test @MainActor func localInterruptionKeepsTheQuestionAndDoesNotBlameTheNetwork() {
+        let busy = HomeAgentCopy.failure(ServerError.response(status: 429, message: "private"))
+        let timeout = HomeAgentCopy.failure(ServerError.response(status: 504, message: "private"))
+        #expect(busy == L10n.text("The host model is busy. Your question is still here. Try again shortly."))
+        #expect(timeout == L10n.text("The host model took too long. Your question is still here. Try again."))
+    }
+
     #if DEBUG
     @Test @MainActor func homeNamesThePairedHostWithoutUsingAnAddressOrFormerDevice() {
         let workspace = Workspace(preview: true)
