@@ -30,6 +30,140 @@ struct HomeDeliveryTests {
         }
     }
 
+    private func enableMeetingClaims(_ f: HomeLinksTests.Fixture, for device: UUID) async throws {
+        _ = try await f.service.linkHomeEvent(.init(target: f.target, change: .link(f.selected.source)), device: f.owner)
+        var consent = HomeAgentAction(workspaceID: f.target.workspace, action: .settings)
+        consent.settings = try await f.service.homeSnapshot(device).settings
+        consent.settings?.notifications = true
+        _ = try await f.service.homeAction(consent, device: device)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func nextMeetingClaimUsesTheLastKnownWindow(_ opened: Bool, _ narrower: Bool) async throws {
+        let f = try await HomeLinksTests.Fixture()
+        defer { f.approval.base.cleanup() }
+        try await enableMeetingClaims(f, for: f.peer)
+        let minute = Date(timeIntervalSince1970: floor(Date.now.timeIntervalSince1970 / 60) * 60)
+        let initial = minute.addingTimeInterval(narrower ? 480 : 120)
+        try await moveEvent(f, on: f.service, to: initial, zone: "UTC")
+        let first = try #require(try await f.service.homeSnapshot(f.owner).items.first)
+        try #require(first.kind == .meeting && first.eventDate == initial)
+        #expect((first.expiresWithApproval == true) == narrower)
+        if opened {
+            let open = HomeAgentAction(workspaceID: f.target.workspace, action: .open, item: first)
+            _ = try await f.service.homeAction(open, device: f.owner)
+        }
+        #expect(try await f.service.homeSnapshot(f.peer).items.first?.isRead == opened)
+
+        let moved = minute.addingTimeInterval(240)
+        try await moveEvent(f, on: f.service, to: moved, zone: "UTC")
+        let next = try #require(try await f.service.homeSnapshot(f.peer).items.first)
+        try #require(next.kind == .meeting && next.eventDate == moved)
+        #expect(next.expiresWithApproval != true)
+        #expect(next.id == first.id && next.version != first.version && !next.isRead)
+        #expect(next.previousEventDate == first.previousEventDate)
+        let oldDeadline = try #require(first.expiresAt)
+        let newDeadline = try #require(next.expiresAt)
+        #expect((newDeadline < oldDeadline) == narrower)
+        let mayInterrupt = !opened || narrower
+        #expect(next.eligible == mayInterrupt)
+        let claim = HomeAgentAction(workspaceID: f.target.workspace, action: .claim, item: next)
+        #expect(try await f.service.homeClaim(claim, device: f.peer).granted == mayInterrupt)
+        #expect(await f.service.store.snapshot().homeAgent?.claims.count == (mayInterrupt ? 1 : 0))
+    }
+
+    @Test(arguments: [false, true])
+    func approvalCanOutliveAHomeReminder(_ grantEndsFirst: Bool) async throws {
+        let f = try await HomeLinksTests.Fixture()
+        defer { f.approval.base.cleanup() }
+        let first = try #require(try await f.service.homeSnapshot(f.owner).items.first)
+        try #require(first.kind == .approval && first.expiresWithApproval == true)
+        let minute = Date(timeIntervalSince1970: floor(Date.now.timeIntervalSince1970 / 60) * 60)
+        let cutoff = minute.addingTimeInterval(120)
+        if grantEndsFirst {
+            try await f.service.store.update { state in
+                var grant = try #require(state.components.settings[f.binding]?.objectValue)
+                grant["expires"] = .int(Int(cutoff.timeIntervalSince1970))
+                state.components.settings[f.binding] = .object(grant)
+                state.revise()
+            }
+        }
+        let review = try await f.service.operationDetails(f.target.task, device: f.owner)
+        let target = try #require(review.homeEvent)
+        let page = try await f.service.homeEvents(.init(target: target, query: "Presentation"), device: f.owner)
+        let selected = try #require(page.events.first { $0.startsAt == f.selected.startsAt })
+        _ = try await f.service.linkHomeEvent(.init(target: target, change: .link(selected.source)), device: f.owner)
+        let start = grantEndsFirst ? minute.addingTimeInterval(240) : cutoff
+        try await moveEvent(f, on: f.service, to: start, zone: "UTC")
+        let item = try #require(try await f.service.homeSnapshot(f.owner).items.first)
+        #expect(item.kind == .meeting && item.eventDate == start && item.expiresAt == cutoff)
+        #expect(item.expiresWithApproval != true)
+        let later = try await f.service.homeSnapshot(f.peer, now: cutoff.addingTimeInterval(1))
+        let remaining = try #require(later.items.first)
+        #expect(remaining.kind == .approval && remaining.receiptID == first.receiptID)
+        #expect(remaining.expiresAt == first.expiresAt && remaining.expiresWithApproval == true)
+    }
+
+    @Test func unreadMovesAndRestartKeepTheAcknowledgedWindow() async throws {
+        let f = try await HomeLinksTests.Fixture()
+        defer { f.approval.base.cleanup() }
+        try await enableMeetingClaims(f, for: f.owner)
+        let minute = Date(timeIntervalSince1970: floor(Date.now.timeIntervalSince1970 / 60) * 60)
+        try await moveEvent(f, on: f.service, to: minute.addingTimeInterval(180), zone: "UTC")
+        let first = try #require(try await f.service.homeSnapshot(f.peer).items.first)
+        let read = HomeAgentAction(workspaceID: f.target.workspace, action: .read, item: first)
+        _ = try await f.service.homeAction(read, device: f.peer)
+        #expect(try await f.service.homeSnapshot(f.owner).items.first?.isRead == true)
+
+        var previous = first
+        for offset: TimeInterval in [240, 420, 180] {
+            let date = minute.addingTimeInterval(offset)
+            try await moveEvent(f, on: f.service, to: date, zone: "UTC")
+            let moved = try #require(try await f.service.homeSnapshot(f.owner).items.first)
+            #expect(moved.kind == .meeting && moved.eventDate == date)
+            #expect(moved.version != previous.version && !moved.isRead && !moved.eligible)
+            previous = moved
+        }
+        let restored = try await AidesService(host: f.service.host)
+        let current = try #require(try await restored.homeSnapshot(f.owner).items.first)
+        #expect(current.version == previous.version && !current.eligible)
+        let claim = HomeAgentAction(workspaceID: f.target.workspace, action: .claim, item: current)
+        #expect(try await !restored.homeClaim(claim, device: f.owner).granted)
+        try await moveEvent(f, on: restored, to: minute.addingTimeInterval(120), zone: "UTC")
+        let urgent = try #require(try await restored.homeSnapshot(f.owner).items.first)
+        #expect(urgent.eligible)
+        let earlier = HomeAgentAction(workspaceID: f.target.workspace, action: .claim, item: urgent)
+        #expect(try await restored.homeClaim(earlier, device: f.owner).granted)
+    }
+
+    @Test func readingOnlyTheApprovalCannotAcknowledgeAPrivateCalendarChange() async throws {
+        let f = try await HomeLinksTests.Fixture(localOnly: true)
+        defer { f.approval.base.cleanup() }
+        try await enableMeetingClaims(f, for: f.owner)
+        let minute = Date(timeIntervalSince1970: floor(Date.now.timeIntervalSince1970 / 60) * 60)
+        try await moveEvent(f, on: f.service, to: minute.addingTimeInterval(120), zone: "UTC")
+        let approval = try #require(try await f.service.homeSnapshot(f.peer).items.first)
+        try #require(approval.kind == .approval && approval.eventDate == nil)
+        let open = HomeAgentAction(workspaceID: f.target.workspace, action: .open, item: approval)
+        _ = try await f.service.homeAction(open, device: f.peer)
+        try await moveEvent(f, on: f.service, to: minute.addingTimeInterval(240), zone: "UTC")
+        let visible = try #require(try await f.service.homeSnapshot(f.owner).items.first)
+        try #require(visible.kind == .meeting && visible.eligible)
+        _ = try await f.service.homeAction(.init(workspaceID: f.target.workspace, action: .read, item: visible),
+                                           device: f.owner)
+        try await moveEvent(f, on: f.service, to: minute.addingTimeInterval(420), zone: "UTC")
+        let delayed = try #require(try await f.service.homeSnapshot(f.owner).items.first)
+        #expect(!delayed.eligible)
+        try await f.service.store.update { state in
+            state.components.settings[f.binding] = nil
+            state.revise()
+        }
+        #expect(await f.service.store.snapshot().homeEventLinks == nil)
+        #expect(try await f.service.homeSnapshot(f.owner).items.first?.kind == .approval)
+        let stale = HomeAgentAction(workspaceID: f.target.workspace, action: .claim, item: delayed)
+        await #expect(throws: (any Error).self) { _ = try await f.service.homeClaim(stale, device: f.owner) }
+    }
+
     @Test(arguments: [false, true])
     func sharedQuotaSurvivesRestartRaceAndLateWake(_ daily: Bool) async throws {
         let f = try await HomeLinksTests.Fixture()

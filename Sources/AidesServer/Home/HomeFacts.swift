@@ -161,6 +161,10 @@ extension ServerState {
                              receiptID: id, expiresAt: deadline)
     }
 
+    static func homeApprovalDeadline(issuedAt stamp: Int) -> Date {
+        Date(timeIntervalSince1970: Double(stamp) + OperationLimits.approvalLifetime)
+    }
+
     func homeReviewDeadline(_ row: CJ, now: Date) -> Date? {
         guard row["status"] == .string("waiting"), row["approved"] == nil,
               row["mail"] == nil, row["driveView"] == nil, row["gmailView"] == nil,
@@ -168,7 +172,7 @@ extension ServerState {
               let binding = row["binding"]?.uuid,
               let stamp = row["timestamp"]?.intValue, Double(stamp) <= now.timeIntervalSince1970 else { return nil }
         if let executor = row["executionDevice"]?.uuid, (try? requirePairedDevice(executor)) == nil { return nil }
-        var deadline = Date(timeIntervalSince1970: Double(stamp) + OperationLimits.approvalLifetime)
+        var deadline = Self.homeApprovalDeadline(issuedAt: stamp)
         for source in [binding, row["page"]?.uuid].compactMap({ $0 }) {
             let settings = components.settings[source]
             if let expiry = settings?["expires"]?.intValue {

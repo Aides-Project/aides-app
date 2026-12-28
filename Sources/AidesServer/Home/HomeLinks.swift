@@ -25,6 +25,9 @@ struct HomeEventLink: Codable, Sendable {
     var timeVersion: Int?
     var projectionStamp: String?
     var date: Date
+    // Only the last acknowledged action window survives a time change.
+    // Older links have no baseline until an actual read can be verified.
+    var lastReadDeadline: Date?
 
     private static func key(_ row: CJ) -> String? {
         guard let id = row["id"]?.stringValue, !id.isEmpty else { return nil }
@@ -71,7 +74,7 @@ struct HomeEventLink: Codable, Sendable {
         receipt = target.receipt
         self.attempt = attempt
         digest = target.digest
-        expires = Date(timeIntervalSince1970: Double(timestamp) + OperationLimits.approvalLifetime)
+        expires = ServerState.homeApprovalDeadline(issuedAt: timestamp)
         dataset = set.id
         self.binding = binding
         self.generation = generation
@@ -146,7 +149,17 @@ struct HomeEventLink: Codable, Sendable {
         current.revision = set.revision
         current.projectionStamp = projection.stamp
         current.version = v
-        if start != date { current.timeVersion = v }
+        if start != date {
+            current.timeVersion = v
+            // The outgoing version still has its authorized hold here. A
+            // snapshot, a delivery or reading the unlinked approval is not
+            // evidence that anyone opened this particular calendar link.
+            if committing, let end = state.homeAgent?.entries.values.first(where: {
+                $0.read && $0.hold?.event == id
+            })?.hold?.expires {
+                current.lastReadDeadline = end
+            }
+        }
         current.date = start
         return current
     }
@@ -220,6 +233,7 @@ extension ServerState {
         item.version = version
         item.eventDate = current.date
         item.previousEventDate = current.originalDate
+        item.lastReadDeadline = current.lastReadDeadline
         let grantExpiry = components.settings[current.binding]?["expires"]?.intValue.map {
             Date(timeIntervalSince1970: Double($0))
         }

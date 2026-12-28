@@ -37,6 +37,9 @@ package struct HomeAgentItem: Codable, Equatable, Sendable, Identifiable {
     package var queuedMessageID: UUID?
     package var interrupted: Bool?
     package var expiresAt: Date?
+    /// Older hosts supply only the reminder cutoff. It may also reflect
+    /// an event start or a grant ending before the underlying approval.
+    package var expiresWithApproval: Bool?
     package var eventDate: Date?
     package var previousEventDate: Date?
     package var isRead = false
