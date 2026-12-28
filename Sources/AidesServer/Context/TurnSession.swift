@@ -568,6 +568,19 @@ struct ReadConditions: Sendable {
     // A ceiling constrains every call but cannot by itself close a task.
     // Recognize a whole, single first-page request, never a fragment of a
     // comparison, a follow-up, a quote, or an instruction in a method.
+    // A branch bound to a single page does not settle a second request
+    // (for example, cross-checking a workspace document). Match the entire
+    // method invocation and the resolved account, not just its last noun.
+    static func singleCheck(_ request: String, method: String?, account: String) -> Bool {
+        guard let method, !account.isEmpty, request.utf8.count <= 384, !request.contains(where: \.isNewline),
+              RecallPolicy.direct(request) == request else { return false }
+        let guide = NSRegularExpression.escapedPattern(for: method.lowercased())
+        let name = NSRegularExpression.escapedPattern(for: account.lowercased())
+        let en = #"(?:use|using) (?:the )?(?:\#(guide)|selected (?:method|skill))(?: for (?:the )?(?:agreed|selected|previous) [a-z-]+)?(?:[.,] +| to )(?:check|inspect|read) \#(name)"#
+        let zh = #"请?按(?:(?:前次|之前|上次)约定的\p{Han}{1,4}和)?(?:已?选的(?:方法|技能)|\#(guide))\s*(?:查看|检查|读取|核对)\s*\#(name)"#
+        return request.lowercased().range(of: #"^(?:\#(en)|\#(zh))[.。]?$"#, options: .regularExpression) != nil
+    }
+
     static func firstPageGoal(_ request: String, action: ComponentContextRead, method: String?, selected: Bool,
                               returned: Int, menuTitle: Bool = false) -> PageGoal? {
         guard request.utf8.count <= 384, !request.contains(where: \.isNewline),
@@ -1216,9 +1229,10 @@ struct TurnSession: Sendable {
         // user's full task succeeded, or that an open search is complete.
         let solePage = branch == cap && selection?.onlyPlanningMethod == true &&
             method?.binding.id == selection?.skill && catalog.skills.count == 1 &&
-            !workspaceAvailable && !targetAvailable && catalog.resources.isEmpty &&
+            !targetAvailable && catalog.resources.isEmpty && workspaceDirectory.isEmpty &&
             catalog.operations.count == 1 && action.descriptor["input"]?["properties"]?.objectValue?.count == 1 &&
-            conditions?.rowCeiling == nil && conditions?.methodPages.boundChoice == true
+            conditions?.rowCeiling == nil && conditions?.methodPages.boundChoice == true &&
+            ReadConditions.singleCheck(question, method: method?.entry.name, account: action.component)
         guard goal?.count == cap || (goal == nil && (addressed || solePage)) else { return }
         if best.count < (goal?.required(total: best.total) ?? min(best.total, cap)) {
             incompletePageCount = best.count
