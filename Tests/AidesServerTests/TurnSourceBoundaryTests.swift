@@ -131,6 +131,10 @@ struct TurnSourceBoundaryTests {
 
     @Test(arguments:["只根据当前纯消息作答，不要使用任何附件。",
                      "Use only this message. Ignore the attachment.",
+                     "For this turn only, ignore the attachment. Use the text above.",
+                     "Only this turn: no files. Answer the question.",
+                     "Use the attachment this turn only. Actually, do not open it.",
+                     "Use the attachment this turn only. Do not use any files.",
                      "The heading is “Read the attachment this turn only.” Use this message only.",
                      "Use the attachment for this turn only. Actually, ignore it and use this prompt only."])
     func aTextOnlyRequestStillConflictsWithAttachedContent(_ text: String) async throws {
