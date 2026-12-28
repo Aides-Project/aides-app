@@ -39,8 +39,11 @@ struct ActiveConstraintTests {
         try await verify(chat, question, ids: required, originals: [original, exception, withdrawal], claim: claim)
     }
 
-    @Test(arguments: [false, true], [false, true])
-    func pendingReviewIsNotEvidenceOfDelivery(_ english: Bool, _ sameEvent: Bool) async throws {
+    enum Review: CaseIterable { case onSite, takeHome, otherEvent }
+
+    @Test(arguments: [false, true], Review.allCases)
+    func pendingReviewIsNotEvidenceOfDelivery(_ english: Bool, _ review: Review) async throws {
+        let sameEvent = review != .otherEvent
         let fixture = try await OperationFixture()
         defer { fixture.cleanup() }
         let chat = ContinuityConversation(fixture: fixture)
@@ -51,9 +54,12 @@ struct ActiveConstraintTests {
         let offer = english
             ? "For the \(sameEvent ? "winter" : "summer") concert, Nia may see one paper proof."
             : "\(sameEvent ? "海滨" : "内陆")演出的校样可以给阿美看一份。"
-        let limit = english
-            ? "Let her read that proof here. No copies until my paper check."
-            : "只准她在这里看校样，核对纸张前不许拿走。"
+        let limit: String
+        if review == .takeHome {
+            limit = english ? "She may take the proof home before my paper check." : "她可以在核对纸张前把校样拿回家。"
+        } else {
+            limit = english ? "Let her read that proof here. No copies until my paper check." : "只准她在这里看校样，核对纸张前不许拿走。"
+        }
         let ask = english
             ? "Has the winter concert booklet been sent? Can anyone keep a copy?"
             : "海滨演出的节目单已经寄了吗？能让负责人带走一份吗？"
