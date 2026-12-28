@@ -77,9 +77,14 @@ extension ServerState {
         // A follow-up may be an imperative. In addition to an actual
         // verbatim answer, require a reference back or shared subject.
         // A fresh naming task and a coincidental word are not a copy.
-        guard !ask.contains(/另(?:一|外)|其他|新的|\b(?:another|different|new|other)\b/) else { return false }
-        if !inquiry && bareCopy && (ask.contains(/你.{0,10}的|[这那](?:一?[个条项句份]|一?种)|\b(?:that|this|your|it)\b/) ||
-                        TaskContext.recalls(ask)) { return true }
+        guard !ask.contains(/另(?:一|外)|其他|\b(?:another|different|other)\b/) else { return false }
+        if !inquiry {
+            // A request for a new proposal is independent. For a field
+            // question, “new” can be part of the field in both messages.
+            guard !ask.contains(/新的|\bnew\b/) else { return false }
+            if ask.contains(/你.{0,10}的|[这那](?:一?[个条项句份]|一?种)|\b(?:that|this|your|it)\b/) ||
+                TaskContext.recalls(ask) { return true }
+        }
         guard user.utf8.count <= 512 else { return false }
         var shared = [String]()
         _ = HistoryQuery(ask).score(user, matches: &shared)
