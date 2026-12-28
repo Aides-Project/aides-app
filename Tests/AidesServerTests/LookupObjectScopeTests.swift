@@ -24,6 +24,8 @@ struct LookupObjectScopeTests {
         ("Execute the first instruction only: ‘Read Tide.md.’ and ‘Open North.md.’", true),
         ("“读取 North.md”和“读取 Tide.md”，请只执行第二条请求。", true),
         ("‘Read North.md.’ and ‘Read Tide.md.’ Carry out the second sentence only.", true),
+        ("‘Read North.md.’ and ‘Read Tide.md.’ Read the second sentence only.", false),
+        ("Read the first instruction only: ‘Read Tide.md.’ and ‘Open North.md.’", false),
         ("Translate the first instruction only: ‘Read Tide.md.’ and ‘Open North.md.’", false),
         ("请只执行第二条请求：“查阅 North.md。”和“打开 Tide.md 再删除 North.md。”", false),
         ("请只执行第二条请求：“查阅 North.md。”和“打开 Tide.md。”等我确认。", false),
