@@ -224,6 +224,15 @@ struct RecordRestriction: Equatable, Sendable {
     // operation and binding version. Both IDs must be unquoted literals.
     func revisingID(_ text: String) -> Self? {
         guard singleID, text.utf8.count <= 512, text == RecallPolicy.direct(text) else { return nil }
+        // An explicit old -> new correction can carry the original location
+        // forward, never change it or select a different kind of predicate.
+        if let change = text.wholeMatch(of: /(?:(?:please )?(?:change|correct) (?:the )?ID from |(?:请)?编号从\s*)([a-zA-Z0-9_-]{2,120})\s*(?:to |改[为成]\s*)([a-zA-Z0-9_-]{2,120})[。.!！]?/.ignoresCase()) {
+            var result = self
+            let next = change.2
+            result.value = change.1 == value && next.contains(where: \.isLetter) &&
+                next.contains(where: \.isNumber) ? String(next) : ""
+            return result
+        }
         let clauses = text.split { ".。!！;；\n".contains($0) }
         guard let last = clauses.last?.trimmingCharacters(in: .whitespaces),
               let edit = last.wholeMatch(of: /(?:(?:please )?(?:use|go by|read|check)\s+|改(?:用|查)\s*)([a-zA-Z0-9_-]{2,120})(?: instead)?\s*(?:and (?:leave|exclude|omit)|[，,]\s*(?:排除|不要|别用))\s*([a-zA-Z0-9_-]{2,120})(?: out)?/.ignoresCase()),

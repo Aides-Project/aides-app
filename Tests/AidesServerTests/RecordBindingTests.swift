@@ -179,9 +179,16 @@ struct RecordBindingTests {
         let first = try #require(turn.offers.first { $0.op == "read_operation" })
         _ = try await turn.evaluate(read(first.handle, #","ids":["Q17"]"#), latest: live)
         let evidence = try turn.evidence()
+        let ops = seed.catalog.operations
+        let limits = ReadConditions("Check record ID Q17 in Harbor Index.", operations: ops)
+        #expect(limits.revision(update.replacingOccurrences(of: "Q17", with: "Q28"), operations: ops).forbidden)
+        #expect(!limits.revision("Example: “" + update + "”", operations: ops).replacesKey)
+        #expect(!limits.revision(update + " Use Studio Index.", operations: ops).replacesKey)
+        let old = try #require(try turn.plan(.reply, model: f.model).fittedReads)
         try await f.sendFollowUp(to: claim, mode: .steer, update)
         let state = await live()
         let edit = try turn.syncSteering(in: state)
+        #expect(throws: ApprovalExpired.self) { try old.validate(edit) }
         var restored = seed
         try await restored.restore(evidence, latest: live)
         for var current in [turn, restored] {
