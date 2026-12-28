@@ -10,7 +10,7 @@ enum LookupFailure: Error { case invalidResponse, mixedPrerequisite }
 enum ListReadProbe {
     enum Event: Sendable {
         case catalog(ReadConditions?, [ComponentContextRead])
-        case revision(ReadConditions, [ComponentContextRead], replacing: Bool)
+        case revision(ReadConditions, [ComponentContextRead], replacing: Bool, conflict: Bool)
         case menu(ReadConditions?, [ComponentContextRead], ready: Bool)
         case selector(ReadConditions?, ComponentContextRead, CJ?, rejected: Bool)
         case barrierRejected, invoking, returned
@@ -1037,9 +1037,13 @@ struct TurnSession: Sendable {
             for item in current.entries {
                 let additional = combined.revision(item.text, operations: catalog.operations)
                 let replace = mayReplace && item.direct == item.text && correctsList(combined, with: additional)
+                #if DEBUG
+                let previous = combined.recordRestriction
+                #endif
                 combined.narrow(to: additional, readOnly: current.readOnly, replacing: replace)
                 #if DEBUG
-                ListReadProbe.observe?(request.taskID, .revision(combined, catalog.operations, replacing: replace))
+                ListReadProbe.observe?(request.taskID, .revision(combined, catalog.operations, replacing: replace,
+                    conflict: !replace && previous != nil && additional.recordRestriction != nil && previous != additional.recordRestriction))
                 #endif
                 if replace { mayReplace = false }
             }

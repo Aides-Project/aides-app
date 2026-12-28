@@ -19,6 +19,15 @@ struct OfflineComponentInputProbe {
         try #require((1...(cpu ? 16 : 1)).contains(rows.count))
         for row in rows { try row.check(cpu:cpu) }
         let mirror = root.appending(path:"mirror")
+        #if __CPU_TRACE__
+        try #require(cpu)
+        var output = [ComponentListTrace.Result]()
+        for row in rows {
+            let trace = ComponentListTrace()
+            let report = try await row.cpu(mirror:mirror,trace:trace)
+            output.append(trace.result(report,trial:row))
+        }
+        #else
         var output = [ComponentInputTrial.Report]()
         if cpu {
             for row in rows { output.append(try await row.cpu(mirror:mirror)) }
@@ -45,6 +54,7 @@ struct OfflineComponentInputProbe {
             }
             output.append(result)
         }
+        #endif
         try JSONEncoder().encode(output).write(to:root.appending(path:"results.json"),options:.withoutOverwriting)
     }
 }

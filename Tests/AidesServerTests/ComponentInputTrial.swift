@@ -87,6 +87,7 @@ struct ComponentInputTrial: Decodable, Sendable {
     /// The only two source choices come from freshly installed packages. A missing
     /// table withdraws the real binding but preserves both the Skill and stored rows.
     func run(_ f: Fixture, model: ModelProfile, library: LocalModelLibrary,
+             trace: ComponentListTrace? = nil,
              inference: ModelClient.LocalGenerate? = nil) async throws -> Report {
         try check(cpu:inference == nil)
         let start = ContinuousClock.now
@@ -122,7 +123,7 @@ struct ComponentInputTrial: Decodable, Sendable {
         }
         let claim = try #require(try await f.service.store.claimQueuedReply())
         initial.admitted = true
-        let observer = Receiver(trial:self,fixture:f,sources:sources,model:model,claim:claim,report:initial)
+        let observer = Receiver(trial:self,fixture:f,sources:sources,model:model,claim:claim,report:initial,trace:trace)
         if correctionAt == .admission { try await observer.steer() }
         let client = ModelClient(exchange:{ _ in throw ModelExecutionError.unavailable },
             exchangeLines:{ _,_ in throw ModelExecutionError.unavailable },
@@ -131,9 +132,17 @@ struct ComponentInputTrial: Decodable, Sendable {
             })
         let gateway = ModelGateway(host:f.service.host,store:f.service.store,chatGPT:f.service.chatGPT,
                                    localModels:library,client:client)
-        let status = await AgentRuntime(claim,gateway:gateway,notifications:f.service.jobs.notifications,
-                                        registry:f.registry,clock:inference == nil ? LookupClock() : observer.meter.clock,
-                                        useLoop:true).run()
+        let runtime = AgentRuntime(claim,gateway:gateway,notifications:f.service.jobs.notifications,
+                                   registry:f.registry,clock:inference == nil ? LookupClock() : observer.meter.clock,
+                                   useLoop:true)
+        let status: WorkStatus
+        if let trace, inference == nil {
+            let bindings = Dictionary(uniqueKeysWithValues:sources.map { ($0.connector,$0.package.rawValue) })
+            let task = claim.run.id
+            status = await ListReadProbe.$observe.withValue({ id, event in
+                if id == task { trace.observe(event,bindings:bindings) }
+            }) { await runtime.run() }
+        } else { status = await runtime.run() }
         return try await observer.finish(status,started:start)
     }
 
@@ -144,17 +153,19 @@ struct ComponentInputTrial: Decodable, Sendable {
         let sources: [Fixture.Enabled]
         let model: ModelProfile
         let claim: ClaimedReply
+        let trace: ComponentListTrace?
         var report: Report
         var seen = Set<UUID>()
         var next = 0
 
         init(trial: ComponentInputTrial, fixture: Fixture, sources: [Fixture.Enabled], model: ModelProfile,
-             claim: ClaimedReply, report: Report) {
+             claim: ClaimedReply, report: Report, trace: ComponentListTrace?) {
             self.trial = trial
             self.fixture = fixture
             self.sources = sources
             self.model = model
             self.claim = claim
+            self.trace = trace
             self.report = report
         }
 
@@ -201,7 +212,12 @@ struct ComponentInputTrial: Decodable, Sendable {
             report.correctionReplayedOnce = replay.chatFollowUps.filter { $0.taskID == run.id && $0.text == text } == [ack]
             if trial.correctionAt != .admission {
                 let after = await store.snapshot()
-                do { try await verifyCheckpoint(before:before,after:after) }
+                do {
+                    // This separate recovery check must not look like a live retry.
+                    try await ListReadProbe.$observe.withValue(nil) {
+                        try await self.verifyCheckpoint(before:before,after:after)
+                    }
+                }
                 catch is CancellationError { throw CancellationError() }
                 catch { report.priorFit = "verification-error" }
             }
@@ -268,6 +284,8 @@ struct ComponentInputTrial: Decodable, Sendable {
             }
             let pages = Page.from(blocks)
             let index = report.requests.count
+            trace?.record(.init(stage:lookup ? "lookup" : reply ? "reply" : "other",call:index+1,
+                                tables:offers.compactMap { table($0) }))
             report.requests.append(Call(purpose:lookup ? "lookup" : reply ? "reply" : "other",
                 menu:offers.map { $0.op + "/" + $0.name },loadedSkills:markers.keys.sorted(),
                 skillMarkerLocations:markers,pages:pages,
@@ -322,10 +340,13 @@ struct ComponentInputTrial: Decodable, Sendable {
             next += 1
             let options = offers.filter { table($0) == step.table.rawValue }
             guard options.count == 1, let selected = options.first else {
+                trace?.proposal(step,step:next,call:report.requests.count,trial:trial,matches:options.count)
                 report.skippedProposals.append(next)
                 return stop
             }
-            return ModelOutput(text:try Fixture.proposal(selected.handle,step.input),inputTokens:12,outputTokens:1)
+            let proposal = try Fixture.proposal(selected.handle,step.input)
+            trace?.proposal(step,step:next,call:report.requests.count,trial:trial,matches:1)
+            return ModelOutput(text:proposal,inputTokens:12,outputTokens:1)
         }
 
         func summarize(_ output: String, offers: [ContextBlock.Offer]) -> [String] {
@@ -380,11 +401,11 @@ struct ComponentInputTrial: Decodable, Sendable {
 }
 
 extension ComponentInputTrial {
-    func cpu(mirror: URL) async throws -> Report {
+    func cpu(mirror: URL, trace: ComponentListTrace? = nil) async throws -> Report {
         try await Fixture.isolated(mirrorDirectory:mirror) { f in
             let library = try await ReviewTestLibrary(root:f.service.host.directory.deletingLastPathComponent(),store:f.service.store)
             let model = try #require((await f.service.store.snapshot()).app.models.first { $0.kind == .mlx && $0.downloadAvailable == true })
-            return try await run(f,model:model,library:library.library)
+            return try await run(f,model:model,library:library.library,trace:trace)
         }
     }
 }

@@ -51,10 +51,14 @@ def main():
     parser.add_argument("--archive-revision")
     parser.add_argument("--mlx-window", type=int)
     parser.add_argument("--cpu", action="store_true")
+    parser.add_argument("--trace-only", action="store_true",
+                        help="CPU only. Report list checks and row IDs without menus, literals or record bodies")
     parser.add_argument("--run-once", action="store_true")
     args = parser.parse_args()
     if sum(bool(v) for v in (args.cpu, args.run_once, args.prepare_probe)) != 1:
         parser.error("Choose CPU, prepare, or one explicit model run.")
+    if args.trace_only and not args.cpu:
+        parser.error("--trace-only requires --cpu.")
     if args.cpu and (compiled_probe.enabled(args) or args.mlx_dir or args.mlx_metal or args.mlx_window is not None):
         parser.error("CPU verification does not take model arguments.")
     if args.run_once and not (args.probe_executor and (args.compiled_probe or args.use_probe)):
@@ -88,6 +92,7 @@ def main():
         except (OSError, ValueError, RecursionError):
             parser.error("Invalid or inaccessible test JSON. Check the directory, schema, bounds and mode.")
     source = (HERE / "ComponentInput.swift").read_text().replace("__CPU_ONLY__", "true" if args.cpu else "false")
+    source = source.replace("__CPU_TRACE__", str(args.trace_only).lower())
     with tempfile.TemporaryDirectory(prefix="aides-component-input-") as temp:
         root = Path(temp)
         if payload:
@@ -105,10 +110,12 @@ def main():
         finally:
             verify(args, repo, revision)
         results = json.loads((root / "results.json").read_text())
-        if ([r["id"] for r in results] != [r["id"] for r in rows] or
-                any(r["mode"] != ("cpu" if args.cpu else "autonomous") for r in results)):
+        mode = "cpu-trace" if args.trace_only else "cpu" if args.cpu else "autonomous"
+        if ([r["id"] for r in results] != [r["id"] for r in rows] or any(r["mode"] != mode for r in results)):
             raise SystemExit("Mismatched case IDs or execution route.")
-        report = dict(revision=revision, packages=packages, results=results)
+        report = dict(revision=revision, results=results)
+        if not args.trace_only:
+            report.update(packages=packages)
         if not args.cpu:
             report.update(modelRevision=options["revision"], window=options["window"])
         with args.out.open("x") as output:
