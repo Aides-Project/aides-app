@@ -66,12 +66,13 @@ struct RecordBindingTests {
     }
 
     enum Query: CaseIterable {
-        case englishID, chineseID, addressFirst, title, named, titleAndHue, chineseTitle, projection, general
+        case englishID, chineseID, addressFirst, areaThenSource, title, named, titleAndHue, chineseTitle, projection, general
         var question: String {
             switch self {
             case .englishID: "What is the title of card Q74 in Coding’s Harbor Index?"
             case .chineseID: "请查一下 Coding 的 Studio Index 中 Q74 的标题。"
             case .addressFirst: "In Harbor Index, find the record titled North."
+            case .areaThenSource: "In Coding, find the card named North in Harbor Index."
             case .title: "Look up the card titled North in Harbor Index under Coding."
             case .named: "找一下 Studio Index 里叫「North」的卡片。"
             case .titleAndHue: "Find the card titled North with the green hue in Harbor Index."
@@ -84,7 +85,7 @@ struct RecordBindingTests {
             switch self {
             case .englishID, .chineseID: #","ids":["Q74"]"#
             case .titleAndHue: #","filter":{"title":"North","hue":"green"}"#
-            case .addressFirst, .title, .named, .chineseTitle: #","filter":{"title":"North"}"#
+            case .addressFirst, .areaThenSource, .title, .named, .chineseTitle: #","filter":{"title":"North"}"#
             case .projection, .general: ""
             }
         }
@@ -144,6 +145,9 @@ struct RecordBindingTests {
         "Find Q74 in Studio Index.",
         "What is the title of card Q74 in Harbor Index Archive?",
         "Look up the card titled North with the green label in Harbor Index.",
+        "In Design, find the card named North in Harbor Index.",
+        "In Coding West, find the card named North in Harbor Index.",
+        "From Coding, find the card named North in Studio Index.",
         "In Studio Index, find the record titled North in Harbor Index.",
         "In the studio index, find the record titled North in Harbor Index.",
         "In the coding, find the record titled North in Harbor Index.",
