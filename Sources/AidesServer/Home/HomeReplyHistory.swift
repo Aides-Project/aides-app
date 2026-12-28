@@ -17,6 +17,16 @@ enum HomeReplyHistory {
                 "最初", "最早", "第一", "开头", "全部", "所有"].contains(where: line.contains)
     }
 
+    /// When a private thread disappears (for example, after withdrawal),
+    /// an explicit reference to it cannot become a free-standing prompt.
+    static func requiresPriorEvenIfEmpty(_ question: String) -> Bool {
+        if freshTopic(question) { return false }
+        let text = question.lowercased()
+        return ["刚才", "先前那", "上一轮", "上一条", "上次说", "你说过", "你刚说", "之前那", "上面的",
+                "previous answer", "previous reply", "earlier answer", "earlier reply", "you said", "you say before",
+                "your last response", "last message", "our last conversation"].contains(where: text.contains)
+    }
+
     static func dependsOnEarlierTurns(_ question: String) -> Bool {
         if freshTopic(question) { return false }
         if needsWholeThread(question) { return true }

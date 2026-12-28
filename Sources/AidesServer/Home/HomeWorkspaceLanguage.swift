@@ -98,6 +98,9 @@ struct HomeWorkspaceLanguage {
     var continuation: Bool {
         // Navigation can contain politeness and a list noun but no new
         // subject filter. Never apply a fresh filter to yesterday's cursor.
+        if mentions("列完", "列全", "列齐", "到最后一页", "还有遗漏", "还有漏掉",
+                    "is that all", "show all of them", "reached the end", "any left", "anything left") &&
+            !workspace && states.isEmpty { return true }
         guard mentions("下一页", "下页", "下批", "下一批", "再列", "往下", "继续", "接着", "其余", "剩下", "剩余", "余下",
                         "还有", "其他", "别的", "更多", "补全", "列完", "延续", "next", "more", "else", "others", "rest", "continue", "remaining", "keep going", "after those", "一批") else { return false }
         return Self.stripped(text, removing: Self.pageWords).isEmpty
@@ -172,7 +175,7 @@ struct HomeWorkspaceLanguage {
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 
     private static let pageWords = ([
-        "后面", "往后", "延续", "接上", "上次", "上回", "接续", "上一个", "过的", "接下来", "最后", "一批", "再看", "刚才", "上次", "前面", "清单", "先前", "刚刚", "延续", "未列", "补全", "完", "完了", "完毕", "请给", "看看", "后续", "下面", "没", "翻", "下一页", "下页", "下一批", "下批", "剩下", "剩余", "余下", "其余", "其他", "别的", "继续", "接着", "往下", "还有",
+        "后面", "往后", "接上", "上回", "接续", "上一个", "过的", "有没有", "没有", "是否", "了", "都", "接下来", "最后", "一批", "再看", "刚才", "上次", "前面", "清单", "先前", "刚刚", "延续", "未列", "补全", "完", "完了", "完毕", "请给", "看看", "后续", "下面", "没", "翻", "下一页", "下页", "下一批", "下批", "剩下", "剩余", "余下", "其余", "其他", "别的", "继续", "接着", "往下", "还有",
         "更多", "哪些", "什么", "任务", "结果", "事项", "一页", "再", "列", "请", "的", "吗", "呢", "看", "有", "项"
     ] + scopeWords).sorted { $0.count > $1.count }
     private static let pageTokens = Set("""

@@ -47,8 +47,9 @@ extension HomeReplyPlan {
     }
 
     var missingPrior: Bool {
-        guard page.focus == .general, writing == .none, !conversation.turns.isEmpty,
-              HomeReplyHistory.dependsOnEarlierTurns(question) else { return false }
+        guard page.focus == .general, writing != .revise else { return false }
+        if HomeReplyHistory.requiresPriorEvenIfEmpty(question) && modelHistory.isEmpty { return true }
+        guard writing == .none, !conversation.turns.isEmpty, HomeReplyHistory.dependsOnEarlierTurns(question) else { return false }
         return modelHistory.isEmpty || (generalTail < conversation.turns.count &&
             HomeReplyHistory.needsWholeThread(question))
     }

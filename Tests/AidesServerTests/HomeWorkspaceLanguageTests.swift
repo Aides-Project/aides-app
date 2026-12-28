@@ -108,7 +108,7 @@ extension HomeWorkspaceLanguageTests {
             #expect(!result.supportsGeneration && result.modelHistory.isEmpty, "\(text)")
         }
         for text in ["换个话题，冰为什么会漂浮？", "换个话题，九乘八是多少？", "What is 11 + 12?"] {
-            #expect(try plan(text).supportsGeneration)
+            #expect(try plan(text).supportsGeneration, "\(text)")
         }
     }
 }

@@ -168,7 +168,7 @@ struct HomeOverviewQuery {
         statuses = inclusive ? [] : language.states
         let attention = has("automation", "connection", "自动化", "连接", "attention", "waiting", "pending", "approval", "blocked",
                             "intervene", "needs me", "need me", "my input", "priority", "prioriti",
-                            "do next", "待办", "待处理", "等我", "等待我", "要我", "待我", "需要处理", "需处理", "等待中", "需要我", "介入", "审批", "阻塞",
+                            "do next", "待办", "待处理", "等我", "等待我", "要我", "待我", "需要处理", "需处理", "等待中", "需要我", "介入", "审批", "阻塞", "我来处理", "我处理", "需要我来",
                             "卡住", "先做", "先看", "先处理", "优先", "该做什么")
         recent = has("just ", "recent", "last 24 hours", "刚", "最近", "过去24小时", "过去 24 小时")
         let progress = language.workspace || (exact && deviceRole != nil) || !statuses.isEmpty || has("task", "status", "progress", "device", "work from", "what changed",
@@ -180,6 +180,7 @@ struct HomeOverviewQuery {
         else if compare && !exact && !language.workspace { focus = .detail; return }
         else if attention || wantsPriority { focus = .review }
         else if progress || (countOnly && exact) { focus = .progress }
+        else if HomeReplyHistory.freshTopic(question) { focus = .general; return }
         else if has("why", "next step", "that one", "what now", "tell me more", "为什么", "原因", "怎么办", "这项", "那个", "接下来", "下一步") {
             focus = .detail
             return
@@ -412,7 +413,9 @@ extension ServerState {
             guard query.focus == .progress else { return .init(.choose) }
             page.replyCount = 0
         }
-        page.hasUnverifiedTerms = !query.exact && !query.terms.isEmpty
+        // An empty authorized inbox proves the zero independently of
+        // any unrecognized filler. A requested device still needs a match.
+        page.hasUnverifiedTerms = !query.exact && !query.terms.isEmpty && !(query.focus == .review && items.isEmpty)
         page.wantsPriority = query.wantsPriority && absolute == nil && !whole
         page.countOnly = absolute == nil && (whole ? requestedCount : query.countOnly)
         var scan = HomeOverviewScan(absolute: absolute, start: offset)
