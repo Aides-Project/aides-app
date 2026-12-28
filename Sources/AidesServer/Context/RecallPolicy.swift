@@ -594,8 +594,20 @@ enum LookupScope: String, Codable, Sendable {
                 if has(object,tools) { toolsOff = true }
                 // A prohibited method may be addressed by its ID alone.
                 // Its name is not a request to load it for the comparison.
-                if has(object,method) || LookupIntent.methodID(in:String(clause[stop.lowerBound...])) != nil {
+                let methodID = LookupIntent.methodID(in:String(clause[stop.lowerBound...]))
+                if has(object,method) || methodID != nil {
                     methods = true
+                    // In a directed file request, "file search" can modify
+                    // "skill". Require the entire object to name just that
+                    // method. A conjunction, qualifier or separate veto stays
+                    // subject to the normal document restrictions below.
+                    if limitedToNames, clause[stop.upperBound...].count <= 60 {
+                        let subject = object.replacingOccurrences(of:#"^\#(use)\s*(?:(?:the|a|any) )?|[. ]+$"#,
+                                                                  with:"",options:.regularExpression)
+                        let descriptor = #"(?:\#(assets)|\#(lookup)|资料|记录|\blookup\b)"#
+                        if subject == methodID ||
+                            has(subject,#"^(?:\#(descriptor)[ -]?){1,2}的?\#(method)$"#) { continue }
+                    }
                 }
                 if !has(object,#"记忆|\b(?:memory|memories|notes?)\b"#),
                    has(object,lookup) || (has(object,assets) && has(object,#"其他|其它|别的|\bother\b"#)) ||
