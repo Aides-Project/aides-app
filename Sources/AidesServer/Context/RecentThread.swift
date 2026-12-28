@@ -7,8 +7,22 @@ extension TaskContext {
     /// affect deletion order for ordinary pairs already in this request.
     static func retainRecentThread(_ question: String, in history: ChatHistory,
                                    recent: Set<UUID>, selected: inout Set<UUID>) {
-        guard (1...2).contains(selected.count), recent.count > 8, question.utf8.count <= 512,
+        guard selected.count <= 2, recent.count > 8, question.utf8.count <= 512,
               !historical(question), !continues(question), !startsScope(question), !hasChoice(question) else { return }
+        // A request can name its topic before the first comma without
+        // containing a question. Require a unique, literal topic in an
+        // already retained user message. Do not search other conversations.
+        if selected.isEmpty {
+            guard let end = question.firstIndex(where: { "，,:：".contains($0) }),
+                  !question.contains(where: { "?？".contains($0) }) else { return }
+            let title = question[..<end].trimmingCharacters(in: .whitespaces)
+            guard (5...64).contains(title.count), HistoryQuery(title).searchTerms.count >= 3 else { return }
+            let hits = history.recent.lazy.filter {
+                $0.role == .user && recent.contains($0.id) && $0.text.utf8.count <= 512 && $0.text.contains(title)
+            }.prefix(2)
+            guard hits.count == 1, let hit = hits.first, RecallPolicy.direct(hit.text) == hit.text else { return }
+            selected.insert(hit.id)
+        }
         let subject = HistoryQuery(String(question.prefix { !"?？".contains($0) }))
         guard subject.identifiers.count <= 1, subject.searchTerms.count >= 2 else { return }
         if let thread = linkedThread(subject, in: history, recent: recent, selected: selected, earlier: false) {
@@ -84,6 +98,11 @@ extension TaskContext {
             let subjectTerms = Set(original.searchTerms)
             var group: Set<UUID> = [anchor[0].id]
             var needsBoth = false
+            var weakJoin = false
+            var personalJoin = false
+            var detail = false
+            var terse = !earlier && selected.contains(anchor[0].id) &&
+                theme.intersection(subject.searchTerms).count >= 3 && anchor[1].text.utf8.count <= 96
             var bytes = anchor[0].text.utf8.count + anchor[1].text.utf8.count
             for i in turns.indices.suffix(from: root + 1).prefix(2) {
                 let pair = turns[i], previous = turns[i - 1][1]
@@ -91,6 +110,7 @@ extension TaskContext {
                 bytes += user.utf8.count + pair[1].text.utf8.count
                 guard bytes <= budget, eligible(pair), adjacentResponse(previous, reply: pair[0]),
                       let offset = history.order[previous.id], history.order[pair[0].id] == offset + 1 else { break }
+                terse = terse && pair[1].text.utf8.count <= 96
                 let matches = terms(user)
                 let shared = theme.intersection(matches)
                 let answers = previous.text.contains(where: { "?？".contains($0) })
@@ -107,9 +127,8 @@ extension TaskContext {
                 let linked = direct || (!shared.isEmpty && (overlap.count >= 2 || answers)) ||
                     (echo.count >= 3 && selected.contains(pair[0].id))
                 if !linked {
-                    // Two short replies can divide the answer among them.
-                    // Require corroboration at *both* joins. Only sharing
-                    // one word with the question cannot start a chain.
+                    // Later details can be split between two short
+                    // statements. Do not give an isolated weak hit priority.
                     guard theme.count >= 3, pair[1].text.utf8.count <= 240 else { break }
                     let sideDetail = overlap.contains { term in
                         !theme.contains(term) && (term.count >= 4 ||
@@ -120,16 +139,24 @@ extension TaskContext {
                         guard named.isEmpty || !named.isDisjoint(with: keys) else { break }
                     }
                     let fields = matches.subtracting(theme)
+                    if terse, !detail {
+                        let named = fields.intersection(subject.searchTerms).contains {
+                            $0.count >= 4 || $0.unicodeScalars.first?.properties.isIdeographic == true
+                        }
+                        // A contrasting clause continues the prior sentence.
+                        detail = named || user.lowercased().contains(/^(?:但|不过|而且|but\b|however\b)/)
+                    }
                     if !answers, !sideDetail, fields.count < 2 {
                         let line = user.lowercased()
                         let pointer = line.contains(/[这那]\p{Han}|\b(?:these|those|this|that)\b/)
-                        if !pointer {
-                            guard line.contains(/我[们俩]|[他她它]|\b(?:he|she|they|it|we|them)\b/) else { break }
-                            // A personal pronoun alone cannot link a new
-                            // story to an old decision. For the third turn,
-                            // require a question to which the preceding
-                            // statement could have supplied the referent.
-                            if earlier, i > root + 1, !anchor[1].text.contains(where: { "?？".contains($0) }) { break }
+                        if !pointer || (!earlier && line.contains(/^(?:we|they|he|she|it)\b/)) {
+                            if line.contains(/我[们俩]|[他她它]|\b(?:he|she|they|it|we|them)\b/) {
+                                if earlier, i > root + 1, !anchor[1].text.contains(where: { "?？".contains($0) }) { break }
+                                if !earlier && personalJoin { weakJoin = true }
+                                personalJoin = true
+                            } else if terse {
+                                weakJoin = true
+                            } else { break }
                         }
                     }
                     needsBoth = true
@@ -137,6 +164,23 @@ extension TaskContext {
                 group.insert(pair[0].id)
             }
             if needsBoth && group.count != 3 { continue }
+            if weakJoin {
+                guard terse else { continue }
+                if !detail {
+                    // Two replies in a different language can still share
+                    // a term, including an inflected stem, with each other.
+                    let a = turns[root + 1][0].text, b = turns[root + 2][0].text
+                    func stems(_ line: String) -> Set<String> {
+                        let words = HistoryQuery(line).searchTerms
+                        return Set(words.compactMap { word in
+                            let stem = word.replacing(/(?:ing|ed|s)$/, with: "")
+                            return stem.count >= 4 ? stem : nil
+                        })
+                    }
+                    guard a.contains(/\p{Han}/) != anchor[0].text.contains(/\p{Han}/),
+                          !stems(a).isDisjoint(with: stems(b)) else { continue }
+                }
+            }
             if group.count > selected.count, selected.isSubset(of: group) {
                 return turns[root..<(root + group.count)]
             }
