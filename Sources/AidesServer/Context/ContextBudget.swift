@@ -7,10 +7,24 @@ import Foundation
 struct ContextBudget {
     let limit: Int
     let local: Bool
+    private let optionalLimit: Int
 
     init(model: ModelProfile, purpose: ContextPurpose) {
         local = model.kind.isLocal
-        limit = purpose.inputLimit(contextLength: model.contextLength, local: local)
+        let standard = purpose.inputLimit(contextLength: model.contextLength, local: local)
+        guard model.kind == .chatGPT, model.hasCredential, model.connectionID != nil,
+              model.endpoint == ChatGPTPlan.resource, let confirmed = model.contextLength else {
+            limit = standard
+            optionalLimit = standard
+            return
+        }
+        // Responses streaming does not impose a server output cap here.
+        // Leave headroom for reasoning and estimation error in addition to
+        // the normal response and protocol reserves.
+        let window = min(131_072, max(0, confirmed))
+        let usable = max(0, window - window / 10 - purpose.outputLimit - 512)
+        optionalLimit = min(standard, usable)
+        limit = purpose == .reply ? usable : optionalLimit
     }
 
     private enum Bucket: Int, CaseIterable {
@@ -42,7 +56,12 @@ struct ContextBudget {
         let fixed = ModelContext(applicationInstructions: input.applicationInstructions, preference: input.preference,
             currentMessage: input.currentMessage, attachments: input.attachments)
             .including(required, localOnly: local, removalOrder: [])
-        let available = max(0, limit - Self.cost(try fixed.reviewableText()) - 1024 * input.images.count)
+        // Additional space can preserve already approved required blocks and
+        // the existing recent pairs. It never increases the allowance for
+        // discovering or automatically selecting other material.
+        let fixedCost = Self.cost(try fixed.reviewableText()) + 1024 * input.images.count
+        let available = max(0, optionalLimit - fixedCost)
+        var trimmed = 0
         var usage: [Bucket: Int] = [.recent: input.history.reduce(0) { $0 + Self.cost($1.text) }]
         var removal: [String] = []
         var keep = Set<String>()
@@ -77,12 +96,16 @@ struct ContextBudget {
                 history.count > 8 && remaining < demand && (usage[.recent] ?? 0) > available * Bucket.recent.share / 100 {
             let freed = history.prefix(2).reduce(0) { $0 + Self.cost($1.text) }
             history.removeFirst(2)
+            trimmed += freed
             remaining += freed
             usage[.recent, default: 0] -= freed
         }
         for (block, cost) in overflow where cost <= remaining {
             remaining -= cost
             keep.insert(block.citation)
+        }
+        if trimmed > 0, trimmed <= max(0, limit - fixedCost) - available {
+            history = input.history
         }
         removal = optional.reversed().filter { keep.contains($0.citation) }.map(\.citation)
         let chosen = blocks.filter { scores[$0.citation] == nil || keep.contains($0.citation) }
