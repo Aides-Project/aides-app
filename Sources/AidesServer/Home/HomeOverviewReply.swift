@@ -54,34 +54,7 @@ extension HomeOverviewPage {
             return forModel ? [] : [zh ? "本地模型当前不可用。我仍可以查找任务进度、最近的回复和待你处理的事项。"
                 : "The local model is unavailable. I can still check task progress, recent replies and decisions waiting for you."]
         }
-        if unresolvedDevice {
-            if pendingOrigin?.awaitingRole != nil {
-                return [zh ? "你指发起端还是目标设备？只需回复“发起端”或“目标设备”。" :
-                    "Did you submit the tasks from that device or assign them to it? Reply “origin” or “target”."]
-            }
-            if pendingLookup != nil, deviceRole == .target {
-                return [zh ? "任务的目标设备是哪台？只需回复完整设备名，我会保留其余条件。" :
-                    "Which device was assigned the work? Reply with its full name. I’ll keep the other filters."]
-            }
-            if pendingLookup != nil && status == .queued {
-                return [zh ? "这些排队任务从哪台设备发起？只需回复完整设备名。" :
-                    "Which device did you submit the queued tasks from? Just reply with its full name."]
-            }
-            if pendingLookup != nil {
-                return [zh ? "从哪台设备发起？只需回复完整设备名，我会按刚才的条件重新查找。" :
-                    "Which device did you submit the work from? Reply with its full name."]
-            }
-            if pendingOrigin != nil {
-                return [zh ? "要核对原清单中的哪台发起设备？请回复完整设备名。" :
-                    "Which device did you submit those tasks from? Reply with its full name."]
-            }
-            if deviceRole == .execution || deviceRole == .target {
-                return [zh ? "要查哪台设备上安排执行的任务？请说明完整设备名。" :
-                    "Which device was assigned the work? Include its full name in the question."]
-            }
-            return [zh ? "无法确定发起设备。请在问题中注明发起设备的完整名称。" :
-                "I can’t identify the originating device. Include its full name in the question."]
-        }
+        if let devicePrompt { return [devicePrompt.message(chinese: zh)] }
         if focus == .choose {
             return [zh ? "你想核对哪项任务？请用引号标出任务名。"
                 : "Which task do you mean? Put its title in quotes."]

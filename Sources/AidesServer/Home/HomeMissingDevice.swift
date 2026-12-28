@@ -1,6 +1,58 @@
 import AidesCore
 import Foundation
 
+/// A short answer is offered only by the same value that saves its
+/// recheckable conditions. A restart request carries no partial search.
+enum HomeDevicePrompt: Equatable, Sendable {
+    case lookup(Int, HomeOverviewQuery.DeviceRole, HomeSearchRestrictions, HomeOverviewAnchor?)
+    case previous(HomeOverviewAnchor)
+    case restart
+
+    var index: Int? {
+        if case .lookup(let index, _, _, _) = self { return index }
+        return nil
+    }
+
+    var anchor: HomeOverviewAnchor? {
+        if case .previous(let anchor) = self { return anchor }
+        return nil
+    }
+
+    func message(chinese zh: Bool, turn: Int? = nil) -> String {
+        switch self {
+        case .restart:
+            return zh ? "无法核实设备条件。请在同一条问题中注明任务、设备完整名称以及它是发起端还是目标端。" :
+                "I couldn't verify the device filter. In one question, include the task, the full device name and whether it was the origin or target."
+        case .previous(let group):
+            if group.awaitingRole != nil {
+                return zh ? "你指发起端还是目标设备？只需回复“发起端”或“目标设备”。" :
+                    "Did you submit the tasks from that device or assign them to it? Reply “origin” or “target”."
+            }
+            return zh ? "要核对原清单中的哪台发起设备？请回复完整设备名。" :
+                "Which device did you submit those tasks from? Reply with its full name."
+        case .lookup(let index, let role, let restrictions, _):
+            if let turn, index < turn {
+                if role == .target {
+                    return zh ? "还没确认目标设备。请回复完整设备名，我会保留其余条件。" :
+                        "I couldn’t identify the target device. Reply with its full name to keep the other filters."
+                }
+                return zh ? "还没确认发起设备。请回复完整设备名，我会保留其余条件。" :
+                    "I couldn’t identify the origin device. Reply with its full name to keep the other filters."
+            }
+            if role == .target {
+                return zh ? "任务的目标设备是哪台？只需回复完整设备名，我会保留其余条件。" :
+                    "Which device was assigned the work? Reply with its full name. I’ll keep the other filters."
+            }
+            if restrictions.states == [.queued] {
+                return zh ? "这些排队任务从哪台设备发起？只需回复完整设备名。" :
+                    "Which device did you submit the queued tasks from? Just reply with its full name."
+            }
+            return zh ? "从哪台设备发起？只需回复完整设备名，我会按刚才的条件重新查找。" :
+                "Which device did you submit the work from? Reply with its full name."
+        }
+    }
+}
+
 /// A single hole in a user's request. The remaining filters have to
 /// describe a valid, bounded query in their own right. No partially
 /// understood query may be run to obtain candidates.
@@ -15,14 +67,13 @@ struct HomeMissingDevice {
     }
 
     func waiting(for index: Int, in state: ServerState, caller: UUID) -> HomeOverviewPage {
+        let saved = HomeSearchRestrictions(query: base, selected: base.resolveDevice(in: state, caller: caller))
         var page = HomeOverviewPage(.progress)
-        page.unresolvedDevice = true
-        page.pendingLookup = index
-        page.pendingSubset = subset
+        page.devicePrompt = .lookup(index, role, saved, subset)
         page.deviceRole = role
         page.namedLookup = base.exact
-        page.restrictions = HomeSearchRestrictions(query: base, selected: base.resolveDevice(in: state, caller: caller))
-        if base.statuses.count == 1 { page.status = base.statuses.first }
+        page.countOnly = base.countOnly
+        page.restrictions = saved
         return page
     }
 
@@ -113,38 +164,39 @@ extension ServerState {
     func homeMissingDevice(in turn: HomeTurnIntent, caller: UUID) -> HomeMissingDevice? {
         let request = turn.request
         let query = turn.query
-        if let role = request.unfilledRole {
-            // Only a bounded, independent task lookup can take a bare
-            // device answer. A previously selected group needs its own
-            // membership proof. External actions and revisions are never
-            // inferred from a short name.
-            guard query.exact, !query.conflictingDeviceRoles, query.deviceRole == nil,
-                  query.assignedTarget == nil, !request.subject.ambiguous,
-                  !request.language.unsupportedFilter, !request.language.negatesStatus,
-                  !request.groupsByOrigin, !request.asksForExternalProof,
-                  !request.earlierPopulation, !request.language.priorReplyGroup,
-                  query.positions.isEmpty, query.absolutePosition == nil, !query.currentPage,
-                  !query.retryAdvice, !query.compare, query.relation == nil,
-                  turn.operation != .receipt, turn.writing != .revise,
-                  query.focus == .review || query.focus == .progress else { return nil }
-            var bounded = query
-            bounded.replyCheck = false
-            return .init(role: role, base: bounded)
-        }
         let namedDraft = turn.writing == .compose && request.quoted && turn.operation == .draft
         guard (turn.writing == .none && turn.operation == .progress) || namedDraft,
               !request.subject.ambiguous, !request.originClause.blocked,
               !request.language.negatesStatus, !request.language.unsupportedFilter,
-              !request.earlierPopulation, !request.groupsByOrigin,
+              !request.earlierPopulation, !request.groupsByOrigin, !request.asksForExternalProof,
               !request.language.refersToList, !request.language.exceptionsOnly,
-              query.positions.isEmpty, query.absolutePosition == nil, !query.currentPage,
-              !request.asksForExternalProof, query.deviceRole != nil || query.conflictingDeviceRoles,
-              query.resolveDevice(in: self, caller: caller) == nil else { return nil }
-        if var base = turn.replacingOrigin(with: .caller) {
-            base.deviceRole = nil
-            base.participant = nil
-            return .init(role: .origin, base: base)
+              !request.language.priorReplyGroup, !query.retryAdvice,
+              query.positions.isEmpty, query.absolutePosition == nil, !query.currentPage else { return nil }
+
+        // The operand may be a device description or an unrecognized
+        // alias. Once removed, the same independent query must remain.
+        func bounded(_ role: HomeOverviewQuery.DeviceRole, _ residual: HomeTurnIntent) -> HomeMissingDevice? {
+            var base = residual.query
+            guard role != .execution, !base.conflictingDeviceRoles,
+                  !residual.request.subject.ambiguous, !residual.request.originClause.blocked,
+                  !residual.request.invalidAssignment, !base.replyCheck, base.relation == nil,
+                  base.focus == .progress || base.focus == .review,
+                  request.language.states == residual.request.language.states,
+                  !base.compare, base.exact || (base.terms.isEmpty &&
+                    (!base.statuses.isEmpty || residual.request.language.workspace)) else { return nil }
+            if let other = base.deviceRole {
+                guard other == (role == .origin ? .target : .origin),
+                      let id = base.resolveDevice(in: self, caller: caller),
+                      (try? requirePairedDevice(id)) != nil,
+                      other != .origin || residual.request.originClause.name != nil || residual.request.localDevice
+                else { return nil }
+            }
+            base.countOnly = base.countOnly || query.countOnly
+            return .init(role: role, base: base)
         }
+        if let role = request.unfilledRole { return bounded(role, turn) }
+        guard query.deviceRole != nil || query.conflictingDeviceRoles,
+              query.resolveDevice(in: self, caller: caller) == nil else { return nil }
         let body = request.subject.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         guard !body.contains(/\b(?:not|or|nor|except|since|between|yesterday|today|tomorrow|before|after|last|without|projects?|areas?)\b|不含|排除|不是|并非|或者|还是|项目|领域|昨天|明天|以来|上周|下周/),
               request.quoted || !request.language.states.isEmpty || request.language.workspace else { return nil }
@@ -166,27 +218,11 @@ extension ServerState {
             let label = request.subject.label
             let subject = label.map { " “" + $0 + "”" } ?? ""
             let other = homeTurn(rest + subject, initial: true)
-            guard !other.request.subject.ambiguous, label == nil || other.request.subject.label == label,
-                  !other.request.originClause.blocked else { continue }
-            let otherRole = other.query.deviceRole
-            if otherRole != nil {
-                guard otherRole == (role == .origin ? .target : .origin),
-                      other.query.resolveDevice(in: self, caller: caller) != nil,
-                      other.query.terms == (label.map { [$0] } ?? []),
-                      !other.query.conflictingDeviceRoles else { continue }
-                // Never reinterpret an unbound second qualifier as a
-                // device name just because a title was retained.
-                if otherRole == .origin, other.request.originClause.name == nil, !other.request.localDevice { continue }
-            } else if other.query.conflictingDeviceRoles || (!HomeListIntent.containsOnlyPredicates(rest) &&
-                         !(namedDraft && other.writing == .compose && other.query.exact)) { continue }
-            guard request.language.states == other.request.language.states,
+            guard label == nil || other.request.subject.label == label,
+                  other.query.deviceRole != nil || HomeListIntent.containsOnlyPredicates(rest) ||
+                      (namedDraft && other.writing == .compose && other.query.exact),
                   !phrase.contains(/\b(?:queued|failed|completed|running|from|on|origin|target)\b|排队|完成|失败|目标|发起|正在/) else { continue }
-            var base = other.query
-            base.focus = other.query.focus == .review ? .review : .progress
-            base.countOnly = query.countOnly || other.query.countOnly
-            if let label = request.subject.label { base.exact = true; base.terms = [label] }
-            guard base.exact || base.terms.isEmpty, !base.replyCheck, base.relation == nil else { continue }
-            return .init(role: role, base: base)
+            if let result = bounded(role, other) { return result }
         }
         return nil
     }

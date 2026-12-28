@@ -20,51 +20,9 @@ extension HomeTurnIntent {
         result.countOnly = query.countOnly
         return result
     }
-
-    /// Preview and apply the same edit to the same private question. A
-    /// turn index is sufficient to replay it on restart. Never store a
-    /// proposed alias as a grant or reuse the earlier list of results.
-    func replacingOrigin(with device: HomeOverviewQuery.Participant) -> HomeOverviewQuery? {
-        guard operation != .receipt, writing == .none, query.assignedTarget == nil,
-              query.focus == .progress, query.deviceRole == .origin,
-              case .named = query.participant, !request.earlierPopulation,
-              !request.groupsByOrigin, !request.language.refersToList,
-              !request.language.unsupportedFilter, !request.language.negatesStatus,
-              !request.asksForExternalProof, !request.originClause.blocked,
-              !request.subject.ambiguous, query.positions.isEmpty,
-              query.absolutePosition == nil, !query.currentPage else { return nil }
-        let body = request.language.text
-        guard !body.contains(/\b(?:projects?|areas?|yesterday|today|tomorrow|since|between|except|excluding|(?:last|this|next)\s+(?:day|week|month|year))\b|项目|领域|昨天|今天|明天|以来|[上下本这](?:一?周|个?月|星期)/),
-              request.hasBoundedOrigin else { return nil }
-        var selection = query
-        selection.participant = device
-        return selection
-    }
 }
 
 extension HomeListIntent {
-    /// Only a governed device noun or an explicit empty device slot can
-    /// be filled. An unaccounted word elsewhere may be a title or another
-    /// filter. Never offer to complete that question with a name alone.
-    fileprivate var hasBoundedOrigin: Bool {
-        var text = language.text
-        let prefix = /\b(?:from|(?:submitted|started|created|initiated|sent|launched)\s+(?:by|on|via))\s+/
-        if let start = text.firstMatch(of: prefix) {
-            let suffix = text[start.range.upperBound...]
-            let stop = suffix.firstMatch(of: /\s+(?:and|or|except|in|on|at|for|of|from|is|are|has|have|had|did|do|does|which|who|that|were|was|still|remain|failed|queued|running|completed)\b|[,;.!?]/)
-            let end = stop?.range.lowerBound ?? text.endIndex
-            guard !text[start.range.upperBound..<end].isEmpty else { return false }
-            text.replaceSubrange(start.range.lowerBound..<end, with: " ")
-        } else if let source = text.firstMatch(of: /(?:由|从|来自|发起(?:端|设备)(?:为|是))\s*[^、，,。；;!?！？]{1,64}?\s*(?:上?(?:发起|提交|创建|发出)的?|的|$)/) {
-            text.replaceSubrange(source.range, with: " ")
-        } else if let source = text.firstMatch(of: /发起(?:设备|端)的/) {
-            text.replaceSubrange(source.range, with: " ")
-        } else {
-            return sourceArgument != nil && !language.workspace
-        }
-        return Self.containsOnlyPredicates(text)
-    }
-
     /// Changing the predicate for one fixed origin is a new scan. A
     /// question about "those tasks" remains a subset and must intersect.
     var sameOriginStatus: WorkStatus? {

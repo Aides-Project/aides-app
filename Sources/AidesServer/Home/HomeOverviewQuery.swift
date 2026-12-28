@@ -496,10 +496,10 @@ struct HomeOverviewPage: Sendable {
     // Set only while scanning rows authorized for this caller, before a
     // coverage check omits the answered rows. Never echo a proposed alias.
     var verifiedOrigin: String?
-    var unresolvedDevice = false
-    var pendingOrigin: HomeOverviewAnchor?
-    var pendingLookup: Int?
-    var pendingSubset: HomeOverviewAnchor?
+    var devicePrompt: HomeDevicePrompt?
+    var unresolvedDevice: Bool { devicePrompt != nil }
+    var pendingOrigin: HomeOverviewAnchor? { devicePrompt?.anchor }
+    var pendingLookup: Int? { devicePrompt?.index }
     var priorPositions: [Int] = []
 
     init(_ focus: Focus, rows: [HomeOverviewRow] = []) {
@@ -767,9 +767,8 @@ extension ServerState {
             query.participant = selection
             guard let id = query.resolveDevice(in: self, caller: device) else { return .init(.choose) }
             var waiting = HomeOverviewPage(.choose)
-            waiting.unresolvedDevice = true
-            waiting.pendingOrigin = HomeOverviewAnchor(scope: scope, cursor: cursor,
-                awaitingRole: .init(turn: conversation.turns.count, id: id))
+            waiting.devicePrompt = .previous(.init(scope: scope, cursor: cursor,
+                awaitingRole: .init(turn: conversation.turns.count, id: id)))
             return waiting
         }
         let answering = awaitingDevice || (saved != nil && intent.deviceAnswerOnly &&
@@ -850,8 +849,7 @@ extension ServerState {
            intent.deviceAnswerOnly || intent.language.exceptionsOnly || intent.language.countOfSelection || intent.language.continuation {
             var waiting = HomeOverviewPage(.choose)
             waiting.deviceRole = .origin
-            waiting.unresolvedDevice = true
-            waiting.pendingOrigin = pending
+            waiting.devicePrompt = .previous(pending)
             return waiting
         }
         let selectedReply = turn.target == .single && turn.operation == .replies && !query.replyCheck
@@ -922,13 +920,13 @@ extension ServerState {
                 // “only exceptions”. Retain an anchor for a single device
                 // correction only if no other new predicate would be lost.
                 var waiting = HomeOverviewPage(.choose)
-                waiting.unresolvedDevice = true
+                waiting.devicePrompt = .restart
                 waiting.deviceRole = .origin
                 if !query.recent && intent.language.states.isEmpty && !intent.quoted &&
                    !intent.language.unsupportedFilter && askedCount?.count == nil && !intent.groupsByOrigin {
                     var savedFilter = cursor
                     savedFilter.exceptions = query.replyCheck || correction?.cursor.exceptions == true
-                    waiting.pendingOrigin = HomeOverviewAnchor(scope: scope, cursor: savedFilter)
+                    waiting.devicePrompt = .previous(.init(scope: scope, cursor: savedFilter))
                 }
                 return waiting
             }
@@ -1080,7 +1078,7 @@ extension ServerState {
         if query.statuses.count == 1 { page.status = query.statuses.first }
         let selected = query.resolveDevice(in: self, caller: device)
         if query.deviceRole != nil && selected == nil {
-            page.unresolvedDevice = true
+            page.devicePrompt = .restart
             if !rechecking, parent == nil, baseSearch == nil, bound == nil,
                let missing = homeMissingDevice(in: turn, caller: device) {
                 return missing.waiting(for: conversation.turns.count, in: self, caller: device)

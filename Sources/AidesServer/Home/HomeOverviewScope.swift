@@ -268,10 +268,15 @@ struct HomeOverviewCursor: Codable, Equatable, Sendable {
 extension HomeAgentLedger.Conversation {
     mutating func remember(_ page: HomeOverviewPage, question: String, independentText: Bool = false) {
         let index = value.turns.count
-        pendingOrigin = page.pendingOrigin
-        pendingLookup = page.pendingOrigin == nil ? page.pendingLookup : nil
-        pendingRestrictions = pendingLookup == nil ? nil : page.restrictions
-        pendingSubset = pendingLookup == nil ? nil : page.pendingSubset
+        pendingOrigin = page.devicePrompt?.anchor
+        pendingLookup = page.devicePrompt?.index
+        if case .lookup(_, _, let restrictions, let subset) = page.devicePrompt {
+            pendingRestrictions = restrictions
+            pendingSubset = subset
+        } else {
+            pendingRestrictions = nil
+            pendingSubset = nil
+        }
         if page.unresolvedDevice || page.issue == .uncertainFilter {
             overviewCursor = nil
             overviewScope = nil

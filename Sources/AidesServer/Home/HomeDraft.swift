@@ -113,13 +113,8 @@ extension HomeReplyPlan {
             return (chinese ? "我只能核实主页可见的任务状态，缺少各项结果的正文。请贴入要写进草稿的结果，或改为汇总任务状态。未生成或发送草稿。" :
                 "I can check task status in Home, but I don’t have the results to include. Paste those results or ask for a status summary. No draft was created or sent.", false)
         }
-        if let index = page.pendingLookup, index < conversation.turns.count {
-            if page.deviceRole == .target {
-                return (chinese ? "还没确认目标设备。请回复完整设备名，我会保留其余条件。" :
-                    "I couldn’t identify the target device. Reply with its full name to keep the other filters.", false)
-            }
-            return (chinese ? "还没确认发起设备。请回复完整设备名，我会保留其余条件。" :
-                "I couldn’t identify the origin device. Reply with its full name to keep the other filters.", false)
+        if let prompt = page.devicePrompt {
+            return (prompt.message(chinese: chinese, turn: conversation.turns.count), false)
         }
         if page.focus == .choose, page.issue == nil, !page.receiptOnly, !page.unresolvedDevice {
             return (clarification, false)
