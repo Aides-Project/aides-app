@@ -37,6 +37,35 @@ extension ServerState {
         return result
     }
 
+    // A short name is too weak to scan for throughout the conversation.
+    // Only consider a complete answer to a direct repeat or a question
+    // about the same field, and only in the last pair actually supplied.
+    private static func repeatsLabel(_ answer: String, question: String, user: String, reply: String) -> Bool {
+        guard answer.utf8.count <= 64, question.utf8.count <= 256, !isAcknowledgement(answer) else { return false }
+        let edges = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+        let value = answer.trimmingCharacters(in: edges)
+        let words = value.split(separator: " ")
+        guard (2...16).contains(value.count), (1...2).contains(words.count), words.allSatisfy({ $0.allSatisfy(\.isLetter) }),
+              !question.lowercased().contains(value.lowercased()), RecallPolicy.direct(question) == question else { return false }
+        func endsWithLabel(_ text: String) -> Bool {
+            let tail = text.suffix(64).trimmingCharacters(in: edges)
+            guard tail.hasSuffix(value) else { return false }
+            let prefix = tail.dropLast(value.count)
+            return value.unicodeScalars.allSatisfy(\.properties.isIdeographic) ||
+                prefix.last.map { !$0.isLetter || $0.unicodeScalars.first?.properties.isIdeographic == true } != false
+        }
+        let ask = question.trimmingCharacters(in: edges).lowercased()
+        if ask.wholeMatch(of: /(?:请)?(?:复述|重复)(?:一下|一遍)?|(?:please )?repeat(?: it| that)?/) != nil {
+            return endsWithLabel(user) || endsWithLabel(reply)
+        }
+        guard question.last == "?" || question.last == "？", user.utf8.count <= 512,
+              endsWithLabel(user), !user.contains(where: { "?？".contains($0) }),
+              RecallPolicy.direct(user) == user, !TaskContext.startsScope(question) else { return false }
+        var shared = [String]()
+        _ = HistoryQuery(ask).score(user, matches: &shared)
+        return shared.count >= 2
+    }
+
     // Only actual final input counts. A user who supplies the value afresh
     // is an independent source. Follow the nearest retained pair per value;
     // a copy of a copy is checked through that pair at replay time.
@@ -44,14 +73,17 @@ extension ServerState {
                                trace: inout ContextTrace) {
         guard var pin = context.requests[task] else { return }
         var pending = Self.copiedValues(answer)
-        guard !pending.isEmpty else { return }
-        pending.subtract(Self.copiedValues(question, matching: pending))
+        if !pending.isEmpty { pending.subtract(Self.copiedValues(question, matching: pending)) }
         var origins = [UUID]()
         for i in history.indices.dropFirst().reversed() where history[i].role == .assistant {
-            if pending.isEmpty { break }
+            if pending.isEmpty && i != history.count - 1 { break }
             let user = history[i-1], reply = history[i]
             guard user.role == .user, let id = reply.sourceMessageID, let parent = context.requests[id],
                   parent.origin == user.sourceMessageID, parent.scope.chatID == pin.scope.chatID else { continue }
+            if pending.isEmpty {
+                if Self.repeatsLabel(answer, question: question, user: user.text, reply: reply.text) { origins.append(id) }
+                break
+            }
             let count = pending.count
             pending.subtract(Self.copiedValues(user.text, matching: pending))
             if !pending.isEmpty { pending.subtract(Self.copiedValues(reply.text, matching: pending)) }
