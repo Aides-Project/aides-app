@@ -148,7 +148,14 @@ struct RecordRestriction: Equatable, Sendable {
         } else {
             // A source can precede the predicate too. A failed address
             // must not transfer its literal to a different available list.
-            if let match = lead.firstMatch(of: /\b(?:entry|record|item)s?\s+(?:in|from)\s+([^,.!?;\n]+)$/.ignoresCase()) {
+            if let prefix = lead.prefixMatch(of: /(?:in|from)\s+([^,;.!?\n]{1,120}),\s*/.ignoresCase()) {
+                let command = lead[prefix.range.upperBound...]
+                guard command.wholeMatch(of: /(?:please )?(?:find|read|check|show|look up)(?: only)?(?: the)?\s*/.ignoresCase()) != nil,
+                      !tail.contains(/\s+(?:in|from)\s+/.ignoresCase()) else { value = ""; return }
+                lists.removeAll { !Self.names($0, String(prefix.1)) }
+                addressed = true
+                lead = command
+            } else if let match = lead.firstMatch(of: /\b(?:entry|record|item)s?\s+(?:in|from)\s+([^,.!?;\n]+)$/.ignoresCase()) {
                 let label = match.1.trimmingCharacters(in: .whitespaces)
                 lists.removeAll { !Self.names($0, label) }
                 addressed = true
