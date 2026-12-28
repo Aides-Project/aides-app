@@ -112,6 +112,9 @@ struct ReadConditions: Sendable {
         let selectedIDs = Set(bindings.values.filter(\.explicit).map { $0.binding.id })
         let pinnedList = selectedList && selectedIDs.count == 1 &&
             operations.allSatisfy { !$0.explicit || Self.pagedList($0) }
+        let onlyList = !quoted && !stop && !conditional && page && selectedIDs.isEmpty &&
+            operations.count == 1 && Self.pagedList(operations[0]) &&
+            operations[0].effects == "read" && !operations[0].mutatingAction
         var allowed = Set<UUID>(), excludedIDs = Set<UUID>()
         let start = #"(?:(?<![\w-])|(?:[只仅请]|\#(negative)|^\s*)(?:查[看阅询]?|读取?|看|打开|访问))"#
         let end = #"(?:(?![\w-]|\s+\d)|(?=的?(?:前|最多|至多)?[零一二两三四五六七八九十百千万几0-9]+(?:行|条|笔|项记录)))"#
@@ -121,6 +124,13 @@ struct ReadConditions: Sendable {
                 (body.contains(/\bstop\b|停/) || (index + 1 < clauses.count &&
                     clauses[index + 1].0.wholeMatch(of: /\s*(?:(?:please )?stop|请?停[止下]?)\s*/) != nil))
             let excluded = body.range(of: noRead, options: .regularExpression) != nil
+            if onlyList, excluded, !labels.keys.contains(where: { body.contains($0) }),
+               body.range(of: #"^\s*\#(noRead)\s*(?:其他|其它|别的)(?:账户|账号|列表|清单)\s*$"#,
+                          options: .regularExpression) != nil {
+                // Excluding other accounts cannot identify this one. An
+                // independent positive clause is still required below.
+                continue
+            }
             let sizes = rowCeiling == nil ? [] : Self.pageCounts(body)
             let count = !sizes.isEmpty
             // A standalone upper bound may narrow an independent request.
@@ -152,6 +162,13 @@ struct ReadConditions: Sendable {
                 let token = quotations.contains(name) ? "\u{fffc}" : name
                 if body.contains(token) {
                     let literal = NSRegularExpression.escapedPattern(for: token)
+                    if onlyList, count, !excluded, let address = body.range(of: start + literal + end, options: .regularExpression),
+                       let size = sizes.first, size.0.upperBound <= address.lowerBound,
+                       body[address.upperBound...].contains(/^\s+[a-z]/),
+                       !body[address.upperBound...].contains(/^\s+(?:only|for|with|using|according to)\b/) {
+                        partial = true
+                        return false
+                    }
                     if pinnedList, !excluded, !stopping, !sources.contains(where: \.explicit) {
                         // A nominal purpose can share a title with a list. Set it
                         // aside only after a complete, independently named read.
@@ -176,7 +193,7 @@ struct ReadConditions: Sendable {
                     partial = true
                     return body.range(of: start + literal + end, options: .regularExpression) != nil
                 }
-                // A short form can only narrow an explicit choice or exclude a source.
+                // A short form normally requires an explicit choice.
                 guard let head = name.split(separator: " ").first, head.count >= 3,
                       head.allSatisfy({ $0.isASCII && $0.isLetter }),
                       let word = body.range(of: start + String(head) + #"(?:(?![\w-])|(?=的?前))"#, options: .regularExpression)
@@ -185,6 +202,22 @@ struct ReadConditions: Sendable {
                 aliases.insert(head)
                 guard heads[head]?.count == 1 else { return false }
                 let tail = body[word.upperBound...]
+                // One authorized local list, one exact short name, and one
+                // closed first-page request. Do not complete a longer name
+                // from its first word or turn a question into a read.
+                if onlyList, !excluded, sizes.count == 1, sizes[0].1 > 0,
+                   name.wholeMatch(of: /[a-z]+ [a-z]+/) != nil {
+                    var full = body
+                    let upper = word.upperBound
+                    full.replaceSubrange(body.index(upper, offsetBy: -head.count)..<upper, with: name)
+                    if Self.firstPageGoal(full, action: operations[0], method: nil, selected: false, returned: 0) == sizes[0].1 {
+                        return true
+                    }
+                    var command = body
+                    command.replaceSubrange(sizes[0].0, with: "#")
+                    return command.range(of: #"^\s*(?:please )?(?:read|inspect|check) \#(head) for (?:the )?first #\s*$"#,
+                                         options: .regularExpression) != nil
+                }
                 // Identify conflicting names too. The selected-ID check
                 // below always vetoes an unselected match, even on its own.
                 let pinned = pinnedList && sources.count == 1
