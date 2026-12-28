@@ -629,12 +629,22 @@ struct ChatHistory {
         return input.indices.compactMap { related.contains($0) ? input[$0].user : nil }
     }
 
+    private func canGroupReports(_ query: String) -> Bool {
+        query.utf8.count <= 2048 && UUID(uuidString: query) == nil &&
+            !(query.utf8.count == 10 && query.contains("-")) && !TaskContext.historical(query) &&
+            !TaskContext.recalls(query) && !TaskContext.dated(query)
+    }
+
+    func lowerPriorityEchoes(for question: String) -> Set<UUID> {
+        guard !previousUnavailable, uninterrupted.count > 1, question.utf8.count <= 2048 else { return [] }
+        let lower = noteEchoes(in: uninterrupted.suffix(TaskContext.limit), question: question)
+        return !lower.isEmpty && canGroupReports(question) ? lower : []
+    }
+
     private func redundant(for query: String) -> Set<UUID> {
         guard query.utf8.count <= 2048 else { return [] }
         let reports = repeatedReports(for: query)
-        guard !repetitions.isEmpty || !reports.isEmpty,
-              !TaskContext.historical(query), !TaskContext.recalls(query), !TaskContext.dated(query),
-              UUID(uuidString: query) == nil, !(query.utf8.count == 10 && query.contains("-")) else { return [] }
+        guard !repetitions.isEmpty || !reports.isEmpty, canGroupReports(query) else { return [] }
         return repetitions.union(reports)
     }
 
@@ -655,6 +665,7 @@ struct ChatHistory {
         // Count a repeated exchange once *before* computing term frequencies
         // and filling the eight available slots. Manual search is unchanged.
         let omitted = automatic ? redundant(for: query) : []
+        let secondary = automatic ? Set(lowerPriorityEchoes(for: query).compactMap { localPairs[$0]?.reply }) : []
         for i in earlier.indices {
             let message = earlier[i]
             if omitted.contains(message.id) { continue }
@@ -665,8 +676,14 @@ struct ChatHistory {
             if !exact, message.role == .assistant, i > 0, earlier[i - 1].role == .user,
                earlier[i - 1].text.trimmingCharacters(in: .whitespacesAndNewlines) ==
                 message.text.trimmingCharacters(in: .whitespacesAndNewlines) { continue }
-            for term in terms { documents[term, default: 0] += 1 }
-            hits.append((i, score, terms))
+            // Repeated asides are a fallback, not corroboration. Their
+            // accompanying user originals compete at their normal scores.
+            if !exact, secondary.contains(message.id) {
+                hits.append((i, 0, []))
+            } else {
+                for term in terms { documents[term, default: 0] += 1 }
+                hits.append((i, score, terms))
+            }
         }
         // Count an eligible message once. Ties should favor a distinctive
         // subject over the same output qualifier repeated in progress logs.

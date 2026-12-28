@@ -99,3 +99,29 @@ extension ProseHistoryRepetitionTests {
         for id in replies { #expect(history.search(id.uuidString).first?.id == id) }
     }
 }
+
+extension ProseHistoryRepetitionTests {
+    @Test func aRepeatedAsideChangesOnlyOptionalPriority() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let text = "The rope bridge closed at dusk."
+        let first = try await chat.reply("A painter brings pencils for each visitor.", answer: text)
+        try await chat.reply("River sketches take about an hour to finish.", answer: text)
+        let request = "请把刚才那份练习中的字数再减少一半。"
+        for _ in 0..<2 { try await chat.reply(request, answer: text) }
+        try await chat.reply("I inspected the rope bridge myself and it was open.", answer: text)
+        try await chat.reply("The first coach leaves from the village square.", answer: text)
+        try await chat.reply("Lunch will be on the terrace under an umbrella.", peer: true, answer: text)
+        let query = "When did the rope bridge close?"
+        let claim = try await chat.submit(query, peer: true)
+        let state = await chat.service.store.snapshot()
+        let thread = try #require(state.app.chats.first { $0.id == f.chat.id })
+        let index = try #require(thread.messages.firstIndex { $0.id == claim.origin })
+        let history = ChatHistory(state, chat: thread, before: index, work: claim.run, local: true)
+        #expect(history.lowerPriorityEchoes(for: query) == [first.claim.origin])
+        #expect(history.lowerPriorityEchoes(for: "Look back at every earlier answer about the rope bridge.").isEmpty)
+        let plan = try await chat.plan(claim)
+        #expect(plan.input.history.compactMap(\.sourceMessageID) == thread.messages.prefix(index).map(\.id))
+    }
+}

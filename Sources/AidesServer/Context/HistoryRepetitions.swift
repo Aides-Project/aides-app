@@ -36,6 +36,53 @@ extension ChatHistory {
         return RecallPolicy.direct(text) == text && !TaskContext.startsScope(text)
     }
 
+    /// Different notes remain distinct even when the assistant keeps
+    /// appending the same unsupported claim. This only affects trim order.
+    func noteEchoes(in turns: ArraySlice<[Message]>, question: String) -> Set<UUID> {
+        var seen = Set<String>(), repeated = Set<String>()
+        for pair in turns where pair[1].text.utf8.count <= 768 &&
+            pair[0].text.utf8.count > pair[1].text.utf8.count {
+            let answer = pair[1].text
+            if !seen.insert(answer).inserted { repeated.insert(answer) }
+        }
+        var candidates = [String: HistoryQuery]()
+        for text in repeated {
+            let report = HistoryQuery(text)
+            if report.searchTerms.count >= 2 || report.hasIdentifier { candidates[text] = report }
+        }
+        guard !candidates.isEmpty else { return [] }
+        let query = HistoryQuery(question)
+        var prior = [String: Int]()
+        var source: ReportSource?
+        var users = [String: Int]()
+        var lower = Set<UUID>()
+        for pair in turns where candidates[pair[1].text] != nil {
+            users[pair[0].text, default: 0] += 1
+        }
+        for i in turns.indices {
+            let user = turns[i][0], answer = turns[i][1]
+            let origin = localPairs[user.id]?.reportSource
+            if source != origin {
+                source = origin
+                prior.removeAll(keepingCapacity: true)
+            }
+            guard origin != nil, let report = candidates[answer.text] else { continue }
+            guard user.text.utf8.count > answer.text.utf8.count,
+                  users[user.text] == 1, !user.text.contains(where: { "?？".contains($0) }),
+                  query.score(user.text) == 0, report.score(user.text) == 0,
+                  !TaskContext.amendment(user.text), DecisionResponse(user.text) == nil else {
+                prior[answer.text] = nil
+                continue
+            }
+            if let previous = prior.updateValue(i, forKey: answer.text) {
+                let next = turns[previous + 1][0].text
+                guard DecisionResponse(next) == nil, !TaskContext.amendment(next), !TaskContext.hasChoice(next) else { continue }
+                lower.insert(turns[previous][0].id)
+            }
+        }
+        return lower
+    }
+
     /// An assistant may repeat an unsupported statement while answering
     /// several tangential questions. Keep the last complete pair, including
     /// the proposal a later user response might accept, refuse or correct.
