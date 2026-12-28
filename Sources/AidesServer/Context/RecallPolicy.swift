@@ -320,6 +320,11 @@ struct LookupIntent {
         let after = directive(String(text[last.upperBound...]))
         let heading = (grouped && (intro == "quote" || intro == "引文")) ||
             items.count == 2 && intro.wholeMatch(of:/(?:here are |the following )?two (?:requests|instructions|files|quotes)|(?:下面是|以下是?)?两(?:[条句](?:请求|指令|引文)|[个份]文件)是?/) != nil
+        // An attribution can introduce two quoted read requests. It is
+        // never itself an instruction, and cannot override an input limit.
+        let attributed = items.count == 2 && !supplied &&
+            (intro.wholeMatch(of:/(?:i have |here are |the following )?(?:these )?two (?:quoted )?(?:requests|instructions|lines|sentences)(?: from my notes)?/) != nil ||
+             intro.wholeMatch(of:/(?:我摘录了|以下是|下面是)?这?两(?:句话?|条(?:指令|请求|引文))(?:分别)?(?:是)?/) != nil)
         let numbered = intro.wholeMatch(of:/1|第[一1]条|first/) != nil && join.wholeMatch(of:/2|第[二2]条|second/) != nil
         guard !supplied || heading, numbered || join.isEmpty || join.wholeMatch(of:/和|与|、|and|or/) != nil else { return false }
         // The same single directive can introduce a colon-delimited list
@@ -328,7 +333,7 @@ struct LookupIntent {
         if after.isEmpty, before.hasSuffix(":") || before.hasSuffix("：") {
             choice = intro
         } else {
-            guard intro.isEmpty || heading || numbered else { return false }
+            guard intro.isEmpty || heading || numbered || attributed else { return false }
             choice = after
         }
         let target: String, needsCommand: Bool
@@ -340,6 +345,7 @@ struct LookupIntent {
             needsCommand = choice[verb].range(of:execute,options:.regularExpression) != nil
         } else { return false }
         guard target.wholeMatch(of:/(?:[前后](?:者|一[个句条项])|第[一二三123][个条项句份])(?:文件|文档|指令|请求|引文)?(?:即可)?|(?:(?:only|just) )?(?:the )?(?:first|second|third|former|latter)(?: (?:quoted )?(?:one|item|request|instruction|sentence|quote|file|document))?(?: only)?/) != nil else { return false }
+        if attributed, !heading, !needsCommand { return false }
         // Reading a quoted sentence is not consent to act on it.
         if !needsCommand, after.isEmpty || target.contains(/请求|指令|句|引文|request|instruction|sentence|quote/) { return false }
         let namesFile = target.contains(/文件|文档|\b(?:file|document)\b/)
