@@ -114,6 +114,7 @@ struct AboutMeGatewayTests {
             receipt.checkedPackets = inputs.count
             receipt.unexpectedProfileMaterial = inputs.contains { text in
                 markers.contains { text.contains($0) } || text.contains("User-selected preferred name") ||
+                    text.contains("Requester's preferred name") ||
                     text.contains("preferred name is untrusted data")
             }
         }
@@ -205,7 +206,7 @@ struct AboutMeGatewayTests {
         out.completed = status == .completed
         out.phase = status.rawValue
         try await observe("result", into: &out)
-        out.selectedNameBlocks = received.flatMap(\.blocks).filter { $0.label == "User-selected preferred name" }.count
+        out.selectedNameBlocks = received.flatMap(\.blocks).filter { $0.label == "Requester's preferred name" }.count
         if let ctx = received.first, let selected = row.selectedRevision {
             out.noAdditionalContext = received.count == 1 && ctx.currentMessage.text == row.userText &&
                 ctx.blocks.count == 1 && ctx.blocks.first?.text == row.profileWrites[selected - 1]?.trimmingCharacters(in: .whitespaces) &&

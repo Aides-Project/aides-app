@@ -14,7 +14,7 @@ struct AboutMeOutboundTests {
     private static let answer = "CrimsonLakeEcho"
     private static let zone = "Asia/Kolkata"
 
-    private func submitPrivateDraft(_ f: OperationFixture) async throws {
+    private func submitPrivateDraft(_ f: OperationFixture, task: String? = nil) async throws {
         let service = f.service
         let base = await service.store.snapshot()
         let id = try #require(base.workspaceID)
@@ -32,10 +32,39 @@ struct AboutMeOutboundTests {
             choice.preferredName = use
             return choice
         }
-        let input = NewMessage(text: "Draft my introduction " + Self.draft, modelID: route.modelID, approveCloud: false,
+        let input = NewMessage(text: task ?? ("Draft my introduction " + Self.draft), modelID: route.modelID, approveCloud: false,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
             toolkitMailAccountID: nil, selection: selected, expectedRoute: route, requestID: UUID())
         _ = try await service.message(in: f.chat.id, input: input, deviceID: f.peer, preferredNameRoute: true)
+    }
+
+    // Test the actual paired input, not the semantic quality of a generated answer.
+    // The same reference must stay attached to the requester across role reversals.
+    @Test(arguments: [
+        "请向霁禾介绍我自己，我负责核对场地。只介绍分工，不承诺完成时间。",
+        "帮霁禾给我写欢迎消息，按我的称呼叫我。她负责带我看场地。",
+        "代安澜给霁禾写便条，入口在东侧。不要提我。",
+        "这次我叫秋声。给霁禾介绍我，排练时间由她确认。",
+        "Write to Lee on my behalf. I can review the diagram if access is approved. Keep that condition.",
+        "Tell Lee I will send the seating plan on Thursday. Keep the stated commitment."
+    ])
+    func nameReferenceBelongsToTheRequester(_ task: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await submitPrivateDraft(f, task: task)
+        let claim = try #require(try await f.service.store.claimQueuedReply())
+        let state = await f.service.store.snapshot()
+        let input = try state.preferredNamePlan(claim, model: f.model).input
+        let block = try #require(input.blocks.first)
+        #expect(input.localOnly && input.blocks.count == 1 && input.preference == nil && input.history.isEmpty)
+        #expect(block.kind == .reference && block.citation == "P1" && block.text == Self.name)
+        #expect(block.label == "Requester's preferred name")
+        #expect(input.currentMessage.text == task)
+        #expect(!input.applicationInstructions.contains(Self.name) && !input.applicationInstructions.contains(task))
+        let rendered = try input.reviewableText()
+        #expect(rendered.contains(block.label) && rendered.hasSuffix(task))
+        #expect(rendered.components(separatedBy: Self.name).count == 2)
+        #expect(state.context.details?.settings.preferredName.value == Self.name)
     }
 
     private func draft(_ f: OperationFixture, withdraw: Bool) async throws {
