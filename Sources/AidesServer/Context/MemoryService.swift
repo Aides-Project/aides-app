@@ -282,7 +282,7 @@ extension ServerState {
                     if direct.value == user.text { result.insert(direct.id) }
                 } else if let quote = items.min(by: { $0.id.uuidString < $1.id.uuidString }),
                           items.allSatisfy({ $0.value == quote.value }),
-                          quote.value == user.text || RecallPolicy.direct(user.text).contains(quote.value) {
+                          LocalRefinement.completeDecision(quote.value, in: user.text) {
                     result.insert(quote.id)
                 }
             }

@@ -38,6 +38,17 @@ struct MemoryMaintenanceTests {
         #expect(notes.map(\.value) == (accepted ? [excerpt] : []))
         #expect(notes.allSatisfy { $0.status == .candidate && $0.source == sent.claim.origin })
         #expect(state.context.notes.count == (accepted ? 1 : 0))
+        if !accepted {
+            // A pending proposal written by an older host cannot bypass the
+            // same source-boundary check through an open approval screen.
+            state.suggestDecision(excerpt, from: pass.turn, direct: false)
+            var stale = try #require(state.context.notes.values.first)
+            #expect(state.memorySettings.notes.isEmpty)
+            stale.status = .confirmed
+            #expect(throws: (any Error).self) {
+                try state.editMemory(.init(state.memorySettings.revision, .save(stale)), device: f.peer)
+            }
+        }
     }
 
     @Test func skippedIdlePassesDoNotAccumulateOrReturnLate() async throws {
