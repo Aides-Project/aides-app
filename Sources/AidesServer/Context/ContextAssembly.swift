@@ -330,6 +330,7 @@ extension TurnSession {
         try dependencies.fit(fitted, trace: &trace)
         var plan = ContextPlan(purpose: purpose, input: fitted, trace: trace, dependencies: dependencies)
         if !lookup {
+            plan.fittedReads = fittedReads
             plan.verifiedIDs = verifiedIDs
             plan.unresolved = missingCount
         }

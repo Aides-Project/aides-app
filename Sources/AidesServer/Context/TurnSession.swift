@@ -102,6 +102,18 @@ struct ReadConditions: Sendable {
         (readOnly && action.mutatingAction) || scope?.contains(action.binding.id) == false
     }
 
+    // A checkpoint contains a digest, not the original arguments. Use
+    // the same predicate when reopening, replanning and handing off a reply.
+    func withdraws(_ read: VerifiedEvidence.Read, operations: [ComponentContextRead], checkPage: Bool) throws -> Bool {
+        guard read.operation == .read_operation, let target = read.target else { return false }
+        guard permitsSource(.read_operation, target), !needsCount else { return true }
+        guard checkPage, let limit = rowCeiling else { return false }
+        guard let action = operations.first(where: { $0.location == target }) else { return true }
+        guard Self.pagedList(action) else { return false }
+        let page = Lookup(op: .read_operation, handle: nil, query: nil, filter: nil, input: .object(["limit": .int(limit)]))
+        return try VerifiedEvidence.Read.key(page, target: target) != read.fingerprint
+    }
+
     // Only the built-in storage list has this known first-page contract.
     // No arbitrary tool parameter is inferred from a number in a prompt.
     mutating func restrictPage(_ text: String, operations: [ComponentContextRead]) {
@@ -400,19 +412,33 @@ struct TurnSession: Sendable {
         return current
     }
 
-    // Apply the same restriction before reopening an excerpt and before
-    // exposing a result already held in the active turn. Never replay or
-    // erase a committed action to answer a change of read scope.
+    // The result may have been fitted before a newly paired instruction.
+    // Keep only the read fingerprints and in-memory directory in the plan.
+    // Neither an approval nor a model handoff may grant a replacement read.
+    struct ReadScope: Sendable {
+        let sequence: Int
+        let operations: [ComponentContextRead]
+        let reads: [VerifiedEvidence.Read]
+
+        func validate(_ updates: SteeringSnapshot) throws {
+            for item in updates.entries where item.sequence > sequence {
+                let added = ReadConditions(item.direct, operations: operations)
+                if try reads.contains(where: { try added.withdraws($0, operations: operations, checkPage: true) }) {
+                    throw ApprovalExpired(StorageError("The approved sources or connection changed. Review your selection and send a new message."))
+                }
+            }
+        }
+    }
+
+    var fittedReads: ReadScope? {
+        let reads = checked.filter { $0.operation == .read_operation && !$0.points.isEmpty }
+        guard !reads.isEmpty else { return nil }
+        return ReadScope(sequence: request.steering.sequence, operations: catalog.operations, reads: reads)
+    }
+
     private func withdraws(_ read: Read) throws -> Bool {
-        guard read.operation == .read_operation, request.steering.sequence > 0,
-              let conditions, let target = read.target else { return false }
-        guard conditions.permitsSource(.read_operation, target), !conditions.needsCount else { return true }
-        guard narrowedPage, let limit = conditions.rowCeiling,
-              ReadConditions.pagedList(try catalog.operation(target)) else { return false }
-        // A checkpoint has a digest, not the original arguments. A changed
-        // ceiling permits reuse only with proof of an exact first page.
-        let page = Lookup(op: .read_operation, handle: nil, query: nil, filter: nil, input: .object(["limit": .int(limit)]))
-        return try Read.key(page, target: target) != read.fingerprint
+        guard request.steering.sequence > 0, let conditions else { return false }
+        return try conditions.withdraws(read, operations: catalog.operations, checkPage: narrowedPage)
     }
 
     private func beforeLookup(_ state: ServerState, verifyFiles: Bool = false) throws -> TurnAccess {

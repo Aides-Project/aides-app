@@ -103,6 +103,7 @@ struct ContextPlan: Sendable {
     var projectDraftsAllowed = false
     private(set) var steering = SteeringSnapshot()
     var sideQuestionID: UUID?
+    var fittedReads: TurnSession.ReadScope?
 
     /// Refit against the same optional removal order. The target, approved
     /// material, original user message and every accepted update are required.
@@ -111,6 +112,7 @@ struct ContextPlan: Sendable {
         guard purpose == .reply || purpose == .lookup, steering.sequence == 0 else {
             throw StorageError("Review the task and its model before continuing.")
         }
+        try fittedReads?.validate(updates)
         var plan = self
         plan.steering = updates
         let texts = updates.entries.map(\.text)
