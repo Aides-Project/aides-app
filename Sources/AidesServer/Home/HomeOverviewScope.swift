@@ -223,6 +223,14 @@ extension HomeAgentItem {
 struct HomeOverviewAnchor: Codable, Equatable, Sendable {
     let scope: HomeOverviewScope
     let cursor: HomeOverviewCursor
+    // A role alone can complete an already named, still paired device.
+    // Retain no name or new task data. Recheck both the typed label in
+    // the user's original turn and the device identity after reconnect.
+    struct Device: Codable, Equatable, Sendable {
+        let turn: Int
+        let id: UUID
+    }
+    var awaitingRole: Device?
 }
 
 /// Final restrictions of the search, not a history of partially parsed

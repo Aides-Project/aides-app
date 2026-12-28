@@ -229,6 +229,52 @@ extension HomeScopeUpdateTests {
         #expect(missing.contains("哪项任务") && !missing.contains("哪批"))
     }
 
+    @Test func oneRoleAfterRestartResolvesTheVerifiedDeviceAndKeepsTheFilter() async throws {
+        for (answer, title) in [("Origin", "Peer check"), ("目标设备", "Host check")] {
+            let story = """
+            {"id":"role","fixture":"tasks","tasks":[
+              {"id":"a","title":"Host check","device":"owner","target":"peer"},
+              {"id":"b","title":"Peer check","device":"peer","target":"owner"},
+              {"id":"c","title":"Other","device":"peer","status":"failed"}],"events":[
+              {"op":"ask","conversation":"q","text":"List queued tasks","inspectPlan":true},
+              {"op":"ask","conversation":"q","text":"I am referring to MacBook","inspectPlan":true},
+              {"op":"restart"},
+              {"op":"ask","conversation":"q","text":"\(answer)","inspectPlan":true},
+              {"op":"ask","conversation":"q","text":"How many in total?","inspectPlan":true}
+            ]}
+            """
+            let steps = try await HomeReplay.run(Data(story.utf8)).steps
+            #expect(steps[1].plan?.pendingDevice == true && steps[1].plan?.clarification == .roleUnresolved)
+            #expect(steps[3].plan?.totalMatches == 1 && steps[3].plan?.permitsGeneration == false)
+            #expect(steps[3].snapshot?.conversations.first?.turns.last?.answer.contains(title) == true)
+            #expect(steps[4].plan?.totalMatches == 1)
+        }
+    }
+
+    @Test func aMissingDeviceIsRecheckedAfterAnUpdateAndCanCarryANewState() async throws {
+        let story = """
+        {"id":"state","fixture":"tasks","tasks":[
+          {"id":"a","title":"One","device":"peer"},{"id":"b","title":"Two","device":"owner"},
+          {"id":"c","title":"Three","device":"peer","status":"failed"}],"events":[
+          {"op":"ask","conversation":"q","text":"只查发起设备的排队任务","language":"zh","inspectPlan":true},
+          {"op":"cancelTask","task":"a","device":"owner"},
+          {"op":"ask","conversation":"q","text":"MacBook","language":"zh","inspectPlan":true},
+          {"op":"restart"},
+          {"op":"ask","conversation":"q","text":"Same device, failed instead.","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"How many in total?","inspectPlan":true},
+          {"op":"ask","conversation":"z","text":"Queued tasks from my laptop last week","inspectPlan":true},
+          {"op":"ask","conversation":"z","text":"MacBook","inspectPlan":true}
+        ]}
+        """
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        #expect(steps[0].plan?.pendingDevice == true && steps[0].plan?.shown == 0)
+        #expect(steps[1].status == 200 && steps[2].plan?.totalMatches == 0)
+        #expect(steps[4].snapshot?.conversations.first?.turns.last?.answer.contains("Three") == true)
+        #expect(steps[5].plan?.totalMatches == 1)
+        #expect(steps[6].plan?.pendingDevice == false && steps[7].plan?.totalMatches == nil)
+        #expect(steps[7].plan?.permitsGeneration == false)
+    }
+
     @Test func aShortOriginCanRefineOnlyAnEstablishedSelection() async throws {
         let story = """
         {"id":"origin","fixture":"tasks","tasks":[

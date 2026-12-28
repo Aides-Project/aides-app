@@ -74,6 +74,10 @@ extension HomeOverviewPage {
                 : "The local model is unavailable. I can still check task progress, recent replies and decisions waiting for you."]
         }
         if unresolvedDevice {
+            if pendingOrigin?.awaitingRole != nil {
+                return [zh ? "你指发起端还是目标设备？只需回复“发起端”或“目标设备”。" :
+                    "Did you submit the tasks from that device or assign them to it? Reply “origin” or “target”."]
+            }
             if pendingLookup != nil && status == .queued {
                 return [zh ? "这些排队任务从哪台设备发起？只需回复完整设备名。" :
                     "Which device did you submit the queued tasks from? Just reply with its full name."]

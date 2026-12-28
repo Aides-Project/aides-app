@@ -419,7 +419,8 @@ extension ServerState {
 
     func originalHomeSearch(_ cursor: HomeOverviewCursor, in conversation: HomeAgentConversation, device: UUID) -> HomeOverviewQuery? {
         guard conversation.turns.indices.contains(cursor.search) else { return nil }
-        var base = homeTurn(conversation.turns[cursor.search].question, initial: cursor.search == 0).query
+        let initial = homeTurn(conversation.turns[cursor.search].question, initial: cursor.search == 0)
+        var base = initial.query
         guard base.focus == .review || base.focus == .progress else { return nil }
         guard let restrictions = cursor.restrictions else {
             // A legacy cursor with successive amendments might have lost
@@ -432,14 +433,21 @@ extension ServerState {
             let amendment = conversation.turns[index].question
             let turn = homeTurn(amendment, initial: false)
             let answer = homeDeviceAnswer(turn.request, caller: device)
-            if let supplied = answer,
-               let amended = HomeOverviewQuery.completing(conversation.turns[cursor.search].question,
-                                                          initial: cursor.search == 0, with: supplied) {
+            if let answer, turn.request.topicClarification != nil, let role = restrictions.role {
+                guard role == .origin || role == .target else { return nil }
+                base.deviceRole = role
+                base.participant = answer
+            } else if let supplied = answer, let amended = initial.replacingOrigin(with: supplied) {
                 base = amended
             } else if let amended = narrowingHomeSearch(base, by: amendment, device: device,
                                                          answer: answer, parsed: turn) {
                 base = amended
             } else { return nil }
+        }
+        if let index = cursor.statusFilter, conversation.turns.indices.contains(index),
+           let replacement = HomeListIntent(conversation.turns[index].question).sameOriginStatus {
+            guard base.deviceRole == .origin, !base.exact else { return nil }
+            base.statuses = [replacement]
         }
         let states = Set(restrictions.states)
         guard base.statuses.isEmpty || !states.isEmpty && states.isSubset(of: base.statuses),
@@ -672,35 +680,5 @@ enum HomeCoverageIntent {
         if language.workspace && (!group || any("workspace") || contains("工作区")) { return nil }
         guard intent.replyStates.count <= 1 else { return .clarify }
         return .replies
-    }
-}
-
-extension HomeOverviewQuery {
-    /// Keep the parsed title, time, status and operation. Only an isolated
-    /// origin slot can be replaced; no selector can be promoted into a
-    /// previously verified scope. Unknown time or project clauses stay closed.
-    func hasIsolatedOrigin(_ intent: HomeListIntent) -> Bool {
-        guard focus == .progress, deviceRole == .origin, case .named(let name) = participant,
-              !name.isEmpty, !intent.language.unsupportedFilter, !intent.earlierPopulation,
-              !intent.language.refersToList, !intent.asksForExternalProof, !intent.groupsByOrigin,
-              HomeWriting(question: intent.subject.body) == .none else { return false }
-        let body = intent.language.text
-        guard !body.contains(/\b(?:projects?|areas?|yesterday|today|since|between|except|excluding)\b|项目|领域|昨天|今天|以来/) else { return false }
-        if intent.sourceArgument == name { return true }
-        // The whole unresolved name must be a contiguous argument of the
-        // origin preposition, not the concatenated residue of other clauses.
-        for match in body.matches(of: /\bfrom\s+|(?:来自|从|由)\s*/) {
-            let suffix = body[match.range.upperBound...]
-            if suffix.hasPrefix(name) { return true }
-        }
-        return false
-    }
-
-    static func completing(_ question: String, initial: Bool, with device: Participant) -> Self? {
-        let intent = HomeListIntent(question)
-        var query = Self(question, initial: initial, parsed: intent)
-        guard query.hasIsolatedOrigin(intent) else { return nil }
-        query.participant = device
-        return query
     }
 }

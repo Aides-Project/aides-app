@@ -133,6 +133,7 @@ enum HomeReplay {
         // matches or device aliases, including for unsuccessful queries.
         private static func diagnostic(_ reply: HomeReplyPlan, query: HomeOverviewQuery, anchor: Anchor) -> Clarification? {
             let page = reply.page
+            if page.pendingOrigin?.awaitingRole != nil { return .roleUnresolved }
             if page.unresolvedDevice { return .deviceNotMatched }
             switch page.issue {
             case .changed: return .scopeChanged

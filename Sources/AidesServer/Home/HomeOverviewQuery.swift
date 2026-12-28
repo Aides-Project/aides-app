@@ -518,6 +518,22 @@ extension ServerState {
                 return detail
             }
         }
+        let newTopic = HomeReplyHistory.freshTopic(question)
+        let record = newTopic ? nil : homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }
+        let saved = record?.overviewCursor
+        let awaitingDevice = record?.pendingLookup != nil || record?.pendingOrigin != nil
+        let fixedOrigin = turn.writing == .none && turn.operation == .progress ? intent.sameOriginStatus : nil
+        let roleAnswer = record?.pendingOrigin?.awaitingRole == nil ? nil : intent.suppliedRole
+        if fixedOrigin != nil || roleAnswer != nil { query.focus = .progress }
+        // A device may itself have a name that looks like a task state.
+        // Accept the complete name as an answer only to a pending device
+        // prompt. An unrelated prompt does not start a new search.
+        let directDevice = !newTopic && (awaitingDevice || intent.deviceAnswerOnly)
+            ? homeDeviceAnswer(intent, caller: device) : nil
+        if awaitingDevice && directDevice != nil { query.focus = .general }
+        if !awaitingDevice && directDevice != nil && query.focus == .general && saved == nil {
+            return .init(.choose)
+        }
         // A coverage check changes what to report, not which subjects
         // are permitted. Never upgrade a failed parse to the prior list.
         if query.focus == .choose {
@@ -533,29 +549,34 @@ extension ServerState {
         var baseSearch: Int?
         var addedFilter: Int?
         var statusFilter: Int?
-        let newTopic = HomeReplyHistory.freshTopic(question)
         if newTopic && (query.focus == .detail || query.focus == .more) { return .init(.choose) }
-        let record = newTopic ? nil : homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }
         resolveHomeChoice(&query, intent: intent, record: record, conversation: conversation, device: device, now: now)
         if query.focus == .choose { return .init(.choose) }
-        let saved = record?.overviewCursor
-        let awaitingDevice = record?.pendingLookup != nil || record?.pendingOrigin != nil
         // An alias alone cannot distinguish the initiator from the
         // execution target. Preserve the cursor, but expose no rows until
         // a following message supplies the role and the search is rechecked.
-        if saved != nil, !awaitingDevice, query.focus == .general,
-           intent.topicClarification != nil, homeDeviceAnswer(intent, caller: device) != nil {
-            return .init(.choose)
+        if !newTopic, !awaitingDevice, query.focus == .general, intent.topicClarification != nil {
+            guard let cursor = saved, let scope = record?.overviewScope,
+                  let selection = homeDeviceAnswer(intent, caller: device),
+                  let source = originalHomeSearch(cursor, in: conversation, device: device),
+                  source.focus == .progress, !source.replyCheck, !cursor.exceptions else { return .init(.choose) }
+            query.participant = selection
+            guard let id = query.resolveDevice(in: self, caller: device) else { return .init(.choose) }
+            var waiting = HomeOverviewPage(.choose)
+            waiting.unresolvedDevice = true
+            waiting.pendingOrigin = HomeOverviewAnchor(scope: scope, cursor: cursor,
+                awaitingRole: .init(turn: conversation.turns.count, id: id))
+            return waiting
         }
         let answering = awaitingDevice || (saved != nil && intent.deviceAnswerOnly &&
             (query.focus == .general || intent.originCorrection != nil))
-        let supplied = answering ? homeDeviceAnswer(intent, caller: device) : nil
+        let supplied = answering ? directDevice : nil
         if let lookup = record?.pendingLookup,
            supplied != nil || intent.deviceAnswerOnly || intent.language.exceptionsOnly ||
            intent.language.continuation || intent.language.countOfSelection && !intent.language.workspace {
             guard let supplied, conversation.turns.indices.contains(lookup),
-                  let completed = HomeOverviewQuery.completing(conversation.turns[lookup].question,
-                                                               initial: lookup == 0, with: supplied) else {
+                  let completed = homeTurn(conversation.turns[lookup].question, initial: lookup == 0)
+                    .replacingOrigin(with: supplied) else {
                 var waiting = HomeOverviewPage(.choose)
                 waiting.unresolvedDevice = true
                 waiting.deviceRole = .origin
@@ -566,10 +587,38 @@ extension ServerState {
             baseSearch = lookup
             addedFilter = conversation.turns.count
         }
+        if let fixedOrigin {
+            guard baseSearch == nil, !awaitingDevice, let cursor = saved,
+                  let source = originalHomeSearch(cursor, in: conversation, device: device),
+                  source.focus == .progress, !source.exact, source.deviceRole == .origin,
+                  !cursor.exceptions, !source.replyCheck else { return .init(.choose) }
+            query = source
+            query.statuses = [fixedOrigin]
+            query.countOnly = turn.query.countOnly
+            baseSearch = cursor.search
+            addedFilter = cursor.originFilter
+            statusFilter = conversation.turns.count
+        }
+        if let roleAnswer, let pending = record?.pendingOrigin, let selected = pending.awaitingRole {
+            let cursor = pending.cursor
+            guard conversation.turns.indices.contains(selected.turn),
+                  let source = originalHomeSearch(cursor, in: conversation, device: device),
+                  source.focus == .progress, !source.replyCheck,
+                  let name = homeDeviceAnswer(HomeListIntent(conversation.turns[selected.turn].question), caller: device) else {
+                return .init(.choose)
+            }
+            query = source
+            query.deviceRole = roleAnswer
+            query.participant = name
+            guard query.resolveDevice(in: self, caller: device) == selected.id else { return .init(.choose) }
+            baseSearch = cursor.search
+            addedFilter = selected.turn
+            statusFilter = cursor.statusFilter
+        }
         let replacesOrigin = supplied != nil || intent.originCorrection != nil || intent.amendsOrigin ||
             (query.deviceRole == .origin && intent.language.priorReplyGroup)
-        let correction = replacesOrigin ? record?.pendingOrigin : nil
-        if let pending = record?.pendingOrigin, correction == nil,
+        let correction = replacesOrigin && roleAnswer == nil ? record?.pendingOrigin : nil
+        if let pending = record?.pendingOrigin, correction == nil, roleAnswer == nil,
            intent.deviceAnswerOnly || intent.language.exceptionsOnly || intent.language.countOfSelection || intent.language.continuation {
             var waiting = HomeOverviewPage(.choose)
             waiting.deviceRole = .origin
@@ -664,7 +713,7 @@ extension ServerState {
             baseSearch = cursor.search
             addedFilter = cursor.originFilter
             statusFilter = conversation.turns.count
-        } else if coverage == nil && !explicitRole && query.deviceRole == nil && query.positions.isEmpty && query.absolutePosition == nil,
+        } else if baseSearch == nil && coverage == nil && !explicitRole && query.deviceRole == nil && query.positions.isEmpty && query.absolutePosition == nil,
                   !query.replyCheck && !query.retryAdvice && !query.currentPage && !query.compare,
                   !(query.countOnly && intent.language.asksForTotal),
                   query.focus == .general || query.focus == .detail || query.focus == .progress,
@@ -790,7 +839,7 @@ extension ServerState {
         let selected = query.resolveDevice(in: self, caller: device)
         if query.deviceRole != nil && selected == nil {
             page.unresolvedDevice = true
-            if !rechecking, parent == nil, baseSearch == nil, query.hasIsolatedOrigin(intent) {
+            if !rechecking, parent == nil, baseSearch == nil, turn.replacingOrigin(with: .caller) != nil {
                 page.pendingLookup = conversation.turns.count
             }
             return page
