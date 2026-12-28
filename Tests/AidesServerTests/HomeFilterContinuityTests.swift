@@ -498,6 +498,9 @@ struct HomeRoleIntersectionTests {
         let message = try #require(steps[5].snapshot?.conversations.first?.turns.last?.answer.lowercased())
         #expect(message.contains(zh ? "发起" : "origin") && message.contains(zh ? "目标" : "target"))
         try members(steps, 3, [0], change)
+        let pending = try await grid([first, unsure, "", "How many in total?"], peer: zh)
+        let count = try #require(pending[7].plan)
+        #expect(count.totalMatches == nil && count.shown == 0 && !count.permitsGeneration)
     }
 
     @Test func choosingARoleCannotReauthorizeTheSuppliedDevice() async throws {
