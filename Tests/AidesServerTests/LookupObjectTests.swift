@@ -143,6 +143,20 @@ extension AgentScaleTests {
         try await checkObject(ask, ["Sea table", second], pick, false, perPackage: count)
     }
 
+    @Test(arguments: ["Sea table", "Sky table"])
+    func joinedListRejectsDuplicateTitles(_ duplicate: String) async throws {
+        try await checkObject("Read at most two rows from Sea table but do not open Sky table.",
+                              ["Sea table", "Sky table", duplicate], true, false)
+    }
+
+    enum OtherList: Sendable { case visible, manual, revoked, sameDataset }
+
+    @Test(arguments: [OtherList.manual, .revoked, .sameDataset])
+    func joinedListNeedsDistinctEligibleSources(_ other: OtherList) async throws {
+        try await checkObject("Read at most two rows from Sea table but do not open Sky table.",
+                              ["Sea table", "Sky table"], true, false, other: other)
+    }
+
     @Test func listStopIsNotARequestEvenWithoutAPicker() async throws {
         try await checkObject("Stop if you would read two records from Coral log.",
                               ["Coral log", "Pine log"], false, false)
@@ -154,10 +168,11 @@ extension AgentScaleTests {
     }
 
     private func checkObject(_ ask: String, _ names: [String], _ select: Bool, _ permitted: Bool,
-                             testCeiling: Bool = false, singleGrant: Bool = false, perPackage: Int = 1) async throws {
+                             testCeiling: Bool = false, singleGrant: Bool = false, perPackage: Int = 1,
+                             other: OtherList = .visible) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        try await install(2, enabled: 2, perPackage: perPackage, on: f, paged: true)
+        try await install(names.count, enabled: names.count, perPackage: perPackage, on: f, paged: true)
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
         let ids = try await store.update { state in
@@ -172,14 +187,28 @@ extension AgentScaleTests {
                 state.components.datasets[dataset]?.records["rows"] = (1...3).map {
                     .object(["id": .string("group-\(i)-\($0)")])
                 }
+                if i == 1 {
+                    switch other {
+                    case .visible: break
+                    case .manual:
+                        let index = try #require(state.bindings?.firstIndex { $0.id == binding.id })
+                        state.bindings?[index].manual = true
+                    case .revoked:
+                        config["operations"] = .array([])
+                        state.components.settings[binding.id] = .object(config)
+                    case .sameDataset:
+                        config["dataset"] = state.components.settings[ids[0]]?["dataset"]
+                        state.components.settings[binding.id] = .object(config)
+                    }
+                }
                 ids.append(binding.id)
             }
             state.revise()
             return ids
         }
         if singleGrant {
-            try await chat.reply("Coral log used code WG89.", answer: "Noted.")
-            let note = ContextNote(scope: .chat(f.chat.id), topic: "Coral log", value: "Coral log belongs to CS19.")
+            try await chat.reply(names[0] + " used code WG89.", answer: "Noted.")
+            let note = ContextNote(scope: .chat(f.chat.id), topic: names[0], value: names[0] + " belongs to CS19.")
             try await store.update { state in
                 try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
                 state.app.settings.preference = "Always include FZ76."
