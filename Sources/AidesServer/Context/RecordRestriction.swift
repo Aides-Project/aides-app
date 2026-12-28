@@ -1,0 +1,109 @@
+import AidesCore
+import Foundation
+
+/// A literal row constraint for storage.list only. It cannot select a
+/// connector, enable lookup, map business synonyms or grant another read.
+struct RecordRestriction: Equatable, Sendable {
+    private enum Kind: String { case title, identifier, order }
+    private var kind = Kind.title
+    private let value: String
+    var singleID: Bool { kind == .identifier && resolved }
+    var ordered: Bool { kind == .order && resolved }
+    private(set) var target: SourceLocation?
+
+    init?(_ raw: String, direct: String, operations: [ComponentContextRead]) {
+        var lists = operations.filter(ReadConditions.pagedList)
+        guard !lists.isEmpty else { return nil }
+        if operations.contains(where: \.explicit) { lists.removeAll { !$0.explicit } }
+        // Only a complete instruction can pair an ID with an exclusion
+        // of other records. An ID in an example cannot activate a read.
+        let identifier = /\b(?:record|entry|item) id\s+|(?:查[看询]?|读取?)(?:一下)?编号\s*/.ignoresCase()
+        if direct.contains(identifier) {
+            kind = .identifier
+            let body = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard raw.utf8.count <= 2048, raw == direct else { value = ""; return }
+            let name: String
+            if let zh = body.wholeMatch(of: /在\s*(?:[\p{L}\p{N} _-]{1,64}的\s*)?([\p{L}\p{N} _-]{1,80}?)\s*[里中]\s*[只仅]?(?:查[看询]?|读取?)(?:一下)?编号\s*([a-zA-Z0-9_-]{1,120})(?:[，,]\s*(?:不要|别)读(?:别的|其他记录))?[。！]?/) {
+                name = String(zh.1)
+                value = String(zh.2)
+            } else if let en = body.wholeMatch(of: /(?:please )?(?:check|read|show|find) (?:only )?(?:the )?(?:record|entry|item) ID ([a-zA-Z0-9_-]{1,120}) (?:in|from) ([\p{L}\p{N} _-]{1,80})[.!]?/.ignoresCase()) {
+                value = String(en.1)
+                name = String(en.2)
+            } else { value = ""; return }
+            lists.removeAll { !$0.hasListName(name.trimmingCharacters(in: .whitespaces)) }
+            if lists.count == 1, let op = lists.first, op.effects == "read", !op.mutatingAction,
+               op.descriptor["input"]?["properties"]?["ids"]?["type"] == .string("array") {
+                target = op.location
+            }
+            return
+        }
+        let header = /\b(?:entry|record|item) (?:titled|with (?:the )?title)\s*|标题(?:为|是)\s*/.ignoresCase()
+        let order = /\bby (ascending|descending) ID\b/.ignoresCase()
+        if let direction = direct.firstMatch(of: order) {
+            kind = .order
+            guard direct == raw, direct.utf8.count <= 2048, !direct.contains(header),
+                  direct.matches(of: order).count == 1,
+                  ReadConditions.pageCounts(direct.lowercased()).count == 1,
+                  lists.count == 1, let op = lists.first else { value = ""; return }
+            value = String(direction.1).lowercased()
+            let props = op.descriptor["input"]?["properties"]
+            if props?["sort"]?["type"] == .string("string"),
+               props?["descending"]?["type"] == .string("boolean") {
+                target = op.location
+            }
+            return
+        }
+        guard direct.contains(header) else { return nil }
+        let markers = raw.matches(of: header)
+        guard markers.count == 1, let marker = markers.first else { value = ""; return }
+        var tail = raw[marker.range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        if let last = tail.last, ".。!?！？".contains(last) { tail.removeLast() }
+        if marker.output.hasPrefix("标题") {
+            let lead = raw[..<marker.range.lowerBound]
+            if let location = lead.firstMatch(of: /在\s*([^。，、；\n]{1,80}?)\s*[里中]\s*(?:查找|查[看阅询]?|读取?)\s*$/) {
+                let label = location.1.trimmingCharacters(in: .whitespaces)
+                lists = lists.filter { $0.hasListName(label) }
+            }
+            if let end = tail.firstMatch(of: /\s*的(?:记录|条目)$/) { tail.removeSubrange(end.range) }
+        } else {
+            // A missing source must not turn the remainder into part of
+            // a title on whichever other list happened to be available.
+            if let separator = tail.firstMatch(of: /\s+(?:in|from)\s+/.ignoresCase()) {
+                let suffix = tail[separator.range.upperBound...].lowercased()
+                lists = lists.filter { op in
+                    if op.hasListName(suffix) { return true }
+                    guard let place = suffix.range(of: " in ", options: .backwards) else { return false }
+                    return op.hasListName(String(suffix[..<place.lowerBound]))
+                }
+                tail = String(tail[..<separator.range.lowerBound])
+            }
+        }
+        if lists.count == 1 { target = lists.first?.location }
+        if let quote = tail.wholeMatch(of: /(?:“([^”]+)”|"([^"]+)"|「([^」]+)」)/) {
+            tail = String(quote.1 ?? quote.2 ?? quote.3 ?? "")
+        }
+        // A compound, partial or ambiguous title must never become
+        // an unfiltered read. Keep the literal's original case.
+        value = tail.wholeMatch(of: /[\p{L}\p{N} _-]{1,120}/) == nil ? "" : tail
+    }
+
+    var resolved: Bool { !value.isEmpty && target != nil }
+
+    func matches(_ input: CJ?) -> Bool {
+        guard resolved else { return false }
+        if singleID { return input?["ids"] == .array([.string(value)]) }
+        if ordered {
+            return input?.objectValue?.keys.allSatisfy({ ["sort","descending","limit","offset","fields"].contains($0) }) == true &&
+                input?["sort"] == .string("id") &&
+                (input?["descending"] ?? .bool(false)) == .bool(value == "descending")
+        }
+        if input?["filter"]?["title"] == .string(value) { return true }
+        return input?["where"]?.arrayValue?.contains {
+            $0["field"] == .string("title") && $0["op"] == .string("eq") && $0["value"] == .string(value)
+        } == true
+    }
+
+    func proof(for key: String) throws -> String {
+        try TaskBasis.fingerprint(kind == .title ? [key, value] : [key, kind.rawValue, value])
+    }
+}

@@ -26,7 +26,7 @@ struct VerifiedEvidence: Codable, Sendable {
         let outcome: Outcome
         let points: [Point]
         var automatic = false
-        // An optional digest binds an exact-title predicate to this
+        // The legacy key also binds exact ID and order predicates to this
         // request. Old broad results cannot satisfy a narrowed request.
         var titleRestriction: String?
 

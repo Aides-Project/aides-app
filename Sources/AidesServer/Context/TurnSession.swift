@@ -31,7 +31,7 @@ struct ReadConditions: Sendable {
     private(set) var restatedPage = false
     private(set) var excludedLabel: String?
     var methodPages = MethodPages()
-    private(set) var recordTitle: RecordTitle?
+    private(set) var recordRestriction: RecordRestriction?
     var needsCount: Bool {
         rowCeiling == 0 || (rowCeiling == nil && methodPages.requiresChoice && methodPages.selected == nil)
     }
@@ -48,10 +48,10 @@ struct ReadConditions: Sendable {
         let negative = #"(?:\b(?:do not|don['’]t|never|without)\s+|(?:不要|禁止|请勿|别|不得|不准|不)(?:再|去|实际)?)"#
         let noRead = negative + #"(?:\b(?:open|read|check|access|fetch|inspect)(?:ing)?\b|查[看阅询]?|读取?|打开|访问)"#
         forbidden = matches(#"\bno tools?\b"#) || matches(negative + #"(?:run\b|execute\b|(?:use|call|invoke|using|calling)\s+(?:(?:any|the)\s+)?tools?\b|执行|运行|(?:使用|调用)(?:任何)?工具)"#)
-        recordTitle = RecordTitle(raw, direct: text, operations: operations)
-        if recordTitle?.resolved == false { forbidden = true }
+        recordRestriction = RecordRestriction(raw, direct: text, operations: operations)
+        if recordRestriction?.resolved == false { forbidden = true }
         defer {
-            if let named = recordTitle?.target {
+            if let named = recordRestriction?.target {
                 scope = scope?.intersection([named.id]) ?? [named.id]
                 if scope?.isEmpty == true { forbidden = true }
             }
@@ -87,9 +87,12 @@ struct ReadConditions: Sendable {
         if method && TaskContext.recalls(text) { prior = true }
 
         restrictPage(text, operations: operations)
+        // An exact record command already resolved the only named list and
+        // its predicate. The deferred scope intersection still applies.
+        if recordRestriction?.singleID == true { return }
         if rowCeiling != nil, text == raw, raw.utf8.count <= 2048, !conditional, !prior, !matches(noRead),
            !matches(#"\b(?:first|if|unless|until)\b|前[0-9一二三四五六七八九十两]|若|如果"#),
-           recordTitle == nil, operations.filter(Self.pagedList).count == 1 {
+           recordRestriction == nil, operations.filter(Self.pagedList).count == 1 {
             let direct = text.lowercased()
             let sizes = Self.pageCounts(direct)
             if sizes.count == 1, let count = sizes.first, count.1 > 0 {
@@ -243,6 +246,8 @@ struct ReadConditions: Sendable {
                     if onlyList, count, !excluded, let address = body.range(of: start + literal + end, options: .regularExpression),
                        let size = sizes.first, size.0.upperBound <= address.lowerBound,
                        body[address.upperBound...].contains(/^\s+[a-z]/),
+                       !(recordRestriction?.ordered == true &&
+                         body[address.upperBound...].wholeMatch(of: /\s+by (?:ascending|descending) id\s*/) != nil),
                        !body[address.upperBound...].contains(/^\s+(?:only|for|with|using|according to)\b/) {
                         partial = true
                         return false
@@ -495,7 +500,7 @@ struct ReadConditions: Sendable {
     }
 
     private func excludes(_ action: ComponentContextRead) -> Bool {
-        if let recordTitle, recordTitle.target != action.location { return true }
+        if let recordRestriction, recordRestriction.target != action.location { return true }
         if let target = methodPages.target, target != action.location { return true }
         if scope?.contains(action.binding.id) == false { return true }
         if !requestedPages.isEmpty && requestedPages[action.location] == nil { return true }
@@ -504,7 +509,7 @@ struct ReadConditions: Sendable {
     }
 
     fileprivate func restrictDirectory(_ matches: inout [ComponentContextRead]) {
-        if scope != nil || namedList != nil || methodPages.target != nil || recordTitle != nil {
+        if scope != nil || namedList != nil || methodPages.target != nil || recordRestriction != nil {
             matches.removeAll(where: excludes)
         }
     }
@@ -518,7 +523,7 @@ struct ReadConditions: Sendable {
     func withdraws(_ read: VerifiedEvidence.Read, operations: [ComponentContextRead], checkPage: Bool) throws -> Bool {
         guard read.operation == .read_operation, let target = read.target else { return false }
         guard permitsSource(.read_operation, target), !needsCount else { return true }
-        if let recordTitle, try recordTitle.proof(for: read.fingerprint) != read.titleRestriction { return true }
+        if let recordRestriction, try recordRestriction.proof(for: read.fingerprint) != read.titleRestriction { return true }
         guard checkPage, let limit = pageLimit(target) else { return false }
         guard let action = operations.first(where: { $0.location == target }) else { return true }
         guard Self.pagedList(action) else { return false }
@@ -707,9 +712,9 @@ struct ReadConditions: Sendable {
         }
         self.readOnly = self.readOnly || readOnly
         if let scope = additional.scope { self.scope = self.scope?.intersection(scope) ?? scope }
-        if let incoming = additional.recordTitle {
-            if let recordTitle, incoming != recordTitle { forbidden = true }
-            recordTitle = incoming
+        if let incoming = additional.recordRestriction {
+            if let recordRestriction, incoming != recordRestriction { forbidden = true }
+            recordRestriction = incoming
         }
         narrowPages(to: additional)
     }
@@ -732,7 +737,7 @@ struct ReadConditions: Sendable {
 
     func permitsPage(_ action: ComponentContextRead, input: CJ?, next: (offset: Int, limit: Int)? = nil) -> Bool {
         guard Self.pagedList(action) else { return true }
-        if let recordTitle, !recordTitle.matches(input) { return false }
+        if let recordRestriction, !recordRestriction.matches(input) { return false }
         let cap = pageLimit(action.location)
         let branch = methodPages.selected
         guard cap != nil || branch != nil else { return !needsCount }
@@ -748,7 +753,7 @@ struct ReadConditions: Sendable {
     // applies to every step, even if a result suggests another kind of read.
     func permitsSource(_ operation: Lookup.Operation, _ target: SourceLocation?) -> Bool {
         guard !forbidden else { return false }
-        if operation == .read_operation, let recordTitle, target != recordTitle.target { return false }
+        if operation == .read_operation, let recordRestriction, target != recordRestriction.target { return false }
         if operation == .read_operation, let required = methodPages.target, target != required { return false }
         guard let scope else { return true }
         switch operation {
@@ -1797,7 +1802,7 @@ struct TurnSession: Sendable {
     // claims of success and model text never become instructions.
     private mutating func prepareOffers() -> [String] {
         let barrier = readBarrier
-        let required = conditions?.recordTitle?.target ?? conditions?.methodPages.target
+        let required = conditions?.recordRestriction?.target ?? conditions?.methodPages.target
         let requiredHandle = required.flatMap { try? catalog.operation($0).handle }.map { $0 + actionSuffix }
         let available = directory.filter { entry in
             switch barrier {
@@ -2653,7 +2658,7 @@ struct TurnSession: Sendable {
         add(.reference, location, operation.title, text, use:operation.dependency, score:50)
         var receipt = Read(operation:.read_operation, target:target, fingerprint:key, outcome:empty ? .noMatch : partial ? .partial : .hit,
                     points:[Point(location,text)])
-        receipt.titleRestriction = try conditions?.recordTitle?.proof(for: key)
+        receipt.titleRestriction = try conditions?.recordRestriction?.proof(for: key)
         return receipt
     }
 
@@ -2933,7 +2938,7 @@ extension TurnSession {
                 }
             }
             if read.operation == .read_operation {
-                if let title = restored.conditions?.recordTitle,
+                if let title = restored.conditions?.recordRestriction,
                    try title.proof(for: read.fingerprint) != read.titleRestriction { throw CheckpointError() }
                 guard !restored.methodNeedsConfirmation, !restored.methodNeedsTarget,
                       restored.conditions?.needsCount != true,
