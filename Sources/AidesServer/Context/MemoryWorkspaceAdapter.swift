@@ -225,14 +225,25 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
         return Pair(user: user, reply: reply, revision: end, localOnly: level != .ordinary)
     }
 
-    private func messageEntry(_ message: Message, pair: Pair, chat: Chat, scope: ResolvedScope, state: ServerState) throws -> Entry {
+    // The title can be derived from the opening. A missing naming receipt
+    // does not prove a manual rename, and restoring the original message
+    // does not regenerate its derivatives. Leave the visible chat alone.
+    private func permitsTitle(_ chat: Chat, in state: ServerState) -> Bool {
+        guard let first = chat.messages.first(where: { $0.role == .user }) else { return false }
+        return state.contextVisibility?[first.id] == nil && state.context.forgotten[first.id] == nil
+    }
+
+    private func messageEntry(_ message: Message, pair: Pair, chat: Chat, showTitle: Bool,
+                              scope: ResolvedScope, state: ServerState) throws -> Entry {
         var fields = [chat.title, pair.user.id.uuidString, pair.user.text, pair.reply.id.uuidString, pair.reply.text]
         if let revision = state.contextVisibility?[pair.user.id] { fields.append(String(revision)) }
+        // Invalidate already fitted directories containing the old title.
+        if !showTitle { fields.append("withheld-title") }
         let digest = try TaskBasis.fingerprint(fields)
         let source = WorkspaceSource(workspace: scope.workspaceID, area: scope.areaID, project: scope.projectID,
             chat: chat.id, kind: .message, id: message.id, version: pair.revision, position: message.role.rawValue,
             fingerprint: digest, localOnly: pair.localOnly)
-        return Entry(source: source, title: chat.title, text: message.text)
+        return Entry(source: source, title: showTitle ? chat.title : "Chat", text: message.text)
     }
 
     func search(_ query: String, access: WorkspaceReadAccess) async throws -> WorkspaceCandidates {
@@ -271,6 +282,7 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
                 (access.request == nil || access.frozen?["chat/\(chat.id)"] != nil)
             guard messages || !linked.isEmpty else { continue }
             let excludedCopies = messages ? state.excludedLegacyCopies(in: chat) : []
+            let showTitle = messages && permitsTitle(chat, in: state)
             var visibleReplies = [UUID: Int]()
             for index in chat.messages.indices.dropLast() where chat.messages[index].role == .user {
                 try Task.checkCancellation()
@@ -284,7 +296,8 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
                 }
                 for message in [turn.user, turn.reply] {
                     if visible, message.role == .user || visibleReplies[turn.reply.id] != nil {
-                        append(try messageEntry(message, pair: turn, chat: chat, scope: scope, state: state))
+                        append(try messageEntry(message, pair: turn, chat: chat, showTitle: showTitle,
+                                                scope: scope, state: state))
                     }
                     for note in linked[message.id] ?? [] {
                         if let entry = try noteEntry(note, state: state, origin: scope) { append(entry) }
@@ -312,7 +325,8 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
                       id == turn.user.id || state.permitsEcho(turn.reply.id, legacy: state.excludedLegacyCopies(in: chat)) else {
                     throw unavailable
                 }
-                entry = try messageEntry(turn.user.id == id ? turn.user : turn.reply, pair: turn, chat: chat, scope: scope, state: state)
+                entry = try messageEntry(turn.user.id == id ? turn.user : turn.reply, pair: turn, chat: chat,
+                                         showTitle: permitsTitle(chat, in: state), scope: scope, state: state)
             }
         }
         if let note { entry = try noteEntry(note, state: state, origin: origin) }
