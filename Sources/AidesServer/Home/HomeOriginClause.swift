@@ -115,7 +115,7 @@ extension HomeOriginClause {
     /// missing argument. "To run on" is part of the operator, never
     /// part of the user's proposed device name.
     static var targetPrefix: Regex<Substring> {
-        /\b(?:targeted at|assigned to(?: run on)?|targeting|target(?: device)?(?: is| was)?|(?:scheduled )?to run on|sent to)\s+(?:the\s+)?|(?:执行(?:目标|设备)|目标(?:设备|端)?|指定设备|分配给|指定|交给)\s*(?:为|是|在|也是)?\s*/
+        /\b(?:(?:set|change|switch) (?:the )?target(?: device)?(?: filter)? to|targeted at|assigned to(?: run on)?|targeting|target(?: device)?(?: is| was)?|(?:scheduled )?to run on|sent to)\s+(?:the\s+)?|(?:执行(?:目标|设备)|目标(?:设备|端)?|指定设备|分配给|指定|交给)\s*(?:为|是|在|也是|改为|改成|换成)?\s*/
     }
 
     static var targetAscription: Regex<Substring> {
@@ -222,8 +222,10 @@ extension HomeOriginClause {
             predicate.replaceSubrange(range, with: " ")
         } else if hasOrigin { return .invalid }
         predicate = predicate.replacing(/^(?:check\s+|核对|查一下|查看|改(?:查|看|为))|\binstead\b/, with: " ")
-            .replacing(/并且|且|其中|任务里|那一项|这一项|哪一项|反过来|重新|安排/, with: " ")
-        guard HomeListIntent.containsOnlyPredicates(HomeWorkspaceLanguage(predicate).withoutListReferences) else { return .invalid }
+            .replacing(/并且|且|任务里|那一项|这一项|哪一项|反过来|重新|安排/, with: " ")
+        let remainderSyntax = HomeWorkspaceLanguage(predicate).withoutListReferences
+            .replacing(HomeListIntent.subsetCue, with: " ")
+        guard HomeListIntent.containsOnlyPredicates(remainderSyntax) else { return .invalid }
         return .resolved(source, id)
     }
 }
