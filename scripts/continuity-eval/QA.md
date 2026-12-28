@@ -149,6 +149,12 @@ python3 -B "$DRIVER/run.py" export --repo "$PKG" --lock "$LOCK" --jobs 2 \
 - `messageGroupPriority` 按首次拟合中实际存在的消息组记录证据、较低、普通、未出现或未知。`decisionGroup` 标出须同时保留的来源，`priorityReference` 单列引用优先级。读取不到引用优先标记时 `referencePriorityObserved` 为假。
 - `initialMessage`、`initialReference` 和对应的 `small…` 分开表示消息与摘录。`ChangedReference` 后缀表示至少一处摘录与原话不同。首次拟合内部步骤不可见，`initialFitSteps` 固定为 `unobserved`。之后每次实际裁剪记录在 `trims`，其中数组为消息位置。同一步移除消息又新增对应引用时，原话可能仍以摘录保留。没有历史差异的步骤也记账。Cost 是主机估算值，Bytes 是实发格式的估算字节。末步 `afterCost` 应等于 `smallCost` 且不超过 `smallLimit`。没有真实分词或推理。
 
+### 只比较一次缩窗的两种顺序
+
+在上述命令用 `--compare-refit` 替换 `--turn-trace`，从同一份已获准的 8192 首装计划缩至 4096。可另加 `--fitted-history` 核对自动记忆变更。仅用于合成 CPU 测量，无模型派发。A 沿用原有 `trims`。B 仅在普通回复中将与用户主题没有共同词的可选整轮移入已有的较低优先级，跳过已保护的证据、直接跟进、资料限制和历史缺口。项目对话沿用原有起草能力，涉及项目操作的计划不参与。
+
+`refit.reason` 为 `compared` 时，`anchors` 表示可用的用户主题位置，`paired` 标记直接采纳和其相邻提议所在的两轮，`background` 是试验中降低优先级的轮次。三者均以用户消息从零起算。未证明采纳的紧邻回应只保留普通优先级。`saved` 和 `displaced` 是相对 A 多保留和少保留的逐角色位置。`outsideFocus`、`otherIdentifier` 和 `lostFocus` 分别标记新增的非锚点非采纳用户轮、新增的其他编号用户轮和失去的锚点或采纳用户轮。位置差异不能直接算作正确率。两个分支引用须一致，重新核对派发和材料，禁止加入首次计划外的消息。`cost` 为主机估算，`bytes` 按主机序列化统计。其余原因仅记录未比较的条件。
+
 ### 核对近史上限
 
 分别核对近史的两个上限。先运行字节组，5 对合计 24000 字节应保留 5 对，加一个字节应保留末 4 对，4 对合计 25200 字节仍应保留 4 对。单独加 `--pairs` 生成并检查 512 对短对话，合计 6034 字节，近期池应有末 511 对。检查的是 `recent`，早期原件仍可能按问题相关性以摘录形式进入。长组会逐轮写入和校验，耗时较长。
@@ -169,3 +175,9 @@ python3 -B "$DRIVER/capture-check.py" --pairs --check "$OUT/host-pairs.json"
 ### 普通末轮模板对照
 
 在相同的 `--final` 题目上保持模型、窗口、采样和输出上限一致。默认 `--thinking production` 由当版应用按本轮材料和本地模型决定。`--thinking template` 对照采用模型模板默认行为，仅保留展示协议所需的闭合。`--thinking off` 请求直接回答。三次分别记录 `direct`，该值是传给模板的请求，不能证明模型一定照做。没有成稿时分别核对停止原因、是否达到上限、用量和已发送的次数。所有选项只影响此次独立复验。
+
+### 首次选材的定位
+
+同一条 `export --turn-trace` 命令在包含观察点的 Debug 测试包中给出 `observedSelection=true`。`linkedOriginal` 只记本轮按同一主题共同细节额外提高优先级的原始位置，不能证明已经采纳或执行。最后一次组装的 `beforeFit` 和 `beforeReferenceFit` 表示进入预算计算的角色消息和引用。`taskSuppressed` 只表示普通引用候选被抑制，原文仍可能以明确任务引用或角色消息入选。`promoted`、`deprioritized`、`favored` 分别是优先保留消息、较早移除的轮次和优先引用。`removedBeforeFit` 表示准备后未进预算。`lostInitialMessage` 和 `lostInitialReference` 表示进入预算但没有以同一形式到达首装，也应核对是否改以另一形式保留。后续逐步删除仍在 `trims`。首装阶段未记录逐步成本，不能从两端差异推算删除顺序。
+
+`requestOmissions`、`withheldCopies` 只列被本次明确排除及受牵连副本的用户消息位置，从 0 开始。`unresolvedOmission` 说明本次限制无法定位。旧主机缺失的字段不会推作零。`restrictionReasons` 区分本次选择、附件、整段禁用、限定轮、派生来源、继承限制与来源种类。原有 B 实验的 restricted 仍是跳过，不能计作比较。测试仅以合成聊天运行，不进入正式构建或持久记录。
