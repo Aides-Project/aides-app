@@ -721,6 +721,12 @@ extension AgentScaleTests {
     // and final citation. A "verified" proposal alone is not a data receipt.
     @Test(arguments: [
         ("Inspect only the first two entries of Catalog 0.", 2, 1, false, true),
+        ("Show me the first two records from my selected Catalog 0.", 2, 1, false, true),
+        ("请只查我选中的 Catalog 0 的前两行。", 2, 1, false, true),
+        ("Using the selected skill, read only the first two rows from the selected Catalog 0.", 2, 1, true, true),
+        ("按所选方法只查所选 Catalog 0 的前两笔。", 2, 1, true, true),
+        ("Check only the first two rows from the selected Catalog 0 and then compare both periods.", 2, 1, false, false),
+        ("请只查我选中的 Catalog 0 的前两行，再看上期。", 2, 1, false, false),
         ("请只查看 Catalog 0 的前两笔记录。", 2, 1, false, true),
         ("Use the Reading guide. Only inspect the first two rows of Catalog 0.", 2, 1, true, true),
         ("按所选方法只查 Catalog 0 的前两条。", 2, 1, true, true),
