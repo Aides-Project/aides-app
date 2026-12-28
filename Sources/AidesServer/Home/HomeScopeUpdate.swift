@@ -145,6 +145,7 @@ struct HomeTurnIntent {
                 checked?.verifiesExternalOutcome == true || checked?.checksDeliveryEvidence == true {
                 turn.operation = .receipt
                 turn.query.focus = .general
+                turn.query.replyCheck = false
                 return turn
             }
             if source, count == 1 {
@@ -210,9 +211,14 @@ extension HomeListIntent {
     }
 
     fileprivate var checksArrival: Bool {
-        guard !language.workspace, !language.replyPredicate else { return false }
-        return language.text.contains(/\b(?:did|has) (?:it|that|this) (?:get|got|arrive) there$/) ||
-            language.text.contains(/\b(?:did|has) (?:the )?(?:recipient|client|customer) (?:get|got|receive[ds]?) (?:it|this|that)$|(?:收件人|对方|客户).{0,8}[收拿]到(?:过|了)?(?:吗|没|没有)$/)
+        let line = language.text
+        guard !language.workspace, !independentScenario, !line.contains(/[:：]/) else { return false }
+        // An assistant reply can be the premise of a question about a
+        // different actor. Check the recipient and their action together.
+        if line.contains(/\b(?:recipient|client|customer)\s+(?:got|received|signed for)\b/) ||
+            line.contains(/(?:收件人|对方|客户)[^，。？！,?!]{0,8}(?:[收拿]到|签收)|到了?(?:收件人|对方|客户)手[里中]/) { return true }
+        return line.contains(/\b(?:did|has) (?:it|that|this) (?:get|got|arrive) there$/) ||
+            line.contains(/\b(?:did|has) (?:the )?(?:recipient|client|customer) (?:get|got|receive[ds]?) (?:it|this|that)$/)
     }
 
     /// "Now" is the subject of the question, or qualifies a decision

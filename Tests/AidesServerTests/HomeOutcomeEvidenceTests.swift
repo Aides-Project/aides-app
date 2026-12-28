@@ -123,6 +123,54 @@ struct HomeOutcomeEvidenceTests {
         }
     }
 
+    @Test func movingFromProgressToReceiptChangesTheClaimEvenWhenReplyIsMentioned() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let task = try await replyWithoutReceipt(f)
+        let thread = UUID()
+        var state = await f.service.store.snapshot()
+        let status = try ask("Check the status of “Marlin”.", f, state, thread: thread)
+        try #require(!status.supportsGeneration && status.tasks.map(\.taskID) == [task])
+        try status.save(status.answer(interpretation: nil).text, in: &state, now: .now)
+        for question in [
+            "这能证明对方确实收到吗？", "Does this prove the recipient got it?",
+            "有回复就说明文件到对方手里了吗？", "Does a reply mean the customer got the file?",
+            "那客户真的签收了？", "Has the client actually received the file?"
+        ] {
+            let plan = try ask(question, f, state, thread: thread)
+            needsProof(plan)
+            #expect(plan.page.receiptOnly || plan.missingReceipt || plan.page.needsExternalReceipt, "\(question)")
+            #expect(plan.tasks.isEmpty || plan.tasks == status.tasks, "\(question)")
+        }
+        for question in ["有助手回复吗？", "Was there an assistant reply?"] {
+            let plan = try ask(question, f, state, thread: thread)
+            #expect(!plan.supportsGeneration && plan.tasks == status.tasks && !plan.page.receiptOnly, "\(question)")
+        }
+    }
+
+    @Test func aDraftCanBeEditedButItDoesNotEstablishDelivery() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let task = try await replyWithoutReceipt(f)
+        let thread = UUID()
+        var state = await f.service.store.snapshot()
+        let initial = try ask("Draft a short update on “Marlin”.", f, state, thread: thread)
+        try #require(initial.supportsGeneration && initial.tasks.map(\.taskID) == [task])
+        let draft = initial.answer(interpretation: "The assistant has replied.")
+        try #require(draft.isDraft)
+        try initial.save(draft.text, in: &state, now: .now, isDraft: true)
+        for question in ["请按现有回复改写得更委婉。", "Rewrite it more formally."] {
+            let edit = try ask(question, f, state, thread: thread)
+            #expect(edit.supportsGeneration && edit.draft?.answer == draft.text && edit.tasks == initial.tasks, "\(question)")
+        }
+        for question in ["那能确定对方收到文件了吗？", "So does that mean they received it?"] {
+            let check = try ask(question, f, state, thread: thread)
+            needsProof(check)
+            #expect(check.draft == nil && check.modelHistory.isEmpty, "\(question)")
+            #expect(check.page.receiptOnly || check.missingReceipt || check.page.needsExternalReceipt, "\(question)")
+        }
+    }
+
     @Test func askingForWordingOrAnExplanationDoesNotAttestToAnOutcome() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
