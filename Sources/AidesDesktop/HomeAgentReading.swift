@@ -166,6 +166,9 @@ extension HomeAgentItem {
 
     private func withQueue(_ advice: String) -> String {
         guard blockedCount > 0, kind == .approval || kind == .meeting || kind == .waiting else { return advice }
+        if suggested, blockedCount == 1, kind != .meeting {
+            return advice + " " + L10n.text("Check the queued correction before you decide. It hasn’t changed this task.")
+        }
         let queued = blockedCount == 1 ? L10n.text("One more task is queued in this chat.")
             : L10n.text("\(blockedCount) more tasks are queued in this chat.")
         return advice + " " + queued

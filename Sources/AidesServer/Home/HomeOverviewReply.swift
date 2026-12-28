@@ -153,7 +153,13 @@ extension HomeOverviewPage {
         let label = names.isEmpty ? "" : " (\(names.joined(separator: zh ? "、" : ", ")))"
         let englishQueue = item.blockedCount == 1 ? " One task is queued behind it." :
             " Another \(item.blockedCount) tasks are queued behind it."
-        let queue = item.blockedCount == 0 ? "" : (zh ? "另有 \(item.blockedCount) 项任务在后面排队。" : englishQueue)
+        let queue: String
+        if item.suggested, item.blockedCount == 1, item.kind == .waiting || item.kind == .approval {
+            queue = zh ? "排队中的更正可能和原请求不一致，请先核对。它没有改变原任务。" :
+                " Check the queued correction for a possible conflict. The original task is unchanged."
+        } else {
+            queue = item.blockedCount == 0 ? "" : (zh ? "另有 \(item.blockedCount) 项任务在后面排队。" : englishQueue)
+        }
         switch item.kind {
         case .meeting:
             guard let date = item.eventDate, let original = item.previousEventDate, original > date else { break }
