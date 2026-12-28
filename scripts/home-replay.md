@@ -44,6 +44,8 @@ Omit `conversation` for a fresh thread on every question. Reuse a nonblank strin
 
 The runner never supplies prior text. If the host removes a thread, a subsequent unbound question can start with empty history under the same ID. An inherited binding to an unavailable version still returns 409. Check `snapshot.conversations[].turns` to distinguish a continuation from a fresh start.
 
+For optional planning diagnostics, add `"inspectPlan":true` to an `ask` event. Only a successful question returns a `plan`. Its `shown`, `hasMore` and `continuation` describe the display page. `permitsGeneration` checks if this question and its available sources would allow local interpretation or drafting. `evidenceCount` and `historyCount` count the proposed inputs, both zero when generation is disallowed. These are authorization and routing checks on the input snapshot, before model availability and token fitting. They do not measure real inference. Inspection adds the cost of reconstructing one plan to the event time. Rejections expose no planning information.
+
 ### Task sources and updates
 
 For `"fixture":"tasks"`, provide at least one entry such as `{"id":"draft","title":"Outline","device":"peer","status":"running"}`. Each task needs a unique nonblank `id` and synthetic `title`. The initiating `device` defaults to `owner` (Studio). The other device is `peer` (MacBook). An optional `target` names either device. Each task has its own chat, even when titles match.

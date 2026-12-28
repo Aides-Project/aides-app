@@ -5,6 +5,23 @@ import Testing
 @testable import AidesServer
 
 extension HomeReplayTests {
+    @Test func planningCountersAreOptInAndNeverRevealAnotherDevicesScope() async throws {
+        let story = """
+        {"id":"plan","fixture":"tasks","tasks":[{"id":"one","title":"Cedar"}],"events":[
+          {"op":"ask","conversation":"q","text":"Which tasks are queued?","inspectPlan":true},
+          {"op":"ask","conversation":"q","device":"peer","text":"What about the first one?","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"What about the first one?"},
+          {"op":"ask","conversation":"r","text":"How many minutes are in an hour?","inspectPlan":true}
+        ]}
+        """
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        let plan = try #require(steps[0].plan)
+        #expect(plan.shown == 1 && !plan.permitsGeneration && plan.evidenceCount == 0)
+        #expect(steps[1].status == 409 && steps[1].plan == nil && steps[1].snapshot == nil)
+        #expect(steps[2].status == 200 && steps[2].plan == nil)
+        #expect(steps[3].plan?.permitsGeneration == true && steps[3].calls == 0)
+    }
+
     @Test func pairedSourcePauseCanResumeOnlyUntilTheOriginalChatIsArchived() async throws {
         let story = #"""
         {"id":"pause","fixture":"tasks","tasks":[{"id":"finished","title":"Outline","status":"completed"}],"events":[

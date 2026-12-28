@@ -63,6 +63,7 @@ enum HomeReplay {
         let value: Bool?
         let kind: HomeAgentItem.Kind?
         let count: Int?
+        let inspectPlan: Bool?
 
         func interval(default fallback: Int) throws -> TimeInterval {
             let number = seconds ?? fallback
@@ -90,12 +91,33 @@ enum HomeReplay {
         let claimedHere: Bool
     }
 
+    /// Derived only for a successful question, against its input snapshot.
+    /// No new source data, model credentials or generated text are recorded.
+    struct Plan: Encodable {
+        let shown: Int
+        let hasMore: Bool
+        let continuation: Bool
+        let permitsGeneration: Bool
+        let evidenceCount: Int
+        let historyCount: Int
+
+        init(_ reply: HomeReplyPlan) {
+            shown = reply.page.rows.count
+            hasMore = reply.page.hasMore
+            continuation = reply.page.continuation
+            permitsGeneration = reply.supportsGeneration
+            evidenceCount = permitsGeneration ? reply.page.lines(chinese: reply.chinese, forModel: true).count : 0
+            historyCount = permitsGeneration ? reply.modelHistory.count : 0
+        }
+    }
+
     struct Step: Encodable {
         let op: String
         let device: Device
         let at: Date
         var status = 200
         var snapshot: HomeAgentSnapshot?
+        var plan: Plan?
         var granted: Bool?
         var peerGranted: Bool?
         var indexed = 0
@@ -226,7 +248,12 @@ enum HomeReplay {
                     } else if action.action == .claim {
                         step.granted = try await service.homeClaim(action, device: device, now: now).granted
                     } else {
+                        let inspect = event.inspectPlan == true && action.action == .ask
+                        let input = inspect ? await service.store.snapshot() : nil
                         step.snapshot = try await service.homeAction(action, device: device, now: now)
+                        if let input {
+                            step.plan = try Plan(HomeReplyPlan(action, in: input, device: device, now: now))
+                        }
                         if let label = event.conversation, let id = action.conversationID {
                             threads[label] = (id, event.use ?? thread?.source)
                         }
