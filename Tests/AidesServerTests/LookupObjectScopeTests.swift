@@ -8,6 +8,18 @@ struct LookupObjectScopeTests {
     // Both copies and an automatic skill are available to the paired client.
     // Audit physical reads as well as the frozen menu and final model input.
     @Test(arguments: [
+        ("Route=Delta. If Route=Delta, read Tide.md.", true),
+        ("Route=Echo. If Route=Delta, read Tide.md.", false),
+        ("Route=DELTA. If Route=Delta, read Tide.md.", false),
+        ("Route=Delta. If Gate=Delta, read Tide.md.", false),
+        ("Route=Delta. If Route=Delta and the owner approves, read Tide.md.", false),
+        ("Route=Delta. Route=Echo. If Route=Delta, read Tide.md.", false),
+        ("‘Route=Delta.’ If Route=Delta, read Tide.md.", false),
+        ("If Route=Delta, read Tide.md.", false),
+        ("分支=晨光。若分支=晨光，请打开 Tide.md。", true),
+        ("分支=暮色。若分支=晨光，请打开 Tide.md。", false),
+        ("分支=晨光。若分支=晨光，请打开 Tide.md 和 North.md。", false),
+        ("分支=晨光。若分支=晨光，请打开 Tide.md。撤回这个请求。", false),
         ("先读 Tide.md。不，取消刚才的查阅。", false),
         ("请打开 Tide.md。算了，暂时不要打开它。", false),
         ("Read Tide.md. Cancel that request.", false),
