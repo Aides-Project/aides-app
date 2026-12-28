@@ -301,7 +301,23 @@ extension TurnSession {
             instructions += "\nA requested comparison requires evidence for each side. Distinguish missing documentation from failed tests. Never infer that an unverified requirement passed."
         }
         if plainLocal && !favored.isEmpty {
-            instructions += "\nEarlier excerpts are chronological and precede the recent dialogue. They can omit intervening changes. If the requested version is unclear, ask."
+            var coverage = "They can omit intervening changes."
+            // A source directly preceding a real gap cannot establish a
+            // subsequent choice. The 128-turn task bound alone is not a gap.
+            let question = base.currentMessage.text
+            if !gap, history.recentSinceGap != nil, history.taskTurns.count < TaskContext.limit,
+               !TaskContext.historical(question), let item = selected.first(where: { item in
+                   guard favored.contains(item.source), let grant = history.localPairs[item.source.id] else { return false }
+                   return grant.reply != item.source.id && grant.slot + 1 == history.taskTurns.startIndex
+               }) {
+                var matches = [String]()
+                _ = HistoryQuery(question).score(RecallPolicy.direct(item.text), matches: &matches)
+                if matches.count >= 3 {
+                    coverage = "An exchange following an excerpt is unavailable."
+                    trace.omissions.append(coverage)
+                }
+            }
+            instructions += "\nEarlier excerpts are chronological and precede the recent dialogue. \(coverage) If the requested version is unclear, ask."
         }
         if plainLocal && dated && selected.contains(where: { $0.kind == .history }) {
             instructions += "\nMessage dates show when something was said. They do not establish event dates or live status. If current evidence is missing, say so."
