@@ -7,8 +7,18 @@ import SwiftUI
 final class HomeAgentReview {
     private var pending: HomeAgentReading.Reference?
 
-    func request(_ item: HomeAgentItem) { pending = .init(item) }
-    func clear() { pending = nil }
+    private var queued: HomeAgentReading.Reference?
+
+    func request(_ item: HomeAgentItem) { clear(); pending = .init(item) }
+    func requestQueue(_ item: HomeAgentItem) { clear(); queued = .init(item) }
+    func clear() { pending = nil; queued = nil }
+
+    func queueTarget(in workspace: Workspace, chat: UUID) -> UUID? {
+        guard let queued, !workspace.home.isRechecking, ChatSession(workspace) != nil,
+              let item = workspace.home.snapshot?.items.first(where: queued.matches),
+              item.chatID == chat, (item.expiresAt ?? .distantFuture) > .now else { return nil }
+        return item.queuedSource(in: workspace.state)
+    }
 
     func target(in workspace: Workspace) -> HomeAgentItem? {
         guard let pending, ChatSession(workspace) != nil else { return nil }
@@ -61,13 +71,13 @@ extension HomeAgentTaskReference {
 }
 
 extension HomeAgentItem {
-    func queuedSource(in state: AppState) -> UUID? {
+    @MainActor func queuedSource(in state: AppState) -> UUID? {
         guard let message = queuedMessageID, let parent = sourceTask(in: state),
               let chatID = parent.chatID, parent.status == .waiting, message != parent.inputMessageID,
               let chat = state.chats.first(where: { $0.id == chatID && $0.archivedAt == nil }),
               chat.messages.contains(where: { $0.id == message && $0.role == .user }),
-              state.tasks.contains(where: {
-                  $0.chatID == chatID && $0.id != parent.id && $0.inputMessageID == message && $0.status == .queued
+              ChatFollowUpReceipts.pending(in: state, chatID: chatID).contains(where: {
+                  $0.id == message && $0.taskID == parent.id && $0.originMessageID == parent.inputMessageID
               }) else { return nil }
         return message
     }

@@ -265,7 +265,12 @@ extension HomeAgentDesktopTests {
             workspace.state.chats[0].messages = [first, pending]
             var head = RunSummary(title: home.title, chatID: home.id, inputMessageID: first.id)
             head.status = .waiting
-            workspace.state.tasks = [head, RunSummary(title: home.title, chatID: home.id, inputMessageID: pending.id)]
+            let queued = RunSummary(title: home.title, chatID: home.id, inputMessageID: pending.id)
+            workspace.state.tasks = [head, queued]
+            workspace.state.supportsChatFollowUps = true
+            workspace.state.chatFollowUps = [.init(id: pending.id, chatID: home.id, taskID: head.id,
+                originMessageID: first.id, attemptID: UUID(), mode: .queue, text: pending.text,
+                sequence: 1, status: .queued, queuedTaskID: queued.id)]
             waiting.taskID = head.id
             waiting.queuedMessageID = pending.id
             waiting.blockedCount = 1

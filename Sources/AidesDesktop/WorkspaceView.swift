@@ -794,8 +794,11 @@ struct WorkspaceView: View {
            let destination = WorkspaceLocation.searchDestination(chat: id, in: state) {
             navigate(to: destination)
             selectChat(id)
-            if !queued && item.receiptID != nil { homeReview.request(item) }
-            if let origin = pending ?? run.inputMessageID {
+            // Pending messages live in the queue below the timeline. Jump
+            // to the parent and reveal the existing receipt, never its editor.
+            if queued { homeReview.requestQueue(item) }
+            else if item.receiptID != nil { homeReview.request(item) }
+            if let origin = run.inputMessageID {
                 chatJump = ChatMessageJump(link: .init(chat: id, message: origin))
             }
         } else if item.kind == .connection, let id = item.connectionID {

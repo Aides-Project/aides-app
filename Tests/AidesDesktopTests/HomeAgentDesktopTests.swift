@@ -15,11 +15,35 @@ struct HomeAgentDesktopTests {
         run.status = .waiting
         let queued = RunSummary(title: "Follow-up", chatID: chat.id, inputMessageID: follow.id)
         state.tasks = [run, queued]
+        state.supportsChatFollowUps = true
+        state.chatFollowUps = [.init(id: follow.id, chatID: chat.id, taskID: run.id, originMessageID: parent.id,
+            attemptID: UUID(), mode: .queue, text: follow.text, sequence: 1, status: .queued, queuedTaskID: queued.id)]
         var item = HomeAgentItem(id: "local", version: "one", kind: .waiting)
         item.taskID = run.id
         item.chatID = chat.id
         item.queuedMessageID = follow.id
         #expect(item.queuedSource(in: state) == follow.id)
+        #if DEBUG
+        let workspace = Workspace(preview: true)
+        workspace.state = state
+        var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 1)
+        snapshot.items = [item]
+        workspace.home.preview(snapshot)
+        let request = HomeAgentReview()
+        request.requestQueue(item)
+        #expect(request.target(in: workspace) == nil)
+        #expect(request.queueTarget(in: workspace, chat: UUID()) == nil)
+        #expect(request.queueTarget(in: workspace, chat: chat.id) == follow.id)
+        request.clear()
+        #expect(request.queueTarget(in: workspace, chat: chat.id) == nil)
+        request.requestQueue(item)
+        snapshot.items = []
+        workspace.home.preview(snapshot)
+        #expect(request.queueTarget(in: workspace, chat: chat.id) == nil)
+        #endif
+        state.chatFollowUps[0].status = .withdrawn
+        #expect(item.queuedSource(in: state) == nil)
+        state.chatFollowUps[0].status = .queued
         state.tasks[1].status = .completed
         #expect(item.queuedSource(in: state) == nil)
         state.tasks[1] = queued
