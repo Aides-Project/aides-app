@@ -1,0 +1,158 @@
+import AidesCore
+import AidesExecution
+import Foundation
+import Testing
+@testable import AidesServer
+
+/// Reuse the short-history stories but move all three original turns out
+/// of the 24 KB tail. Count the user's actual sources, not an assistant
+/// repeating a value, before and after a provider asks for a smaller input.
+struct OlderThreadTests {
+    private func advance(_ chat: ContinuityConversation, _ distance: Int) async throws {
+        let material = [
+            ("潮汐", "海面升降跟月球的引力有关。港湾形状和海底深浅会改变当地的潮差，潮水抵达各地的时间也不一样。"),
+            ("shadows", "A lamp near a wall makes a small patch of light. Hold a leaf between them and move it toward the lamp. The shadow grows wider and its edges soften."),
+            ("陶笛", "吹奏陶笛时，气流经过吹口，带动腔内空气振动。按住不同的孔可以改变音高。初学者不妨先用一个长音练习呼吸。"),
+            ("seeds", "A bean swells as water enters its coat. A tiny root usually appears before the shoot. The seed leaves contain food that supports the new growth."),
+            ("版画", "在木板上刻掉的部分通常不会沾到墨。把纸盖在着墨的木板上轻轻压实，揭开时，就会看到左右翻转的图案。"),
+            ("tunnels", "A tunnel can carry trains through a hill without a steep climb. The walls resist pressure from the surrounding rock and drains carry groundwater away."),
+            ("折纸", "裁一张正方形的纸，沿两条对角线分别折叠再展开。折痕相交的位置就是正中心。对齐四个角，能让折痕更加准确。"),
+            ("echoes", "A shout in a canyon can return a moment later. The sound travels to the cliff and back. A nearby wall reflects it too quickly to hear a separate echo."),
+            ("茶叶", "泡茶时水温会影响味道。把同样多的茶叶放在两个杯子里，用不同温度的水同时冲泡，过几分钟比较颜色和香气。"),
+            ("books", "A folded sheet makes four pages. In a sewn book a stack of these sheets forms a section. The thread passes through the folds and joins the sections."),
+            ("雨滴", "小雨滴在空中大致呈球形。雨滴变大后，空气阻力会把底面压平，继续变大就可能分裂，形状跟绘本中的水滴不同。"),
+            ("magnets", "A compass needle is a tiny magnet balanced on a pin. Its painted tip points roughly north. A nearby magnet can turn it away from that direction."),
+            ("轮轴", "门把手离铰链越远，开门需要的力就越小。可以轻轻推门板的中部，再推靠近边沿的位置，体会这两种做法的差别。"),
+            ("sand", "A handful of sand may contain tiny pieces of shell and rock. Rounded grains have often rubbed against other grains on a long journey through water."),
+            ("蜡烛", "蜡烛燃烧时，火焰附近的蜡先熔化。液态的蜡沿灯芯上升，受热变成蒸气，再与空气中的氧气反应，发出光和热。"),
+            ("ice", "A floating ice cube displaces water equal to its weight. When the cube melts, the water fills that same volume, so the level stays nearly constant.")
+        ]
+        var bytes = 0
+        for i in 0..<distance {
+            let prompts = (0..<8).map { material[(i + (1 + 2 * (i / material.count)) * $0) % material.count] }
+            let title = prompts.map(\.0).joined(separator: ", ")
+            let request = i.isMultiple(of: 2) ? "给这一组科普词条各写一小段，保留原语言。\(title)"
+                : "Write a short lesson for each heading in its original language. \(title)"
+            let answer = prompts.map(\.1).joined(separator: "\n\n")
+            bytes += answer.utf8.count
+            try await chat.reply(request, answer: answer)
+        }
+        try #require(bytes > 24_000)
+    }
+
+    private func plans(_ chat: ContinuityConversation, question: String, old: [UUID]) async throws
+            -> (ClaimedReply, [ContextPlan]) {
+        let claim = try await chat.submit(question, peer: true)
+        let state = await chat.service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let model = chat.fixture.model
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
+        try #require(Set(base.history.compactMap(\.sourceMessageID)).isDisjoint(with: old))
+        var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: model,
+                                            registry: chat.registry, base: base)
+        let normal = try session.plan(.reply, model: model)
+        var small = model
+        small.contextLength = 4096
+        let budget = ContextBudget(model: small, purpose: .reply)
+        let compact = try session.plan(.reply, model: small)
+        var retried = normal
+        while !budget.accommodates(retried.input) { try #require(try retried.trimOptional()) }
+        #expect(budget.accommodates(compact.input))
+        return (claim, [normal, compact, retried])
+    }
+
+    enum Story {
+        case classTrip, ceramics, birdCount, ferry, orchestra, adoption
+
+        var seed: (turns: [(String, String)], question: String) {
+            switch self {
+            case .classTrip: return everyday(.classTrip)
+            case .ceramics: return everyday(.ceramics)
+            case .birdCount: return everyday(.birdCount)
+            case .ferry: return everyday(.ferry)
+            case .orchestra: return revision(.orchestra)
+            case .adoption: return revision(.adoption)
+            }
+        }
+
+        private func everyday(_ story: EverydayThreadTests.Story) -> ([(String, String)], String) {
+            (story.turns, story.question)
+        }
+        private func revision(_ story: DistanceEvidenceTests.Story) -> ([(String, String)], String) {
+            (story.turns, story.question)
+        }
+    }
+
+    @Test(arguments: [28, 64], [Story.classTrip, .ceramics, .birdCount, .ferry, .orchestra, .adoption])
+    func preservesOriginalsOutsideTheRollingWindow(_ distance: Int, _ story: Story) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        var ids = [UUID]()
+        var texts = [String]()
+        for (user, answer) in story.seed.turns {
+            let sent = try await chat.reply(user, peer: ids.count == 2, answer: answer)
+            ids += [sent.claim.origin, sent.claim.run.id]
+            texts += [user, answer]
+        }
+        try await advance(chat, distance)
+        let (claim, variants) = try await plans(chat, question: story.seed.question, old: ids)
+        let state = await chat.service.store.snapshot()
+        let expected = story == .adoption ? [0, 1, 2, 4] : [0, 2, 4]
+        for (label, plan) in zip(["ordinary", "4096", "trim"], variants) {
+            let matches = plan.trace.sources.filter { ids.contains($0.location.id) }
+            let slots = matches.compactMap { ids.firstIndex(of: $0.location.id) }
+            #expect(slots.filter(expected.contains) == expected, "\(label) selected \(slots)")
+            for (slot, item) in zip(slots, matches) {
+                #expect(item.label.contains(slot.isMultiple(of: 2) ? "user" : "unverified"))
+                #expect(plan.input.blocks.contains { $0.citation == item.id && $0.text == texts[slot] })
+            }
+            #expect(plan.verifiedIDs.isEmpty && plan.dependencies.lookup.isEmpty && plan.trace.calls == 1)
+            let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+            try policy.validate(state)
+            if slots.contains(2) {
+                var revoked = state
+                try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(ids[2], true)), device: f.peer)
+                #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
+            }
+        }
+    }
+
+    @Test(arguments: ["Translate “I accept your proposal.”", "I do not accept your proposal.",
+                      "My cousin has an appointment tomorrow.", "New topic. I am going to the dentist."])
+    func onlyAnExplicitAdoptionCanLinkAProposal(_ line: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let first = try await chat.reply("Suggest a wood for the pavilion entrance arch.", answer: "Try alder.")
+        let second = try await chat.reply(line, answer: "Already installed.")
+        let third = try await chat.reply("Her private diagnosis is pending.", answer: "Noted.")
+        try await advance(chat, 28)
+        let (_, variants) = try await plans(chat, question: "Which wood did I choose for the pavilion entrance arch?",
+                                            old: [first.claim.origin, second.claim.origin, third.claim.origin])
+        for plan in variants {
+            #expect(!plan.trace.sources.contains { $0.label.contains("adoption") || $0.location.id == third.claim.origin })
+            #expect(plan.verifiedIDs.isEmpty)
+            #expect(try !plan.input.reviewableText().contains("private diagnosis"))
+        }
+    }
+
+    @Test func anInterveningOneTurnAttachmentLeavesAGap() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let first = try await chat.reply("Suggest a wood for the pavilion entrance arch.", answer: "Try alder.")
+        try await chat.reply("Use this one.", file: .init(name: "wood.txt", text: "private elm"), answer: "private oak")
+        let third = try await chat.reply("I accept your suggestion.", answer: "Done.")
+        try await advance(chat, 28)
+        let (_, variants) = try await plans(chat, question: "Which wood did I choose for the pavilion entrance arch?",
+                                            old: [first.claim.origin, third.claim.origin])
+        for plan in variants {
+            let text = try plan.input.reviewableText()
+            #expect(!text.contains("private elm") && !text.contains("private oak"))
+            #expect(!plan.trace.sources.contains { $0.label.contains("adoption") || $0.location.id == third.claim.origin })
+            #expect(!plan.trace.omissions.isEmpty)
+            #expect(plan.input.applicationInstructions.contains("unavailable"))
+        }
+    }
+}
