@@ -13,6 +13,13 @@ cd "$(dirname "$0")/.."
 lock="${AIDES_LOCK:-/Users/yijiang/Desktop/aides/with-aides-lock}"
 args=(test --skip-update --no-parallel --filter AboutMeGatewayTests.offlineRows -j 4)
 if [[ -n "${AIDES_SWIFT_CACHE:-}" ]]; then args+=(--cache-path "$AIDES_SWIFT_CACHE"); fi
+# Swift can still see a previous MLX build through canImport(MLX), even
+# after the CPU manifest drops its Clang dependencies. Leave those products
+# untouched and keep reusing the separate CPU build on subsequent runs.
+cpu_build="$PWD/.build/about-me-cpu"
+if [[ -d "$cpu_build" || -e .build/debug/MLX.swiftmodule || -e .build/debug/Modules/MLX.swiftmodule ]]; then
+    args+=(--scratch-path "$cpu_build")
+fi
 # Use only the dependency graph selected by this CPU build. In particular
 # do not try fetching optional MLX submodules. The lock wrapper restores
 # the exact checkout and verifies its index before it returns.
