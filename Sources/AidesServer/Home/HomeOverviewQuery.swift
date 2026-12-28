@@ -1014,11 +1014,13 @@ extension ServerState {
                   !(query.countOnly && intent.language.asksForTotal),
                   query.focus == .general || query.focus == .detail || query.focus == .progress,
                   let cursor = saved, let status = intent.statusFollowUp {
+            // Empty statuses mean “all” in a stored search. If there is
+            // no common state, invalidate the old list before asking for
+            // clarification so a later count cannot reuse its wider scope.
             guard let source = originalHomeSearch(cursor, in: conversation, device: device),
-                  let filtered = source.filtering(by: [status]) else {
-                return .init(.choose)
-            }
-            guard let scope = record?.overviewScope, intent.closedStateClause else { return .init(.choose) }
+                  let filtered = source.filtering(by: [status]),
+                  let scope = record?.overviewScope, intent.closedStateClause
+            else { return .unverifiedDevice() }
             parent = (source, scope)
             let count = query.countOnly
             query = filtered
