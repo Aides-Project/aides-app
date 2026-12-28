@@ -46,10 +46,10 @@ extension ContextPlan {
         // short-answer constraint gives no information about the work needed.
         let target = ask.replacing(/^(?:(?:只|仅)?(?:摘录|摘(?=原文)|抄录|照抄|转写|转录|提取)|(?:copy|extract|transcribe|quote) )/, with:"")
         let copy = target != ask
-        let subject = copy ? target.replacing(/ verbatim$/, with:"") :
+        let subject = copy ? target.replacing(/[ ]verbatim$/, with:"") :
             ask.replacing(/^what is |(?:是什么|是多少)$/, with:"")
         guard subject != ask else { return false }
-        let field = subject.replacing(/^the /, with:"").trimmingCharacters(in:.whitespaces)
+        let field = subject.replacing(/^the[ ]/, with:"").trimmingCharacters(in:.whitespaces)
         guard field.wholeMatch(of: #/[\p{L}\p{Nd}][\p{L}\p{Nd} _-]{0,47}/#) != nil,
               field.split(separator:" ").count <= 5,
               !field.contains(/\p{Nd}\P{Nd}+\p{Nd}/),
@@ -61,7 +61,7 @@ extension ContextPlan {
         // a derived result. Require a literal label, never a computed answer.
         if copy && (body != text || target != subject ||
                     ask.contains(/^(?:(?:只|仅)?(?:抄录|照抄|转写|转录|摘原文)|transcribe )/)) { return true }
-        if field.contains(/列[出明]|印[着刷]|标[注明]|^(?:listed|printed|shown|stated) /) { return true }
+        if field.contains(/列[出明]|印[着刷]|标[注明]|^(?:listed|printed|shown|stated)[ ]/) { return true }
         guard field.utf8.count >= 2 else { return false }
         let literal = NSRegularExpression.escapedPattern(for: field)
         let label = field.utf8.allSatisfy { $0 < 128 } ? #"\b"# + literal + #"\b"# : literal
