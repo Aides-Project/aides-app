@@ -128,3 +128,25 @@ extension DistanceEvidenceTests {
         #expect(plan.verifiedIDs.isEmpty)
     }
 }
+
+extension DistanceEvidenceTests {
+    @Test func quotingAValueDoesNotHideADirectCorrection() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let initial = "For Tuesday choir rehearsal, the spare tambourines belong in “upper storage”."
+        let change = "Correction, use “back storage” instead."
+        try await chat.reply(initial, answer: "Noted.")
+        try await chat.reply(change, answer: "Thanks.")
+        try await drift(chat, count: 19)
+        let claim = try await chat.submit("Where are the spare tambourines for Tuesday choir rehearsal?")
+        var plan = try await chat.plan(claim)
+        var small = f.model
+        small.contextLength = 4096
+        while !ContextBudget(model: small, purpose: .reply).accommodates(plan.input) {
+            try #require(try plan.trimOptional())
+        }
+        let original = plan.input.history.filter { $0.role == .user }.map(\.text)
+        #expect(original.contains(initial) && original.contains(change))
+    }
+}
