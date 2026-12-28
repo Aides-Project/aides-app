@@ -694,7 +694,7 @@ private extension HomeAgentPage {
                     reading.scroll.wrappedValue.scrollTo(edge: .bottom)
                 }
             } catch {
-                if session == lease { reading.failure = HomeAgentCopy.failure(error) }
+                if session == lease { reading.failure = HomeAgentCopy.failure(error, asking: true) }
             }
         }
     }

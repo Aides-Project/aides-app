@@ -51,11 +51,11 @@ enum HomeAgentCopy {
         date.formatted(.dateTime.month(.abbreviated).day().hour().minute().locale(L10n.locale))
     }
 
-    static func failure(_ error: Error) -> String {
-        if case ServerError.response(429, _) = error {
+    static func failure(_ error: Error, asking: Bool = false) -> String {
+        if asking, case ServerError.response(429, _) = error {
             return L10n.text("The host model is busy. Your question is still here. Try again shortly.")
         }
-        if case ServerError.response(504, _) = error {
+        if asking, case ServerError.response(504, _) = error {
             return L10n.text("The host model took too long. Your question is still here. Try again.")
         }
         if case ServerError.response(409, _) = error {
