@@ -65,7 +65,7 @@ struct ReportTurnSessionTests {
                 let wire = try request.context.reviewableText()
                 let n = sent.withLock { values in values.append(wire); return values.count }
                 #expect(!wire.contains("FORBIDDEN-EVIDENCE") && !wire.contains(f.folder.path))
-                let text = n == 1 ? "Daily figures" : n == 2 ? "Excerpt reading" : "Weekly analysis"
+                let text = n == 1 ? "2026-12-21,第四章,25" : n == 2 ? "# 灯塔以南" : "Weekly analysis"
                 return ModelOutput(text: text, inputTokens: 20, outputTokens: 4)
             })
         let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
@@ -78,9 +78,10 @@ struct ReportTurnSessionTests {
         try #require(wires.count == 3)
         #expect(wires[0].contains("2026-12-21") && !wires[0].contains("灯塔以南"))
         #expect(wires[1].contains("灯塔以南") && !wires[1].contains("2026-12-21"))
-        #expect(!wires[1].contains("Daily figures"))
+        #expect(!wires[1].contains("第四章,25"))
         #expect(wires.prefix(2).allSatisfy { !$0.contains("Verified project operations") })
-        #expect(wires[2].contains("Verified project operations") && wires[2].contains("Excerpt reading"))
+        #expect(wires[2].contains("Verified project operations"))
+        #expect(wires[2].contains("line 1") && wires[2].contains("line 2"))
         #expect(wires[2].contains("2026-12-21") && wires[2].contains("灯塔以南"))
         let details = try await service.operationDetails(claim.run.id, device: f.owner)
         #expect(details.entries.contains { $0.action == .validate && $0.status == .verified })

@@ -141,12 +141,16 @@ struct ReadingIntegratedTests {
         if input.applicationInstructions.hasPrefix("You are a read-only document analyst.") {
             #expect(figures != note)
             #expect(input.attachments.isEmpty && !wire.contains("Verified project operations"))
-            if !figures { return "The passage mentions a light." }
-            return wire.contains("2026-12-27") ? "The CSV includes seven dates." : "The CSV includes six dates."
+            let source = try #require(input.blocks.first { $0.kind == .reference })
+            let line = try #require(source.text.split(whereSeparator: \.isNewline).first {
+                figures ? $0.contains("2026-12-21") : $0.contains("海雾散了")
+            })
+            return String(line)
         }
         #expect(figures && note && input.attachments.count == 3)
         #expect(wire.contains("Verified project operations") && wire.contains("verified=\(changes.count)"))
-        #expect(wire.contains("dates.") && wire.contains("a light"))
+        let hint = try #require(input.blocks.first { $0.label == "Document review · possible matches" })
+        #expect(hint.text.components(separatedBy: " line ").count == 3)
         return "Reading summary from the selected documents."
     }
 

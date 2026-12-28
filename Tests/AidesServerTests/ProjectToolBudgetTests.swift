@@ -122,9 +122,9 @@ extension ProjectToolBudgetTests {
                 } else if context.applicationInstructions.hasPrefix("You are a read-only document analyst.") {
                     #expect(wire.contains("SourceOne") != wire.contains("SourceTwo"))
                     #expect(!wire.contains("Notes for another date."))
-                    response = "Selected source reviewed."
+                    response = wire.contains("SourceOne") ? "SourceOne" : "SourceTwo"
                 } else {
-                    #expect(wire.contains("verified=1") && wire.contains("Selected source reviewed."))
+                    #expect(wire.contains("verified=1") && wire.contains("line 1"))
                     response = "Reviewed the selected documents."
                 }
                 return ModelOutput(text: response, inputTokens: 120, outputTokens: 35)
