@@ -640,7 +640,7 @@ struct UsedContext: View {
     let sources: ChatSources
     @ViewState private var expanded = false
     @ViewState private var hasContext = false
-    @ViewState private var referenceCount = 0
+    @ViewState private var sourceCount = 0
     @ViewState private var trace: ContextTrace?
     @ViewState private var failed = false
     @ViewState private var retryID = 0
@@ -666,7 +666,9 @@ struct UsedContext: View {
                 Button(ccText("Retry loading sources", "重新读取来源")) { retryID += 1 }
                     .desktopLink().desktopUIFont(.callout)
             } else if hasContext, scope.session != nil {
-                let count = index?.count ?? referenceCount
+                // The disclosure includes instructions and memories, even
+                // though only references receive an inline citation number.
+                let count = index?.entries.count ?? sourceCount
                 let title = count > 0 ? ccText(count == 1 ? "1 source" : "\(count) sources", "\(count) 个来源")
                     : L10n.text("Context used")
                 DisclosureGroup(title, isExpanded: $expanded) {
@@ -752,7 +754,7 @@ struct UsedContext: View {
             }
             let other = !value.trace.omissions.isEmpty || value.trace.calls > 1 ||
                 value.trace.attachmentLabels?.isEmpty == false
-            referenceCount = index.count
+            sourceCount = index.entries.count
             hasContext = !index.entries.isEmpty || other
         }
         .sheet(item: $editing) { source in

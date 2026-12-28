@@ -351,8 +351,12 @@ struct MemoryHierarchyWindowTests {
         if screen == "reply" {
             try await press("chat-source-list")
             try await settle {
-                containsText(zh ? "第 2 版" : "Version 2") && containsText(zh ? "第 3 版" : "Version 3")
+                containsText(zh ? "3 个来源" : "3 sources") &&
+                    containsText(zh ? "第 2 版" : "Version 2") && containsText(zh ? "第 3 版" : "Version 3")
             }
+            // AX exposes labels before the visual disclosure has finished.
+            try await Task.sleep(for: .milliseconds(450))
+            host.layoutSubtreeIfNeeded()
             try capture(screen)
             return
         }
@@ -362,6 +366,8 @@ struct MemoryHierarchyWindowTests {
             try await press("memory-inherited")
             try await settle { named(zh ? "每段不超过三句话。" : "Keep paragraphs under three sentences.") != nil }
             #expect(named(zh ? "保留全部图注。" : "Keep all captions.") != nil)
+            try await Task.sleep(for: .milliseconds(450))
+            host.layoutSubtreeIfNeeded()
             try capture(screen)
             return
         }
