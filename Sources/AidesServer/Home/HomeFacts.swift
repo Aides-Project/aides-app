@@ -59,7 +59,7 @@ extension ServerState {
               request.origin == run.inputMessageID, request.taskID == run.id, request.scope.chatID == chat.id,
               request.modelID == run.modelID,
               request.scope.workspaceID == workspaceID, request.needsNewApproval != true,
-              request.sensitiveReply == nil, request.selection?.messageOnly != true,
+              request.sensitiveReply == nil, request.selection?.limitedToMessage != true,
               request.selection?.selectedOnly != true, request.selection?.workspaceSources?.isEmpty != false,
               request.selection?.reference == nil, request.basis?.isolated != true,
               request.basis?.recall?.excludesHistory != true, request.basis?.attachmentDigest == nil,
