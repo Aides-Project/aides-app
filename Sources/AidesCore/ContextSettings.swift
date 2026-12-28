@@ -105,6 +105,7 @@ public struct TurnSelection: Codable, Sendable {
     /// Restrict this submission to its text and host rules. Older hosts
     /// cannot accept the dedicated route used when this flag is true.
     public var messageOnly: Bool?
+    package var preferredName: PreferredNameUse?
     public var approvePreference: Bool?
     public var preferenceRevision: Int?
     public var modelID: UUID?
@@ -114,7 +115,13 @@ public struct TurnSelection: Codable, Sendable {
 }
 
 extension TurnSelection {
-    public var compatibleWithMessageOnly: Bool {
+    public var compatibleWithMessageOnly: Bool { preferredName == nil && noOtherSources }
+    package var compatibleWithPreferredName: Bool {
+        preferredName != nil && messageOnly != true && noOtherSources
+    }
+    package var limitedToMessage: Bool { messageOnly == true || preferredName != nil }
+
+    private var noOtherSources: Bool {
         !lookup && approved.isEmpty && documents.isEmpty && selectedOnly != true &&
             approvePreference != true && skill == nil && reference == nil && workspaceSources == nil &&
             handoffChatID == nil && record == nil && approveRecord != true && canvasSummary == nil &&
@@ -122,7 +129,7 @@ extension TurnSelection {
     }
 
     public var compatibleWithSelectedOnly: Bool {
-        messageOnly != true && reference == nil && record == nil && approveRecord != true && handoffChatID == nil &&
+        !limitedToMessage && reference == nil && record == nil && approveRecord != true && handoffChatID == nil &&
             analysisDocuments == nil && analysisConnector == nil && canvasRevision == nil &&
             canvasSummary == nil && reportCanvas == nil &&
             (workspaceSources ?? []).allSatisfy { $0.kind == .document || $0.kind == .file }
@@ -260,6 +267,7 @@ public struct ContextOptions: Codable, Sendable {
     public let supportsWorkspaceSearch: Bool?
     public let supportsSelectedOnly: Bool?
     public let supportsMessageOnly: Bool?
+    package var supportsPreferredName: Bool?
     public let supportsReportCanvas: Bool?
     /// Distinct from agent tools, even if one connector supports both uses.
     public let analysisWidgets: [TurnOption]?
