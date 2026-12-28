@@ -61,12 +61,22 @@ extension HomeOverviewPage {
             return [zh ? "请先选择具体事项，或告诉我任务名称。要确认或更改操作，请打开原任务或审批。"
                 : "Choose an item or tell me its task name. To confirm or change anything, open the original task or approval."]
         }
+        var lines: [String] = []
+        if let replyCount, let total = totalMatches, total > 0 {
+            let missing = total - replyCount
+            if missing == 0 {
+                return [zh ? "可核实的 \(total) 项任务都已生成回复。外部操作是否完成，请查看原任务回执。" :
+                    "All \(total) verified tasks have replies. Check the original receipts for external actions."]
+            }
+            lines.append(zh ? "可核实的 \(total) 项任务中，\(replyCount) 项已生成回复，\(missing) 项还没有。以下仅列未生成回复的任务。" :
+                "Of \(total) verified tasks, \(replyCount) have replies and \(missing) do not. Only tasks without a reply are listed below.")
+        }
         if rows.isEmpty {
             if continuation && totalMatches == 0 {
                 return [zh ? "上次查询没有能核实的匹配项。请核对任务名称或重新说明筛选条件。" :
                     "The previous search had no verified matches. Check the task name or try a different filter."]
             }
-            if continuation { return [zh ? "没有更多可核实的匹配项。" : "There are no more verified matches."] }
+            if continuation { return lines + [zh ? "没有更多可核实的匹配项。" : "There are no more verified matches."] }
             if unresolvedDevice {
                 return [zh ? "无法唯一确定这台设备。请提供不同的设备别名，或用“这台设备”查询本机发起的任务。"
                     : "I can’t identify a unique device. Use a distinct device alias, or ask about tasks from this device."]
@@ -108,8 +118,7 @@ extension HomeOverviewPage {
                 : "I found no matching status in the tasks I can check. Try a task title or the name of the originating device."]
         }
 
-        var lines: [String] = []
-        if !forModel, let total = totalMatches, countOnly || hasMore || continuation || issue != nil {
+        if !forModel, replyCount == nil, let total = totalMatches, countOnly || hasMore || continuation || issue != nil {
             if hasMore || continuation {
                 lines.append(zh ? "当前可核实的匹配项共 \(total) 项，本页显示 \(rows.count) 项。" :
                     "There are \(total) verified matches. This page shows \(rows.count).")
@@ -118,7 +127,10 @@ extension HomeOverviewPage {
                     (total == 1 ? "There is 1 verified match in the current scope." : "There are \(total) verified matches in the current scope."))
             }
         }
-        if focus == .change {
+        if retryAdvice {
+            lines.append(zh ? "没有重新执行。仅凭当前状态无法判断重试是否安全，请先在原任务核对上一次的回执。" :
+                "No retry was started. Status alone cannot establish whether a retry is safe. Check the last receipt in the original task.")
+        } else if focus == .change {
             lines.append(zh ? "我没有执行或批准任何操作。请在原任务中核对。" :
                 "I haven’t changed or approved anything. Review the original task first.")
         } else if relation == .crossArea {

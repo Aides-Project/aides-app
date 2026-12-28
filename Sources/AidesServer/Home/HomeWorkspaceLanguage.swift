@@ -60,7 +60,24 @@ struct HomeWorkspaceLanguage {
     var refersToList: Bool {
         mentions("these tasks", "those tasks", "of those", "of these", "this list", "that list", "the list above",
                  "these items", "those items", "above tasks", "above items", "these results", "those results",
-                 "这批", "这些", "那些", "前面那些", "这份清单", "这个列表", "上述", "上面的", "刚列出", "刚才列")
+                 "这批", "这些", "那些", "刚才的清单", "上一份", "那一批", "这一组", "它们", "前面那些", "这份清单", "这个列表", "上述", "上面的", "刚列出", "刚才列")
+    }
+
+    var checksReplies: Bool {
+        guard mentions("回复", "答复", "回应", "replied", "reply", "replies", "response", "answered") else { return false }
+        return mentions("每个", "全部", "都", "一组", "例外", "哪些还", "哪些没", "all ", "every ", "exceptions",
+                        "which ones", "any missing", "any without", "still missing")
+    }
+
+    var asksAboutRetry: Bool {
+        mentions("重试", "重新运行", "再试", "重跑", "retry", "try again", "rerun") &&
+            mentions("可以", "能否", "适合", "安全吗", "应该", "要不要", "不要执行", "不用执行", "别执行",
+                     "should", "could", "can i", "would", "safe", "do not", "don't", "worth")
+    }
+
+    var refersToObject: Bool {
+        mentions("这一项", "上一项", "这一条", "刚才那", "刚才的任务", "上个任务", "这个任务", "那项任务",
+                 "this task", "that task", "that item", "that entry", "this one", "the previous task")
     }
 
     var wantsComparison: Bool {
@@ -71,7 +88,7 @@ struct HomeWorkspaceLanguage {
         // Navigation can contain politeness and a list noun but no new
         // subject filter. Never apply a fresh filter to yesterday's cursor.
         guard mentions("下一页", "下页", "下批", "下一批", "再列", "往下", "继续", "接着", "其余", "剩下", "剩余", "余下",
-                        "还有", "其他", "别的", "更多", "next", "more", "else", "others", "rest", "continue", "remaining", "keep going", "after those", "一批") else { return false }
+                        "还有", "其他", "别的", "更多", "补全", "列完", "延续", "next", "more", "else", "others", "rest", "continue", "remaining", "keep going", "after those", "一批") else { return false }
         return Self.stripped(text, removing: Self.pageWords).isEmpty
     }
 
@@ -144,11 +161,11 @@ struct HomeWorkspaceLanguage {
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 
     private static let pageWords = ([
-        "后面", "往后", "接下来", "最后", "一批", "再看", "请给", "看看", "后续", "下面", "没", "翻", "下一页", "下页", "下一批", "下批", "剩下", "剩余", "余下", "其余", "其他", "别的", "继续", "接着", "往下", "还有",
+        "后面", "往后", "接下来", "最后", "一批", "再看", "刚才", "上次", "前面", "清单", "先前", "刚刚", "延续", "未列", "补全", "完", "完了", "完毕", "请给", "看看", "后续", "下面", "没", "翻", "下一页", "下页", "下一批", "下批", "剩下", "剩余", "余下", "其余", "其他", "别的", "继续", "接着", "往下", "还有",
         "更多", "哪些", "什么", "任务", "结果", "事项", "一页", "再", "列", "请", "的", "吗", "呢", "看", "有", "项"
     ] + scopeWords).sorted { $0.count > $1.count }
     private static let pageTokens = Set("""
-        from there did i those after that this list of next more else page batch another any others rest continue remaining left results items tasks what which
+        from there did i those after that this list of next above prior previous finish showing listing finish remaining more else page batch another any others rest continue remaining left results items tasks what which
         keep going show please the and are there me a of in can do we us is it on
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 

@@ -17,6 +17,8 @@ struct HomeOverviewQuery {
     var positions: [Int] = []
     var compare = false
     var requiresList = false
+    var replyCheck = false
+    var retryAdvice = false
     var absolutePosition: Int?
     var countOnly = false
     var wantsPriority = false
@@ -48,11 +50,13 @@ struct HomeOverviewQuery {
             focus = .general
             return
         }
-        if ["ok", "okay", "yes", "sure", "go ahead", "do it", "approve", "approve it",
+        retryAdvice = language.asksAboutRetry
+        replyCheck = language.checksReplies && !writing && !exact
+        if !retryAdvice && (["ok", "okay", "yes", "sure", "go ahead", "do it", "approve", "approve it",
             "好", "可以", "好的", "同意", "确认", "通过", "执行", "批准", "就这样", "继续吧"].contains(text)
             || has("帮我批准", "替我批准", "替我执行", "替我重试", "帮我执行", "全部批准", "approve all", "send it", "cancel the task")
             || ["approve ", "please approve ", "cancel ", "retry ", "pause ", "批准", "确认执行", "暂停", "重试"]
-                .contains(where: { text.hasPrefix($0) }) {
+                .contains(where: { text.hasPrefix($0) })) {
             focus = .change
             return
         }
@@ -61,7 +65,7 @@ struct HomeOverviewQuery {
             focus = .choose
             return
         }
-        if language.unsupportedFilter && language.workspace {
+        if language.unsupportedFilter && language.workspace && !replyCheck {
             focus = .choose
             return
         }
@@ -113,7 +117,7 @@ struct HomeOverviewQuery {
         }
         compare = language.wantsComparison || has("compare", "these two", "both of", "between them", "difference", "which of them",
                       "比较", "两项", "这两个", "它们", "区别", "这几项", "这些", "哪项更")
-        requiresList = compare || language.refersToList || draftFollowUp || countOnly
+        requiresList = compare || language.refersToList || draftFollowUp || countOnly || replyCheck || retryAdvice || language.refersToObject
         guard let (selection, pageNumber) = Self.pageSelection(text),
               let ranks = Self.ordinals(in: selection, comparing: compare),
               ranks.isEmpty || !exact else { focus = .choose; return }
@@ -133,6 +137,10 @@ struct HomeOverviewQuery {
             return
         }
         positions = ranks.map { $0 - 1 }
+        if !exact && (retryAdvice || language.refersToObject || (replyCheck && !language.workspace)) {
+            focus = .detail
+            return
+        }
         if !positions.isEmpty || ((draftFollowUp || language.refersToList || language.wantsComparison) && !exact) {
             focus = .detail
             return
@@ -144,8 +152,8 @@ struct HomeOverviewQuery {
                             "do next", "待办", "待处理", "等我", "等待我", "要我", "待我", "需要处理", "需处理", "等待中", "需要我", "介入", "审批", "阻塞",
                             "卡住", "先做", "先看", "先处理", "优先", "该做什么")
         recent = has("just ", "recent", "last 24 hours", "刚", "最近", "过去24小时", "过去 24 小时")
-        let progress = language.workspace || !statuses.isEmpty || has("task", "status", "progress", "device", "work from", "what changed",
-            "working on", "how is", "how's", "how’s", "what about", "任务", "进度", "进展", "状态", "设备", "怎么样", "变化")
+        let progress = language.workspace || (exact && deviceRole != nil) || !statuses.isEmpty || has("task", "status", "progress", "device", "work from", "what changed",
+            "working on", "how is", "how's", "how’s", "what about", "任务", "进度", "进展", "状态", "设备", "怎么样", "现状", "变化")
         if (progress || attention) && text.split(whereSeparator: { !$0.isLetter }).contains("first") {
             wantsPriority = true
         }
@@ -200,7 +208,7 @@ struct HomeOverviewQuery {
         "要我", "等待", "需要处理", "需处理", "哪些事", "处理过", "任何", "过去 24 小时", "过去24小时", "有哪些", "有哪", "有没有", "哪些", "哪个",
         "解释一下", "解释", "说明", "原因", "影响", "建议", "哪一个", "什么", "怎么", "为什么", "怎么样", "下一步", "等我", "等待我", "等待中", "需要我", "该做什么",
         "先处理", "先做", "先看", "优先", "介入", "处理", "待办", "待我", "待", "审批", "确认", "阻塞", "卡住",
-        "进度", "进展", "状态", "情况", "如何", "现在", "当前", "正在执行", "运行中", "进行中", "排队", "队列",
+        "进度", "进展", "状态", "现状", "情况", "如何", "怎样", "现在", "当前", "正在执行", "运行中", "进行中", "排队", "队列",
         "已经完成", "已完成", "已经做完", "已做完", "已经结束", "已结束", "已经失败", "已失败",
         "已经取消", "已经排队", "已排队", "已安排", "已计划", "运行", "在跑", "完成", "做完", "结束", "失败", "出错", "已取消", "刚刚", "最近", "变化",
         "任务", "设备", "发起", "来自", "请问", "帮我", "看看", "这个", "还有", "目前", "正在", "刚", "在", "上", "有",
@@ -275,6 +283,8 @@ struct HomeOverviewPage: Sendable {
     var recent = false
     var continuation = false
     var hasUnverifiedTerms = false
+    var replyCount: Int?
+    var retryAdvice = false
     var status: WorkStatus?
     var relation: HomeOverviewQuery.Relation?
     var deviceRole: HomeOverviewQuery.DeviceRole?
@@ -317,7 +327,9 @@ extension ServerState {
         if let bound {
             guard let source = items.first(where: { $0.version == bound }) else { return .init(.choose) }
             if query.relation == nil && query.deviceRole == nil {
-                return .init(query.focus == .change ? .change : .detail, rows: [row(source)])
+                var detail = HomeOverviewPage(query.focus == .change ? .change : .detail, rows: [row(source)])
+                detail.retryAdvice = query.retryAdvice
+                return detail
             }
         }
         let priorFocus = conversation.turns.last.map { HomeOverviewQuery($0.question).focus }
@@ -336,13 +348,16 @@ extension ServerState {
         let continuation = query.focus == .more
         let requestedCount = query.countOnly
         let comparing = query.compare
-        let whole = query.focus == .detail && query.positions.isEmpty && absolute == nil && fromList
+        let retry = query.retryAdvice
+        var exceptions = query.replyCheck
+        let whole = query.focus == .detail && query.positions.isEmpty && absolute == nil && (fromList || exceptions)
         if query.focus == .detail && absolute == nil && !whole {
             guard !conversation.turns.isEmpty else {
                 if !query.requiresList, !query.countOnly, query.positions.isEmpty, items.count == 1 { return .init(.detail, rows: [row(items[0])]) }
                 return .init(.choose)
             }
             var detail = homeOverviewDetail(query, conversation: conversation, items: items, device: device, now: now)
+            detail.retryAdvice = retry
             for index in detail.rows.indices {
                 if let item = detail.rows[index].item, item.kind == .meeting { detail.rows[index] = row(item) }
             }
@@ -357,11 +372,16 @@ extension ServerState {
         var seenTasks = Set<UUID>()
         if rechecking {
             guard previous != nil else { return .init(.choose) }
+            var collecting = continuation
             for turn in conversation.turns.reversed() {
                 let earlier = HomeOverviewQuery(turn.question)
-                if continuation && (earlier.focus == .more || earlier.focus == .review || earlier.focus == .progress) {
+                if collecting && (earlier.replyCheck || earlier.focus == .more || earlier.focus == .review || earlier.focus == .progress) {
                     seenItems.formUnion(turn.itemVersions ?? [])
                     seenTasks.formUnion((turn.tasks ?? []).map(\.taskID))
+                }
+                if collecting && earlier.replyCheck {
+                    exceptions = true
+                    collecting = false
                 }
                 if earlier.focus == .review || earlier.focus == .progress {
                     query = earlier
@@ -374,6 +394,11 @@ extension ServerState {
 
         var page = HomeOverviewPage(absolute != nil || whole ? .detail : query.focus)
         page.continuation = continuation
+        page.retryAdvice = retry
+        if exceptions {
+            guard query.focus == .progress else { return .init(.choose) }
+            page.replyCount = 0
+        }
         page.hasUnverifiedTerms = !query.exact && !query.terms.isEmpty
         page.wantsPriority = query.wantsPriority && absolute == nil && !whole
         page.countOnly = absolute == nil && (whole ? requestedCount : query.countOnly)
@@ -431,7 +456,7 @@ extension ServerState {
                 include(candidate)
             }
             scan.finish(&page, previous: previous, rechecking: rechecking, exact: query.exact)
-            if whole && comparing && page.rows.count < 2 && page.issue == nil { return .init(.choose) }
+            if ((whole && comparing && page.rows.count < 2) || (retry && page.rows.count != 1)) && page.issue == nil { return .init(.choose) }
             return page
         }
 
@@ -460,7 +485,7 @@ extension ServerState {
             include(item.map { row($0, resolved: task) } ?? .init(item: nil, task: task))
         }
         scan.finish(&page, previous: previous, rechecking: rechecking, exact: query.exact)
-        if whole && comparing && page.rows.count < 2 && page.issue == nil { return .init(.choose) }
+        if ((whole && comparing && page.rows.count < 2) || (retry && page.rows.count != 1)) && page.issue == nil { return .init(.choose) }
         return page
     }
 }

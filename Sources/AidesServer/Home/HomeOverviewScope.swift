@@ -97,7 +97,7 @@ extension HomeOverviewPage {
     enum ScopeIssue: Sendable, Equatable { case changed, ambiguous, narrow, unavailable, uncertainFilter }
 
     var completeForModel: Bool {
-        guard issue == nil, !hasMore, !continuation, !unresolvedDevice,
+        guard issue == nil, replyCount == nil, !retryAdvice, !hasMore, !continuation, !unresolvedDevice,
               !countOnly, !wantsPriority, relation == nil,
               !rows.contains(where: { $0.connectionMatch != nil }) else { return false }
         return focus == .general || ((focus == .detail || focus == .review || focus == .progress) && !rows.isEmpty)
@@ -126,7 +126,11 @@ struct HomeOverviewScan {
             if deadline == firstDue { tied = true }
             if deadline < (firstDue ?? .distantFuture) { firstDue = deadline; tied = false }
         }
-        if let absolute {
+        if page.replyCount != nil && row.task?.status == .completed {
+            // Count only the approved reply records that passed
+            // homeOverviewTask. The original scope still includes each one.
+            page.replyCount? += 1
+        } else if let absolute {
             if keys.count == absolute { page.rows = [row] }
         } else if !seen {
             if page.rows.count < HomeOverviewPage.limit { page.rows.append(row) }
@@ -152,7 +156,7 @@ struct HomeOverviewScan {
         } else if let absolute {
             if page.rows.isEmpty { page.issue = .unavailable }
             else { page.priorPositions = [absolute] }
-        } else if rechecking && !page.continuation && !page.countOnly && scope.partial {
+        } else if rechecking && !page.continuation && !page.countOnly && page.replyCount == nil && scope.partial {
             page.issue = .narrow
             page.rows = []
             page.hasMore = false
