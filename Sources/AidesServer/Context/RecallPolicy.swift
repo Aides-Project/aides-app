@@ -500,9 +500,12 @@ enum LookupScope: String, Codable, Sendable {
             let clause = String(part)
             // A time limit alone never grants access. A current denial
             // must still conflict with sending the supplied file.
-            if timeLimitedMaterial {
-                let denied = #"(?:忽略|\b(?:ignore|disregard)\b|\#(veto)(?:\#(lookup)|\#(use))?)\s*"#
-                if has(RecallPolicy.vetoText(clause), denied + #"(?:[^\n.]{0,20}(?:\#(assets)|所附|随附|\b(?:attached|uploaded)\b)|(?:it|them|this|that|它)[. ]*$)"#) {
+            if hasMaterial, !has(clause,rejectsLimit) {
+                let denied = #"(?:忽略|\b(?:ignore|disregard)\b|\#(veto)(?:\#(lookup)|\#(use)|看)?)\s*"#
+                let scope = #"(?:(?:the |any |this |my )?(?:attached |uploaded |selected )?|随附|所附|所选的?|任何|本次上传的)"#
+                let direct = RecallPolicy.vetoText(clause)
+                if has(direct, denied + scope + assets) ||
+                    (timeLimitedMaterial && has(direct, denied + #"(?:[^\n.]{0,20}(?:\#(assets)|所附|随附|\b(?:attached|uploaded)\b)|(?:it|them|this|that|它)[. ]*$)"#)) {
                     self = .messageOnly
                     return
                 }
