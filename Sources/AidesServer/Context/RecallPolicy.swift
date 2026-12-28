@@ -61,22 +61,34 @@ struct LookupIntent {
             if revision { filenames.removeAll(); replacing = true }
             // A colon delineates material supplied to a text operation.
             let head = revision ? clause : String(clause.prefix { !":：".contains($0) })
-            if head != clause, has(head,#"翻译|译成|改写|润色|提取|这[一句段行]|以下|\b(?:rewrite|translate|proofread|edit|following|below|this (?:sentence|line|phrase))\b"#) {
+            let comparing = has(head,start + examine)
+            let reading = has(head,start + read)
+            let tail = head == clause ? "" : clause.dropFirst(head.count + 1).trimmingCharacters(in:.whitespaces)
+            let fileList = head != clause && (reading || comparing) &&
+                has(head,#"(?:文件|文档|\b(?:files?|documents?))\s*$"#)
+            if !fileList, head != clause, has(head,#"翻译|译成|改写|润色|提取|这[一句段行]|以下|\b(?:rewrite|translate|proofread|edit|following|below|this (?:sentence|line|phrase))\b"#) {
                 supplied = true
                 // Only a closed quotation can end supplied material here.
                 // Unquoted text following a colon stays data across lines.
-                if bounded && clause.dropFirst(head.count + 1).allSatisfy(\.isWhitespace) { continue }
+                if bounded && (tail.isEmpty || tail.wholeMatch(of:/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+/) != nil) { continue }
                 break
             }
-            let comparing = has(head,start + examine)
-            let reading = has(head,start + read)
             let scoped = has(head,start + source + #"[^，。!?]{0,36}"# + origin)
             let application = has(head,use + #"\s*(?:the )?(?:技能|方法|skill\b|[a-z0-9]+(?:-[a-z0-9]+)+\b)"#) ||
                 has(head,start + use + #"[^。?!]{0,48}(?:指南|\b(?:guide|method)\b)"#)
             let directed = comparing || reading || application || revision || has(head,start + source)
             let joined = value.startIndex > clauses.startIndex && ",，".contains(clauses[clauses.index(before:value.startIndex)])
-            let mentions = head.contains(".") ? Self.addresses(in:head, directive:directed, listing:listing && joined,
-                command:start + "(?:\(examine)|\(read)|\(source))") : Addresses()
+            let mentions: Addresses
+            if fileList {
+                // A file-list header only licenses a literal list. Text in
+                // the body cannot become an additional command.
+                mentions = Self.addresses(in:tail.last == "." ? String(tail.dropLast()) : tail,
+                                          directive:false,listing:true,command:nil)
+                if mentions.requested.isEmpty { supplied = true; break }
+            } else {
+                mentions = head.contains(".") ? Self.addresses(in:head, directive:directed, listing:listing && joined,
+                    command:start + "(?:\(examine)|\(read)|\(source))") : Addresses()
+            }
             let target = has(head,origin) || !mentions.requested.isEmpty
             requestsSource = requestsSource || (target && (reading || scoped || comparing))
             let review = has(head,start + #"(?:审查|\breview\b)"#)
@@ -100,7 +112,7 @@ struct LookupIntent {
         suspended = suspended || replacing
         // A demonstrative can still be fused to an excluded title. Treat
         // an overlapping denial as uncertainty, never as a positive match.
-        conflictingNames = filenames.contains { name in
+        conflictingNames = filenames.count > LookupLimits.prefetchReads || filenames.contains { name in
             excluded.contains { denied in
                 denied == name || (denied.hasSuffix(name) && denied.dropLast(name.count).last?.isASCII == false)
             }
@@ -124,14 +136,14 @@ struct LookupIntent {
 
     /// Keep literal addresses separate from the title search. A later clause
     /// can extend an explicit list only if it consists of names and joiners.
-    private static func addresses(in clause:String, directive:Bool, listing:Bool, command:String) -> Addresses {
+    private static func addresses(in clause:String, directive:Bool, listing:Bool, command:String?) -> Addresses {
         let name = /[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-z][a-z0-9]{0,9}(?![a-z0-9_-])/
         // Strip only the same leading command we recognized above. In
         // unspaced text, a conjunction between suffixes is not a title.
-        let raw = clause.replacingOccurrences(of:command,with:"",options:.regularExpression)
+        let raw = command.map { clause.replacingOccurrences(of:$0,with:"",options:.regularExpression) } ?? clause
         let prohibition = #"(?:不(?:要|得|能|许|可|准|需要|属于)|禁止|[不禁](?=使?用)|请?勿|(?<!分)别)"#
         let object = raw.replacingOccurrences(of:#"^\s*(?:一下|一遍)"#,with:"",options:.regularExpression)
-        let qualifiers = #"^\s*(?:[这那该此][一两二三0-9]?[个份篇](?:文件|文档)?|(?:当前|本)?项目[内中里]?的|(?:文件|文档)?名为)"#
+        let qualifiers = #"^\s*(?:[这那该此][一两二三0-9]?[个份篇](?:文件|文档|资料)?|(?:当前|本)?项目[内中里]?的|(?:文件|文档)?名为)"#
         let body = object.replacingOccurrences(of:qualifiers,with:"",options:.regularExpression)
             .replacingOccurrences(of:#"(\#(prohibition)(?:再)?(?:打开|读取?|查[阅看]?|看|使用|用))(?=[\p{L}\p{N}_-])"#,
                                   with:"$1 ",options:.regularExpression)
@@ -211,7 +223,8 @@ enum RecallPolicy: String, Codable, Sendable {
             let value = quote.dropFirst().dropLast()
             let name = !quote.trimmingCharacters(in:.whitespaces).hasPrefix(">") &&
                 value.wholeMatch(of:/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-zA-Z][a-zA-Z0-9]{0,9}/) != nil
-            result.replaceCharacters(in:match.range,with:name ? " " + String(value) + " " : quoteMarker)
+            let title = " " + String(value) + (quoteMarker == " " ? " " : " " + quoteMarker)
+            result.replaceCharacters(in:match.range,with:name ? title : quoteMarker)
         }
         return result as String
     }
