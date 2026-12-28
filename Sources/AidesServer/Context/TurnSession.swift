@@ -740,7 +740,7 @@ struct ReadConditions: Sendable {
 
     // All later instructions can only narrow a fitted read. The fingerprint
     // is compared against the intersection, never the new sentence alone.
-    mutating func narrow(to additional: Self, readOnly: Bool) {
+    mutating func narrow(to additional: Self, readOnly: Bool, replacing: Bool = false) {
         forbidden = forbidden || additional.forbidden
         prior = prior || additional.prior
         method = method || additional.method
@@ -750,6 +750,14 @@ struct ReadConditions: Sendable {
         }
         self.readOnly = self.readOnly || readOnly
         if let scope = additional.scope { self.scope = self.scope?.intersection(scope) ?? scope }
+        if replacing {
+            // Only a new local proposal can use the corrected selector.
+            // Fitted results still take the ordinary withdrawal path.
+            self.readOnly = true
+            recordRestriction = nil
+            addressedPage = additional.addressedPage
+            requestedPages.removeAll()
+        }
         if let incoming = additional.recordRestriction {
             if let recordRestriction, incoming != recordRestriction { forbidden = true }
             recordRestriction = incoming
@@ -946,6 +954,32 @@ struct TurnSession: Sendable {
 
     private(set) var targetAvailable = false
 
+    // A complete correction can replace one selector, never a grant. Both
+    // ends must already be exact local reads on the one selected account.
+    private func correctsList(_ old: ReadConditions, with new: ReadConditions) -> Bool {
+        guard local, !usedWorkspace, loaded.isEmpty, selection?.skill == nil,
+              request.projectWork == nil, request.editIntent == nil, request.sensitiveReply == nil,
+              !old.forbidden, !new.forbidden, !old.method, !new.method, !old.prior, !new.prior,
+              let from = old.recordRestriction?.target ?? old.addressedPage,
+              let to = new.recordRestriction?.target ?? new.addressedPage,
+              from.id == to.id, old.scope == [from.id], new.scope == old.scope,
+              selection?.approved == [from.id], RecallPolicy.direct(question) == question else { return false }
+        for source in [from, to] {
+            guard let op = try? catalog.operation(source), op.explicit, catalog.unambiguous(op),
+                  op.effects == "read", !op.mutatingAction, !op.privateTurn, op.revision != nil,
+                  ReadConditions.pagedList(op) else { return false }
+        }
+        if let previous = old.recordRestriction, let next = new.recordRestriction {
+            return from == to && old.requestedPages.isEmpty && new.requestedPages.isEmpty &&
+                previous.exactRecordCommand && next.exactRecordCommand && previous.singleID == next.singleID
+        }
+        guard old.recordRestriction == nil, new.recordRestriction == nil,
+              old.requestedPages.count == 1, new.requestedPages.count == 1,
+              let previous = old.requestedPages[from], let next = new.requestedPages[to],
+              let limit = old.pageLimit(from) else { return false }
+        return next.count <= limit && (!previous.exact || next == previous)
+    }
+
     mutating func syncSteering(in state: ServerState) throws -> SteeringSnapshot {
         request.followUps = state.context.requests[request.taskID]?.followUps
         let current = request.steering
@@ -954,11 +988,14 @@ struct TurnSession: Sendable {
             completedPageCount = nil
             incompletePageCount = nil
             verifiedPages.removeAll()
+            var mayReplace = !current.noLookup
             for item in current.entries {
                 let additional = ReadConditions(item.text, operations: catalog.operations, revising: true)
-                combined.narrow(to: additional, readOnly: current.readOnly)
+                let replace = mayReplace && item.direct == item.text && correctsList(combined, with: additional)
+                combined.narrow(to: additional, readOnly: current.readOnly, replacing: replace)
+                if replace { mayReplace = false }
             }
-            let narrowed = combined.scope != conditions?.scope
+            let narrowed = combined.scope != conditions?.scope || combined.addressedPage != conditions?.addressedPage
             if combined.continuation == nil { nextPage = nil }
             narrowedPage = narrowedPage || combined.continuation != conditions?.continuation ||
                 combined.rowCeiling != conditions?.rowCeiling ||
@@ -1868,7 +1905,8 @@ struct TurnSession: Sendable {
     // claims of success and model text never become instructions.
     private mutating func prepareOffers() -> [String] {
         let barrier = readBarrier
-        let required = conditions?.recordRestriction?.target ?? conditions?.methodPages.target
+        let required = conditions?.recordRestriction?.target ?? conditions?.methodPages.target ??
+            (conditions?.requestedPages.count == 1 ? conditions?.addressedPage : nil)
         let requiredHandle = required.flatMap { try? catalog.operation($0).handle }.map { $0 + actionSuffix }
         let available = directory.filter { entry in
             switch barrier {
