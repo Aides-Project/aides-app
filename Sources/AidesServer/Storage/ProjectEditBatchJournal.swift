@@ -94,6 +94,13 @@ extension ProjectEditJournal {
         return batch
     }
 
+    /// A status check must neither reconcile a dispatch nor clean up other batches.
+    func progressBatch(_ id: UUID, project: UUID) throws -> ProjectEditBatch {
+        guard let entry = try batchIndex().entries[id], entry.project == project, entry.expires > .now
+        else { throw Self.batchError }
+        return try readBatch(id, entry)
+    }
+
     func batches(project: UUID? = nil) throws -> [ProjectEditBatch] {
         var index = try batchIndex()
         let now = Date.now

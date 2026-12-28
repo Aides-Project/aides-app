@@ -180,16 +180,54 @@ extension ServerState {
         return true
     }
 
+    /// A crash can leave the task waiting even after a decision or dispatch
+    /// was saved. Inspect only that review under the journal lease. Opening
+    /// the actual results panel, not a progress question, reconciles it.
+    func editProgress(for entry: RunFollowUp, directory: URL) -> String? {
+        guard entry.display.progress?.phase == .waiting, let question = entry.progressRequest?.question else { return nil }
+        let run = entry.display.taskID
+        let zh = question.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+        let check = zh ? "请打开“文件改动”核对。" : " Open File changes to check."
+        let uncertain = (zh ? "目前无法确认修改结果。" : "The edit outcome is unknown.") + check
+        let gateway = OperationGateway(registry: ComponentRegistry(workspace: directory))
+        guard let scope = try? ProjectEditResultScope(run: run, device: entry.deviceID, state: self, gateway: gateway),
+              scope.grant.remoteSelection == nil, let id = try? waitingEditID(run),
+              let batch = try? ProjectEditJournal.access(directory: directory, workspace: scope.grant.workspace,
+                  create: false, { try $0.progressBatch(id, project: scope.grant.project) }),
+              batch.action == .apply, scope.contains(batch) else { return uncertain }
+        guard let selected = batch.selected else {
+            guard scope.permitsReview(batch, state: self) else { return uncertain }
+            return (zh ? "文件改动正在等待批准。" : "The changes are waiting for approval.") + check
+        }
+        guard !selected.isEmpty else {
+            return (zh ? "这批文件改动已被拒绝。" : "These changes were declined.") + check
+        }
+        let ids = Set(selected)
+        let states = batch.plan.items.filter { ids.contains($0.id) }.map(\.status)
+        guard states.count == selected.count, !states.contains(.unknown) else { return uncertain }
+        if states.contains(.dispatched) {
+            return (zh ? "修改请求已发出，结果尚未核验。" : "An edit was dispatched. The result is not yet verified.") + check
+        }
+        if states.contains(.failed) || states.contains(.conflict) {
+            return (zh ? "有文件改动失败或发生冲突。" : "An edit failed or conflicted with another change.") + check
+        }
+        if states.contains(.pending) {
+            return (zh ? "文件改动已批准，结果尚未核验。" : "The changes were approved. Results are not yet verified.") + check
+        }
+        guard states.allSatisfy({ $0 == .verified }) else { return uncertain }
+        return (zh ? "获批的文件改动已核验。" : "The approved changes have been verified.") + check
+    }
+
     /// Called by admission inside the same transaction that records the
     /// supplement. Do not resume an unknown delivery or an expired grant.
-    mutating func reviewSteering(at index: Int) throws {
+    mutating func reviewSteering(at index: Int, editAnswer: String?) throws {
         let run = runs[index]
         guard var request = context.requests[run.id], var latest = request.followUps?.last,
               latest.display.mode == .steer, latest.display.status == .received else { throw ObsoleteAttempt() }
         let pendingApproval = ["ask", "manual", "reviewSuggested", "reviewUnavailable", "componentApproval",
                                "projectEditApproval"].contains(run.error ?? "")
         if let ledger = latest.display.progress, ledger.taskID == run.id, let progress = latest.progressRequest {
-            latest.display.answer = ledger.answer(to: progress.question, approval: pendingApproval)
+            latest.display.answer = editAnswer ?? ledger.answer(to: progress.question, approval: pendingApproval)
             if progress.change != nil,
                let user = app.chats.first(where: { $0.id == request.scope.chatID })?.messages.first(where: { $0.id == request.origin }),
                latest.repeatsRequirement(user, in: request) {

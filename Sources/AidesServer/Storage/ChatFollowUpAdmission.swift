@@ -224,14 +224,17 @@ private extension ServerState {
             attemptID:input.attemptID, mode:input.mode, text:text, sequence:additions.count + 1,
             status:queued == nil ? .received : .queued, queuedTaskID:queued)
         if input.mode == .steer { receipt.progress = progress }
-        context.requests[task]?.followUps = additions + [
-            RunFollowUp(deviceID:device, requestID:input.requestID, digest:digest, display:receipt,
-                        cloudModel:input.approveCloud ? basis.target : nil, cloudPreferenceRevision:input.cloudPreferenceRevision)
-        ]
+        let incoming = RunFollowUp(deviceID: device, requestID: input.requestID, digest: digest, display: receipt,
+                                   cloudModel: input.approveCloud ? basis.target : nil,
+                                   cloudPreferenceRevision: input.cloudPreferenceRevision)
+        // A status question is not part of the steering stamp of the proposal it asks about.
+        let editAnswer = runs[index].error == "projectEditApproval"
+            ? editProgress(for: incoming, directory: host.directory) : nil
+        context.requests[task]?.followUps = additions + [incoming]
         context.followUpOwners[FollowUpKey(device: device, request: input.requestID)] = task
         context.followUpRevision = app.revision + 1
         if input.mode == .steer {
-            try reviewSteering(at:index)
+            try reviewSteering(at: index, editAnswer: editAnswer)
             // Independent questions and status-only observations do not
             // participate in the main request, even on a second client.
             if context.requests[task]?.steering.sequence == receipt.sequence {
