@@ -103,4 +103,49 @@ struct HomeOverviewHistoryTests {
         }
         #expect(try await reopened.homeSnapshot(f.owner).conversations.isEmpty)
     }
+
+    @Test func legacyAnswersRequireExactPinsBeforeMigrationAndOffsetsAreRestored() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let input = NewMessage(text: "Summarize the schedule", modelID: f.model.id, approveCloud: false,
+                               cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                               toolkitResourceID: nil, toolkitMailAccountID: nil)
+        _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.owner)
+        let action = try await ask("Which tasks are queued?", in: f, id: UUID())
+        let reply = try await f.service.homeAction(action, device: f.owner)
+        let pin = try #require(reply.conversations.first?.turns.first?.tasks?.first)
+        var legacy = await f.service.store.snapshot()
+        legacy.homeAgent?.conversations[0].taskAccess = nil
+        legacy.context.homeRunOffsets = [:]
+        legacy.reconcileHome(now: .now, force: true)
+        #expect(legacy.context.homeRunOffsets[pin.taskID] != nil)
+        #expect(legacy.homeAgent?.conversations.first?.taskAccess?[pin.version] != nil)
+        _ = try #require(try legacy.claimReply())
+        let projection = try legacy.homeSnapshot(for: f.owner, now: .now)
+        #expect(projection.conversations.first?.turns.first?.updatedTaskIDs == [pin.taskID])
+        var differentGrant = legacy
+        differentGrant.homeAgent?.conversations[0].taskAccess = [pin.version: "obsolete"]
+        #expect(try differentGrant.homeSnapshot(for: f.owner, now: .now).conversations.isEmpty)
+        legacy.homeAgent?.conversations[0].taskAccess = nil
+        legacy.reconcileHome(now: .now, force: true)
+        #expect(legacy.homeAgent?.conversations.isEmpty == true)
+    }
+
+    @Test func aTemporaryStopDoesNotReviveARevokedTask() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let claim = try await ContinuityConversation(fixture: f).submit("Check the schedule", peer: true)
+        let action = try await ask("Which tasks are running?", in: f, id: UUID())
+        _ = try await f.service.homeAction(action, device: f.owner)
+        var state = await f.service.store.snapshot()
+        state.homeAgent?.settings.enabled = false
+        state.reconcileHome(now: .now, force: true)
+        #expect(state.homeAgent?.conversations.count == 1)
+        state.context.forgotten[claim.origin] = true
+        state.reconcileHome(now: .now, force: true)
+        state.context.forgotten[claim.origin] = nil
+        state.homeAgent?.settings.enabled = true
+        state.reconcileHome(now: .now, force: true)
+        #expect(try state.homeSnapshot(for: f.owner, now: .now).conversations.isEmpty)
+    }
 }
