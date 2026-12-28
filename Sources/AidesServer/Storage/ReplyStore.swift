@@ -216,8 +216,8 @@ extension ServerState {
     }
 
     mutating func completeReply(_ claim: ClaimedReply, model: ModelProfile, result: CallResult,
-                                trace: ContextTrace, prepared: PreparedReply? = nil) throws {
-        try commitReply(claim, model: model, trace: trace, completion: .model(result, prepared))
+                                trace: ContextTrace, history: [ModelMessage] = [], prepared: PreparedReply? = nil) throws {
+        try commitReply(claim, model: model, trace: trace, completion: .model(result, prepared), history: history)
     }
 
     private enum ReplyCompletion {
@@ -226,7 +226,7 @@ extension ServerState {
     }
 
     private mutating func commitReply(_ claim: ClaimedReply, model: ModelProfile, trace: ContextTrace,
-                                      completion: ReplyCompletion) throws {
+                                      completion: ReplyCompletion, history: [ModelMessage] = []) throws {
         try Task.checkCancellation()
         try claim.validate(in: self, model: model)
         let index = try claim.index(in: self)
@@ -261,6 +261,9 @@ extension ServerState {
         case .clarification(let question):
             text = question
             presentation = nil
+        }
+        if !saved.restricted && pendingChatAttachments?[id] == nil && context.mail[id] == nil && !history.isEmpty {
+            recordEchoes(of: id, question: app.chats[chat].messages[message].text, answer: text, history: history)
         }
         transitionRun(at: index, to: .completed)
         runs[index].updatedAt = .now

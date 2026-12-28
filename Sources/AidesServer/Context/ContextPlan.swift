@@ -64,6 +64,9 @@ struct ContextRequest: Codable, Sendable {
     var pendingFollowUpAttemptID: UUID?
     var queuedAfter: UUID?
     var queueHistoryRevision: Int?
+    // Private revocation edges, never evidence or permission to read a source.
+    var echoOrigins: [UUID]?
+    var echoDigest: String?
 
     func accepts(_ current: ResolvedScope) -> Bool {
         if basis == nil { return basisVersion == nil && scope == current }

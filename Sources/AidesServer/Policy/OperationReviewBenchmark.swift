@@ -180,7 +180,7 @@ enum OperationReviewBenchmark {
         let delta = (ContinuousClock.now - started).components
         guard review.reason != .timeout else { throw OperationReviewError.timeout }
         try await service.store.update { snapshot in
-            try snapshot.completeReply(claim, model: model, result: completed, trace: .init())
+            try snapshot.completeReply(claim, model: model, result: completed, trace: .init(), history: policy.plan.input.history)
         }
         let both = await service.store.snapshot().context.calls.values.filter {
             $0.taskID == claim.run.id && $0.receivedAt != nil

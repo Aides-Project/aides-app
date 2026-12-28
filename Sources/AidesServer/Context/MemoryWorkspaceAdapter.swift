@@ -277,7 +277,8 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
                       let position = runs[reply.id], let turn = pair(state.runs[position], chat: chat,
                         index: index, scope: scope, state: state, access: access) else { continue }
                 for message in [turn.user, turn.reply] {
-                    if messages, state.includesOriginal(turn.user.id, through: access.request?.cutoff ?? state.app.revision) {
+                    if messages, state.includesOriginal(turn.user.id, through: access.request?.cutoff ?? state.app.revision),
+                       message.role == .user || state.permitsEcho(turn.reply.id) {
                         append(try messageEntry(message, pair: turn, chat: chat, scope: scope, state: state))
                     }
                     for note in linked[message.id] ?? [] {
@@ -302,7 +303,8 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
             else { throw unavailable }
             origin = scope
             if source.kind == .message {
-                guard state.includesOriginal(turn.user.id, through: access?.request?.cutoff ?? state.app.revision) else {
+                guard state.includesOriginal(turn.user.id, through: access?.request?.cutoff ?? state.app.revision),
+                      id == turn.user.id || state.permitsEcho(turn.reply.id) else {
                     throw unavailable
                 }
                 entry = try messageEntry(turn.user.id == id ? turn.user : turn.reply, pair: turn, chat: chat, scope: scope, state: state)

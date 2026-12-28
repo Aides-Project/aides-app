@@ -293,6 +293,7 @@ struct ChatHistory {
             } else {
                 guard message.role == .assistant, state.context.traces[message.id]?.restricted == false,
                       let pin = state.context.requests[message.id], pin.steeredReplyID == nil,
+                      pin.echoOrigins == nil, pin.echoDigest == nil,
                       pin.origin == messages[suffix.startIndex + offset - 1].id else { return 0 }
             }
         }
@@ -340,7 +341,8 @@ struct ChatHistory {
         let offset = Self.validationStart(validatingRecent, in: messages, state: state)
         for i in messages.indices.dropFirst(offset) where messages[i].role == .user {
             let user = messages[i]
-            let included = state.includesOriginal(user.id, through: request?.cutoff ?? state.app.revision)
+            let included = state.includesOriginal(user.id, through: request?.cutoff ?? state.app.revision) &&
+                (byUser[user.id].map { state.permitsEcho($0.id, replayed: positions) } ?? true)
             let next = i + 1 < index ? messages[i + 1] : nil
             let before = turns.count
             defer {
@@ -454,7 +456,8 @@ struct ChatHistory {
         } else if let request, let last = messages.last, last.role == .assistant,
            let trace = state.context.traces[last.id],
            trace.restricted || (messages.count >= 2 &&
-             !state.includesOriginal(messages[messages.count - 2].id, through: request.cutoff)),
+             !state.includesOriginal(messages[messages.count - 2].id, through: request.cutoff)) ||
+             !state.permitsEcho(last.id, replayed: positions),
            let end = trace.completedAtRevision, end <= request.historyEnd {
             previousUnavailable = turns.last?.last?.id != last.id
         } else {

@@ -267,7 +267,8 @@ actor AgentRuntime {
                     state.context.requests[policy.claim.run.id]?.steeredReplyID = result.id
                 }
                 let revision = state.app.revision
-                try state.completeReply(policy.claim, model: policy.model, result: result, trace: finalTrace, prepared: prepared)
+                try state.completeReply(policy.claim, model: policy.model, result: result, trace: finalTrace,
+                                        history: policy.plan.input.history, prepared: prepared)
                 if hasQuestion { try state.confirmMainContinuation(policy.claim.run.id, since: revision) }
             }
             await gateway.store.scheduleChatCardExpiry(policy.claim.run.id)

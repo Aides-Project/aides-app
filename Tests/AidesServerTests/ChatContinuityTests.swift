@@ -37,7 +37,7 @@ struct ContinuityConversation {
         let result = answer.map { CallResult(id: sent.id, output: .init(text: $0, inputTokens: nil, outputTokens: nil)) } ?? sent
         try await service.store.update { state in
             try policy.validate(state, verifyFiles: false)
-            try state.completeReply(claim, model: policy.model, result: result, trace: plan.trace)
+            try state.completeReply(claim, model: policy.model, result: result, trace: plan.trace, history: plan.input.history)
         }
     }
 

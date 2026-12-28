@@ -1,0 +1,89 @@
+import AidesCore
+import AidesExecution
+import Foundation
+
+extension ServerState {
+    // A shared word is not an attribution. Match a whole mixed identifier or
+    // a substantive, verbatim clause. Never remove substrings from a message.
+    private static func copiedValues(_ text: String) -> Set<String> {
+        var result = Set<String>()
+        let folded = text.lowercased()
+        if folded.utf8.contains(where: { (48...57).contains($0) }) {
+            for part in folded.split(whereSeparator: { !$0.isASCII || (!$0.isLetter && !$0.isNumber && $0 != "-") })
+            where (3...128).contains(part.utf8.count) && part.contains(where: \.isNumber) && part.contains(where: \.isLetter) {
+                result.insert(String(part))
+            }
+        }
+        for part in folded.split(whereSeparator: { $0.isNewline || ".,!?;:。，！？；：".contains($0) })
+        where (16...512).contains(part.utf8.count) {
+            let clause = part.trimmingCharacters(in: .whitespaces.union(.punctuationCharacters))
+            if clause.count >= 6 && clause.unicodeScalars.allSatisfy(\.properties.isIdeographic) ||
+                clause.count >= 16 && clause.split(whereSeparator: \.isWhitespace).count >= 3 {
+                result.insert(clause)
+            }
+        }
+        return result
+    }
+
+    // Only actual final input counts. A user who supplies the value afresh
+    // is an independent source. Follow the nearest retained pair per value;
+    // a copy of a copy is checked through that pair at replay time.
+    mutating func recordEchoes(of task: UUID, question: String, answer: String, history: [ModelMessage]) {
+        guard var pin = context.requests[task] else { return }
+        var pending = Self.copiedValues(answer)
+        guard !pending.isEmpty else { return }
+        pending.subtract(Self.copiedValues(question))
+        var origins = [UUID]()
+        for i in history.indices.dropFirst().reversed() where history[i].role == .assistant {
+            if pending.isEmpty { break }
+            let user = history[i-1], reply = history[i]
+            guard user.role == .user, let id = reply.sourceMessageID, let parent = context.requests[id],
+                  parent.origin == user.sourceMessageID, parent.scope.chatID == pin.scope.chatID else { continue }
+            let count = pending.count
+            pending.subtract(Self.copiedValues(user.text))
+            if !pending.isEmpty { pending.subtract(Self.copiedValues(reply.text)) }
+            if pending.count < count {
+                origins.append(id)
+                if origins.count > 8 { break }
+            }
+        }
+        guard !origins.isEmpty else { return }
+        pin.echoOrigins = origins
+        pin.echoDigest = echoDigest(for: pin, parents: origins)
+        context.requests[task] = pin
+    }
+
+    private func echoDigest(for pin: ContextRequest, parents: [UUID]) -> String? {
+        guard (1...8).contains(parents.count) else { return nil }
+        var key = pin.taskID.uuidString
+        for id in parents {
+            guard let parent = context.requests[id], parent.scope.chatID == pin.scope.chatID,
+                  let trace = context.traces[id], !trace.restricted,
+                  let end = trace.completedAtRevision, end <= pin.historyEnd,
+                  includesOriginal(parent.origin, through: pin.cutoff) else { return nil }
+            key += "\(id):\(parent.origin):\(end)"
+        }
+        return LocalImport.digest(Data(key.utf8))
+    }
+
+    // ChatHistory checks parents in its existing forward pass. An individual
+    // workspace read has no pass to reuse, so walk only its sparse edges.
+    func permitsEcho(_ task: UUID, replayed: [UUID: Int]? = nil) -> Bool {
+        guard let pin = context.requests[task], pin.echoOrigins != nil || pin.echoDigest != nil else { return true }
+        var queue = [pin]
+        var seen = Set<UUID>()
+        while let current = queue.popLast() {
+            guard let parents = current.echoOrigins, let digest = current.echoDigest,
+                  digest == echoDigest(for: current, parents: parents) else { return false }
+            for id in parents {
+                if let replayed {
+                    guard replayed[id] != nil else { return false }
+                } else if seen.insert(id).inserted, let prior = context.requests[id],
+                          prior.echoOrigins != nil || prior.echoDigest != nil {
+                    queue.append(prior)
+                }
+            }
+        }
+        return true
+    }
+}
