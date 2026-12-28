@@ -203,6 +203,26 @@ struct HomeInferenceBenchmarkTests {
         let over = try await run(["window": 65_536, "evidence": [list + list, "A second record"]], profile: large)
         #expect(over.error == "inputLimit" && over.dispatches == 0)
         #expect(requests.withLock { $0.count } == submitted.count + production.dispatches + extended.dispatches)
+
+        let mixed = [
+            ["question": "The tripod label is DP-17.", "answer": "Noted."],
+            ["question": "Review an unrelated manifest.", "answer": first],
+            ["question": "Correction: tripod label DP-19.", "answer": "Updated."]
+        ]
+        var recall: [String: Any] = ["mode": "reply", "question": "Which label did I give the tripod?",
+                                     "evidence": [String](), "history": mixed]
+        let trimmed = try await run(recall, profile: model)
+        #expect(trimmed.retainedIndices == [0, 2] && trimmed.retainedTurns == 2 && trimmed.omittedTurns == 1)
+        #expect(trimmed.dispatches == 1 && trimmed.inputTokens == 500 && trimmed.reply == nil)
+        let diagnostic = String(decoding: try JSONEncoder().encode(trimmed), as: UTF8.self)
+        #expect(!diagnostic.contains("tripod") && !diagnostic.contains("DP-17") && !diagnostic.contains("Last row"))
+        recall["window"] = 32_768
+        let intact = try await run(recall, profile: model)
+        #expect(intact.retainedIndices == [0, 1, 2] && intact.omittedTurns == 0)
+        recall["window"] = nil
+        recall["history"] = [mixed[1]]
+        let missing = try await run(recall, profile: model)
+        #expect(missing.dispatches == 0 && missing.attemptedWindows.isEmpty && missing.error == "insufficientEvidence")
     }
 }
 #endif
