@@ -4,7 +4,7 @@ import Foundation
 /// Filters the device's existing Home projection. A label, an error string
 /// or a waiting run cannot establish that the host recovered a reply.
 enum HomeAttentionQuery: Equatable, Sendable {
-    case inbox, waitingForUser, interrupted, unresolved
+    case inbox, waitingForUser, approvals, interrupted, unresolved
 
     func accepts(_ item: HomeAgentItem) -> Bool {
         switch self {
@@ -12,6 +12,8 @@ enum HomeAttentionQuery: Equatable, Sendable {
         case .waitingForUser:
             // Meeting is an approval enriched with a verified calendar link.
             return item.taskID != nil && [.waiting, .approval, .meeting].contains(item.kind)
+        case .approvals:
+            return item.kind == .approval || item.kind == .meeting
         case .interrupted:
             return item.taskID != nil && item.kind == .waiting && item.interrupted == true
         case .unresolved: return false
@@ -21,7 +23,8 @@ enum HomeAttentionQuery: Equatable, Sendable {
     init?(_ language: HomeWorkspaceLanguage) {
         let text = language.text
         let tasks = text.contains("任务") || !language.words.isDisjoint(with: ["task", "tasks", "job", "jobs"])
-        guard tasks || text.contains("工作区") || language.words.contains("workspace"),
+        let approvals = text.contains(/审批|批准|approvals?/)
+        guard tasks || approvals || text.contains("工作区") || language.words.contains("workspace"),
               !language.priorReplyGroup, !language.inclusiveScope else { return nil }
 
         // An explicit task subject separates a stopped task from a stopped
@@ -43,14 +46,22 @@ enum HomeAttentionQuery: Equatable, Sendable {
             guard language.states.isEmpty, HomeWriting(question: text) == .none,
                   !text.contains(/先做|优先|先处理|\b(?:first|priority|urgent)\b/) else { return nil }
             predicate = waiting
-            self = tasks ? .waitingForUser : .inbox
+            self = approvals ? .approvals : tasks ? .waitingForUser : .inbox
         } else { return nil }
 
         var rest = text
         rest.replaceSubrange(predicate, with: " ")
-        guard !language.unsupportedFilter, Self.onlyQuestionStructure(rest) else {
+        guard !language.unsupportedFilter,
+              !rest.replacingOccurrences(of: "有没有", with: "").contains(/\b(?:not|never|no longer|except|without|excluding|[a-z]+n['’]t)\b|不|未|没|排除|除外/) else {
             self = .unresolved
             return
+        }
+        guard Self.onlyQuestionStructure(rest) else {
+            // This specialization must not veto the ordinary inventory
+            // parser's source, device, or approval filters. Only an
+            // interruption requires a separate recovery predicate.
+            if self == .interrupted { self = .unresolved; return }
+            return nil
         }
     }
 
@@ -62,10 +73,19 @@ enum HomeAttentionQuery: Equatable, Sendable {
         let request = #"^(?:(?:(?:can|could) you |please )?(?:just )?check(?: for me)?\b|(?:请|麻烦)?(?:帮我)?只?(?:查|看)(?:一下|下))?[\s,.!，。！]*"#
         var rest = text.replacingOccurrences(of: greeting, with: "", options: .regularExpression)
         rest = rest.replacingOccurrences(of: request, with: "", options: .regularExpression)
+        // Keep the same list and politeness grammar as other searches.
+        // Subject, time, source and status constraints are not filler.
+        if !rest.allSatisfy(\.isASCII) {
+            for token in HomeWorkspaceLanguage.scopeWords.sorted(by: { $0.count > $1.count })
+                where !token.contains(/设备|状态|包括|包含|排队|运行|提交|创建|发出|下发|队列|分组|指定|执行/) {
+                rest = rest.replacingOccurrences(of: token, with: " ")
+            }
+        }
         let objects = #"工作区[里中]?|任务|事(?:情|项)?|\b(?:workspace|tasks?|jobs?|anything|items?)\b"#
         let question = #"请问?|有没有|是否|有|什么|哪(?:些|几|个|项)?|几[个项]|多少[个项]?|列出|查看|\b(?:what|which|how many|count|list|show(?: me)?|any|there)\b"#
         let grammar = #"目前|当前|现在|还在|还|在|了|的|吗|\b(?:please|do|does|did|have|has|been|get|got|was|were|is|are|that|of|in|my|the|this|all|still|currently|(?:right )?now)\b"#
-        for pattern in [objects, question, grammar] {
+        let list = #"\b(?:can|could|would|you|give|me|a|an|full|entire|every|only)\b|正在|把|都"#
+        for pattern in [objects, question, grammar, list] {
             rest = rest.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
         }
         return rest.allSatisfy { $0.isWhitespace || "，。！？,.!?".contains($0) }

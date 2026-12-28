@@ -91,6 +91,11 @@ extension HomeReplyPlan {
                 "The local model can’t fit all required facts. Please narrow the request or select one item."
             return (facts + reason, false)
         }
+        if writing == .compose, page.issue == .narrow {
+            let note = chinese ? "未生成或发送草稿。请补充要写入的结果。" :
+                "No draft was created or sent. Please supply the results to include."
+            return (page.answer(chinese: chinese) + " " + note, false)
+        }
         guard writing != .none, page.completeForModel else {
             return (page.answer(chinese: chinese, interpretation: interpretation), false)
         }

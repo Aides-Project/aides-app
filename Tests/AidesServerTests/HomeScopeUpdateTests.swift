@@ -108,3 +108,45 @@ extension HomeScopeUpdateTests {
     }
 }
 #endif
+
+#if DEBUG
+extension HomeScopeUpdateTests {
+    @Test func waitingListAndItsTotalDoNotDependOnWhichDeviceAsks() async throws {
+        let tasks = (0..<12).map { n in
+            #"{"id":"r\#(n)","title":"Plan \#(n)","status":"waiting","device":"\#(n % 2 == 0 ? "peer" : "owner")"}"#
+        }
+        let variants = ["Show all tasks waiting for me", "请列出所有仍在等我处理的任务", "Could you list the tasks that need my attention?"]
+        for caller in ["peer", "owner"] {
+            for text in variants {
+                let story = """
+                {"id":"waiting","fixture":"tasks","tasks":[\(tasks.joined(separator: ","))],"events":[
+                  {"op":"ask","conversation":"r","device":"\(caller)","text":"\(text)","inspectPlan":true},
+                  {"op":"ask","conversation":"r","device":"\(caller)","text":"Next page","inspectPlan":true},
+                  {"op":"ask","conversation":"r","device":"\(caller)","text":"How many in total?","inspectPlan":true}
+                ]}
+                """
+                let steps = try await HomeReplay.run(Data(story.utf8)).steps
+                #expect(steps.map { $0.plan?.totalMatches } == [12, 12, 12], "\(text)")
+                #expect(steps[0].plan?.shown == 8 && steps[1].plan?.shown == 4)
+            }
+        }
+    }
+
+    @Test func aShortOriginCanRefineOnlyAnEstablishedSelection() async throws {
+        let story = """
+        {"id":"origin","fixture":"tasks","tasks":[
+          {"id":"a","title":"Fern","device":"peer"},{"id":"b","title":"Plate","device":"owner"}],"events":[
+          {"op":"ask","conversation":"a","text":"I meant MacBook","inspectPlan":true},
+          {"op":"ask","conversation":"b","text":"List the queued tasks","inspectPlan":true},
+          {"op":"ask","conversation":"b","text":"MacBook","inspectPlan":true},
+          {"op":"restart"},
+          {"op":"ask","conversation":"b","text":"How many in total?","inspectPlan":true}
+        ]}
+        """
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        #expect(steps[0].plan?.permitsGeneration == false && steps[0].plan?.shown == 0)
+        #expect(steps[1].plan?.shown == 2)
+        #expect(steps[2].plan?.shown == 1 && steps[4].plan?.totalMatches == 1)
+    }
+}
+#endif

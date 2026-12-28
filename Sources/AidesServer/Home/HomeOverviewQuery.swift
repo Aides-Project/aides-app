@@ -320,7 +320,17 @@ struct HomeOverviewQuery {
             !Self.grammar.contains($0) && !HomeWorkspaceLanguage.scopeTokens.contains($0) && !(writing && ["draft", "write", "compose", "summary", "report", "update", "on", "help"].contains($0))
         }
         if deviceRole != nil && participant == nil {
-            participant = .named(wordsLeft.joined(separator: " "))
+            let residue = wordsLeft.joined(separator: " ")
+            if deviceRole == .origin, let argument = intent.sourceArgument, !argument.isEmpty,
+               !language.unsupportedFilter, !language.negatesStatus {
+                // A participant is one complete governed name. Unknown
+                // extra words cannot silently disappear into that slot.
+                let name = Set(argument.split(separator: " ").map(String.init))
+                let outside = wordsLeft.filter { !name.contains($0) }
+                let allowed: Set<String> = ["ones", "them", "each", "everyone", "entry", "entries", "group", "batch", "set",
+                                            "start", "submit", "by", "from", "my", "on", "that", "these", "those", "那", "这", "其中"]
+                participant = .named(outside.allSatisfy(allowed.contains) ? argument : residue)
+            } else { participant = .named(residue) }
         } else if !exact {
             // A qualifier we cannot interpret in an all-tasks request
             // must not silently narrow it to a similarly named task.
@@ -520,7 +530,8 @@ extension ServerState {
         if query.focus == .choose { return .init(.choose) }
         let saved = record?.overviewCursor
         let awaitingDevice = record?.pendingLookup != nil || record?.pendingOrigin != nil
-        let supplied = awaitingDevice ? homeDeviceAnswer(intent, caller: device) : nil
+        let answering = awaitingDevice || (saved != nil && query.focus == .general && intent.deviceAnswerOnly)
+        let supplied = answering ? homeDeviceAnswer(intent, caller: device) : nil
         if let lookup = record?.pendingLookup,
            supplied != nil || intent.deviceAnswerOnly || intent.language.exceptionsOnly ||
            intent.language.continuation || intent.language.countOfSelection && !intent.language.workspace {
@@ -583,12 +594,14 @@ extension ServerState {
         if turn.operation == .receipt && query.focus == .general {
             return .receiptGuidance()
         }
-        let update = turn.update
+        let directAnswer = supplied != nil && intent.deviceAnswerOnly && !intent.language.refersToList
+        let update = directAnswer ? HomeScopeUpdate.replaceOrigin : turn.update
         let useOrigin = baseSearch == nil && coverage == nil && !explicitRole && !intent.devicePopulation &&
-            !intent.quoted && !intent.wholeWorkspace && (correction != nil || namedRefinement || intent.amendsOrigin ||
+            (!intent.quoted || awaitingDevice && directAnswer) && !intent.wholeWorkspace && (directAnswer || correction != nil || namedRefinement || intent.amendsOrigin ||
                 referringToHomeOrigin(intent, query: query) ||
                 (update == .removeOrigin && !intent.language.workspace && saved != nil) ||
-                (update == .replaceOrigin && saved != nil && (intent.originCorrection != nil || intent.sourceArgument != nil)))
+                (update == .replaceOrigin && saved != nil && !intent.language.workspace &&
+                 (intent.originCorrection != nil || intent.sourceArgument != nil)))
         if useOrigin && query.focus != .more && query.focus != .change && !query.retryAdvice && query.positions.isEmpty && query.absolutePosition == nil {
             let anchor = correction ?? (query.replyCheck ? record?.previousList : nil)
             guard let cursor = anchor?.cursor ?? saved, let scope = anchor?.scope ?? record?.overviewScope,
@@ -665,6 +678,8 @@ extension ServerState {
             result.issue = .narrow
             return result
         }
+        if query.focus == .general && (intent.sourceArgument != nil || intent.originCorrection != nil ||
+            query.deviceRole != nil || intent.originVerb) { return .init(.choose) }
         if query.focus == .general && (turn.target == .population || turn.target == .page || turn.target == .single) {
             return .init(.choose)
         }

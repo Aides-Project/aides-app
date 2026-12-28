@@ -14,6 +14,7 @@ struct HomeListIntent {
         let parsed = HomeWorkspaceLanguage.subject(HomeReplyHistory.afterTopicBoundary(question) ?? question)
         subject = parsed
         var raw = parsed.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        if !parsed.ambiguous { raw = Self.scopedBody(raw) }
         // The responder is not the task's originating device. Keep a
         // separate device qualifier if the sentence contains both.
         // Normalize a negative resultative verb as a failure predicate.
@@ -117,6 +118,7 @@ struct HomeListIntent {
     }
 
     var devicePopulation: Bool {
+        if language.checksReplies && !language.waitingForUser && explicitOriginGroup { return true }
         if independentInventory && language.checksReplies && !singleReference { return true }
         guard !quoted, !singleReference, language.checksReplies, !language.waitingForUser,
               originVerb || localDevice || has("from "), !groupsByOrigin,
@@ -275,8 +277,9 @@ extension ServerState {
             return .caller
         }
         guard !intent.quoted || intent.language.text.isEmpty else { return nil }
+        let fragment = intent.language.text.replacing(/^(?:(?:only|just)\s+|只看\s*)/, with: "")
         let answer = intent.clarifyingDevice ?? intent.originCorrection ??
-            HomeOverviewQuery.key(intent.subject.label ?? intent.language.text)
+            HomeOverviewQuery.key(intent.subject.label ?? fragment)
         guard !answer.isEmpty else { return nil }
         let matches = app.devices.filter { homeOverviewDeviceName($0.id).map(HomeOverviewQuery.key) == answer }
         guard matches.count == 1, let chosen = matches.first, (try? requirePairedDevice(caller)) != nil,
@@ -314,7 +317,7 @@ extension ServerState {
         let turn = parsed ?? HomeTurnIntent(text, initial: false)
         var source = turn.query
         let intent = turn.request
-        let update = turn.update
+        let update = answer != nil && intent.deviceAnswerOnly ? HomeScopeUpdate.replaceOrigin : turn.update
         if update == .removeOrigin {
             guard intent.language.states.count <= 1, source.terms.isEmpty, !intent.language.unsupportedFilter,
                   !intent.language.negatesStatus, !intent.groupsByOrigin, !intent.quoted else { return nil }
@@ -455,7 +458,8 @@ extension HomeListIntent {
               !text.contains(/(?:正在|还在|仍在|在)执行(?:中|着)?$/) else { return false }
         // A verification can refer to an entire prior list. The referent
         // cannot itself prove execution, even if every task has replied.
-        let outcome = text.contains(/\b(?:execute[d]?|deliver(?:ed)?|go through|went through|take effect|took effect|(?:put )?in(?:to)? effect|carried out|processed|get sent|gone through)\b/) ||
+        let outcome = text.contains(/(?:办|做|发|交|通过)(?:没(?:有)?|了)(?:吗|没有|没|么)|实际(?:办|做|发|交|通过)/) ||
+            text.contains(/\b(?:execute[d]?|deliver(?:ed)?|go through|went through|take effect|took effect|(?:put )?in(?:to)? effect|carried out|processed|get sent|gone through)\b/) ||
             text.contains(/生效|交付|执行|落实|办成|办到|办好|办完|送达|到[账帐]/)
         guard check || outcome && (endsInQuestion || text.contains(/了没|了吗|了么/)) else { return false }
         if outcome && !language.workspace { return true }

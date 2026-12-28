@@ -62,8 +62,8 @@ extension HomeOverviewPage {
                 "I can’t verify the filter. Quote a task title or specify just the status and device."]
         }
         if issue == .narrow {
-            return [zh ? "请先指定要比较或起草的范围。可以提供任务名称或设备，也可以问“还有哪些？”" :
-                "Please narrow the scope by task name or device before comparing or drafting, or ask “What else?”"]
+            return [zh ? "当前能核实的是主页可见的任务状态，尚未取得每项结果的正文。请用任务名称或发起设备缩小范围。" :
+                "Home can check visible task statuses. It doesn’t have the full results of each task. Please narrow the scope by task name or originating device."]
         }
         if issue == .unavailable {
             return [zh ? "当前列表里找不到这一项。请核对序号或指定任务名称。" :

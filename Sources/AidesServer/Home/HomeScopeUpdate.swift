@@ -82,11 +82,26 @@ extension HomeListIntent {
         guard !subject.ambiguous, !language.refersToList, !language.refersToObject,
               !line.contains(/我的|工作区|刚才|为什么|\b(?:my|workspace|earlier|why)\b/) else { return false }
         if quoted {
+            if line.wholeMatch(of: /(?:(?:please|could you|can you)\s+)?(?:explain|define|clarify)\s+(?:(?:the|this)\s+)?(?:term|word|phrase|concept)/) != nil { return true }
             return line.wholeMatch(of: /(?:what does|what is the meaning of)\s*(?:the (?:term|word|phrase))?\s*(?:mean)?/) != nil ||
                 line.contains(/^(?:请|帮我)?(?:解释|说明)?\s*(?:一下)?\s*(?:这个|这|一)?(?:词|术语|词语|概念)?(?:的)?(?:意思|含义|是什么意思|是什么含义|指什么)$/)
         }
         return line.wholeMatch(of: /(?:what does (?:the )?(?:term|word|phrase) [\p{L} -]+ mean|(?:please )?define (?:the )?(?:term|word|phrase) [\p{L} -]+)/) != nil ||
             line.wholeMatch(of: /[\p{Han}]{1,10}(?:这个|这|一)(?:词|概念|术语)(?:的)?(?:是什么意思|指什么|是什么含义)/) != nil
+    }
+
+    /// Discard only entire courtesy clauses, never an unrecognized
+    /// restriction attached to a source or a project. Preserve punctuation
+    /// within the body and the user's original question.
+    static func scopedBody(_ input: String) -> String {
+        guard input.contains(where: { ",，。;；".contains($0) }) else { return input }
+        let clauses = input.split { ",，。;；".contains($0) }
+        guard clauses.count > 1 else { return input }
+        let remaining = clauses.filter { part in
+            let clause = part.trimmingCharacters(in: .whitespaces)
+            return clause.wholeMatch(of: /(?:(?:can|could|would) you )?(?:please )?(?:check|confirm|tell me|verify)(?: for me)?|please|thank(?:s| you)(?: very much)?|(?:请|麻烦|烦请)?(?:帮我)?(?:看|查|核对|确认)(?:一?下)?|谢谢(?:你)?|请问|麻烦了/) == nil
+        }
+        return remaining.isEmpty || remaining.count == clauses.count ? input : remaining.joined(separator: ", ")
     }
 
     /// Parse the governed noun, never an arbitrary substring of the user's
@@ -98,7 +113,11 @@ extension HomeListIntent {
         if let match = text.wholeMatch(of: /(?:only )?from (.+?) instead/) {
             return HomeOverviewQuery.key(String(match.1))
         }
-        if let match = text.firstMatch(of: /\b(?:i\s+)?(?:started|start|submitted|launched|created|initiated)\s+(?:on|from)\s+(?:my\s+)?([^,;.!?]+)$/) {
+        if let match = text.firstMatch(of: /\b(?:i\s+)?(?:started|start|submitted|launched|created|initiated)\s+(?:on|from)\s+(?:my\s+)?([^,;.!?]+)(?=[,;.!?]|$)/) {
+            return HomeOverviewQuery.key(String(match.1))
+        }
+        if !text.contains(/\bfrom\s+(?:(?:the|this|that|my|your|our|last|previous|earlier)\s+)*(?:tasks?|jobs?|set|group|batch|list|assistant|workspace|chat|conversation)\b/),
+           let match = text.firstMatch(of: /\bfrom\s+(?:my\s+)?([^,;.?!]+?)(?=[,;.?!]|$)/) {
             return HomeOverviewQuery.key(String(match.1))
         }
         if let match = text.firstMatch(of: /(?:从|来自|由)\s*([^，,。、]+?)\s*上?\s*(?:发起|提交|创建)(?:的|[，,、]|$)/) {
@@ -108,6 +127,16 @@ extension HomeListIntent {
             return HomeOverviewQuery.key(String(match.1))
         }
         return nil
+    }
+
+    /// An origin attached to a quantified task subject starts its own
+    /// search. A phrase such as “among those” still refers to the old set.
+    var explicitOriginGroup: Bool {
+        guard !quoted, !groupsByOrigin, !language.unsupportedFilter,
+              !language.text.contains(/\b(?:among|within|of those|of them|of these|previous|earlier|above)\b|其中|之中|前面|原清单|刚才|上一/) else { return false }
+        let line = language.text
+        let plural = line.contains(/\b(?:tasks|jobs|entries|items|every task|each task|all|group|batch|set)\b|(?:全[部体]|所有|每[项个条件]|[一这那]?[批组些])(?:的)?(?:任务|事项)?/)
+        return plural && (originVerb || localDevice || sourceArgument != nil)
     }
 
     var combinesDevices: Bool {
