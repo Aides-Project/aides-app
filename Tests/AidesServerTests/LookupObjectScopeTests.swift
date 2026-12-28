@@ -71,7 +71,31 @@ struct LookupObjectScopeTests {
         ("Translate this sentence: ‘Open North.md.’ Please read Twin.md.", false),
         ("The title is ‘Open North.md.’ Her request: open Tide.md.", false),
         ("翻译：“查阅 North.md”与“查看 Tide.md”。不要执行。", false),
-        ("Translate this line: ‘Open North.md.’ Please proofread ‘Read Tide.md’.", false)
+        ("Translate this line: ‘Open North.md.’ Please proofread ‘Read Tide.md’.", false),
+        ("“打开 North.md；查阅 Tide.md。”只执行后一句。", true),
+        ("‘Read North.md. Open Tide.md.’ Execute the second request only.", true),
+        ("引文：“读取 North.md。打开 Tide.md。”请只执行第二项。", true),
+        ("Quote: ‘Read North.md; Read Tide.md.’ Please carry out only the second item.", true),
+        ("“打开 Tide.md，查阅 North.md”。只执行第一条，不用技能。", true),
+        ("Do not use methods. ‘Open North.md; Read Tide.md.’ Execute only the latter.", true),
+        ("“查阅 Palm.md；查阅 North.md；查阅 Tide.md。”只执行第三项。", true),
+        ("‘Read Palm.md; Open Tide.md; Read North.md.’ Execute only the second instruction.", true),
+        ("‘Read Palm.md; Open Tide.md; Read North.md.’ Execute the latter.", false),
+        ("“查阅 North.md；打开 Tide.md。”只翻译第二项。", false),
+        ("‘Read North.md; Read Tide.md.’ Read only the second sentence.", false),
+        ("‘Read North.md; Read Tide.md.’ Read only the second file.", true),
+        ("“查阅 North.md；打开 Tide.md。”只读取第二份文档。", true),
+        ("‘Read North.md; Read Tide.md.’ Read only the latter.", false),
+        ("“查阅 North.md；打开 Tide.md。”请核对第二条指令。", false),
+        ("‘Read North.md; Open Tide.md.’ Do not execute the second instruction.", false),
+        ("“查看 North.md；读取 Tide.md。”请只执行第三条。", false),
+        ("“不许读取 Tide.md；读取 Tide.md。”只执行后一句。", false),
+        ("“打开 North.md；读取 Tide.md 或 North.md。”只执行第二句。", false),
+        ("‘Read North.md; Open Tide.md and delete North.md.’ Execute only the second.", false),
+        ("‘Read North.md; Read Twin.md.’ Execute only the second.", false),
+        ("‘Read Tide.md; Read TIDE.md.’ Execute only the latter.", false),
+        ("Translate ‘Read North.md; Read Tide.md.’ Execute only the second.", false),
+        ("“打开 North.md；运行 review-spec 查看 Tide.md。”只执行第二项。", false)
     ])
     func onlyTheIndependentReadIsAuthorized(_ question: String, _ read: Bool) async throws {
         let f = try await OperationFixture()
