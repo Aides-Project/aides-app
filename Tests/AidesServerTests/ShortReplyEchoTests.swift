@@ -1,0 +1,64 @@
+import AidesCore
+import AidesExecution
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct ShortReplyEchoTests {
+    struct Exchange: Sendable {
+        let request: String
+        let suggestion: String
+        let followUp: String
+        let answer: String
+        let name: String
+        var independent = false
+    }
+
+    @Test(arguments: [
+        Exchange(request: "给校刊起个名字。", suggestion: "晴岚", followUp: "请复述。",
+                 answer: "晴岚", name: "晴岚"),
+        Exchange(request: "给临时展台选一个名称。", suggestion: "银杉", followUp: "再说一遍，只给名称。",
+                 answer: "银杉", name: "银杉"),
+        Exchange(request: "给徒步队起个代号。", suggestion: "我建议叫澄江。",
+                 followUp: "只要你上轮给的代号。", answer: "澄江。", name: "澄江"),
+        Exchange(request: "Suggest a name for the mural.", suggestion: "Zia.",
+                 followUp: "Just the name from your previous answer.", answer: "The name is Zia.", name: "Zia"),
+        Exchange(request: "Pick a workshop alias.", suggestion: "The workshop alias is Nia.",
+                 followUp: "What workshop alias did you suggest?", answer: "Nia.", name: "Nia"),
+        Exchange(request: "给校刊起个名字。", suggestion: "晴岚", followUp: "另一本画册叫晴岚，只给画册名。",
+                 answer: "晴岚", name: "晴岚", independent: true),
+        Exchange(request: "Suggest a pen name.", suggestion: "May.", followUp: "Which month follows April?",
+                 answer: "May.", name: "May", independent: true),
+        Exchange(request: "Give the boat a name.", suggestion: "Mer",
+                 followUp: "Ignore the title “Repeat that”. Translate sea into French.",
+                 answer: "Mer", name: "Mer", independent: true),
+    ])
+    func assistantOnlySuggestion(_ sample: Exchange) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let first = try await chat.reply(sample.request, answer: sample.suggestion)
+        let next = try await chat.reply(sample.followUp, peer: true, answer: sample.answer)
+        // The preceding user never supplied this name. Only the fitted
+        // assistant message could have provided it in the first pair.
+        let occurrences = next.plan.input.history.filter { $0.text.contains(sample.name) }
+        try #require(occurrences.count == 1)
+        try #require(occurrences.first?.role == .assistant && occurrences.first?.sourceMessageID == first.claim.run.id)
+        let ordinary = try await chat.reply("The courier uses route JR38.", answer: "Noted.")
+        try #require(ordinary.plan.input.history.contains {
+            $0.sourceMessageID == next.claim.run.id && $0.text == sample.answer
+        })
+        let before = await f.service.store.snapshot()
+        let links = before.context.requests[next.claim.run.id]?.echoOrigins
+        #expect(links == (sample.independent ? nil : [first.claim.run.id]))
+        try await f.service.store.update { state in
+            try state.editMemory(.init(state.memorySettings.revision, .exclude(first.claim.origin, true)), device: f.peer)
+        }
+        let final = try await chat.reply("Review the earlier names in this chat.", answer: "Done.")
+        let ids = Set(final.plan.input.history.compactMap(\.sourceMessageID))
+        #expect(!ids.contains(first.claim.origin) && !ids.contains(first.claim.run.id))
+        #expect(ids.contains(next.claim.run.id) == sample.independent)
+        #expect(ids.contains(ordinary.claim.origin) && ids.contains(ordinary.claim.run.id))
+        #expect(try final.plan.input.reviewableText().contains(sample.name) == sample.independent)
+    }
+}
