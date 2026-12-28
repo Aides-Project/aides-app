@@ -63,3 +63,59 @@ struct ScopedHistoryTests {
         #expect(try next.input.reviewableText().contains("KQ47"))
     }
 }
+
+extension ScopedHistoryTests {
+    @Test(arguments: [
+        ("Don't read turn 2, but use turn 3.", [2]),
+        ("本次不要看第二轮对话，第三轮可以参考。", [2]),
+        ("Please leave the previous exchange out.", [3]),
+        ("这次跳过第1、3轮。", [1,3]),
+        ("Ignore turns 1 through 3.", []),
+        ("这次别参考那一轮。", []),
+        ("Exclude that exchange from our chat.", []),
+        ("Turn 2 was a mistake. Do not send it.", [-1]),
+        ("先别按第二轮的安排执行。", [-1]),
+        ("请翻译『不要看第二轮』。", [-1])
+    ])
+    func originalPositionsOnly(_ sample: (String, [Int])) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        var ids = [UUID]()
+        for i in 1...3 {
+            let turn = try await chat.reply("Plan \(i).", answer: "OK.")
+            ids.append(turn.claim.origin)
+        }
+        let state = await chat.service.store.snapshot()
+        let messages = try #require(state.app.chats.first(where: { $0.id == f.chat.id })?.messages)
+        let (question, expected) = sample
+        if expected == [-1] {
+            #expect(TurnOmission(question) == nil)
+        } else {
+            let scope = try #require(TurnOmission(question))
+            let removed = scope.resolve(messages[...])
+            if expected.isEmpty { #expect(removed == nil) }
+            else { #expect(removed == Set(expected.map { ids[$0 - 1] })) }
+        }
+    }
+
+    @Test func aSelectedConflictCannotDispatchOrPersistTheExclusion() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let parent = try await chat.reply("The reserved orchard is ZB74.", answer: "ZB74.")
+        _ = try await chat.reply("Different subject.", answer: "OK.")
+        let before = await chat.service.store.snapshot()
+        var selection = TurnSelection(revision: before.contextRevision ?? 0)
+        selection.reference = parent.claim.run.id
+        selection.modelID = f.model.id
+        await #expect(throws: (any Error).self) {
+            _ = try await chat.submit("Ignore turn 1. Summarize the rest.", peer: true, selection: selection)
+        }
+        let after = await chat.service.store.snapshot()
+        #expect(after.runs.count == before.runs.count)
+        #expect(after.includesOriginal(parent.claim.origin, through: after.app.revision))
+        let later = try await chat.reply("What was the reserved orchard?", peer: true, selection: selection)
+        #expect(try later.plan.input.reviewableText().contains("ZB74"))
+    }
+}

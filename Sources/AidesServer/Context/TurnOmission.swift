@@ -14,14 +14,23 @@ struct TurnOmission {
               text.localizedCaseInsensitiveContains("turn") || text.localizedCaseInsensitiveContains("exchange") ||
               text.localizedCaseInsensitiveContains("message") else { return nil }
         let direct = RecallPolicy.vetoText(RecallPolicy.direct(text)).lowercased()
+        // Keep comma-separated ordinals together, including topicalized
+        // vetoes, but never extend a veto over a new affirmative clause.
+        let clauses = direct.replacingOccurrences(
+            of: #"[,，](?!\s*(?:#?\d|(?:本次|这次|请|先)?(?:别|不要|请勿|不|忽略|跳过|排除)|(?:do not|don['’]t|ignore|exclude)\b))|\bbut\b|但是"#,
+            with: "\n", options: .regularExpression)
         let address = #"(?:第\s*[0-9一二两三四五六七八九十百零〇、和及至到第\s-]+|上一?|前一)(?:轮|回合|条消息)|\b(?:turns?|exchanges?|messages?)\s*(?:number\s*)?#?\s*\d+|\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|previous|\d+(?:st|nd|rd|th))\s+(?:turn|exchange|message)\b"#
         let names = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]
         let veto = #"(?:忽略|跳过|排除|略过|撇开|不(?:用|采纳|计入|考虑|参考|引用|看|算|使用)|(?:请勿|不要|禁止|别)(?:再)?(?:用|看|读(?:取)?|引用|参考|采纳|考虑|使用|依据|根据|计入|包含)|\b(?:ignore|exclude|omit|skip|disregard|without|leave out|(?:do not|don['’]t|never) (?:use|read|include|rely on|refer to|consider|count|cite|look at))\b)"#
-        for piece in direct.split(whereSeparator: { "。.!！?？;；\n".contains($0) }) {
+        for piece in clauses.split(whereSeparator: { "。.!！?？;；\n".contains($0) }) {
             let clause = String(piece)
             let targets: String
             if let denial = clause.range(of: veto, options: .regularExpression) {
                 let object = String(clause[denial.upperBound...])
+                if object.contains(/(?:那|某)一?(?:轮|回合|条消息)|\b(?:that|some|an earlier) (?:turn|exchange|message)\b/) {
+                    ambiguous = true
+                    continue
+                }
                 if object.range(of: address, options: .regularExpression) != nil {
                     targets = object
                 } else {
@@ -50,7 +59,7 @@ struct TurnOmission {
                     tail = tail[next.range.upperBound...]
                 }
             }
-            if targets.contains(/\d\s*(?:[-–]|through|to\b)\s*#?\d|[一二两三四五六七八九十\d]轮?\s*(?:至|到|[-–])\s*第?[一二两三四五六七八九十\d]/) {
+            if targets.contains(/\d\s*(?:[-–]|through|to\b)\s*(?:(?:turn|exchange|message)\s*)?#?\d|[一二两三四五六七八九十\d]轮?\s*(?:至|到|[-–])\s*第?[一二两三四五六七八九十\d]/) {
                 ambiguous = true
             }
         }
