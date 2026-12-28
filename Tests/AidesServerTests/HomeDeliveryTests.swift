@@ -30,6 +30,43 @@ struct HomeDeliveryTests {
         }
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func nextMeetingClaimUsesTheLastKnownWindow(_ opened: Bool, _ narrower: Bool) async throws {
+        let f = try await HomeLinksTests.Fixture()
+        defer { f.approval.base.cleanup() }
+        _ = try await f.service.linkHomeEvent(.init(target: f.target, change: .link(f.selected.source)), device: f.owner)
+        var consent = HomeAgentAction(workspaceID: f.target.workspace, action: .settings)
+        consent.settings = try await f.service.homeSnapshot(f.peer).settings
+        consent.settings?.notifications = true
+        _ = try await f.service.homeAction(consent, device: f.peer)
+
+        let minute = Date(timeIntervalSince1970: floor(Date.now.timeIntervalSince1970 / 60) * 60)
+        let initial = minute.addingTimeInterval(narrower ? 480 : 120)
+        try await moveEvent(f, on: f.service, to: initial, zone: "UTC")
+        let first = try #require(try await f.service.homeSnapshot(f.owner).items.first)
+        try #require(first.kind == .meeting && first.eventDate == initial)
+        if opened {
+            let open = HomeAgentAction(workspaceID: f.target.workspace, action: .open, item: first)
+            _ = try await f.service.homeAction(open, device: f.owner)
+        }
+        #expect(try await f.service.homeSnapshot(f.peer).items.first?.isRead == opened)
+
+        let moved = minute.addingTimeInterval(240)
+        try await moveEvent(f, on: f.service, to: moved, zone: "UTC")
+        let next = try #require(try await f.service.homeSnapshot(f.peer).items.first)
+        try #require(next.kind == .meeting && next.eventDate == moved)
+        #expect(next.id == first.id && next.version != first.version && !next.isRead)
+        #expect(next.previousEventDate == first.previousEventDate)
+        let oldDeadline = try #require(first.expiresAt)
+        let newDeadline = try #require(next.expiresAt)
+        #expect((newDeadline < oldDeadline) == narrower)
+        let mayInterrupt = !opened || narrower
+        #expect(next.eligible == mayInterrupt)
+        let claim = HomeAgentAction(workspaceID: f.target.workspace, action: .claim, item: next)
+        #expect(try await f.service.homeClaim(claim, device: f.peer).granted == mayInterrupt)
+        #expect(await f.service.store.snapshot().homeAgent?.claims.count == (mayInterrupt ? 1 : 0))
+    }
+
     @Test(arguments: [false, true])
     func sharedQuotaSurvivesRestartRaceAndLateWake(_ daily: Bool) async throws {
         let f = try await HomeLinksTests.Fixture()

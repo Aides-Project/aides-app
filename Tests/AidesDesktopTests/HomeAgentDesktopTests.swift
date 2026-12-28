@@ -514,6 +514,29 @@ extension HomeAgentDesktopTests {
         #expect(turn.citedItems(in: snapshot).isEmpty)
     }
 
+    @Test @MainActor func reminderCutoffDoesNotImplyApprovalExpiry() {
+        let chat = Chat(title: "Pitch slides", role: .task)
+        var item = HomeAgentItem(id: "meeting", version: "earlier", kind: .meeting)
+        item.chatID = chat.id
+        let start = Date.now.addingTimeInterval(180)
+        item.eventDate = start
+        item.previousEventDate = start.addingTimeInterval(3600)
+        // The reminder can end at the meeting or at an earlier calendar grant cutoff.
+        for cutoff in [start, start.addingTimeInterval(-60)] {
+            item.expiresAt = cutoff
+            let deadline = HomeAgentCopy.when(cutoff)
+            var state = AppState()
+            let unnamed = item.impact(in: state)
+            #expect(unnamed.contains(deadline))
+            #expect(!unnamed.contains(L10n.text("Approval is pending and expires at \(deadline).")))
+            state.chats = [chat]
+            let named = item.impact(in: state)
+            let title = chat.title
+            #expect(named.contains(title) && named.contains(deadline))
+            #expect(!named.contains(L10n.text("An action in “\(title)” needs approval by \(deadline).")))
+        }
+    }
+
     @Test @MainActor func movingAnEventShowsBothTimesAndExplainsTheActualApprovalDeadline() {
         let calendar = Calendar.current
         let start = calendar.startOfDay(for: .now)
