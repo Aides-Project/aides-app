@@ -1955,10 +1955,18 @@ struct TurnSession: Sendable {
     private mutating func checkMethodPause(_ text: String, from skill: TurnCatalog.Skill, supplement: Bool) {
         guard local, !methodNeedsConfirmation, catalog.operations.contains(where: ReadConditions.pagedList) else { return }
         let direct = RecallPolicy.direct(text)
-        conditions?.methodPages.observe(direct, from: skill.binding.id, supplement: supplement)
+        // An unrelated installed list cannot turn a display instruction
+        // in a different connector's guide into a page prerequisite.
+        let lists = catalog.operations.filter { operation in
+            ReadConditions.pagedList(operation) &&
+                conditions?.permitsSource(.read_operation, operation.location) != false
+        }
+        if lists.contains(where: { $0.binding.component == skill.binding.component ||
+                                     $0.explicit || conditions?.scope == [$0.binding.id] }) {
+            conditions?.methodPages.observe(direct, from: skill.binding.id, supplement: supplement)
+        }
         if conditions?.methodPages.requiresChoice == true, conditions?.prior == false,
            conditions?.rowCeiling == nil, selection?.skill == skill.binding.id {
-            let lists = catalog.operations.filter(ReadConditions.pagedList)
             if lists.count == 1, let list = lists.first {
                 let address = ReadConditions(question, operations: lists, methodLists: true)
                 if !address.forbidden, address.scope == [list.binding.id] || (address.scope == nil && list.explicit) {
