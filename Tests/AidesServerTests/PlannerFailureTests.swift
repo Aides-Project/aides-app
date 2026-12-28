@@ -91,6 +91,19 @@ struct PlannerFailureTests {
                     case .stop: return ModelOutput(text: #"{"action":"answer"}"#, inputTokens: 12, outputTokens: 3)
                     }
                 }
+                // Read-only excerpts are temporary. Observe the original binding
+                // and bytes at each subsequent dispatch, before terminal cleanup.
+                let active = await store.snapshot()
+                let receipts = active.agentReceipts(owner.run.id)
+                #expect(receipts.count == (failure.afterRead ? 1 : 0))
+                if failure.afterRead {
+                    let row = try #require(receipts.first?.1)
+                    #expect(row["binding"]?.uuid == book.id)
+                    #expect(row["status"] == .string("excerpt"))
+                    let preview = try #require(row["preview"]?.text)
+                    #expect(preview.contains("water-1") && preview.contains("water-2") && !preview.contains("water-3"))
+                    #expect(row["resultDigest"] == .string(LocalImport.digest(Data(preview.utf8))))
+                }
                 if n == 2, secondPlan {
                     #expect(request.requiresCompleteOutput)
                     if failure == .malformedAfterRead {
@@ -121,7 +134,7 @@ struct PlannerFailureTests {
         #expect(wires.withLock { $0.count } == (stop ? 1 : (secondPlan ? 3 : 2)))
         #expect(calls.filter { $0.purpose == .lookup }.count == (secondPlan ? 2 : 1))
         #expect(calls.filter { $0.purpose == .reply }.count == (stop ? 0 : 1))
-        #expect(end.agentReceipts(owner.run.id).count == (failure.afterRead ? 1 : 0))
+        #expect(end.agentReceipts(owner.run.id).isEmpty)
         if failure.afterRead {
             #expect(end.app.chats.first { $0.id == f.chat.id }?.messages.last?.text == "water-1, water-2")
         }
