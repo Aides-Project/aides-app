@@ -35,6 +35,10 @@ extension AgentScaleTests {
         ("Show Poppy’s first two records.", false, true, true),
         ("请只查 Poppy 前两笔。", false, true, true),
         ("Inspect Poppy for the first two records.", true, true, false),
+        ("Please get two entries from Juniper.", false, true, false),
+        ("Use Juniper only. Give me the first two records.", false, true, false),
+        ("Bring me the first two entries from Juniper register.", false, true, false),
+        ("Only check the Juniper register.", false, true, false),
         ("Inspect Poppy for the first two records.", false, false, false),
         ("Inspect Poppy North for the first two records.", false, true, false),
         ("Inspect Poppy and Juniper for the first two records.", false, true, false),
@@ -86,7 +90,8 @@ extension AgentScaleTests {
         // intentionally hidden operation. Never synthesize a receipt.
         var turn = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
             registry: chat.registry, base: base, componentStore: store)
-        if turn.needsLookup { _ = try turn.plan(.lookup, model: f.model) }
+        var menu = ""
+        if turn.needsLookup { menu = try turn.plan(.lookup, model: f.model).input.reviewableText() }
         let visible = turn.offers.filter { $0.op == "read_operation" }.map(\.handle)
         #expect(visible.count == (permitted ? 1 : 0))
         for op in turn.catalog.operations.sorted(by: { $0.id > $1.id }) {
@@ -102,6 +107,8 @@ extension AgentScaleTests {
                 }
                 _ = try await turn.evaluate(command, latest: live)
             } else {
+                #expect(!menu.contains(#""handle":"\#(op.handle)""#))
+                #expect(!menu.contains(op.title + " ["))
                 await #expect(throws: LookupFailure.self) { try await turn.evaluate(command, latest: live) }
                 #expect((await live()).agentReceipts(claim.run.id).isEmpty)
             }
