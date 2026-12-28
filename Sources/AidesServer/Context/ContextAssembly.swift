@@ -157,6 +157,7 @@ extension TurnSession {
                 }
                 if !gap { task.retainDecisions(question, in: history, recent: recentIDs, ranked: ranked) }
                 retained = task.retained
+                dependencies.decisionGroup = task.decisionGroup
                 if !gap, recent.count >= 4, task.quotes.isEmpty, ranked.isEmpty {
                     let compact = task.compactEvidence(question, in: history, recent: recentIDs, dated: dated)
                     if !compact.isEmpty {
