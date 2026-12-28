@@ -762,17 +762,38 @@ extension AgentScaleTests {
     ])
     func verifiedFirstPage(_ question: String, _ size: Int, _ operations: Int,
                            _ method: Bool, _ exhausted: Bool) async throws {
+        try await checkPage(question, size, operations, method, exhausted, accounts: 1)
+    }
+
+    @Test(arguments: [
+        ("Use the Reading guide to inspect only the first two rows of Catalog 0.", 1, true),
+        ("按所选方法，只查 Catalog 0 的前两条。", 1, true),
+        ("Using the selected skill, read only the first two rows.", 2, true),
+        ("按此 Skill 只查前两笔。", 2, true),
+        ("Using the selected skill, read only the first two rows and compare both lists.", 2, false),
+        ("按所选方法，只查前两笔，再对照明细。", 2, false)
+    ])
+    func boundFirstPageWithMethod(_ question: String, _ accounts: Int, _ exhausted: Bool) async throws {
+        try await checkPage(question, 2, 1, true, exhausted, accounts: accounts)
+    }
+
+    private func checkPage(_ question: String, _ size: Int, _ operations: Int,
+                           _ method: Bool, _ exhausted: Bool, accounts: Int) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        try await install(1, enabled: 1, perPackage: operations, on: f,
+        try await install(accounts, enabled: accounts, perPackage: operations, on: f,
                           guidance: method ? "Default to four rows. A smaller user limit always wins." : nil,
                           paged: true)
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
         let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        let started = await latest()
+        let chosen = try #require(started.bindings?.first { binding in
+            binding.kind == .connector && started.installed?[binding.component]?.manifest.id == "synthetic0"
+        })
+        let dataset = try #require(started.components.settings[chosen.id]?["dataset"]?.uuid)
         try await store.update { state in
-            let id = try #require(state.components.datasets.keys.first)
-            state.components.datasets[id]?.records["rows"] = (1...4).map { n in
+            state.components.datasets[dataset]?.records["rows"] = (1...4).map { n in
                 .object(["id": .string("proof-\(n)")])
             }
             state.revise()
@@ -781,7 +802,7 @@ extension AgentScaleTests {
         var selection = TurnSelection(revision: original.contextRevision ?? 0)
         selection.modelID = f.model.id
         selection.lookup = true
-        selection.approved = [try #require(original.bindings?.first { $0.kind == .connector }?.id)]
+        selection.approved = [chosen.id]
         if method { selection.skill = try #require(original.bindings?.first { $0.kind == .skill }?.id) }
         let claim = try await chat.submit(question, peer: true, selection: selection)
         let state = await latest()
@@ -836,7 +857,6 @@ extension AgentScaleTests {
             #expect((await latest()).agentReceipts(claim.run.id).count == 1)
             if size > 4 { #expect(recovered.input.applicationInstructions.contains("4 of the requested 5")) }
             var stale = live
-            let dataset = try #require(stale.components.datasets.keys.first)
             stale.components.datasets[dataset]?.revision += 1
             #expect(throws: (any Error).self) { try reply.dependencies.validate(pin, state: stale, registry: chat.registry) }
         }
