@@ -21,6 +21,7 @@ struct TurnSourceBoundaryTests {
         ("Answer based solely on this prompt. What is our meeting code?", .message),
         ("Please answer from my current request alone. What is our meeting code?", .message),
         ("Answer using just this turn. What is our meeting code?", .message),
+        ("For this turn only, use this. What is our meeting code?", .message),
         ("This prompt is your sole source. What is our meeting code?", .message),
         ("当前这条消息是唯一依据。会议代号是什么？", .message),
         ("会议代号是什么？请把回答限定在本条消息。", .message),
@@ -107,6 +108,10 @@ struct TurnSourceBoundaryTests {
         "Read the file. Use the attachment only in the current turn.",
         "Review the attached note for this turn alone.",
         "Use the supplied material this turn only.",
+        "Read this for this turn alone.",
+        "Use it this turn only. Do not use it later.",
+        "For this turn only, inspect the event ticket.",
+        "仅限本轮，请查阅这张车票。",
         "请核对所附资料，仅限本轮。",
         "随附材料只供本轮使用。",
         "仅本轮可读这份附件，下轮不要再使用。",
@@ -142,6 +147,8 @@ struct TurnSourceBoundaryTests {
                      "Use the attachment this turn only. Actually, do not open it.",
                      "Use the attachment this turn only. Do not use any files.",
                      "For this turn only, ignore the attached note.",
+                     "For this turn only, do not read it.",
+                     "For this turn only, ignore the ticket. Use this prompt only.",
                      "The heading is “Read the attachment this turn only.” Use this message only.",
                      "Use the attachment for this turn only. Actually, ignore it and use this prompt only."])
     func aTextOnlyRequestStillConflictsWithAttachedContent(_ text: String) async throws {
