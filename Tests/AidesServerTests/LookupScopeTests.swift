@@ -178,6 +178,18 @@ struct LookupScopeTests {
         #expect(LookupIntent("Use lab-audit to compare the records.").namedMethod == "lab-audit")
     }
 
+    @Test(arguments: ["Use review-spec to review Standard.md.", "Use review-spec to review Standard.md and Broken.md."])
+    func autoMethodOnSingleDocument(_ ask: String) throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root, question: ask, manual: false)
+        let basis = try #require(f.pin.basis)
+        let method = try #require(f.state.bindings?.first { $0.kind == .skill })
+        #expect(basis.documents.keys.contains(f.first.id.uuidString))
+        #expect(basis.bindings.keys.contains(method.id.uuidString))
+        #expect(basis.operationGrants == nil)
+    }
+
     @Test(arguments:["请用review-spec核对样张.md与Broken.md。","使用 review-spec 技能检查样张.md和Broken.md。",
                      "Use review-spec to compare 样张.md and Broken.md."])
     func anAddressedMethodDoesNotBecomePartOfTheFirstTitle(_ question: String) throws {

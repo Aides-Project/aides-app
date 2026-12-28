@@ -199,6 +199,44 @@ struct AgentScaleTests {
         #expect(turn.reads == 1)
     }
 
+    @Test(arguments: [true, false])
+    func agreedLimitRequiresSameObject(_ same: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(1, enabled: 1, perPackage: 1, on: f, guidance: "Use the user's limit.", paged: true)
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        let id = try await store.update { state in
+            let id = try #require(state.bindings?.first { $0.kind == .connector }?.id)
+            var settings = try #require(state.components.settings[id]?.objectValue)
+            settings["name"] = .string("Lake Orders")
+            state.components.settings[id] = .object(settings)
+            return id
+        }
+        try await chat.reply("Only read 2 rows from Lake Orders.", answer: "OK")
+        let original = await store.snapshot()
+        var selection = TurnSelection(revision: original.contextRevision ?? 0)
+        selection.modelID = f.model.id
+        selection.skill = try #require(original.bindings?.first { $0.kind == .skill }?.id)
+        selection.approved = [id]
+        selection.lookup = true
+        let ask = same ? "Read Lake Orders using the agreed limit." : "Read Lake Refunds using the agreed limit."
+        let claim = try await chat.submit(ask, peer: true, selection: selection)
+        let state = await store.snapshot()
+        let live = fixedState(state)
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        _ = try turn.plan(.lookup, model: f.model)
+        if let h = turn.offers.first(where: { $0.op == "read_resource" })?.handle {
+            _ = try await turn.evaluate(#"{"requests":[{"op":"read_resource","handle":"\#(h)"}]}"#, latest: live)
+        }
+        _ = try turn.plan(.lookup, model: f.model)
+        #expect(turn.offers.contains { $0.op == "read_operation" } == same)
+        #expect((turn.readConstraint?.contains("Earlier user limit verified") == true) == same)
+    }
+
     @Test(arguments: [
         ("Only read three entries from the Catalog 0.", "Inspect Catalog 0 with the agreed limit.", 3),
         ("Read up to four records from Catalog 0.", "Inspect Catalog 0 using the row limit we set earlier.", 4),
@@ -786,8 +824,13 @@ extension AgentScaleTests {
         try await checkPage(question, 2, 1, true, exhausted, accounts: accounts)
     }
 
+    @Test(arguments: [1, 3])
+    func partialPageReceiptStillNeedsEvidence(_ readCount: Int) async throws {
+        try await checkPage("Only inspect the first three rows of Catalog 0.", readCount, 1, false, readCount == 3, accounts: 1, expectedCount: 3)
+    }
+
     private func checkPage(_ question: String, _ size: Int, _ operations: Int,
-                           _ method: Bool, _ exhausted: Bool, accounts: Int) async throws {
+                           _ method: Bool, _ exhausted: Bool, accounts: Int, expectedCount: Int? = nil) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         try await install(accounts, enabled: accounts, perPackage: operations, on: f,
@@ -847,6 +890,12 @@ extension AgentScaleTests {
             #expect((await latest()).agentReceipts(claim.run.id).isEmpty)
         }
         let observed = try await turn.evaluate(read(size), latest: latest)
+        if let expectedCount {
+            let complete = size == expectedCount
+            #expect((turn.completedPageCount != nil) == complete)
+            #expect((turn.missingCount == 0) == complete)
+            #expect((observed.missing == 0) == complete)
+        }
         #expect(observed.verified == 1 && !observed.answer)
         #expect(turn.needsLookup == !exhausted)
         let receipts = (await latest()).agentReceipts(claim.run.id)
