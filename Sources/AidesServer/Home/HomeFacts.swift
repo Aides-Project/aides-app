@@ -40,9 +40,9 @@ extension ServerState {
             let queue = homeBlockedQueue(runs[index], for: request.deviceID)
             item.relatedTasks = queue.compactMap { $0.display.queuedTaskID }
             item.blockedCount = queue.count
-            if let comparison = homeQueuedCorrection(runs[index], queue: queue) {
-                item.version += "/correction/" + comparison.version
-                item.hasQueuedCorrection = true
+            if let message = homeQueuedMessage(runs[index], queue: queue) {
+                item.version += "/pending/" + message.version
+                item.queuedMessageID = message.id
             }
             if item.blockedCount > 0 { item.version += "/queue/\(item.blockedCount)" }
             return item

@@ -139,9 +139,7 @@ struct HomeObservation: Sendable {
     let device: UUID
     let item: HomeCandidate
     let model: ModelProfile
-    var comparison: HomeQueuedCorrection?
-    var hasComparison: Bool { comparison != nil }
-    var evidence: [String] { comparison.map { [$0.original, $0.queued] } ?? item.evidence }
+    var evidence: [String] { item.evidence }
 
     static func next(in state: ServerState, model: ModelProfile, now: Date, excluding: Set<String>) -> Self? {
         guard let ledger = state.homeAgent, ledger.entries.contains(where: {
@@ -149,17 +147,8 @@ struct HomeObservation: Sendable {
         }) else { return nil }
         for device in state.app.devices {
             for item in state.homeCandidates(for: device.id, now: now) where
-                (!item.evidence.isEmpty || item.hasQueuedCorrection) && !excluding.contains(item.version) {
-                var work = Self(device: device.id, item: item, model: model)
-                if item.hasQueuedCorrection {
-                    guard item.kind == .waiting || item.kind == .approval,
-                          let task = item.taskID, let index = state.homeRunOffset(task),
-                          state.context.requests[task]?.deviceID == device.id else { continue }
-                    let head = state.runs[index]
-                    let queue = state.homeBlockedQueue(head, for: device.id)
-                    guard let correction = state.homeQueuedCorrection(head, queue: queue) else { continue }
-                    work.comparison = correction
-                }
+                !item.evidence.isEmpty && !excluding.contains(item.version) {
+                let work = Self(device: device.id, item: item, model: model)
                 if work.valid(in: state, now: now) { return work }
             }
         }
@@ -169,7 +158,6 @@ struct HomeObservation: Sendable {
     // The host knows which live sources authorize each suggestion. Keep
     // these constraints out of the prompt and independently check the reply.
     var decision: HomeDecision {
-        if hasComparison { return .queuedCorrection }
         return item.kind == .dependency ? .handoff : .connection
     }
     var requiredEvidence: Set<Int> { decision.requiredEvidence }
@@ -196,7 +184,7 @@ struct HomeObservation: Sendable {
         let retry = try await store.update { state in
             try Task.checkCancellation()
             guard valid(in: state, now: .now) else { throw CancellationError() }
-            let capacity = Capacity(model, comparison: hasComparison)
+            let capacity = Capacity(model, comparison: false)
             if timeout, state.homeAgent?.entries[item.version]?.firstTimeout != capacity {
                 state.homeAgent?.entries[item.version]?.firstTimeout = capacity
                 return true
@@ -227,9 +215,9 @@ struct HomeObservation: Sendable {
               ledger.settings.suggestions, ledger.visible(item, now: now),
               let entry = ledger.entries[item.version], entry.needsAssessment(model),
               let selected = HomeInference.profile(ledger.settings.modelID, in: state.app),
-              Capacity(model, comparison: hasComparison).matches(selected),
+              Capacity(model, comparison: false).matches(selected),
               !state.homeForegroundBusy else { return false }
-        guard item.hasQueuedCorrection == hasComparison else { return false }
+        guard !item.evidence.isEmpty, item.kind == .connection || item.kind == .dependency else { return false }
         return state.homeCandidates(for: device, now: now).contains(item)
     }
 }

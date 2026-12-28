@@ -1,7 +1,7 @@
 import AidesCore
 import Foundation
 
-/// Only one unstarted correction can be compared to its direct parent.
+/// Offline evaluation of an ambiguous correction against its direct parent.
 /// These are untrusted statements of intent, never facts about execution.
 /// They are not stored on a Home item, sent to peers or added to any Run.
 struct HomeQueuedCorrection: Sendable {
@@ -41,7 +41,7 @@ struct HomeQueuedCorrection: Sendable {
 extension ServerState {
     /// Call with verified queue receipts from homeBlockedQueue. Ambiguity,
     /// steering, private scopes and a different sender suppress comparison.
-    func homeQueuedCorrection(_ head: Run, queue: [RunFollowUp]) -> HomeQueuedCorrection? {
+    func homeQueuedMessage(_ head: Run, queue: [RunFollowUp]) -> (id: UUID, version: String)? {
         guard queue.count == 1, let addition = queue.first, let childID = addition.display.queuedTaskID,
               !homeTaskPaused(head.id), !homeTaskPaused(childID),
               let request = context.requests[head.id], request.deviceID == addition.deviceID,
@@ -56,16 +56,11 @@ extension ServerState {
         guard queued == addition.display.text, queued != original, original.utf8.count <= 32_000,
               queued.utf8.count <= 16_000 else { return nil }
 
-        // A request to correct something warrants a check, not an assertion
-        // of conflict. Ordinary new questions and later steps cost no tokens.
-        let text = queued.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let cues = ["correction:", "correction ", "actually,", "instead of ", "change the previous ",
-                    "replace the previous ", "do not use ", "don't use ", "更正", "纠正", "改一下", "刚才说错",
-                    "上一条", "上一个任务", "前面说错", "不要用", "应该改成"]
-        guard cues.contains(where: text.hasPrefix),
-              let version = try? TaskBasis.fingerprint([head.id.uuidString, childID.uuidString, addition.digest,
-                                                        original, queued]) else { return nil }
-        return HomeQueuedCorrection(version: version, original: original, queued: queued)
+        // This proof establishes ordering and authorship, never the
+        // meaning of a request. Do not run a model or promote the parent.
+        guard let version = try? TaskBasis.fingerprint([head.id.uuidString, childID.uuidString,
+                                                       addition.digest, original, queued]) else { return nil }
+        return (addition.display.id, version)
     }
 }
 

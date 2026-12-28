@@ -22,7 +22,7 @@ struct HomeCandidate: Equatable, Sendable {
     var sourceNames: [String] = []
     var blockedCount = 0
     var interrupted = false
-    var hasQueuedCorrection = false
+    var queuedMessageID: UUID?
     var relatedTasks: [UUID] = []
     var sourceEpochs: [ContextScope: UUID] = [:]
 }

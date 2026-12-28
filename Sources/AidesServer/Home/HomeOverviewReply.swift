@@ -154,9 +154,9 @@ extension HomeOverviewPage {
         let englishQueue = item.blockedCount == 1 ? " One task is queued behind it." :
             " Another \(item.blockedCount) tasks are queued behind it."
         let queue: String
-        if item.suggested, item.blockedCount == 1, item.kind == .waiting || item.kind == .approval {
-            queue = zh ? "排队中的更正可能和原请求不一致，请先核对。它没有改变原任务。" :
-                " Check the queued correction for a possible conflict. The original task is unchanged."
+        if item.queuedMessageID != nil, item.blockedCount == 1 {
+            queue = zh ? "你后来发的消息还在排队，原任务没有改变。可在原对话中核对两条消息。" :
+                " Your later message is still queued. It has not changed the original task. Check both messages in the chat."
         } else {
             queue = item.blockedCount == 0 ? "" : (zh ? "另有 \(item.blockedCount) 项任务在后面排队。" : englishQueue)
         }

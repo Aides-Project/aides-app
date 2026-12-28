@@ -277,6 +277,9 @@ extension ServerState {
             item.connectionID = source.connectionID
             item.count = source.count
             item.blockedCount = source.blockedCount
+            if let task = source.taskID, context.requests[task]?.deviceID == device {
+                item.queuedMessageID = source.queuedMessageID
+            }
             item.interrupted = source.interrupted ? true : nil
             item.expiresAt = source.expiresAt
             item.eventDate = source.eventDate
@@ -289,7 +292,8 @@ extension ServerState {
             item.eligible = ledger.eligible(source, for: device, now: now)
             item.notificationClaimedHere = entry?.deliveredTo == device &&
                 (entry?.delivery == .claimed || entry?.delivery == .delivered)
-            item.suggested = ledger.settings.suggestions && result.modelAvailable &&
+            item.suggested = (source.kind == .connection || source.kind == .dependency) &&
+                ledger.settings.suggestions && result.modelAvailable &&
                 entry?.assessedBy == ledger.settings.modelID && entry?.suggested == true
             return item
         }.sorted { a, b in

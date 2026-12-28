@@ -32,6 +32,9 @@ package struct HomeAgentItem: Codable, Equatable, Sendable, Identifiable {
     package var sourceNames: [String] = []
     package var count = 1
     package var blockedCount = 0
+    /// Optional navigation only. Recheck both the parent and pending
+    /// message before use. This never authorizes changing either task.
+    package var queuedMessageID: UUID?
     package var interrupted: Bool?
     package var expiresAt: Date?
     package var eventDate: Date?
