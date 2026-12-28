@@ -65,6 +65,16 @@ struct HomeOverviewScopeTests {
                 }
             }
             #expect(displayed == Set(chats))
+            let total = try plan("How many are there?", in: state, by: f.owner, id: id)
+            #expect(total.page.totalMatches == 17 && !total.supportsGeneration)
+            let ambiguous = try plan("Draft a summary", in: state, by: f.owner, id: id)
+            #expect(!ambiguous.supportsGeneration)
+            let several = try plan("Compare the tasks “Parcel 0” and “Parcel 1”", in: state, by: f.owner, id: id)
+            #expect(!several.supportsGeneration && several.tasks.isEmpty)
+            let one = try plan("第九项呢？", in: state, by: f.owner, id: id)
+            try one.save(one.answer(interpretation: nil).text, in: &state, now: .now)
+            let noImplicitList = try plan("Compare them", in: state, by: f.owner, id: id)
+            #expect(!noImplicitList.supportsGeneration)
             let named = try plan("Explain the status of “Parcel 0”", in: state, by: f.owner, id: id)
             #expect(named.tasks.map(\.chatID) == [chats[0]] && named.page.totalMatches == 1)
             #expect(named.supportsGeneration)
@@ -88,6 +98,12 @@ struct HomeOverviewScopeTests {
         let text = first.answer(interpretation: nil).text
         #expect(text.contains("10") && !text.contains("Parcel 0"))
         var pending = state
+        var narrowed = state
+        try narrowed.editMemory(.init(narrowed.contextRevision ?? 0, .automatic(.chat(chats[0]), false)), device: f.peer)
+        narrowed.reconcileHome(now: .now, force: true)
+        let current = try plan("一共有多少排队任务？", in: narrowed, by: f.owner, id: id, zh: true)
+        #expect(current.tasks == first.tasks && current.page.hasMore && current.page.totalMatches == 9)
+        #expect(throws: (any Error).self) { try first.save(text, in: &narrowed, now: .now) }
         try first.save(text, in: &state, now: .now)
         for question in ["第九项呢？", "What about the ninth one?", "第9项呢？"] {
             let selected = try plan(question, in: state, by: f.owner, id: id)
