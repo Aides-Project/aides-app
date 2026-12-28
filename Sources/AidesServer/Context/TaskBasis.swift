@@ -300,7 +300,8 @@ extension ContextRequest {
             // forming any menu. No guessing from the eligible subset, negative
             // clauses, method or a later planner search. Ambiguity fails closed.
             let includePick = selectedRead && intent.comparison == .selected
-            lookup = intent.filenames.count > 1 || selectedMethodRead || includePick ? .namedList : .namedDocument
+            let withMethod = selectedMethodRead || (intent.methodLeadsRead && requestedMethod != nil)
+            lookup = intent.filenames.count > 1 || withMethod || includePick ? .namedList : .namedDocument
             // A picked connector isn't a Library copy. Do not substitute a
             // same-named copy when a folder is unavailable or was revoked.
             let picked = !selectedRead && !approved.isEmpty && !approved.isSubset(of: Set((state.documents ?? []).map(\.id)))
