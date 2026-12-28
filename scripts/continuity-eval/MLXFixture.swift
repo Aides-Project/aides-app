@@ -74,10 +74,14 @@ private struct MLXExperiment {
               capacity >= 4 * 1024 * 1024 * 1024 else {
             throw StorageError("Less than 4 GiB free for the private MLX snapshot.")
         }
-        guard matching.count == 1, let item = matching.first,
-              (512...item.variant.contextLength).contains(options.window),
-              LocalModelDownload.isComplete(item, in: source) else {
-            throw StorageError("Use a complete Aides model snapshot and a supported context length.")
+        guard matching.count == 1, let item = matching.first else {
+            throw StorageError("Expected one catalog entry for the model revision.")
+        }
+        guard (512...item.variant.contextLength).contains(options.window) else {
+            throw StorageError("Requested window \(options.window) is outside 512...\(item.variant.contextLength) for \(item.variant.id).")
+        }
+        guard LocalModelDownload.isComplete(item, in: source) else {
+            throw StorageError("Use a complete Aides model snapshot.")
         }
         window = options.window
         artifact = item

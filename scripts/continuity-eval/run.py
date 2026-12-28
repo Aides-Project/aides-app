@@ -15,6 +15,7 @@ import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
+REPLY_WINDOWS = (4096, 8192, 16384, 32768, 65536, 131072, 262144)
 SEED = 270126
 TIMEOUT = 35
 
@@ -292,7 +293,7 @@ def main():
         if mode == "export":
             x.add_argument("--capture-input", action="store_true",
                            help="Include the fitted synthetic role texts and reference metadata (no inference)")
-            x.add_argument("--initial-window", type=int, choices=(4096, 8192),
+            x.add_argument("--initial-window", type=int, choices=REPLY_WINDOWS,
                            help="Pin the host context length for every turn, including the seeded history")
         if mode == "materials":
             x.add_argument("--synthetic-dir", type=Path, required=True)

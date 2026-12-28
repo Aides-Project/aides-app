@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 import tempfile
 
-from run import HERE, expand, isolated_repo, load, mlx_options, run_probe, save
+from run import HERE, REPLY_WINDOWS, expand, isolated_repo, load, mlx_options, run_probe, save
 
 
 def inputs(path, final=False, limit=None):
@@ -95,8 +95,8 @@ def main():
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive.")
     if args.final:
-        if args.system or args.mlx_window not in (4096, 8192):
-            parser.error("--final requires 4096 or 8192 and no --system.")
+        if args.system or args.mlx_window not in REPLY_WINDOWS:
+            parser.error(f"--final requires a window from {REPLY_WINDOWS} within the model profile and no --system.")
     else:
         if args.capture_input:
             parser.error("--capture-input requires --final.")
