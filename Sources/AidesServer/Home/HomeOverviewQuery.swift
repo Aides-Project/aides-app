@@ -45,7 +45,7 @@ struct HomeOverviewQuery {
             (writing && has("these", "those", "them", "the list", "above", "这些", "这几", "它们", "上述", "以上", "这份列表"))
         let workspaceDraft = writing && has("task", "approval", "pending decision", "任务", "待办", "审批")
         countOnly = has("how many", "total number", "count ", "多少", "几个", "几项", "总数", "数量")
-        wantsPriority = has("first", "priority", "urgent", "earliest", "prioriti", "先做", "先看", "先处理", "优先", "最急", "紧急", "最早")
+        wantsPriority = has("which first", "comes first", "do first", "go first", "handle first", "first priority", "priority", "urgent", "earliest", "prioriti", "先做", "先看", "先处理", "优先", "最急", "紧急", "最早")
         implicitDraft = writing && has("summary", "response", "reply", "report", "update", "回复", "报告", "汇总", "摘要", "总结")
         if !draftFollowUp && !workspaceDraft && ["write ", "translate ", "draft ", "rewrite ", "compose ", "写一", "翻译", "帮我写", "起草", "改写"]
             .contains(where: { text.hasPrefix($0) }) {
@@ -73,6 +73,15 @@ struct HomeOverviewQuery {
         if ["how many", "how many are there", "how many in total", "how many of them",
             "多少", "多少项", "有几项", "一共多少", "一共有多少", "总共几项", "总共多少项"].contains(text) {
             focus = .detail
+            return
+        }
+        // An ordinal on a conversation turn is not an index into a task
+        // list. Likewise a standalone quantity question needs no workspace
+        // evidence unless the subject identifies a workspace source.
+        if !exact && has("first question", "first message", "first answer", "first reply", "first section",
+                         "第一个问题", "第一条消息", "第一条回答", "第一条回复", "第一段", "第一轮") &&
+            !has("task", "approval", "pending decision", "任务", "待办", "审批") {
+            focus = .general
             return
         }
         let crossArea = has("跨领域", "跨区域", "不同领域", "多个领域", "跨域", "cross-area", "cross area",
@@ -133,7 +142,7 @@ struct HomeOverviewQuery {
         if has("failed", "failure", "失败", "出错") { statuses.insert(.failed) }
         if has("canceled", "cancelled", "取消了", "已取消") { statuses.insert(.cancelled) }
         let attention = has("automation", "connection", "自动化", "连接", "attention", "waiting", "pending", "approval", "blocked",
-                            "intervene", "needs me", "need me", "my input", "first", "priority", "prioriti",
+                            "intervene", "needs me", "need me", "my input", "priority", "prioriti",
                             "do next", "待办", "待处理", "等我", "等待我", "要我", "待我", "需要处理", "需处理", "等待中", "需要我", "介入", "审批", "阻塞",
                             "卡住", "先做", "先看", "先处理", "优先", "该做什么")
         if has("waiting", "pending", "approval", "待办", "审批", "等待中"), !statuses.isEmpty { statuses.insert(.waiting) }
@@ -143,7 +152,7 @@ struct HomeOverviewQuery {
         if !statuses.isEmpty { focus = .progress }
         else if compare && !exact { focus = .detail; return }
         else if attention || wantsPriority { focus = .review }
-        else if progress || countOnly { focus = .progress }
+        else if progress || (countOnly && exact) { focus = .progress }
         else if has("why", "next step", "that one", "what now", "tell me more", "为什么", "原因", "怎么办", "这项", "那个", "接下来", "下一步") {
             focus = .detail
             return
