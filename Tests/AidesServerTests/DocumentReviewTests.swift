@@ -96,6 +96,22 @@ struct DocumentReviewTests {
         }
     }
 
+    @Test func aCompleteLineBesideAChineseSliceBoundaryRemainsAvailable() throws {
+        let heading = "票面金额：80"
+        let text = String(repeating: "文", count: 599 - heading.count) + "\n" + heading + "\n后记" +
+            String(repeating: "文", count: 400)
+        let bytes = Data(text.utf8)
+        let doc = LibraryDocument(binding: UUID(), name: "原件.txt", digest: LocalImport.digest(bytes), version: 1)
+        let parts = try Passage.parse(doc, bytes: bytes)
+        try #require(parts.count == 2)
+        let items = parts.map { part in
+            ContextItem(kind: .reference, source: part.location, scope: .chat(UUID()), label: "original",
+                        text: part.text, required: true)
+        }
+        let cuts = Passage.splitRows(between: items[0], and: items[1])
+        #expect(!cuts.end && cuts.start)
+    }
+
     @Test func rejectAmbiguousOrUnsupportedClaimAsAWhole() throws {
         let passages = [part(first, "red\nred\ndo not proceed\nnight\nmoon\nstars"), part(second, "proceed")]
         for note in ["red", "proceed", "night\n[done]", "night\nmoon\nstars", "night\nnight"] {

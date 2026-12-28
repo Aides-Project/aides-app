@@ -50,11 +50,16 @@ struct DocumentReview: Sendable {
         guard (1...2).contains(quotes.count), Set(quotes).count == quotes.count,
               quotes.allSatisfy({ !$0.isEmpty }) else { return false }
         var hits = [Hit]()
-        for item in items where item.required && item.kind == .reference && item.source.id == job.document {
+        let parts = items.filter { $0.required && $0.kind == .reference && $0.source.id == job.document }
+        var cutStart = false
+        for (offset, item) in parts.enumerated() {
             guard item.source.version == job.version else { throw ObsoleteAttempt() }
             try Task.checkCancellation()
+            let cuts = offset + 1 < parts.count ? Passage.splitRows(between: item, and: parts[offset + 1])
+                : (end: false, start: false)
             let lines = item.text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
             for (index, line) in lines.enumerated() {
+                if index == 0 && cutStart || index == lines.count - 1 && cuts.end { continue }
                 let text = line.trimmingCharacters(in: .whitespaces)
                 guard quotes.contains(where: { $0.utf8.elementsEqual(text.utf8) }) else { continue }
                 // A repeated line, including an overlapping page slice, is
@@ -62,6 +67,7 @@ struct DocumentReview: Sendable {
                 guard !hits.contains(where: { $0.text == text }) else { return false }
                 hits.append(.init(source: item.source, line: index + 1, text: text))
             }
+            cutStart = cuts.start
         }
         guard hits.count == quotes.count else { return false }
         findings[id] = hits

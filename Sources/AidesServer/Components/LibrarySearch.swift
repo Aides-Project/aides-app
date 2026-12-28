@@ -295,6 +295,23 @@ extension Passage {
         return result
     }
 
+    private static func overlap(_ count: Int) -> Int { count / 10 }
+
+    /// With a full read the host retains adjacent slices in source order.
+    /// Inspect both sides of the overlap, not just the apparent line break
+    /// at the end of one slice. A page or OCR layer has its own boundaries.
+    static func splitRows(between left: ContextItem, and right: ContextItem) -> (end: Bool, start: Bool) {
+        let a = left.source.position, b = right.source.position
+        guard a.prefix(while: { $0 != "L" }) == b.prefix(while: { $0 != "L" }),
+              a.contains(" · OCR-") == b.contains(" · OCR-") else { return (false, false) }
+        let width = overlap(left.text.count)
+        guard width > 0, left.text.suffix(width).utf8.elementsEqual(right.text.prefix(width).utf8)
+        else { return (true, true) }
+        let end = right.text.dropFirst(width).first?.isNewline != true
+        let start = left.text.dropLast(width).last?.isNewline != true
+        return (end, start)
+    }
+
     private static func slice(_ doc: LibraryDocument, pages: [(native: String, recognized: String)], pdf: Bool) throws -> [Passage] {
         var result = [Passage]()
         let gaps = pages.indices.filter { pages[$0].native.isEmpty && pages[$0].recognized.isEmpty }
@@ -317,7 +334,7 @@ extension Passage {
                     result.append(Passage(location: .init(doc.id, version: doc.version, position: position),
                         name: doc.name, text: String(part), missingPages:missing))
                     if end == text.endIndex { break }
-                    let next = part.dropLast(count / 10).endIndex
+                    let next = part.dropLast(overlap(count)).endIndex
                     line += text[start..<next].filter(\.isNewline).count
                     start = next
                 }
