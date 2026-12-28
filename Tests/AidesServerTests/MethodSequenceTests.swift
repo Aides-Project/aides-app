@@ -40,6 +40,17 @@ extension AgentScaleTests {
         }
         if single {
             #expect(try !plan.input.reviewableText().contains(other.component))
+            if !offersGuide {
+                let query = #"{"requests":[{"op":"search_components","query":"*"},{"op":"search_operations","query":"*"}]}"#
+                _ = try await turn.evaluate(query, latest: latest)
+                guard case .request(let refreshed) = try turn.prepareLookup(model: f.model) else {
+                    Issue.record("Directory search must preserve the requested read")
+                    return
+                }
+                #expect(try !refreshed.input.reviewableText().contains(other.component))
+                #expect(turn.offers.contains { $0.handle == handle })
+                #expect(!turn.offers.contains { $0.name.contains(other.component) })
+            }
             let wrong = alternative?.handle ?? (other.handle + String(handle.suffix(9)))
             await #expect(throws: LookupFailure.self) { try await turn.evaluate(page(wrong), latest: latest) }
             #expect((await latest()).agentReceipts(claim.run.id).isEmpty)
