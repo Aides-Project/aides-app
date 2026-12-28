@@ -80,3 +80,73 @@ struct HomeAncestorPauseTests {
         }
     }
 }
+
+extension HomeAncestorPauseTests {
+    enum Withdrawal: CaseIterable, Sendable { case exclude, forget, revoke }
+
+    @Test(arguments: Withdrawal.allCases)
+    func losingOneSourceDuringAnAncestorPauseRetiresOnlyItsHistory(_ change: Withdrawal) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let completed = try await chat.reply("Outline a report", peer: true)
+        let origin = completed.claim.origin
+        let task = completed.claim.run.id
+        let note = ContextNote(scope: .chat(f.chat.id), value: "Report outline", source: task)
+        if change == .forget { try await edit(f.service, .save(note), by: f.peer) }
+
+        // The control shares the exact same path, but has a different
+        // initiating device and original message. Both Home threads belong
+        // to the device that remains paired throughout.
+        let other = try await chat.submit("Prepare a checklist")
+        _ = try await f.service.cancelTask(other.run.id, deviceID: f.owner)
+        let withdrawn = try await ask(f.service, "Which tasks are completed?", by: f.owner, about: task)
+        let kept = try await ask(f.service, "Which tasks are canceled?", by: f.owner, about: other.run.id)
+        let scope: ContextScope
+        switch change {
+        case .exclude: scope = .global
+        case .forget: scope = .area(try #require(f.chat.areaID))
+        case .revoke: scope = .project(f.project.id)
+        }
+        try await edit(f.service, .automatic(scope, false), by: f.peer)
+        let paused = await f.service.store.snapshot()
+        try #require(paused.memorySettings.disabled == [scope])
+        try #require(paused.homeAgent?.conversations.count == 2)
+        #expect(try await f.service.homeSnapshot(f.owner).conversations.isEmpty)
+
+        var paired = f.peer
+        switch change {
+        case .exclude:
+            try await edit(f.service, .exclude(origin, true), by: f.owner)
+            #expect(await f.service.store.snapshot().memorySettings.excluded == [origin])
+            try await edit(f.service, .exclude(origin, false), by: f.peer)
+            #expect(await f.service.store.snapshot().memorySettings.excluded == [])
+        case .forget:
+            try await edit(f.service, .forget(note.id), by: f.owner)
+            let current = await f.service.store.snapshot()
+            #expect(current.context.notes[note.id] == nil && current.context.forgotten[origin] == true)
+        case .revoke:
+            _ = try await f.service.revoke(f.peer, deviceID: f.owner)
+            await #expect(throws: (any Error).self) { try await f.service.homeSnapshot(f.peer) }
+            paired = try await f.service.pair(code: f.service.host.createInvite(), name: "Peer").deviceID
+            #expect(paired != f.peer)
+        }
+
+        let retired = await f.service.store.snapshot()
+        #expect(retired.homeAgent?.conversations.map(\.value) == [kept])
+        #expect(retired.runs.first { $0.id == task }?.status == .completed)
+        let reopened = try await AidesService(host: f.service.host)
+        #expect(try await reopened.homeSnapshot(f.owner).conversations.isEmpty)
+        try await edit(reopened, .automatic(scope, true), by: paired)
+        let restored = try await reopened.homeSnapshot(f.owner)
+        #expect(restored.conversations == [kept])
+        #expect(try await reopened.homeSnapshot(paired).conversations.isEmpty)
+        var open = HomeAgentAction(workspaceID: restored.workspaceID, action: .openTask)
+        open.conversationID = withdrawn.id
+        open.task = try #require(withdrawn.turns.first?.tasks?.first)
+        await #expect(throws: (any Error).self) { try await reopened.homeAction(open, device: f.owner) }
+        let state = await reopened.store.snapshot()
+        #expect(!state.homeOverviewValid(withdrawn.turns.first?.tasks ?? [], device: f.owner, now: .now))
+        #expect(state.homeOverviewValid(kept.turns.first?.tasks ?? [], device: f.owner, now: .now))
+    }
+}
