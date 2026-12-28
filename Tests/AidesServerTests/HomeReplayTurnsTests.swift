@@ -362,3 +362,36 @@ extension HomeReplayTests {
     }
 }
 #endif
+
+#if DEBUG
+extension HomeReplayTests {
+    @Test func firstPluralInventoryAndExplicitOriginCannotBecomeAnUnfilteredDetail() async throws {
+        let rows = (0..<17).map { i in
+            #"{"id":"q\#(i)","device":"\#(i % 4 == 0 ? "peer" : "owner")","title":"River \#(i)","status":"completed"}"#
+        }.joined(separator: ",")
+        let story = #"""
+        {"id":"origin","fixture":"tasks","tasks":[\#(rows)],"events":[
+          {"op":"ask","conversation":"a","text":"Which of these tasks have finished?","inspectPlan":true},
+          {"op":"ask","conversation":"a","text":"What else?","inspectPlan":true},
+          {"op":"ask","conversation":"a","text":"How many of them did MACBOOK start?","inspectPlan":true},
+          {"op":"restart"},
+          {"op":"ask","conversation":"a","text":"How many in total?","inspectPlan":true},
+          {"op":"ask","conversation":"b","text":"Which tasks have been completed? For each item, I'd like its title and status.","inspectPlan":true},
+          {"op":"ask","conversation":"b","text":"How many of those were started here?","inspectPlan":true},
+          {"op":"ask","conversation":"b","text":"Which came from Studio or MacBook?","inspectPlan":true},
+          {"op":"ask","conversation":"b","text":"How many of those did an unknown device launch?","inspectPlan":true}
+        ]}
+        """#
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        try #require(steps.allSatisfy { $0.status == 200 })
+        for i in [0, 1, 5] { #expect(steps[i].plan?.totalMatches == 17 && steps[i].plan?.shown == 8) }
+        for i in [2, 4] {
+            #expect(steps[i].plan?.totalMatches == 5 && steps[i].plan?.shown == 5)
+            let answer = try #require(steps[i].snapshot?.conversations.first?.turns.last?.answer)
+            #expect(answer.contains("MacBook") && !answer.contains("Studio"))
+        }
+        #expect(steps[6].plan?.totalMatches == 12)
+        for i in [7, 8] { #expect(steps[i].plan?.totalMatches == nil && steps[i].plan?.permitsGeneration == false) }
+    }
+}
+#endif

@@ -21,6 +21,7 @@ extension HomeWorkspaceLanguage {
         remove(#"\b(?:did\s+)?(?:we|they|i|you|them)\s+complete\b"#, replacing: " completed ")
         remove(#"\b(?:page by page|one page at a time|(?:starting |beginning )(?:with |from )(?:the )?most recent(?: first)?)\b"#)
         remove(#"\btasks'\s+"#, replacing: " tasks ")
+        remove(#"\bgot (?:a |their )?repl(?:y|ies)\b"#, replacing: " completed ")
         let parts = line.split(whereSeparator: { "?!;.".contains($0) })
         if parts.count > 1, let primary = parts.first {
             let first = HomeWorkspaceLanguage(String(primary))
@@ -34,7 +35,7 @@ extension HomeWorkspaceLanguage {
                 let layout = presentationTokens.union(["list", "all", "of", "them", "it", "me", "the",
                     "as", "well", "see", "could", "i", "would", "please", "show", "give", "to", "start",
                     "with", "first", "page", "current", "this", "on", "for", "each", "a", "answer", "its",
-                    "these", "those", "tasks", "results", "d", "like", "full"])
+                    "these", "those", "tasks", "results", "d", "like", "full", "want", "complete"])
                 if !tail.words.contains("first") || tail.words.contains("page") {
                     if tail.words.isSubset(of: layout) && !tail.words.isDisjoint(with: presentationTokens.union(["list", "page", "all", "show"])) {
                         line = String(primary)
@@ -49,6 +50,25 @@ extension HomeWorkspaceLanguage {
         // A format suggestion is not a request to use a stale page.
         remove(#"\b(?:start|begin)(?:ning|ing)? (?:with|on) (?:the )?first page\s*$"#)
         return line.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+    }
+
+    /// Only the first, explicitly plural, status-qualified inventory
+    /// may introduce its own list. Later references need the private
+    /// conversation's actual anchor. Never infer a subject from "them".
+    var initialInventory: String? {
+        guard !states.isEmpty, !words.isDisjoint(with: ["tasks", "jobs"]),
+              !refersToObject, !wantsComparison, !asksAboutRetry, !unsupportedFilter,
+              words.isDisjoint(with: ["previous", "earlier", "prior", "above", "same", "compare",
+                                      "draft", "write", "send", "approve", "cancel", "retry", "remaining"]),
+              !words.isDisjoint(with: ["list", "which", "show", "what", "many", "all", "every"]) else { return nil }
+        var value = text
+        for pattern in [#"\b(?:these|those)\b"#,
+                        #"\b(?:in|on|from) (?:this|the current) (?:list|page)\b"#,
+                        #"\b(?:this|the current) (?:list|page)\b"#] {
+            value = value.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+        }
+        guard value != text else { return nil }
+        return value
     }
 
     private static let presentationTokens: Set<String> = [

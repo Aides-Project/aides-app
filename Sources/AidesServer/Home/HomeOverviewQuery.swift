@@ -34,13 +34,20 @@ struct HomeOverviewQuery {
     var deviceRole: DeviceRole?
     var participant: Participant?
 
-    init(_ question: String) {
+    init(_ question: String, initial: Bool = false) {
         let subject = HomeWorkspaceLanguage.subject(question)
         if let name = subject.label {
             terms = [name]
             exact = true
         }
         let intent = HomeListIntent(question)
+        if initial, !exact, !subject.ambiguous, let base = intent.language.initialInventory {
+            let selection = Self(base)
+            if selection.focus == .progress && selection.statuses == intent.language.states && selection.terms.isEmpty {
+                self = selection
+                return
+            }
+        }
         let text = intent.language.text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         func has(_ phrases: String...) -> Bool { phrases.contains { text.contains($0) } }
         let language = HomeWorkspaceLanguage(text)
@@ -379,7 +386,7 @@ extension ServerState {
     func homeOverviewPage(question: String, snapshot: HomeAgentSnapshot, conversation: HomeAgentConversation,
                           device: UUID, now: Date) -> HomeOverviewPage {
         guard snapshot.workspaceID == workspaceID, (try? requirePairedDevice(device)) != nil else { return .init(.choose) }
-        var query = HomeOverviewQuery(question)
+        var query = HomeOverviewQuery(question, initial: conversation.turns.isEmpty)
         let items = snapshot.items
         func row(_ item: HomeAgentItem, resolved: HomeOverviewTask? = nil) -> HomeOverviewRow {
             let task = resolved ?? item.taskID.flatMap { homeRunOffset($0) }.flatMap {
@@ -411,7 +418,9 @@ extension ServerState {
         let intent = HomeListIntent(question)
         var baseSearch: Int?
         var addedFilter: Int?
-        if intent.amendsOrigin && query.focus != .more && query.focus != .change && !query.retryAdvice && query.positions.isEmpty && query.absolutePosition == nil {
+        let explicitRole = query.deviceRole == .execution || query.deviceRole == .target
+        let useOrigin = !explicitRole && (intent.amendsOrigin || referringToHomeOrigin(intent, query: query))
+        if useOrigin && query.focus != .more && query.focus != .change && !query.retryAdvice && query.positions.isEmpty && query.absolutePosition == nil {
             guard let cursor = homeAgent?.conversations.first(where: { $0.owner == device && $0.value.id == conversation.id })?.overviewCursor,
                   let source = originalHomeSearch(cursor, in: conversation, device: device),
                   let amended = narrowingHomeSearch(source, by: question, device: device) else {
@@ -420,6 +429,12 @@ extension ServerState {
             query = amended
             baseSearch = cursor.search
             addedFilter = conversation.turns.count
+        }
+        // Never ignore an unresolved device constraint by replacing it
+        // with the wider saved cursor during a count or a continuation.
+        if !useOrigin && query.deviceRole != nil && (query.focus == .detail || query.focus == .more ||
+            (query.focus == .general && (intent.language.refersToList || query.countOnly || intent.language.words.contains("which")))) {
+            return .init(.choose)
         }
         let priorFocus = conversation.turns.last.map { HomeOverviewQuery($0.question).focus }
         let fromList = priorFocus == .progress || priorFocus == .review || priorFocus == .more

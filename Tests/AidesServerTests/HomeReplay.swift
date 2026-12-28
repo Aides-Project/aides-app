@@ -112,7 +112,7 @@ enum HomeReplay {
         let issue: String?
 
         init(_ reply: HomeReplyPlan) {
-            let query = HomeOverviewQuery(reply.question)
+            let query = HomeOverviewQuery(reply.question, initial: reply.conversation.turns.isEmpty)
             operation = String(describing: query.focus)
             resultScope = String(describing: reply.page.focus)
             statusFilterCount = query.statuses.count

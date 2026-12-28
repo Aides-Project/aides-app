@@ -45,7 +45,8 @@ struct HomeListIntent {
     }
 
     var localDevice: Bool {
-        has("本机", "这台设备", "这台电脑", "当前设备", "this computer", "this mac", "this device")
+        has("本机", "这台设备", "这台电脑", "当前设备", "this computer", "this mac", "this device", "current device") ||
+            (language.words.contains("here") && (originVerb || language.words.contains("started")))
     }
 
     var amendsOrigin: Bool {
@@ -113,6 +114,23 @@ struct HomeListIntent {
 extension ServerState {
     /// Re-resolve an explicit source refinement on every page. The saved
     /// input is an index into a private turn, never a cached device grant.
+    func referringToHomeOrigin(_ intent: HomeListIntent, query: HomeOverviewQuery) -> Bool {
+        let phrase = intent.language
+        guard !intent.quoted, !intent.groupsByOrigin, !phrase.allDevices,
+              !phrase.continuation, !HomeReplyHistory.freshTopic(phrase.text),
+              phrase.refersToList || !phrase.workspace,
+              phrase.refersToList || query.countOnly || phrase.words.contains("ones") || phrase.words.contains("one") ||
+                phrase.words.contains("list") || phrase.words.contains("origin") ||
+                (query.deviceRole == .origin && phrase.words.contains("which")) else { return false }
+        if phrase.words.contains("device") || intent.localDevice { return true }
+        let line = " " + HomeOverviewQuery.key(phrase.text) + " "
+        return app.devices.contains { row in
+            guard let name = homeOverviewDeviceName(row.id) else { return false }
+            let alias = HomeOverviewQuery.key(name)
+            return !alias.isEmpty && line.contains(" " + alias + " ")
+        }
+    }
+
     func narrowingHomeSearch(_ prior: HomeOverviewQuery, by text: String, device: UUID) -> HomeOverviewQuery? {
         guard prior.focus == .progress, prior.deviceRole == nil || prior.deviceRole == .origin else { return nil }
         var source = HomeOverviewQuery(text)
@@ -129,7 +147,8 @@ extension ServerState {
                 let words = rest.split(whereSeparator: { !$0.isASCII || !$0.isLetter && !$0.isNumber })
                 let syntax = HomeWorkspaceLanguage.scopeTokens.union(HomeOverviewQuery.grammar).union([
                     "mean", "meant", "m", "asking", "two", "within", "among", "them", "entry", "launch", "initiate",
-                    "raised", "requested", "originated", "start", "whose", "specifically", "subset", "filter"])
+                    "raised", "requested", "originated", "start", "whose", "specifically", "subset", "filter",
+                    "narrow", "create", "we"])
                 guard words.allSatisfy({ syntax.contains(String($0)) }) else { return nil }
                 return name
             }
@@ -147,7 +166,7 @@ extension ServerState {
 
     func originalHomeSearch(_ cursor: HomeOverviewCursor, in conversation: HomeAgentConversation, device: UUID) -> HomeOverviewQuery? {
         guard conversation.turns.indices.contains(cursor.search) else { return nil }
-        let base = HomeOverviewQuery(conversation.turns[cursor.search].question)
+        let base = HomeOverviewQuery(conversation.turns[cursor.search].question, initial: cursor.search == 0)
         guard base.focus == .review || base.focus == .progress else { return nil }
         guard let index = cursor.originFilter else { return base }
         guard conversation.turns.indices.contains(index) else { return nil }

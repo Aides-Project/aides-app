@@ -129,10 +129,10 @@ extension HomeOverviewPage {
         if !forModel, replyCount == nil, relation != .advancedEvent, let total = totalMatches, countOnly || hasMore || continuation || issue != nil {
             if hasMore || continuation {
                 lines.append(zh ? "提问时可核实的匹配项共 \(total) 项，本页显示 \(rows.count) 项。" :
-                    "Home verified \(total) matches at query time. This page shows \(rows.count).")
+                    "There are \(total) verified matches as of your question. This page shows \(rows.count).")
             } else {
                 lines.append(zh ? "提问时可核实的匹配项共 \(total) 项。" :
-                    (total == 1 ? "Home verified 1 match at query time." : "Home verified \(total) matches at query time."))
+                    (total == 1 ? "There is 1 verified match as of your question." : "There are \(total) verified matches as of your question."))
             }
         }
         if let origins, !origins.isEmpty {
