@@ -6,6 +6,8 @@ from pathlib import Path
 import shutil
 import tempfile
 
+import compiled_probe
+
 from run import HERE, isolated_repo, mlx_options, run_probe
 
 
@@ -19,6 +21,7 @@ def write_private(source, destination):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    compiled_probe.options(parser)
     for flag in ["repo", "lock", "cases", "out", "mlx-dir", "mlx-metal"]:
         parser.add_argument("--" + flag, required=True, type=Path)
     parser.add_argument("--mlx-window", type=int)
@@ -40,6 +43,8 @@ def main():
         src = (HERE / "AboutMe.swift").read_text()
         src = src.replace("__EXPORT_FINALS__", "true" if args.finals is not None else "false")
         run_probe(args, repo, work, "OfflineAboutMeProbe", src, options)
+        if args.prepare_probe:
+            return
         write_private(work / "receipts.jsonl", args.out)
         if args.finals is not None:
             write_private(work / "finals.jsonl", args.finals)

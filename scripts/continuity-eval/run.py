@@ -14,6 +14,8 @@ import subprocess
 import tempfile
 import time
 
+import compiled_probe
+
 HERE = Path(__file__).resolve().parent
 REPLY_WINDOWS = (4096, 8192, 16384, 32768, 65536, 131072, 262144)
 SEED = 270126
@@ -117,10 +119,16 @@ def isolated_repo(args):
         path = repo / child
         if not path.exists() or path.resolve() != path:
             raise SystemExit("Missing or redirected Aides package path: " + child)
+    args.probe_revision = ("archive:" if args.archive_revision else "git:") + revision
     return repo, revision
 
 
 def run_probe(args, repo, directory, probe, src, mlx=None):
+    with compiled_probe.exclusive(repo / "Tests/AidesServerTests"):
+        _run_probe(args, repo, directory, probe, src, mlx)
+
+
+def _run_probe(args, repo, directory, probe, src, mlx):
     lock = args.lock.resolve(strict=True)
     target = repo / "Tests/AidesServerTests" / (probe + ".swift")
     if "// INCLUDE MLX FIXTURE" in src:
@@ -130,16 +138,24 @@ def run_probe(args, repo, directory, probe, src, mlx=None):
     if "// INCLUDE MLX REPLAY" in src:
         src = src.replace("// INCLUDE MLX REPLAY", (HERE / "MLXReplay.swift").read_text())
     environment = dict(os.environ, AIDES_ENABLE_MLX="0")
+    for name in ("AIDES_PROBE_INPUT", "AIDES_PROBE_NONCE"):
+        environment.pop(name, None)
     if mlx:
         save(directory / "mlx.json", mlx)
         (directory / "mlx.metallib").symlink_to(args.mlx_metal.resolve(strict=True))
         environment.update(AIDES_ENABLE_MLX="1", GIT_ALLOW_PROTOCOL="file",
                            HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
-    body = src.replace("__SYNTHETIC_DIRECTORY__", json.dumps(str(directory), ensure_ascii=False))
+    split = compiled_probe.enabled(args)
+    if split:
+        selector, body = compiled_probe.source(probe, src, args.probe_revision, environment)
+    else:
+        body = src.replace("__SYNTHETIC_DIRECTORY__", json.dumps(str(directory), ensure_ascii=False))
     with target.open("x") as output:
         identity = os.fstat(output.fileno())
         output.write(body)
     try:
+        if split:
+            return compiled_probe.execute(args, repo, directory, lock, environment, selector, args.probe_revision)
         subprocess.run([lock, "swift", "test", "--disable-automatic-resolution", "-j", "6",
                         "--no-parallel", "--filter", probe], cwd=repo, check=True,
                        env=environment)
@@ -199,6 +215,8 @@ def export(args):
         if planning and args.script:
             save(directory / "script.json", load(args.script))
         run_probe(args, repo, directory, probe, src, mlx)
+        if args.prepare_probe:
+            return
         samples = load(directory / "samples.json")
         assert len(samples) == len(cases) * (1 if planning else 2)
         extra = {} if not planning else {"mode": "script" if args.script else "device",
@@ -314,6 +332,7 @@ def main():
     sub = p.add_subparsers(required=True, dest="mode")
     for mode in ("export", "plan", "materials"):
         x = sub.add_parser(mode)
+        compiled_probe.options(x)
         x.add_argument("--repo", type=Path, required=True)
         x.add_argument("--archive-revision", help="Full declared SHA for an isolated git archive")
         x.add_argument("--lock", type=Path, default=HERE.parents[3] / "with-aides-lock")

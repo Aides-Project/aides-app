@@ -9,7 +9,7 @@
 ]
 ```
 
-`DRIVER` 是本说明所在的工具目录，保留其中的 `qa.py`、`QA.swift`、`run.py`、`MLXFixture.swift` 和 `FittedInput.swift`。它可以与指定的独立测试包 `PKG` 在不同位置。使用现有完整依赖、与包匹配的 Metal 库、Aides 已验证的单个模型目录和工作区的锁脚本。安装标记、同卷克隆、可用空间和隔离条件见 [MLX.md](MLX.md)。
+`DRIVER` 是本说明所在的工具目录，保留其中的 `qa.py`、`QA.swift`、`run.py`、`compiled_probe.py`、`MLXFixture.swift` 和 `FittedInput.swift`。可按[分步构建说明](README.md#可选的分步构建)在等待模型前构建。它可以与指定的独立测试包 `PKG` 在不同位置。使用现有完整依赖、与包匹配的 Metal 库、Aides 已验证的单个模型目录和工作区的锁脚本。安装标记、同卷克隆、可用空间和隔离条件见 [MLX.md](MLX.md)。
 
 ```sh
 python3 -B "$DRIVER/qa.py" --repo "$PKG" --lock "$LOCK" \
