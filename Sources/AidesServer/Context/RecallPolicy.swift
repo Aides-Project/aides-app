@@ -266,12 +266,12 @@ struct LookupIntent {
     /// Resolve at most one explicit local read. No prior turns, connector
     /// access, arbitrary quoted commands or other actions.
     mutating func chooseLocalTitle(in original: String, eligible: Bool) -> Bool {
-        guard filenames.isEmpty, !suspended, original.contains("."),
+        guard !suspended, original.contains("."),
               original.contains(where: { "“‘「『《\"'\u{60}".contains($0) }),
               let quotes = try? NSRegularExpression(pattern:RecallPolicy.quotePattern) else { return false }
         let text = original.lowercased()
         let ranges = quotes.matches(in:text,range:NSRange(text.startIndex...,in:text)).compactMap { Range($0.range,in:text) }
-        if eligible, original.utf8.count <= 512, excluded.isEmpty, !conflictingNames,
+        if filenames.isEmpty, eligible, original.utf8.count <= 512, excluded.isEmpty, !conflictingNames,
            let command = independentRead(in:text, quotes:ranges),
            let title = Self.literalTitle(command, needsCommand:true),
            RecallPolicy(text) != .selectedOnly {
@@ -287,8 +287,16 @@ struct LookupIntent {
         let outer = RecallPolicy.direct(text)
         let execute = #"执行|\b(?:execute|carry out)\b"#
         let action = "(?:\(Self.read)|\(Self.examine)|\(execute))"
-        guard outer.contains(/第[一二三\d]|[前后](?:一[个句条项]|者)|\b(?:first|second|third|former|latter)\b/),
-              outer.range(of:action,options:.regularExpression) != nil else { return false }
+        let position = /第[一二三\d]|[前后](?:一[个句条项]|者)|\b(?:first|second|third|former|latter)\b/
+        guard outer.contains(position), outer.range(of:action,options:.regularExpression) != nil else { return false }
+        if !filenames.isEmpty {
+            // A separate filename cannot bypass a choice or veto by position.
+            // Ignore quoted actions and unrelated ordering in other clauses.
+            suspended = outer.split(whereSeparator: { "，,。.；;\n".contains($0) }).contains { clause in
+                clause.contains(position) && clause.range(of:execute,options:.regularExpression) != nil
+            }
+            return false
+        }
         // An unresolved reference must not become a generic document
         // search. Only a local, self-contained choice can lift this stop.
         suspended = true
