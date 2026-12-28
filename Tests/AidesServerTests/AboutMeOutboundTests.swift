@@ -49,6 +49,7 @@ struct AboutMeOutboundTests {
         let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
             registry: ComponentRegistry(workspace: service.host.directory), useLoop: true)
         let pending = await service.store.snapshot()
+        let id = try #require(pending.workspaceID)
         let waiting = try #require(pending.app.chats.first { $0.id == f.chat.id })
         #expect(pending.homeFactGrant(claim.run, in: waiting) == nil)
         #expect(pending.homeFactScope(claim.run, in: waiting) == nil)
