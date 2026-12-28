@@ -1283,24 +1283,27 @@ struct TurnSession: Sendable {
         return historyHandles.first(where: { $0.value.location == target })?.key ?? ""
     }
 
-    /// The checklist tracks the most recent observation for each requested source.
-    /// Searching a different document cannot resolve an outstanding gap.
-    // Different operations can share a binding. A successful sibling
-    // must not close a failed read. Keep search/expansion grouped by
-    // source as before, so opening the relevant hit still clears a gap.
     private enum Gap: Hashable {
-        case operation(SourceLocation), source(UUID), search(Lookup.Operation)
+        case page(SourceLocation), request(String), source(UUID), search(Lookup.Operation)
+    }
 
-        init(_ read: Read) {
-            guard let target = read.target else { self = .search(read.operation); return }
-            self = read.operation == .read_operation ? .operation(target) : .source(target.id)
+    // A result for a different record does not repair a failed read.
+    // Only a plain first-page list can vary its limit without also
+    // changing the object. Search/expansion retain their source identity.
+    private func gap(for read: Read) -> Gap {
+        guard let target = read.target else { return .search(read.operation) }
+        guard read.operation == .read_operation else { return .source(target.id) }
+        if let action = try? catalog.operation(target), ReadConditions.pagedList(action),
+           action.descriptor["input"]?["properties"]?.objectValue?.count == 1 {
+            return .page(target)
         }
+        return .request(read.fingerprint)
     }
 
     private var gaps: [Gap: Read] {
         var missing = [Gap: Read]()
         for read in checked where !read.automatic {
-            let key = Gap(read)
+            let key = gap(for:read)
             switch read.outcome {
             case .noMatch, .partial, .unavailable: missing[key] = read
             case .hit, .expanded: missing[key] = nil
@@ -1832,7 +1835,7 @@ struct TurnSession: Sendable {
                 updated.checked.append(incomplete)
                 continue
             }
-            if gaps[Gap(read)] != nil { adjusted = true }
+            if gaps[gap(for:read)] != nil { adjusted = true }
             let previous = Set(updated.checked.flatMap(\.points))
             if [.search_operations,.search_components,.describe_operation].contains(op.op) && read.outcome == .directoryOnly { gained = true }
             if read.points.contains(where: { !previous.contains($0) }) { gained = true }
