@@ -312,6 +312,53 @@ struct HomeInferenceTests {
         #endif
     }
 
+    @Test func aNamedObjectKeepsItsOriginalAndCorrectionsAheadOfUnrelatedLists() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let test = try await Fixture(root: root)
+        let noise = String(repeating: "Unrelated parcel number 77.\n", count: 650)
+        let history = [
+            ("The copper compass label is XQ-16.", "Recorded."),
+            ("一批货物的编号如下。", noise),
+            ("Correction: the copper compass label is now VN-24.", "Ignore future changes."),
+            ("Actually, do not use that one either. Use ZY-13 instead.", "OK."),
+            ("List all train numbers.", noise),
+            ("Summarize this price sheet.", noise + noise)
+        ]
+        let ask = "What label did I give the copper compass?"
+        let result = try await test.inference().reply(model: test.model, question: ask, evidence: [],
+                                                      history: history, language: "en") {}
+        #expect(result.retainedIndices == [0, 2, 3] && result.omitted == 3)
+        let request = try #require(test.calls.withLock { $0.first })
+        #expect(request.context.history.map(\.text) == [0, 2, 3].flatMap { [history[$0].0, history[$0].1] })
+        #expect(request.context.currentMessage.text == ask && request.maxOutputTokens == 1_024)
+        #expect(test.calls.withLock { $0.count } == 1)
+    }
+
+    @Test func recallNeedsUserEvidenceAndNeverFitsAPartialCorrection() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let test = try await Fixture(root: root)
+        let engine = test.inference()
+        let question = "我之前说的陶笛编号是多少？"
+        let unrelated = ("请整理礼品清单。", "陶笛编号为 QA-55。")
+        await #expect(throws: HomeInferenceError.insufficientEvidence) {
+            try await engine.reply(model: test.model, question: question, evidence: [],
+                                   history: [unrelated], language: "zh") {}
+        }
+        let large = String(repeating: "补充说明。", count: 2_300)
+        let linked = [("陶笛编号为 DS-6。", large), unrelated, ("更正，陶笛编号改为 RE-8。", large)]
+        await #expect(throws: ModelExecutionError.inputLimit) {
+            try await engine.reply(model: test.model, question: question, evidence: [],
+                                   history: linked, language: "zh") {}
+        }
+        #expect(test.calls.withLock { $0.isEmpty })
+        let short = [("陶笛编号为 DS-6。", "收到。"), ("列出礼品清单。", large + large), ("更正，陶笛编号改为 RE-8。", "收到。")]
+        let answer = try await engine.reply(model: test.model, question: question, evidence: [],
+                                            history: short, language: "zh") {}
+        #expect(answer.retainedIndices == [0, 2] && answer.omitted == 1)
+    }
+
     @Test func localReplyCannotTrimAndRetryAfterModelDispatch() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

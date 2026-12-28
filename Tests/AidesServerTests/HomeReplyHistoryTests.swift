@@ -5,6 +5,41 @@ import Testing
 @testable import AidesServer
 
 struct HomeReplyHistoryTests {
+    @Test func sparseHistoryNeverRevivesAnOmittedTurnAtRestart() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let store = f.service.store
+        let workspace = try #require(await store.snapshot().workspaceID)
+        let thread = UUID()
+        let owner = f.owner
+        @Sendable func plan(_ question: String, _ state: ServerState) throws -> HomeReplyPlan {
+            var request = HomeAgentAction(workspaceID: workspace, action: .ask)
+            request.question = question
+            request.conversationID = thread
+            request.language = "en"
+            return try HomeReplyPlan(request, in: state, device: owner, now: .now)
+        }
+        let turns = ["My flute label is FS-9.", "My camera label is PQ-8.", "The flute label changed to AX-4.",
+                     "What label did I give my flute?"]
+        for (index, question) in turns.enumerated() {
+            try await store.update { state in
+                let current = try plan(question, state)
+                let indices = index == 3 ? [0, 2] : Array(0..<index)
+                let reply = HomeInference.Answer(output: ModelOutput(text: "Noted.", inputTokens: 250, outputTokens: 3),
+                    retained: indices.count, omitted: index - indices.count, retainedIndices: indices)
+                try current.save("Noted.", in: &state, now: .now, generated: reply)
+            }
+        }
+        let reopened = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
+        let followUp = try plan("What was my flute label?", reopened)
+        #expect(followUp.modelHistory.map(\.question) == [turns[0], turns[2], turns[3]])
+        #expect(!followUp.missingPrior)
+        #expect(reopened.homeAgent?.conversations.first?.generalTail == 2)
+        let omitted = try plan("What label did I give my camera?", reopened)
+        #expect(omitted.missingPrior && !omitted.supportsGeneration)
+        #expect(omitted.answer(interpretation: nil).text.contains("earlier context"))
+    }
+
     @Test func onlyTheTailActuallyGeneratedAndRetainedByTheModelSurvivesRestart() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
