@@ -1,0 +1,168 @@
+#if DEBUG
+import AidesCore
+@testable import AidesExecution
+@testable import AidesServer
+import Foundation
+import Synchronization
+import Testing
+
+/// Both HTTP adapters terminate in process. Use distinctive values for the
+/// setting, the private prompt and the reply so a leak can be traced.
+struct AboutMeOutboundTests {
+    private static let name = "OrchidMyrtleQuartz"
+    private static let draft = "VioletDraftRidge"
+    private static let answer = "CrimsonLakeEcho"
+    private static let zone = "Asia/Kolkata"
+
+    private func draft(_ f: OperationFixture, withdraw: Bool) async throws {
+        let service = f.service
+        let base = await service.store.snapshot()
+        let id = try #require(base.workspaceID)
+        let route = try #require(ChatModelRoute(f.model, in: base.app))
+        let selected = try await service.store.update { state in
+            try state.editAboutMe(.init(workspace: id, field: .preferredName, revision: 0,
+                                        action: .set(Self.name)), device: f.owner)
+            try state.editAboutMe(.init(workspace: id, field: .scheduleTimeZone, revision: 0,
+                                        action: .set(Self.zone)), device: f.owner)
+            let preview = try state.previewPreferredName(.init(workspace: id, draft: .init(f.chat), model: route), device: f.peer)
+            var choice = TurnSelection(revision: state.contextRevision ?? 0)
+            choice.modelID = route.modelID
+            choice.preferenceRevision = state.app.settings.preferenceRevision
+            let use = try #require(preview.use)
+            choice.preferredName = use
+            return choice
+        }
+        let input = NewMessage(text: "Draft my introduction " + Self.draft, modelID: route.modelID, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil, selection: selected, expectedRoute: route, requestID: UUID())
+        _ = try await service.message(in: f.chat.id, input: input, deviceID: f.peer, preferredNameRoute: true)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
+                                 exchangeLines: { _, _ in throw ModelExecutionError.unavailable })
+        let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                                   localModels: service.localModels, client: client)
+        let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+            registry: ComponentRegistry(workspace: service.host.directory), useLoop: true)
+        let calls = Mutex(0)
+        let result = await ModelClient.$stubReceiver.withValue({ request in
+            calls.withLock { $0 += 1 }
+            #expect(request.context.blocks.map(\.text) == [Self.name])
+            #expect(request.context.currentMessage.text.contains(Self.draft))
+            if withdraw {
+                try await service.store.update { state in
+                    try state.editAboutMe(.init(workspace: id, field: .preferredName, revision: 1,
+                                                action: .clear), device: f.owner)
+                }
+            }
+            return ModelOutput(text: Self.name + " " + Self.answer, inputTokens: 15, outputTokens: 4)
+        }) { await runtime.run() }
+        #expect(calls.withLock { $0 } == 1)
+        let done = await service.store.snapshot()
+        let chat = try #require(done.app.chats.first { $0.id == f.chat.id })
+        #expect(!chat.title.contains(Self.draft) && !chat.title.contains(Self.name))
+        #expect(chat.messages.contains(where: { $0.text.contains(Self.answer) }) == !withdraw)
+        #expect((result == .completed) == !withdraw)
+        #expect(done.context.traces[claim.run.id]?.restricted == true)
+        #expect(done.context.summaries[claim.run.id] == nil && done.context.notes[claim.run.id] == nil)
+    }
+
+    @Test func removalDuringGenerationDiscardsLateOutput() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await draft(f, withdraw: true)
+    }
+
+    @Test(arguments: [CloudConnectionMethod.openAIKey, .qwenKey])
+    func serializedCloudRequestsExcludePrivateDraftAndSetting(_ method: CloudConnectionMethod) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = f.service
+        try await AgentScaleTests().install(1, enabled: 1, perPackage: 1, on: f, guidance: "Public method", paged: true)
+        try await draft(f, withdraw: false)
+        let connection = CloudConnection(method: method, isEnabled: true, modelCount: 1, credentialRevision: 1)
+        let model = ModelProfile(name: "Synthetic", kind: method.kind, endpoint: method.endpoint,
+                                 model: method == .qwenKey ? "qwen4-max" : "fixture", hasCredential: true, connectionID: connection.id)
+        let connector = try await service.store.update { state -> UUID in
+            state.app.models.append(model)
+            state.app.cloudConnections = [connection]
+            let index = try #require(state.bindings?.firstIndex { $0.kind == .connector })
+            state.bindings?[index].eligible = true
+            let set = try #require(state.components.datasets.keys.first)
+            state.components.datasets[set]?.records["rows"] = [
+                .object(["id": .string("one"), "title": .string("PublicHazelRow")])]
+            state.revise()
+            return try #require(state.bindings?[index].id)
+        }
+        let state = await service.store.snapshot()
+        let key = try state.keyFiles(for: connection).id(for: model)
+        try service.host.saveAPIKey("sk-fixture-offline-only", for: key)
+        _ = try await service.selectChatModel(model.id, in: f.chat.id, deviceID: f.peer)
+        let route = try #require(ChatModelRoute(model, in: state.app))
+        for phase in ["followup", "lookup", "typed"] {
+            let live = await service.store.snapshot()
+            var choice = TurnSelection(revision: try #require(live.contextRevision))
+            choice.modelID = route.modelID
+            choice.connectionID = route.connectionID
+            choice.credentialRevision = route.credentialRevision
+            choice.preferenceRevision = live.app.settings.preferenceRevision
+            choice.approved = [connector]
+            choice.lookup = true
+            let lookup = phase == "lookup"
+            let question = lookup ? "Check Catalog 0. Read the first row." :
+                (phase == "typed" ? "Spell this word: " + Self.name : "Make it shorter. PublicAzure.")
+            let input = NewMessage(text: question, modelID: model.id, approveCloud: true, cloudPreferenceRevision: nil,
+                computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil,
+                selection: lookup ? choice : nil, expectedRoute: route)
+            _ = try await service.message(in: f.chat.id, input: input, deviceID: f.peer)
+            let claim = try #require(try await service.store.claimQueuedReply())
+            let packets = Mutex<[String]>([])
+            @Sendable func capture(_ request: URLRequest) throws -> String {
+                let data = try #require(request.httpBody)
+                let wire = String(decoding: data, as: UTF8.self)
+                let json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+                let decoded = String(describing: json)
+                let envelope = [request.url?.absoluteString ?? "", String(describing: request.allHTTPHeaderFields), wire, decoded].joined()
+                for token in [Self.answer, Self.draft, Self.zone] + (phase == "typed" ? [] : [Self.name]) {
+                    #expect(!envelope.contains(token), "Restricted value in \(phase) request")
+                }
+                let call = packets.withLock { $0.append(decoded); return $0.count }
+                if lookup && call == 1 {
+                    let handle = try #require(wire.firstMatch(of: /o1-[0-9a-fA-F]{8}/)?.output)
+                    return #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":1}}]}"#
+                }
+                if lookup && call == 2 { return #"{"action":"answer"}"# }
+                return "Public reply."
+            }
+            let client = ModelClient(exchange: { request in
+                #expect(method == .openAIKey)
+                let text = try capture(request)
+                let answer: [String: Any] = ["status": "completed", "output": [
+                    ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": text]]]
+                ], "usage": ["input_tokens": 27, "output_tokens": 4]]
+                return HTTPPayload(statusCode: 200, body: try JSONSerialization.data(withJSONObject: answer))
+            }, exchangeLines: { request, receive in
+                #expect(method == .qwenKey)
+                let text = try capture(request)
+                let answer: [String: Any] = ["choices": [["delta": ["content": text], "finish_reason": "stop"]]]
+                let payload = try JSONSerialization.data(withJSONObject: answer)
+                try await receive(Data("data: ".utf8) + payload)
+                try await receive(Data(#"data: {"choices":[],"usage":{"prompt_tokens":27,"completion_tokens":4}}"#.utf8))
+                try await receive(Data("data: [DONE]".utf8))
+                return 200
+            })
+            let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                                       localModels: service.localModels, client: client)
+            let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                registry: ComponentRegistry(workspace: service.host.directory), useLoop: true)
+            let result = await runtime.run()
+            let sent = packets.withLock { $0 }
+            #expect(result == .completed)
+            try #require(sent.count == (lookup ? 3 : 1))
+            if lookup {
+                #expect(!sent[0].contains("PublicHazelRow"))
+                #expect(sent[1].contains("PublicHazelRow") && sent[2].contains("PublicHazelRow"))
+            } else { #expect(sent[0].contains(phase == "typed" ? Self.name : "PublicAzure")) }
+        }
+    }
+}
+#endif

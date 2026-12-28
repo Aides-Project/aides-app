@@ -1,3 +1,4 @@
+#if DEBUG
 import AidesCore
 @testable import AidesExecution
 @testable import AidesServer
@@ -180,3 +181,4 @@ struct AboutMeGatewayTests {
         }
     }
 }
+#endif

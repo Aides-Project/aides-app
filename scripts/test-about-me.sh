@@ -11,7 +11,7 @@ export AIDES_ENABLE_MLX=0 AIDES_ENABLE_SPARKLE=0 GIT_ALLOW_PROTOCOL=file
 umask 077
 cd "$(dirname "$0")/.."
 lock="${AIDES_LOCK:-/Users/yijiang/Desktop/aides/with-aides-lock}"
-args=(test --skip-update --no-parallel --filter AboutMeGatewayTests.offlineRows -j 2)
+args=(test --skip-update --no-parallel --filter AboutMeGatewayTests.offlineRows -j 4)
 if [[ -n "${AIDES_SWIFT_CACHE:-}" ]]; then args+=(--cache-path "$AIDES_SWIFT_CACHE"); fi
 # Use only the dependency graph selected by this CPU build. In particular
 # do not try fetching optional MLX submodules. The lock wrapper restores
