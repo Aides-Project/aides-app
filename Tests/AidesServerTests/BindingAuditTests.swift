@@ -137,3 +137,71 @@ struct BindingAuditTests {
         #expect((await live()).agentReceipts(claim.run.id).count == 1)
     }
 }
+
+extension BindingAuditTests {
+    enum MethodUse: CaseIterable, Sendable { case id, typedID, displayName, manual, selected, quoted }
+
+    @Test(arguments: MethodUse.allCases)
+    func requiredListMethod(_ mode: MethodUse) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let ask: String = switch mode {
+        case .id, .manual: "Use desk-audit to read the first 2 rows of Cedar desk."
+        case .typedID: "Use desk-audit skill to read the first 2 rows of Cedar desk."
+        case .displayName: "Use the Batch guide to read the first 2 rows of Cedar desk."
+        case .selected: "Read the first 2 rows of Cedar desk."
+        case .quoted: "The example says “Use desk-audit”. Read the first 2 rows of Cedar desk."
+        }
+        let (seed, claim) = try await prepare(f, ask, manual: mode == .manual || mode == .selected,
+                                              picked: mode == .selected)
+        let store = f.service.store
+        let live: @Sendable () async -> ServerState = { await store.snapshot() }
+        var turn = seed
+        let first = try turn.prepareLookup(model: f.model)
+        if mode == .manual {
+            #expect(turn.offers.isEmpty)
+            if let early = turn.offers.first(where: { $0.op == "read_operation" }) {
+                await #expect(throws: LookupFailure.self) { try await turn.evaluate(page(early.handle, 2), latest: live) }
+            }
+            #expect((await live()).agentReceipts(claim.run.id).isEmpty)
+            return
+        }
+        guard case .request(var plan) = first else {
+            Issue.record("An authorized method or independent read should be available")
+            return
+        }
+        if mode != .quoted {
+            let guide = try #require(turn.catalog.skills.first { $0.entry.id == "desk-audit" })
+            let prerequisites = mode == .selected ? ["read_resource"] : ["load_skill", "read_resource"]
+            for op in prerequisites {
+                if let early = turn.offers.first(where: { $0.op == "read_operation" }) {
+                    Issue.record("A data handle was offered before the requested method and its appendix")
+                    await #expect(throws: LookupFailure.self) { try await turn.evaluate(page(early.handle, 2), latest: live) }
+                    #expect((await live()).agentReceipts(claim.run.id).isEmpty)
+                }
+                let offer = try #require(turn.offers.first { $0.op == op })
+                if op == "load_skill" { #expect(offer.handle == guide.handle) }
+                else { #expect(try plan.input.reviewableText().contains("Guide V-76")) }
+                let input = #"{"requests":[{"op":"\#(op)","handle":"\#(offer.handle)"}]}"#
+                _ = try await turn.evaluate(input, latest: live)
+                guard case .request(let next) = try turn.prepareLookup(model: f.model) else {
+                    Issue.record("Missing authorized step after \(op)")
+                    return
+                }
+                plan = next
+            }
+            let visible = try plan.input.reviewableText()
+            #expect(visible.contains("Guide V-76") && visible.contains("Reference K-51"))
+        } else {
+            #expect(!turn.items.contains { $0.kind == .skill })
+        }
+        #expect((await live()).agentReceipts(claim.run.id).isEmpty)
+        let action = try #require(turn.offers.first { $0.op == "read_operation" })
+        await #expect(throws: LookupFailure.self) { try await turn.evaluate(page(action.handle, 3), latest: live) }
+        _ = try await turn.evaluate(page(action.handle, 2), latest: live)
+        let receipts = (await live()).agentReceipts(claim.run.id)
+        #expect(receipts.count == 1 && receipts.first?.1["binding"]?.uuid == turn.request.selection?.approved.first)
+        let wire = try turn.plan(.reply, model: f.model).input.reviewableText()
+        #expect(wire.contains("record-loans-2") && !wire.contains("record-loans-3"))
+    }
+}
