@@ -1718,6 +1718,14 @@ struct TurnSession: Sendable {
         return pending.isEmpty ? .ready : .supplement(pending)
     }
 
+    // Only checkFirstPage can establish a contiguous, unfiltered prefix.
+    // Tell the planner its remaining allowance before it proposes the next
+    // read. A rejected proposal does not earn another call or a wider cap.
+    var planningConstraint: String? {
+        guard let nextPage, readBarrier == .ready else { return readConstraint }
+        return "For the next page of the same unfiltered list use offset \(nextPage.offset) and limit at most \(nextPage.limit)."
+    }
+
     var readConstraint: String? {
         if let count = incompletePageCount, let cap = conditions?.rowCeiling {
             return "Only \(count) of the requested first \(cap) rows were verified. Report the gap if it remains."

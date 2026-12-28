@@ -336,7 +336,7 @@ extension TurnSession {
         if !lookup && (!base.attachments.isEmpty || selected.contains(where: { $0.source.position.hasPrefix("p. ") })) {
             instructions += "\nIf the user asks for just a value, give only the value. Otherwise cite relevant pages, lines or times. Use locations as references unless asked for them. Use only included evidence. OCR and transcripts can be wrong. Never infer visual properties without matching images."
         }
-        if let constraint = readConstraint { instructions += "\n" + constraint }
+        if let constraint = lookup ? planningConstraint : readConstraint { instructions += "\n" + constraint }
         let comparison = !lookup && catalog.resources.count > 1 && comparingDocuments
         if comparison {
             instructions += "\nA requested comparison requires evidence for each side. Distinguish missing documentation from failed tests. Never infer that an unverified requirement passed."
