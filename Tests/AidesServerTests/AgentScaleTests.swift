@@ -545,7 +545,7 @@ extension AgentScaleTests {
         // Catalog 0 has a schedule example and an alias 课表0000. Neither
         // identifies a binding named schedule or 课表 for exclusive access.
         "不修改，只查课表前3行，可以吗？",
-        "Only check the first 3 rows of the schedule. Do not modify anything."
+        "Only read the first 3 rows of the schedule. Do not modify anything."
     ])
     func validProtocolCannotBypassUserPrerequisites(_ question: String) async throws {
         let f = try await OperationFixture()
