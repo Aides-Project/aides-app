@@ -139,6 +139,6 @@ extension AgentScaleTests {
         #expect(result.verified == 1 && result.missing == 0)
         let receipts = (await live()).agentReceipts(claim.run.id)
         #expect(receipts.count == 1)
-        #expect(receipts.first?.1["preview"]?.text?.contains("Display up to eight") == true)
+        #expect(receipts.first?.1["preview"]?.text.contains("Display up to eight") == true)
     }
 }
