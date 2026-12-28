@@ -76,10 +76,10 @@ struct ReadConditions: Sendable {
             var partial = !quotations.isEmpty
             let named = labels.filter { name, sources in
                 guard !name.isEmpty else { return false }
-                if quotations.contains(name) { return true }
-                if body.contains(name) {
+                let token = quotations.contains(name) ? "\u{fffc}" : name
+                if body.contains(token) {
                     partial = true
-                    let literal = NSRegularExpression.escapedPattern(for: name)
+                    let literal = NSRegularExpression.escapedPattern(for: token)
                     return body.range(of: start + literal + end, options: .regularExpression) != nil
                 }
                 // A short form can only narrow an explicit choice or exclude a source.
@@ -94,11 +94,22 @@ struct ReadConditions: Sendable {
             if excluded {
                 if named.isEmpty { forbidden = true; return }
                 excludedIDs.formUnion(named.values.joined().map { $0.binding.id })
-            } else if partial || (bindings.count > 1 && !bindings.values.contains(where: \.explicit)) {
+            } else if partial {
                 guard named.count == 1, let sources = named.values.first else { forbidden = true; return }
                 let candidates = sources.count == 1 ? sources : sources.filter(\.explicit)
                 guard candidates.count == 1, let source = candidates.first else { forbidden = true; return }
                 allowed.insert(source.binding.id)
+            } else if !bindings.isEmpty, body.contains(/\bonly\s+\S|\b(?:read|check|inspect|open|show|fetch|access)\s+\S.*\bonly\b|[只仅](?:读|查|看)\s*\S/) {
+                // A missing name must not resolve to whichever account is
+                // available. An omitted name can refer to a sole selection.
+                let selected = bindings.values.filter(\.explicit)
+                let unnamed = body.contains(/\bselected\b|所选|选中/) ||
+                    Self.pageCounts(body).contains { range, _ in
+                        body[..<range.lowerBound].contains(/(?:\b(?:read|check|inspect)(?: only)?(?: the)?(?: first)?\s+|[查读看]前?)$/) &&
+                        body[range.upperBound...].contains(/^\s*(?:only|记录|样本)?\s*$/)
+                    }
+                guard selected.count == 1, let choice = selected.first, unnamed else { forbidden = true; return }
+                allowed.insert(choice.binding.id)
             }
         }
         allowed.subtract(excludedIDs)
@@ -744,7 +755,7 @@ struct TurnSession: Sendable {
         let recalls = !continuing && !reminder && TaskContext.recalls(question)
         let short = question.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
         guard !Self.isGreeting(question) else { return false }
-        if request.basis?.lookupScope?.named != true && base.attachments.isEmpty &&
+        if request.basis?.lookupScope?.named != true && conditions?.scope == nil && base.attachments.isEmpty &&
             short.range(of: "^(只检查|仅限|限于|只看|only (check|consider)|scope:|limit to)\\s*[a-z0-9 ._-]+$",
             options: .regularExpression) != nil { return false }
         let asks = RecallPolicy.direct(question).range(of: "核对|核实|打开|查阅|对照|规范|参考|检索|根据|要求|标准|review|compare|check|verify|consult|according to|look up|[?？]",
