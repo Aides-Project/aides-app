@@ -35,6 +35,7 @@ extension ServerState {
         return ids.compactMap { id in
             guard let record = records[id], record.id == id, record.workspaceID == workspaceID,
                   record.status == .completed, record.proposal.action == .pauseRule,
+                  !homeTaskPaused(record.sourceTaskID), !homeTaskPaused(record.targetTaskID),
                   record.createdAt <= record.updatedAt, record.updatedAt <= now, record.homeFollowUpEnd > now,
                   !record.proposal.source.localOnly || record.deviceID == device else { return nil }
             return homePauseResult(record, now: now)
@@ -91,7 +92,7 @@ extension ServerState {
         ]
         return HomeCandidate(id: "handoff/\(record.id)", version: version, kind: .dependency,
                              chatID: chat.id, taskID: origin.id, areaID: record.sourceAreaID, projectID: chat.projectID,
-                             expiresAt: end, evidence: evidence, sourceNames: [name])
+                             expiresAt: end, evidence: evidence, sourceNames: [name], relatedTasks: [record.targetTaskID])
     }
 
     private func homeDependencyRun(_ id: UUID) -> Run? {

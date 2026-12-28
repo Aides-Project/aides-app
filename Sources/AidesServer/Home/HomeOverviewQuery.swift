@@ -239,6 +239,7 @@ extension ServerState {
     /// source identities and query scope, never prose from an earlier reply.
     func homeOverviewPage(question: String, snapshot: HomeAgentSnapshot, conversation: HomeAgentConversation,
                           device: UUID, now: Date) -> HomeOverviewPage {
+        guard snapshot.workspaceID == workspaceID, (try? requirePairedDevice(device)) != nil else { return .init(.choose) }
         var query = HomeOverviewQuery(question)
         let items = snapshot.items
         func row(_ item: HomeAgentItem) -> HomeOverviewRow {
@@ -353,13 +354,15 @@ extension ServerState {
         // source, never resurrect muted, dismissed, or snoozed reviews.
         let earliest = now.addingTimeInterval(-86_400)
         let matches = query.terms.isEmpty ? nil : HomeOverviewNames(in: self)
+        let visible = Set(items.compactMap(\.taskID))
         let offsets = runs.indices.filter { offset in
             let run = runs[offset]
             return (query.statuses.isEmpty || query.statuses.contains(run.status))
                 && (!query.recent || (earliest...now).contains(run.updatedAt))
                 && !seenTasks.contains(run.id)
                 && query.accepts(context.requests[run.id], selected: selected)
-                && (matches?.mayMatch(query, run: run, request: context.requests[run.id]) ?? true)
+                && (run.status != .waiting || visible.contains(run.id))
+                && (matches?.mayMatch(query, run: run, in: self) ?? true)
         }.sorted { a, b in
             runs[a].updatedAt == runs[b].updatedAt ? a > b : runs[a].updatedAt > runs[b].updatedAt
         }
@@ -399,26 +402,28 @@ private extension HomeOverviewRow {
 /// Use cheap names only to rule out unrelated runs before checking input
 /// digests. Every remaining result must pass the full task and label checks.
 private struct HomeOverviewNames {
-    private var chats: [UUID: [String]] = [:]
+    private var chats: [UUID: Int] = [:]
     private var devices: [UUID: String] = [:]
 
     init(in state: ServerState) {
-        var areas: [UUID: String] = [:]
-        var projects: [UUID: Project] = [:]
-        for area in state.app.areas { areas[area.id] = area.name }
-        for project in state.app.projects { projects[project.id] = project }
-        for chat in state.app.chats where chat.archivedAt == nil {
-            let project = chat.projectID.flatMap { projects[$0] }
-            let area = (chat.areaID ?? project?.areaID).flatMap { areas[$0] }
-            chats[chat.id] = [chat.title, project?.name, area].compactMap { $0 }
+        // Index identities only. Defer all title reads until the initiating
+        // device, chat scope and source metadata have passed their checks.
+        for index in state.app.chats.indices {
+            let chat = state.app.chats[index]
+            if chat.archivedAt == nil { chats[chat.id] = index }
         }
         for device in state.app.devices { devices[device.id] = state.homeOverviewDeviceName(device.id) }
     }
 
-    func mayMatch(_ query: HomeOverviewQuery, run: Run, request: ContextRequest?) -> Bool {
-        guard let request, var names = chats[run.chatID] else { return false }
+    func mayMatch(_ query: HomeOverviewQuery, run: Run, in state: ServerState) -> Bool {
+        guard let request = state.context.requests[run.id], request.handoffDigest == nil,
+              state.context.traces[run.id]?.restricted != true, let index = chats[run.chatID],
+              let scope = state.homeFactGrant(run, in: state.app.chats[index]), !state.homeMemoryPaused(scope)
+        else { return false }
+        let project = state.app.projects.first { $0.id == scope.projectID }
+        let area = state.app.areas.first { $0.id == scope.areaID }
         let origin = devices[request.deviceID]
-        if let origin { names.append(origin) }
+        var names = [state.app.chats[index].title, project?.name, area?.name, origin].compactMap { $0 }
         if let id = request.deviceTurn?.target, let target = devices[id] { names.append(target) }
         return query.matches(names, origin: origin)
     }

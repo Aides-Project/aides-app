@@ -15,6 +15,7 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         var assessedBy: UUID?
         var suggested = false
         var capacityFailure: HomeObservation.Capacity?
+        var hold: HomeTaskHold?
 
         func needsAssessment(_ model: ModelProfile) -> Bool {
             !read && !dismissed && assessedBy != model.id && capacityFailure?.matches(model) != true
@@ -136,8 +137,15 @@ extension ServerState {
             // grants against live sources on reactivation.
             let paired = Set(app.devices.map(\.id))
             stopped.devices.formIntersection(paired)
+            let revoked = stopped.entries.filter { $0.value.hold?.retained(in: self, now: now) == false }
+            for (version, entry) in revoked {
+                stopped.entries[version] = nil
+                if let object = entry.hold?.object { stopped.following[object] = nil }
+            }
             stopped.conversations.removeAll {
-                !paired.contains($0.owner) || !homeOverviewGrantsRetained($0, paired: paired)
+                !paired.contains($0.owner) || !homeOverviewGrantsRetained($0) ||
+                    $0.sources.contains(where: { revoked[$0] != nil }) ||
+                    $0.value.itemVersion.map { revoked[$0] != nil } == true
             }
             stopped.nextCheck = nil
             homeAgent = stopped
@@ -171,6 +179,7 @@ extension ServerState {
                     authorized[device, default: []].insert(item.version)
                     guard versions.insert(item.version).inserted else { continue }
                     var entry = ledger.entries[item.version] ?? .init()
+                    entry.hold = HomeTaskHold(item, in: self)
                     if let until = entry.snoozedUntil, until <= now {
                         entry.snoozedUntil = nil
                         entry.read = false
@@ -188,17 +197,34 @@ extension ServerState {
                 }
             }
         }
-        ledger.following = ledger.following.filter { objects.contains($0.key) && $0.value > now }
-        for end in ledger.following.values { consider(end) }
-        ledger.entries = ledger.entries.filter { versions.contains($0.key) }
+        // Dormant versions can keep private state but never contribute a
+        // candidate, permission, notification, model assessment or wakeup.
+        var dormant = Set<String>()
+        var held = Set<String>()
+        if disabledMemory?.isEmpty == false {
+            for (version, entry) in ledger.entries where !versions.contains(version) {
+                guard let hold = entry.hold,
+                      homeTaskPaused(hold.task) || hold.related.contains(where: homeTaskPaused),
+                      hold.retained(in: self, now: now) else { continue }
+                dormant.insert(version)
+                held.insert(hold.object)
+            }
+        }
+        ledger.following = ledger.following.filter { (objects.contains($0.key) || held.contains($0.key)) && $0.value > now }
+        for (id, end) in ledger.following where objects.contains(id) { consider(end) }
+        ledger.entries = ledger.entries.filter { versions.contains($0.key) || dormant.contains($0.key) }
         restoreHomeOverviewOffsets(in: ledger)
         var cache: [UUID: [UUID: HomeOverviewTask]] = [:]
         ledger.conversations = ledger.conversations.compactMap { stored in
             let sources = authorized[stored.owner] ?? []
-            guard peers.contains(stored.owner), stored.sources.isSubset(of: sources),
-                  stored.value.itemVersion.map(sources.contains) ?? true,
-                  let current = homeOverviewHistory(stored, now: now, cache: &cache[stored.owner, default: [:]])
-            else { return nil }
+            func retained(_ version: String) -> Bool { sources.contains(version) || dormant.contains(version) }
+            let hidden = homeOverviewTemporarilyHidden(stored)
+            guard peers.contains(stored.owner), stored.sources.allSatisfy(retained),
+                  stored.value.itemVersion.map(retained) ?? true,
+                  !hidden || homeOverviewGrantsRetained(stored),
+                  let current = homeOverviewHistory(stored, now: now, retainingPaused: hidden,
+                                                    cache: &cache[stored.owner, default: [:]]) else { return nil }
+            if hidden { return stored }
             // Migrate only legacy pins that still match their exact original
             // version. Never infer a missing permission from a later status.
             guard stored.taskAccess == nil, !current.isEmpty else { return stored }

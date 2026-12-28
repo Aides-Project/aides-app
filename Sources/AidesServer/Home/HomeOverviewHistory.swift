@@ -22,28 +22,36 @@ extension ServerState {
 
     /// While stopped consult only existing revocation metadata. Do not
     /// retrieve chat bodies, classify tasks, or create observation work.
-    func homeOverviewGrantsRetained(_ record: HomeAgentLedger.Conversation, paired: Set<UUID>) -> Bool {
-        for turn in record.value.turns {
-            for pin in turn.tasks ?? [] {
-                guard let request = context.requests[pin.taskID], request.origin == pin.messageID,
-                      paired.contains(request.deviceID), request.scope.workspaceID == workspaceID,
-                      request.scope.chatID == pin.chatID, context.forgotten[pin.messageID] == nil,
-                      includesOriginal(pin.messageID, through: request.cutoff),
-                      request.scope.path.allSatisfy({ disabledMemory?.contains($0) != true }),
+    func homeOverviewGrantsRetained(_ record: HomeAgentLedger.Conversation) -> Bool {
+        record.value.turns.allSatisfy { turn in
+            (turn.tasks ?? []).allSatisfy { pin in
+                guard let run = homeRetainedRun(pin.taskID), run.chatID == pin.chatID,
+                      run.inputMessageID == pin.messageID, run.handoffID == nil,
                       context.traces[pin.taskID]?.restricted != true else { return false }
+                return true
             }
         }
-        return true
+    }
+
+    /// A paused turn is indivisible. Keep its old pins private and validate
+    /// every other task normally, including revocations outside that scope.
+    /// Never migrate a partially resolved set of legacy pins.
+    func homeOverviewTemporarilyHidden(_ record: HomeAgentLedger.Conversation) -> Bool {
+        guard disabledMemory?.isEmpty == false else { return false }
+        return record.value.turns.contains { turn in
+            turn.tasks?.contains { homeTaskPaused($0.taskID) } == true
+        }
     }
 
     /// A history projection is not an authorization to act. Resolve one
     /// freshly permitted run per stable identity. The strict version check
     /// remains mandatory for opening or committing a new answer.
     func homeOverviewHistory(_ record: HomeAgentLedger.Conversation, now: Date,
-                             cache: inout [UUID: HomeOverviewTask]) -> [UUID: HomeOverviewTask]? {
+                             retainingPaused: Bool = false, cache: inout [UUID: HomeOverviewTask]) -> [UUID: HomeOverviewTask]? {
         var resolved: [UUID: HomeOverviewTask] = [:]
         for turn in record.value.turns {
             for pin in turn.tasks ?? [] {
+                if retainingPaused && homeTaskPaused(pin.taskID) { continue }
                 if cache[pin.taskID] == nil {
                     guard let index = homeRunOffset(pin.taskID),
                           let task = homeOverviewTask(at: index, device: record.owner, now: now) else { return nil }

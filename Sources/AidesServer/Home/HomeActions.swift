@@ -52,6 +52,7 @@ extension ServerState {
             // Clearing an explanation must not redispatch an old interruption.
             ledger.entries = ledger.entries.mapValues {
                 var entry = HomeAgentLedger.Entry()
+                entry.hold = $0.hold
                 entry.delivery = $0.delivery
                 entry.deliveredTo = $0.deliveredTo
                 return entry

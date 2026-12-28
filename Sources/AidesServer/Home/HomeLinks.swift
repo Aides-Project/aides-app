@@ -162,16 +162,31 @@ extension ServerState {
     }
 
     mutating func pruneHomeEventLinks() {
-        // Disabling Home leaves the user's selections untouched. The next
-        // enabled commit must validate both grants before using them again.
-        guard homeAgent?.settings.enabled != false, let links = homeEventLinks else { return }
+        guard let links = homeEventLinks else { return }
         let now = Date.now
+        let enabled = homeAgent?.settings.enabled != false
         for (task, link) in links {
-            guard let run = runs.first(where: { $0.id == task }),
-                  homeTask(run, for: link.actor, now: now)?.receiptID == link.receipt else {
-                homeEventLinks?[task] = nil
-                continue
+            if !enabled || homeTaskPaused(task) {
+                // Check only the task's revocation metadata. In particular,
+                // componentReview would resolve the user's original input.
+                guard homeReviewRetained(task: task, receipt: link.receipt, now: now),
+                      (try? requirePairedDevice(link.actor)) != nil,
+                      let binding = try? activeBinding(link.binding), binding.generation == link.generation,
+                      componentEpoch(binding) == link.epoch, components.datasets[link.dataset] != nil else {
+                    homeEventLinks?[task] = nil
+                    continue
+                }
+                if !enabled { continue }
+            } else {
+                guard let offset = homeRunOffset(task),
+                      homeTask(runs[offset], for: link.actor, now: now)?.receiptID == link.receipt else {
+                    homeEventLinks?[task] = nil
+                    continue
+                }
             }
+            // Calendar access is independently authorized by workspace search.
+            // A paused task cannot display the link, but losing the calendar
+            // grant or deleting its row must permanently retire it now.
             let current = try? link.checked(task: task, in: self, now: now, committing: true)
             homeEventLinks?[task] = current
         }
@@ -221,7 +236,7 @@ extension ServerState {
     /// Called only when the user opens the original operation review.
     func homeEventReference(_ run: Run, sequence: Int?, for device: UUID) -> HomeEventReference? {
         let now = Date.now
-        guard let workspaceID, homeAgent?.settings.enabled != false, let sequence,
+        guard let workspaceID, homeAgent?.settings.enabled != false, !homeTaskPaused(run.id), let sequence,
               bindings?.contains(where: {
                   $0.entry == "calendar" && (try? homeCalendar($0.id, now: now)) != nil
               }) == true,

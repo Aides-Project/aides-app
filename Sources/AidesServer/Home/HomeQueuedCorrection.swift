@@ -22,6 +22,7 @@ extension ServerState {
     /// steering, private scopes and a different sender suppress comparison.
     func homeQueuedCorrection(_ head: Run, queue: [RunFollowUp]) -> HomeQueuedCorrection? {
         guard queue.count == 1, let addition = queue.first, let childID = addition.display.queuedTaskID,
+              !homeTaskPaused(head.id), !homeTaskPaused(childID),
               let request = context.requests[head.id], request.deviceID == addition.deviceID,
               request.steering.sequence == 0, request.origin == addition.display.originMessageID,
               request.attemptID == addition.display.attemptID, request.attemptID != nil,

@@ -38,6 +38,7 @@ extension ServerState {
                   let request = context.requests[runs[index].id],
                   var item = homeTask(runs[index], for: request.deviceID, now: now) else { return nil }
             let queue = homeBlockedQueue(runs[index], for: request.deviceID)
+            item.relatedTasks = queue.compactMap { $0.display.queuedTaskID }
             item.blockedCount = queue.count
             if let comparison = homeQueuedCorrection(runs[index], queue: queue) {
                 item.version += "/correction/" + comparison.version
@@ -53,9 +54,10 @@ extension ServerState {
     /// An accepted turn can be valid in its own chat yet unavailable to Home.
     /// Apply this same ceiling to both sides of handoffs and to queued work.
     /// The handoff's host-approved connector is distinct from a one-turn source.
-    func homeFactScope(_ run: Run, in chat: Chat) -> (scope: ResolvedScope, inputIndex: Int)? {
+    func homeFactGrant(_ run: Run, in chat: Chat) -> ResolvedScope? {
         guard run.chatID == chat.id, chat.archivedAt == nil, let request = context.requests[run.id],
-              !request.steering.excludesHistory,
+              request.origin == run.inputMessageID, request.taskID == run.id, request.scope.chatID == chat.id,
+              request.modelID == run.modelID,
               request.scope.workspaceID == workspaceID, request.needsNewApproval != true,
               request.sensitiveReply == nil, request.selection?.messageOnly != true,
               request.selection?.selectedOnly != true, request.selection?.workspaceSources?.isEmpty != false,
@@ -65,13 +67,7 @@ extension ServerState {
               context.forgotten[run.inputMessageID] == nil,
               includesOriginal(run.inputMessageID, through: request.cutoff),
               (try? requirePairedDevice(request.deviceID)) != nil,
-              let scope = try? resolve(chat), request.accepts(scope),
-              scope.path.allSatisfy({ disabledMemory?.contains($0) != true }),
-              let accepted = try? run.acceptedInput(in: chat, request: request) else { return nil }
-        let input = accepted.message
-        guard input.privateReplyExpiry == nil, input.attachments?.isEmpty != false,
-              input.notificationKind == nil, CloudBoundary.classify(input.text) == .ordinary,
-              (try? request.steering.validateDevices(in: self)) != nil else { return nil }
+              let scope = try? resolve(chat), request.accepts(scope) else { return nil }
         if let area = scope.areaID, components.pausedAreas?.contains(area) == true { return nil }
         if let turn = request.deviceTurn {
             guard turn.origin == request.deviceID, turn.chat == chat.id else { return nil }
@@ -79,11 +75,25 @@ extension ServerState {
                 guard (try? requirePairedDevice(id)) != nil else { return nil }
             }
         }
+        return scope
+    }
+
+    /// A surviving grant alone never permits even classifying the original
+    /// message or steering text. Check the entire scope before either read.
+    func homeFactScope(_ run: Run, in chat: Chat) -> (scope: ResolvedScope, inputIndex: Int)? {
+        guard let scope = homeFactGrant(run, in: chat), !homeMemoryPaused(scope),
+              let request = context.requests[run.id], !request.steering.excludesHistory,
+              let accepted = try? run.acceptedInput(in: chat, request: request) else { return nil }
+        let input = accepted.message
+        guard input.privateReplyExpiry == nil, input.attachments?.isEmpty != false,
+              input.notificationKind == nil, CloudBoundary.classify(input.text) == .ordinary,
+              (try? request.steering.validateDevices(in: self)) != nil else { return nil }
         return (scope, accepted.index)
     }
 
     func homeTask(_ run: Run, for device: UUID, now: Date) -> HomeCandidate? {
         guard run.status == .waiting, (try? requirePairedDevice(device)) != nil,
+              !homeTaskPaused(run.id),
               let request = context.requests[run.id], let attempt = request.attemptID,
               let chat = app.chats.first(where: { $0.id == run.chatID }),
               let scope = homeFactScope(run, in: chat)?.scope else { return nil }
@@ -110,7 +120,8 @@ extension ServerState {
                   let digest = row["digest"]?.stringValue else { return nil }
             return HomeCandidate(id: "\(key)/\(id)", version: digest, kind: .approval,
                                  chatID: chat.id, taskID: run.id, areaID: scope.areaID, projectID: scope.projectID,
-                                 receiptID: id, expiresAt: deadline)
+                                 receiptID: id, expiresAt: deadline,
+                                 relatedTasks: run.handoffID.flatMap { handoffs?.records[$0] }.map { [$0.sourceTaskID] } ?? [])
         }
 
         // The check and edit journals, not the text of an error, own their
@@ -145,7 +156,7 @@ extension ServerState {
                              receiptID: id, expiresAt: deadline)
     }
 
-    private func homeReviewDeadline(_ row: CJ, now: Date) -> Date? {
+    func homeReviewDeadline(_ row: CJ, now: Date) -> Date? {
         guard row["status"] == .string("waiting"), row["approved"] == nil,
               row["mail"] == nil, row["driveView"] == nil, row["gmailView"] == nil,
               row["serviceView"] == nil, row["draftView"] == nil, row["modelTask"] == nil,

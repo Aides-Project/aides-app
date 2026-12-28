@@ -23,4 +23,5 @@ struct HomeCandidate: Equatable, Sendable {
     var blockedCount = 0
     var interrupted = false
     var hasQueuedCorrection = false
+    var relatedTasks: [UUID] = []
 }
