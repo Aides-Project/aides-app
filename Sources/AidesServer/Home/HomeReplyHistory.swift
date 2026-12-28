@@ -76,11 +76,20 @@ enum HomeReplyHistory {
     /// nil requires clarification. An empty set permits ordinary recency
     /// trimming. Otherwise preserve the entire group, in transcript order.
     static func required(_ question: String, users: [String], positions: [Int]? = nil, incomplete: Bool = false) -> Set<Int>? {
-        if freshTopic(question) { return [] }
+        assess(question, users: users, positions: positions, incomplete: incomplete).required
+    }
+
+    static func assess(_ question: String, users: [String], positions: [Int]? = nil,
+                       incomplete: Bool = false) -> (required: Set<Int>?, missing: HomeHistoryEvidence.Source?) {
+        if freshTopic(question) { return ([], nil) }
         let order = positions ?? Array(users.indices)
-        guard order.count == users.count, order.allSatisfy({ $0 >= 0 }), order == Set(order).sorted() else { return nil }
-        return HomeHistoryEvidence(question, users: users, order: order,
-                                   incomplete: incomplete || order != Array(users.indices)).required()
+        guard order.count == users.count, order.allSatisfy({ $0 >= 0 }), order == Set(order).sorted() else {
+            return (nil, .missingContext)
+        }
+        var evidence = HomeHistoryEvidence(question, users: users, order: order,
+                                           incomplete: incomplete || order != Array(users.indices))
+        let required = evidence.required()
+        return (required, evidence.missing)
     }
 
     /// Leave compact context in place for the real tokenizer's next fit.

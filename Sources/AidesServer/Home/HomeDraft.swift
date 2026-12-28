@@ -67,19 +67,37 @@ extension HomeReplyPlan {
         }
     }
 
-    var missingPrior: Bool {
-        guard page.focus == .general, !standaloneExplanation, writing != .revise else { return false }
-        if writing != .none { return HomeReplyHistory.requiresPriorEvenIfEmpty(question) && modelHistory.isEmpty }
+    var missingPrior: Bool { missingSource != nil }
+
+    private var missingSource: HomeHistoryEvidence.Source? {
+        guard page.focus == .general, !standaloneExplanation, writing != .revise else { return nil }
+        if writing != .none {
+            return HomeReplyHistory.requiresPriorEvenIfEmpty(question) && modelHistory.isEmpty ? .missingContext : nil
+        }
         let indices = modelHistoryIndices
-        let users = indices.map { conversation.turns[$0].question }
-        return HomeReplyHistory.required(question, users: users, positions: indices,
-                                         incomplete: users.count < conversation.turns.count) == nil
+        let result = HomeReplyHistory.assess(question, users: indices.map { conversation.turns[$0].question },
+                                              positions: indices, incomplete: indices.count < conversation.turns.count)
+        return result.required == nil ? result.missing ?? .missingContext : nil
     }
 
     func answer(interpretation: String?, capacityExceeded: Bool = false) -> (text: String, isDraft: Bool) {
-        if missingPrior {
-            return (chinese ? "我没法核实你指的前文。请把需要沿用的条件或原句贴到本轮。" :
-                "I can’t verify the earlier context you mean. Please include the relevant condition or wording here.", false)
+        if let missingSource {
+            let hint: String
+            switch missingSource {
+            case .missingPredecessor:
+                hint = chinese ? "请补充这次修改所依据的原句或原值。" :
+                    "Please include the original statement or value that the change refers to."
+            case .missingIdentifier:
+                hint = chinese ? "请核对编号，或贴出包含该编号的记录。" :
+                    "Check the identifier or paste the entry containing it."
+            case .unknownOwner, .missingSubject:
+                hint = chinese ? "请说明要核对的对象和对应的条件。" :
+                    "Name the item and the condition you want me to check."
+            default:
+                hint = chinese ? "请把需要沿用的条件或原句贴到本轮。" :
+                    "Please include the relevant condition or wording here."
+            }
+            return ((chinese ? "我没法核实你指的前文。" : "I can’t verify the earlier context you mean. ") + hint, false)
         }
         if capacityExceeded {
             if page.focus == .general, !modelHistory.isEmpty, writing == .none {

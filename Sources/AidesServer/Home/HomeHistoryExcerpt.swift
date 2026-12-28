@@ -97,7 +97,8 @@ struct HomeHistoryExcerpt: Sendable {
         let query = HistoryQuery(question)
         var terms: [String] = []
         _ = query.score(question, matches: &terms)
-        var requested = query.identifiers.union(terms.filter { $0.contains(where: \.isNumber) })
+        let recordKeys = HomeHistoryEvidence.recordKeys(in: question, query: query)
+        var requested = recordKeys.union(terms.filter { $0.contains(where: \.isNumber) && !query.identifiers.contains($0) })
         for clause in clauses {
             requested.formUnion(HomeHistoryEvidence.subjectTerms(String(clause), terms: terms))
         }
@@ -105,7 +106,7 @@ struct HomeHistoryExcerpt: Sendable {
 
         // Follow references across sheets. A duplicate key may denote
         // a later disposition, so preserve every occurrence of it.
-        var seen = Set<String>(), referenced = query.identifiers, cited = Set<String>(), records = Set<String>()
+        var seen = Set<String>(), referenced = recordKeys, cited = Set<String>(), records = Set<String>()
         for index in users.indices {
             guard let sheet = sheets[index] else {
                 cited.formUnion(Line(users[index].text[...]).ids)
@@ -121,8 +122,8 @@ struct HomeHistoryExcerpt: Sendable {
         // Only a direct lookup or a unique cross-reference can make a
         // column repeated in every regular row non-discriminating. Never
         // ignore an exception or use row frequency as evidence of identity.
-        let keyed = !query.identifiers.isDisjoint(with: records) || cited.intersection(records).count == 1
-        var columns = keyed ? requested.subtracting(query.identifiers) : []
+        let keyed = !recordKeys.isDisjoint(with: records) || cited.intersection(records).count == 1
+        var columns = keyed ? requested.subtracting(recordKeys) : []
         var matches = [String: Set<String>]()
         for sheet in sheets.compactMap({ $0 }) {
             for line in sheet.lines {
