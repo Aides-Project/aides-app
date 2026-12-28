@@ -1,4 +1,5 @@
 import AidesCore
+import AidesExecution
 import Foundation
 import Testing
 @testable import AidesServer
@@ -80,6 +81,38 @@ struct HomeOutcomeEvidenceTests {
             let plan = try ask(question, f, state)
             let answer = plan.answer(interpretation: text)
             #expect(plan.supportsGeneration && answer.isDraft == draft && answer.text.contains(text), "\(question)")
+        }
+    }
+
+    @Test func aPreviousAnswerSuppliesWordingButNoConfirmation() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        var state = await f.service.store.snapshot()
+        let id = UUID()
+        let previous = try ask("Give a fictional example of a parcel notification.", f, state, thread: id)
+        try #require(previous.supportsGeneration && previous.writing == .none)
+        let wording = "Your item was signed for at 08:23."
+        let reply = HomeInference.Answer(output: ModelOutput(text: wording, inputTokens: 75, outputTokens: 10),
+                                         retained: 0, omitted: 0)
+        try previous.save(wording, in: &state, now: .now, generated: reply)
+        for q in ["Who signed for my package?", "我的客户签收了吗？"] {
+            needsProof(try ask(q, f, state, thread: id))
+        }
+        let literal = try ask("What was your previous answer?", f, state, thread: id)
+        #expect(literal.supportsGeneration && literal.modelHistory.last?.answer == wording)
+    }
+
+    @Test func aSuppliedRecordCanBeReadWithoutAuthenticatingIt() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let state = await f.service.store.snapshot()
+        for q in [
+            "The receipt says the parcel was delivered at 09:15. When did the parcel arrive according to this receipt?",
+            "我手里的回执写着客户 09:15 已签收。按这份回执，客户几点签收？"
+        ] {
+            let plan = try ask(q, f, state)
+            #expect(plan.supportsGeneration && plan.items.isEmpty && plan.tasks.isEmpty, "\(q)")
+            #expect(plan.modelQuestion == q && plan.answer(interpretation: "09:15").text == "09:15", "\(q)")
         }
     }
 }
