@@ -141,8 +141,7 @@ struct HomeTurnIntent {
            query.focus != .change, !request.containsTargetRestriction, query.deviceRole == nil {
             let source = prior?.lastWasDraft != true && request.asksForCurrentSource
             let checked = source ? latest.map { HomeListIntent($0.question) } : nil
-            if request.checksArrival || checked?.checksArrival == true ||
-                checked?.verifiesExternalOutcome == true || checked?.checksDeliveryEvidence == true {
+            if request.checksArrival || checked?.checksExternalResult == true {
                 turn.operation = .receipt
                 turn.query.focus = .general
                 turn.query.replyCheck = false
@@ -167,10 +166,22 @@ struct HomeTurnIntent {
         }
         if !selected, count == 0, let cursor, cursor.shown == 1, !cursor.exceptions,
            conversation.turns.indices.contains(cursor.search), conversation.turns.indices.contains(cursor.page),
-           cursor.page + 2 == conversation.turns.count, previous?.tasks?.count == 1,
+           let previous, previous.tasks?.count == 1,
            HomeWorkspaceLanguage.subject(conversation.turns[cursor.search].question).label != nil,
            request.checksSelectedReply {
-            turn.replySelection = cursor.page
+            let anchor = conversation.turns[cursor.page]
+            if cursor.page + 2 == conversation.turns.count {
+                turn.replySelection = cursor.page
+            } else if let latest, cursor.page + 2 < conversation.turns.count,
+                      anchor.tasks == previous.tasks, anchor.itemVersions == previous.itemVersions,
+                      anchor.updatedTaskIDs == nil, previous.updatedTaskIDs == nil {
+                // A detail can repeat the same pin before a receipt gap.
+                // Projected updates must not make two versions look equal.
+                let check = HomeListIntent(latest.question)
+                if !check.quoted && !check.subject.ambiguous && check.checksExternalResult {
+                    turn.replySelection = cursor.page
+                }
+            }
         }
         guard selected || turn.replySelection != nil else { return self }
         guard !request.quoted, !request.subject.ambiguous, !request.originVerb, !request.localDevice,
@@ -210,11 +221,17 @@ extension HomeListIntent {
         language.text.wholeMatch(of: /(?:what|where)(?:['’]s| is) (?:your|the) (?:source|proof|evidence)|(?:依据|出处|证据|来源)(?:在哪[里儿]?|是什么|呢)?/) != nil
     }
 
+    fileprivate var checksExternalResult: Bool {
+        checksArrival || verifiesExternalOutcome || checksDeliveryEvidence
+    }
+
     fileprivate var checksArrival: Bool {
         let line = language.text
         guard !language.workspace, !independentScenario, !line.contains(/[:：]/) else { return false }
         // An assistant reply can be the premise of a question about a
         // different actor. Check the recipient and their action together.
+        if line.contains(/\b(?:outcome|result)\b|结果/),
+           line.contains(/\b(?:recipient|client|customer)\b|收件人|对方|客户/) { return true }
         if line.contains(/\b(?:recipient|client|customer)\s+(?:got|received|signed for)\b/) ||
             line.contains(/(?:收件人|对方|客户)[^，。？！,?!]{0,8}(?:[收拿]到|签收)|到了?(?:收件人|对方|客户)手[里中]/) { return true }
         return line.contains(/\b(?:did|has) (?:it|that|this) (?:get|got|arrive) there$/) ||
