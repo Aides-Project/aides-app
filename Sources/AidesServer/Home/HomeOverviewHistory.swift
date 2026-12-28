@@ -2,21 +2,56 @@ import AidesCore
 import Foundation
 
 extension ServerState {
+    /// Offsets are transient. After reopening, locate all pinned runs once
+    /// instead of repeating an unindexed search on every future write.
+    mutating func restoreHomeOverviewOffsets(in ledger: HomeAgentLedger) {
+        guard context.homeRunOffsets.isEmpty else { return }
+        var needed = Set<UUID>()
+        for record in ledger.conversations {
+            for turn in record.value.turns {
+                for pin in turn.tasks ?? [] { needed.insert(pin.taskID) }
+            }
+        }
+        guard !needed.isEmpty else { return }
+        for index in runs.indices.reversed() {
+            let id = runs[index].id
+            if needed.remove(id) != nil { context.homeRunOffsets[id] = index }
+            if needed.isEmpty { break }
+        }
+    }
+
+    /// While stopped consult only existing revocation metadata. Do not
+    /// retrieve chat bodies, classify tasks, or create observation work.
+    func homeOverviewGrantsRetained(_ record: HomeAgentLedger.Conversation, paired: Set<UUID>) -> Bool {
+        for turn in record.value.turns {
+            for pin in turn.tasks ?? [] {
+                guard let request = context.requests[pin.taskID], request.origin == pin.messageID,
+                      paired.contains(request.deviceID), request.scope.workspaceID == workspaceID,
+                      request.scope.chatID == pin.chatID, context.forgotten[pin.messageID] == nil,
+                      includesOriginal(pin.messageID, through: request.cutoff),
+                      request.scope.path.allSatisfy({ disabledMemory?.contains($0) != true }),
+                      context.traces[pin.taskID]?.restricted != true else { return false }
+            }
+        }
+        return true
+    }
+
     /// A history projection is not an authorization to act. Resolve one
     /// freshly permitted run per stable identity. The strict version check
     /// remains mandatory for opening or committing a new answer.
-    func homeOverviewHistory(_ record: HomeAgentLedger.Conversation,
-                             now: Date) -> [UUID: HomeOverviewTask]? {
+    func homeOverviewHistory(_ record: HomeAgentLedger.Conversation, now: Date,
+                             cache: inout [UUID: HomeOverviewTask]) -> [UUID: HomeOverviewTask]? {
         var resolved: [UUID: HomeOverviewTask] = [:]
         for turn in record.value.turns {
             for pin in turn.tasks ?? [] {
-                if resolved[pin.taskID] == nil {
+                if cache[pin.taskID] == nil {
                     guard let index = homeRunOffset(pin.taskID),
                           let task = homeOverviewTask(at: index, device: record.owner, now: now) else { return nil }
-                    resolved[pin.taskID] = task
+                    cache[pin.taskID] = task
                 }
-                guard let task = resolved[pin.taskID], task.reference.chatID == pin.chatID,
+                guard let task = cache[pin.taskID], task.reference.chatID == pin.chatID,
                       task.reference.messageID == pin.messageID else { return nil }
+                resolved[pin.taskID] = task
                 if let access = record.taskAccess?[pin.version] {
                     guard access == task.authorization else { return nil }
                 } else if task.reference != pin {

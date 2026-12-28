@@ -63,6 +63,7 @@ extension ServerState {
               (try? requirePairedDevice(request.deviceID)) != nil,
               (try? request.steering.validateDevices(in: self)) != nil, !request.steering.excludesHistory,
               request.sensitiveReply == nil, request.needsNewApproval != true,
+              context.traces[run.id]?.restricted != true,
               request.handoffDigest == nil, request.selection?.messageOnly != true,
               request.selection?.selectedOnly != true, request.selection?.workspaceSources?.isEmpty != false,
               request.basis?.isolated != true, request.basis?.attachmentDigest == nil,
@@ -94,7 +95,7 @@ extension ServerState {
             guard run.status != .waitingApproval, request.projectWork == nil, request.editIntent == nil,
                   request.deviceTurn?.action == nil, run.hadComponentReview != true else { return nil }
             let trace = context.traces[run.id]
-            guard trace?.restricted != true, trace?.localHistory == nil, trace?.localMemory == nil else { return nil }
+            guard trace?.localHistory == nil, trace?.localMemory == nil else { return nil }
             if run.status == .completed {
                 guard let revision = trace?.completedAtRevision, revision <= app.revision,
                       chat.messages.indices.contains(input.index + 1) else { return nil }

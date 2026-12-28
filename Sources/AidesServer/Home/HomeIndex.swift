@@ -93,13 +93,16 @@ extension ServerState {
             }
         }
         if homeAgent?.workspace != workspaceID { homeAgent = nil }
-        if homeAgent?.settings.enabled == false {
-            // A stop is reversible. No source reads or classification while off.
-            // On reactivation all pointers must survive a fresh live-source check.
+        if var stopped = homeAgent, !stopped.settings.enabled {
+            // Drop revoked history while stopped. Recheck the remaining
+            // grants against live sources on reactivation.
             let paired = Set(app.devices.map(\.id))
-            homeAgent?.devices.formIntersection(paired)
-            homeAgent?.conversations.removeAll { !paired.contains($0.owner) }
-            homeAgent?.nextCheck = nil
+            stopped.devices.formIntersection(paired)
+            stopped.conversations.removeAll {
+                !paired.contains($0.owner) || !homeOverviewGrantsRetained($0, paired: paired)
+            }
+            stopped.nextCheck = nil
+            homeAgent = stopped
             return
         }
         maintainHomeDependencies(now: now)
@@ -151,11 +154,14 @@ extension ServerState {
         ledger.following = ledger.following.filter { objects.contains($0.key) && $0.value > now }
         for end in ledger.following.values { consider(end) }
         ledger.entries = ledger.entries.filter { versions.contains($0.key) }
+        restoreHomeOverviewOffsets(in: ledger)
+        var cache: [UUID: [UUID: HomeOverviewTask]] = [:]
         ledger.conversations = ledger.conversations.compactMap { stored in
             let sources = authorized[stored.owner] ?? []
             guard peers.contains(stored.owner), stored.sources.isSubset(of: sources),
                   stored.value.itemVersion.map(sources.contains) ?? true,
-                  let current = homeOverviewHistory(stored, now: now) else { return nil }
+                  let current = homeOverviewHistory(stored, now: now, cache: &cache[stored.owner, default: [:]])
+            else { return nil }
             // Migrate only legacy pins that still match their exact original
             // version. Never infer a missing permission from a later status.
             guard stored.taskAccess == nil, !current.isEmpty else { return stored }
@@ -232,10 +238,11 @@ extension ServerState {
         result.snoozed = projected.filter { ($0.snoozedUntil ?? .distantPast) > now }
         let visible = Set(result.items.map(\.version))
         let visibleTasks = Set(result.items.compactMap(\.taskID))
+        var cache: [UUID: HomeOverviewTask] = [:]
         result.conversations = ledger.conversations.compactMap { record in
             guard record.owner == device, record.sources.isSubset(of: visible),
                   record.value.itemVersion.map(visible.contains) ?? true else { return nil }
-            guard let current = homeOverviewHistory(record, now: now),
+            guard let current = homeOverviewHistory(record, now: now, cache: &cache),
                   current.values.allSatisfy({ $0.status != .waiting || visibleTasks.contains($0.reference.taskID) })
             else { return nil }
             return record.projecting(current)
