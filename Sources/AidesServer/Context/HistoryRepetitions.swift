@@ -30,7 +30,7 @@ extension ChatHistory {
             guard observation, reply.utf8.count <= 768, HistoryQuery(reply).searchTerms.count >= 2 else { return false }
         } else if !observation {
             // A contraction such as “what’s” has no Unicode word break before its apostrophe.
-            guard query.contains(/^(?:how|what|why|which|where|who|when|should (?:i|we))(?:['’]s)?\s/)
+            guard query.contains(/^(?:how|what|why|which|where|who|when|(?:should|can) (?:i|we))(?:['’]s)?\s/)
                 || query.contains(/怎么|多少|哪|几|(?:有|要).+吗[?？]$/) else { return false }
         }
         return RecallPolicy.direct(text) == text && !TaskContext.startsScope(text)
@@ -67,27 +67,48 @@ extension ChatHistory {
 
         // Require a direct user statement about the same subject. One
         // common word or a matching code alone cannot identify an echo.
-        func payload(_ reply: String, after original: String) -> Substring? {
+        struct Claim: Equatable {
+            let value: Substring
+            var qualification: String = ""
+        }
+
+        func payload(_ reply: String, after original: String) -> Claim? {
             let shared = overlap(original)
-            guard shared.count >= 2, shared.isSubset(of: overlap(reply)),
-                  RecallPolicy.direct(original) == original, RecallPolicy.direct(reply) == reply else { return nil }
+            guard shared.count >= 2, RecallPolicy.direct(original) == original,
+                  RecallPolicy.direct(reply) == reply else { return nil }
             if numbered(reply) {
-                guard let previous = value(original), let key = value(reply), previous != key,
-                      !reply.lowercased().contains(/不|未|勿|并非|禁止|\b(?:not|never|no|without)\b|n['’]t\b/) else { return nil }
-                return key
+                guard let previous = value(original), let key = value(reply), previous != key else { return nil }
+                // A result identifier alone cannot collapse different objects,
+                // times or polarities. Compare the clause between a matching
+                // subject and its value, including negation. A result label in
+                // another clause cannot establish the subject on its own.
+                let prefix = reply[..<key.startIndex].lowercased()
+                let clauses = prefix.split { $0.isNewline || ".。!！?？;；:：,，".contains($0) }
+                for clause in clauses {
+                    let words = overlap(String(clause)).intersection(shared)
+                    guard words.count >= 2, words == shared || words.count >= 3 else { continue }
+                    let ends = words.compactMap { clause.range(of: $0)?.upperBound }
+                    guard let end = ends.max() else { continue }
+                    var detail = prefix[end...].trimmingCharacters(in: .whitespaces)
+                    if detail.wholeMatch(of: /是|定为|用|is/) != nil { detail = "" }
+                    else if detail.hasPrefix("仍然") { detail.removeFirst(2) }
+                    return Claim(value: key, qualification: detail)
+                }
+                return nil
             }
+            guard shared.isSubset(of: overlap(reply)) else { return nil }
             // For prose require the whole, verbatim clause, including its
             // qualifier, with substantive words absent from the user's text.
             let clauses = reply.split { $0.isNewline || ".。!！?？;；:：,，".contains($0) }
             let matches = clauses.filter { !shared.isDisjoint(with: overlap(String($0))) }
             guard matches.count == 1, let clause = matches.first else { return nil }
             let added = Set(HistoryQuery(String(clause)).searchTerms).subtracting(HistoryQuery(original).searchTerms)
-            return added.count >= 2 ? clause.drop(while: \.isWhitespace) : nil
+            return added.count >= 2 ? Claim(value: clause.drop(while: \.isWhitespace)) : nil
         }
 
         var source: ReportSource?
         var anchor: String?
-        var lastReport: (value: Substring, index: Int)?
+        var lastReport: (value: Claim, index: Int)?
         var lastQuestion: Int?
         var omitted = Set<UUID>()
         for i in taskTurns.indices {
