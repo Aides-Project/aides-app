@@ -270,15 +270,19 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
             let messages = access.includes(.message, area: scope.areaID) &&
                 (access.request == nil || access.frozen?["chat/\(chat.id)"] != nil)
             guard messages || !linked.isEmpty else { continue }
+            var visibleReplies = [UUID: Int]()
             for index in chat.messages.indices.dropLast() where chat.messages[index].role == .user {
                 try Task.checkCancellation()
                 let reply = chat.messages[index + 1]
                 guard messages || linked[chat.messages[index].id] != nil || linked[reply.id] != nil,
                       let position = runs[reply.id], let turn = pair(state.runs[position], chat: chat,
                         index: index, scope: scope, state: state, access: access) else { continue }
+                let visible = messages && state.includesOriginal(turn.user.id, through: access.request?.cutoff ?? state.app.revision)
+                if visible && state.permitsEcho(turn.reply.id, replayed: visibleReplies) {
+                    visibleReplies[turn.reply.id] = index
+                }
                 for message in [turn.user, turn.reply] {
-                    if messages, state.includesOriginal(turn.user.id, through: access.request?.cutoff ?? state.app.revision),
-                       message.role == .user || state.permitsEcho(turn.reply.id) {
+                    if visible, message.role == .user || visibleReplies[turn.reply.id] != nil {
                         append(try messageEntry(message, pair: turn, chat: chat, scope: scope, state: state))
                     }
                     for note in linked[message.id] ?? [] {

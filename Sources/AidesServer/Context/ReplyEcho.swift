@@ -5,9 +5,12 @@ import Foundation
 extension ServerState {
     // A shared word is not an attribution. Match a whole mixed identifier or
     // a substantive, verbatim clause. Never remove substrings from a message.
-    private static func copiedValues(_ text: String) -> Set<String> {
+    private static func copiedValues(_ text: String, matching candidates: Set<String>? = nil) -> Set<String> {
         var result = Set<String>()
         let folded = text.lowercased()
+        // Most unrelated paragraphs do not contain even a substring of
+        // the short answer. Only whole matches below can create a link.
+        if let candidates, candidates.count <= 4, !candidates.contains(where: { folded.contains($0) }) { return [] }
         if folded.utf8.contains(where: { (48...57).contains($0) }) {
             for part in folded.split(whereSeparator: { !$0.isASCII || (!$0.isLetter && !$0.isNumber && $0 != "-") })
             where (3...128).contains(part.utf8.count) && part.contains(where: \.isNumber) && part.contains(where: \.isLetter) {
@@ -28,11 +31,12 @@ extension ServerState {
     // Only actual final input counts. A user who supplies the value afresh
     // is an independent source. Follow the nearest retained pair per value;
     // a copy of a copy is checked through that pair at replay time.
-    mutating func recordEchoes(of task: UUID, question: String, answer: String, history: [ModelMessage]) {
+    mutating func recordEchoes(of task: UUID, question: String, answer: String, history: [ModelMessage],
+                               trace: inout ContextTrace) {
         guard var pin = context.requests[task] else { return }
         var pending = Self.copiedValues(answer)
         guard !pending.isEmpty else { return }
-        pending.subtract(Self.copiedValues(question))
+        pending.subtract(Self.copiedValues(question, matching: pending))
         var origins = [UUID]()
         for i in history.indices.dropFirst().reversed() where history[i].role == .assistant {
             if pending.isEmpty { break }
@@ -40,16 +44,22 @@ extension ServerState {
             guard user.role == .user, let id = reply.sourceMessageID, let parent = context.requests[id],
                   parent.origin == user.sourceMessageID, parent.scope.chatID == pin.scope.chatID else { continue }
             let count = pending.count
-            pending.subtract(Self.copiedValues(user.text))
-            if !pending.isEmpty { pending.subtract(Self.copiedValues(reply.text)) }
+            pending.subtract(Self.copiedValues(user.text, matching: pending))
+            if !pending.isEmpty { pending.subtract(Self.copiedValues(reply.text, matching: pending)) }
             if pending.count < count {
                 origins.append(id)
                 if origins.count > 8 { break }
             }
         }
         guard !origins.isEmpty else { return }
+        guard let digest = echoDigest(for: pin, parents: origins) else {
+            // A wide or unverifiable combination cannot be represented as
+            // a smaller, individually revocable set of sources.
+            trace.restricted = true
+            return
+        }
         pin.echoOrigins = origins
-        pin.echoDigest = echoDigest(for: pin, parents: origins)
+        pin.echoDigest = digest
         context.requests[task] = pin
     }
 

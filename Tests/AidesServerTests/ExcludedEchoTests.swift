@@ -216,4 +216,19 @@ struct ExcludedEchoTests {
         await #expect(throws: (any Error).self) { try await gateway.readWorkspace(previous, caller: caller, in: denied) }
         #expect(MemoryWorkspaceAdapter.canReference(first.claim.origin, in: denied))
     }
+
+    @Test func wideCompilationIsNotReplayedWithAnIncompleteSourceList() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let codes = (1...9).map { "EF\(400 + $0)" }
+        for code in codes { try await chat.reply("New room \(code).", answer: "OK.") }
+        let list = try await chat.reply("List those rooms.", answer: codes.joined(separator: ", "))
+        try #require(codes.allSatisfy { code in list.plan.input.history.contains { $0.text.contains(code) } })
+        let state = await f.service.store.snapshot()
+        #expect(state.context.traces[list.claim.run.id]?.restricted == true)
+        #expect(state.context.requests[list.claim.run.id]?.echoOrigins == nil)
+        let next = try await chat.reply("Continue.", peer: true, answer: "Clarify the list.")
+        #expect(!next.plan.input.history.contains { $0.sourceMessageID == list.claim.run.id })
+    }
 }

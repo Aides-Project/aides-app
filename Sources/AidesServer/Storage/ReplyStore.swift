@@ -263,7 +263,8 @@ extension ServerState {
             presentation = nil
         }
         if !saved.restricted && pendingChatAttachments?[id] == nil && context.mail[id] == nil && !history.isEmpty {
-            recordEchoes(of: id, question: app.chats[chat].messages[message].text, answer: text, history: history)
+            recordEchoes(of: id, question: app.chats[chat].messages[message].text, answer: text,
+                         history: history, trace: &saved)
         }
         transitionRun(at: index, to: .completed)
         runs[index].updatedAt = .now
