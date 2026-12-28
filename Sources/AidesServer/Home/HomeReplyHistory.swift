@@ -53,7 +53,7 @@ enum HomeReplyHistory {
         "更正", "改为", "改成", "换成", "作废", "撤回"
     ]
     private static let fields: Set<String> = [
-        "code", "number", "identifier", "id", "label", "tag", "reference", "name", "color", "colour",
+        "code", "number", "identifier", "id", "serial", "label", "tag", "reference", "name", "color", "colour",
         "date", "time", "address", "location", "quantity", "size", "amount", "price", "value", "version",
         "编号", "号码", "代号", "代码", "编码", "标号", "标签", "名称", "名字", "颜色", "日期", "时间",
         "地址", "位置", "数量", "大小", "金额", "价格", "数值", "版本"
@@ -74,7 +74,11 @@ enum HomeReplyHistory {
         var terms = [String]()
         _ = query.score(text, matches: &terms)
         let field = !fields.isDisjoint(with: terms)
-        let recall = authored || (field && (incomplete || earlier || text.contains(/\b(?:my|was|were)\b|我/)))
+        // A date, an ordinal or past tense alone does not make an
+        // independent question a request for private conversation history.
+        let personal = text.contains(/\b(?:my|our|its|that|those|earlier|previous)\b|我|之前|先前|上次|那个|它的|前面|刚才/)
+        let recall = authored || (field && (personal ||
+            (!users.isEmpty && (incomplete || earlier || text.contains(/\b(?:was|were)\b/)))))
         guard !users.isEmpty else {
             return recall || requiresPriorEvenIfEmpty(text) || (incomplete && earlier) ? nil : []
         }
@@ -94,6 +98,12 @@ enum HomeReplyHistory {
         }
         let recent = text.contains(/\b(?:previous|last) (?:answer|reply|response|message|question)\b|did i just say|上一(?:轮|条|句)|刚才那句/)
         let first = text.contains(/\bfirst (?:answer|question|message)\b|第一(?:轮|条|句)/)
+        // A request for the last utterance can quote that turn itself.
+        // It is not a request to apply a relative edit to another object.
+        let named = Set(query.searchTerms).subtracting(fields).subtracting(generic)
+        if recent && authored && !field && !query.hasIdentifier && named.isEmpty {
+            return [users.count - 1]
+        }
         let strength = subjects.map(\.count).max() ?? 0
         var required = Set<Int>()
         if first { required.insert(0) }

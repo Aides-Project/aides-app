@@ -26,6 +26,11 @@ struct HomeReplyHistoryTests {
         #expect(HomeReplyHistory.required("Which code did I give the hanging lamp?", users: records) == [0, 2])
         #expect(HomeReplyHistory.required("What did I just say?", users: records) == [2])
         #expect(HomeReplyHistory.required("What was my parcel ID?", users: []) == nil)
+        #expect(HomeReplyHistory.required("What was the date of the first moon landing?", users: []) == [])
+        #expect(HomeReplyHistory.required("What is the serial number of my violin case?",
+                                         users: ["The serial number of the bow is RC-4."], positions: [3]) == nil)
+        #expect(HomeReplyHistory.required("What did I just say?", users: ["Use the spare one instead."],
+                                         positions: [5]) == [0])
         #expect(HomeReplyHistory.required("Which code did I give the lamp?", users: ["What is the lamp code?"]) == nil)
         #expect(HomeReplyHistory.required("我的滑板编号是什么？", users: ["滑板编号是多少？"]) == nil)
         #expect(HomeReplyHistory.required("What did I do wrong here? 2+2=5", users: []) == [])
