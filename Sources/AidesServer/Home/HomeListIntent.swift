@@ -18,6 +18,16 @@ struct HomeListIntent {
         let parsed = HomeWorkspaceLanguage.subject(HomeReplyHistory.afterTopicBoundary(question) ?? question)
         subject = parsed
         var raw = parsed.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        // A return names the earlier list, without supplying a new title
+        // or changing its filters. Preserve the actual requested operation.
+        let revisit = /^(?:(?:go\s+)?back to (?:the |our )?(?:previous |earlier |last )?(?:task|job) list|回到(?:刚才|之前|上次|前面)?的?任务(?:清单|列表))[\s,，。.:：]+/
+        if !parsed.ambiguous, parsed.label == nil, let prefix = raw.firstMatch(of: revisit) {
+            let rest = String(raw[prefix.range.upperBound...])
+            let follow = HomeWorkspaceLanguage(rest)
+            if follow.asksForTotal || follow.continuation || follow.countOfSelection {
+                raw = rest
+            }
+        }
         if !parsed.ambiguous { raw = Self.scopedBody(raw) }
         let joint = !devices.isEmpty && parsed.label != nil ? HomeOriginClause.joint(raw, devices: devices) : nil
         originClause = joint?.0 ?? HomeOriginClause(raw, aliases: devices.map(\.name))

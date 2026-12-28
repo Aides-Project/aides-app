@@ -46,17 +46,18 @@ extension HomeReplyPlan {
         }
     }
 
+    // The host records these indices only when it accepts a generated
+    // general answer. Reclassifying the user's prose would lose the
+    // original role (e.g. a definition with a quoted word). A source pin
+    // always ends the eligible suffix, including on older ledgers.
     var modelHistoryIndices: [Int] {
-        guard page.focus == .general, !standaloneExplanation, writing == .none, !HomeReplyHistory.freshTopic(question) else { return [] }
-        var history: [Int] = []
-        for index in generalIndices.reversed() {
+        guard page.focus == .general, !standaloneExplanation, writing == .none,
+              !generalIndices.isEmpty, !HomeReplyHistory.freshTopic(question) else { return [] }
+        let lastSource = generalIndices.lastIndex { index in
             let turn = conversation.turns[index]
-            guard turn.tasks == nil, turn.itemVersions == nil,
-                  HomeWriting(question: HomeListIntent(turn.question).subject.body) == .none,
-                  HomeOverviewQuery(turn.question).focus == .general else { break }
-            history.insert(index, at: 0)
+            return turn.tasks != nil || turn.itemVersions != nil
         }
-        return history
+        return lastSource.map { Array(generalIndices.dropFirst($0 + 1)) } ?? generalIndices
     }
 
     var modelHistory: [(question: String, answer: String)] {

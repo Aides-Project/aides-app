@@ -552,6 +552,15 @@ extension ServerState {
         }
         let newTopic = HomeReplyHistory.freshTopic(question)
         let record = newTopic ? nil : homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }
+        // A successful ordinary answer may have its own numbered list.
+        // Keep the verified cursor for an explicit return, never attach
+        // that cursor to a bare ordinal in this other conversation.
+        let general = (record?.generalTail ?? 0) > 0 || record?.generalIndices?.isEmpty == false
+        let scoped = intent.language.workspace || intent.quoted || intent.language.refersToList ||
+            intent.language.priorReplyGroup || intent.earlierPopulation
+        if general, !scoped, !query.positions.isEmpty || query.absolutePosition != nil {
+            return .init(.general)
+        }
         let saved = record?.overviewCursor
         let awaitingDevice = record?.pendingLookup != nil || record?.pendingOrigin != nil
         let fixedOrigin = turn.writing == .none && turn.operation == .progress ? intent.sameOriginStatus : nil
@@ -785,7 +794,7 @@ extension ServerState {
             (query.focus == .general && (intent.language.refersToList || query.countOnly || intent.language.words.contains("which")))) {
             return .init(.choose)
         }
-        let priorFocus = conversation.turns.last.map { homeTurn($0.question, initial: conversation.turns.count == 1).query.focus }
+        let priorFocus = general ? nil : conversation.turns.last.map { homeTurn($0.question, initial: conversation.turns.count == 1).query.focus }
         let fromList = priorFocus == .progress || priorFocus == .review || priorFocus == .more
         if query.focus == .general, fromList, query.implicitDraft {
             var result = HomeOverviewPage(.choose)
