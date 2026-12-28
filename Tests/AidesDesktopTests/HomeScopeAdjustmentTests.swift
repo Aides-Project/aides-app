@@ -1,0 +1,48 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesDesktop
+
+extension HomeAgentDesktopTests {
+    @Test @MainActor func scopeAdjustmentBelongsOnlyToTheCurrentLastReply() {
+        var thread = HomeAgentConversation()
+        let turn = HomeAgentConversation.Turn(question: "Where are my running exports?", answer: "Confirm the device.")
+        thread.turns = [turn, turn]
+        let reading = HomeAgentReading()
+        reading.select(thread)
+        reading.draft = "Unsent follow-up"
+        var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 12)
+        snapshot.conversations = [thread]
+        let studio = HomeScopeCorrection.Device(id: UUID(), name: "Studio")
+        func correction(_ revision: Int, _ turn: Int) -> HomeScopeCorrection {
+            HomeScopeCorrection(title: "Exports", statuses: [.running], devices: [studio],
+                                initial: .init(revision: revision, turn: turn, origin: .pending, target: .device(studio.id)))
+        }
+        #expect(reading.scopeCorrection(in: snapshot) == nil)
+        snapshot.scopeCorrections = [thread.id: correction(11, 1)]
+        #expect(reading.scopeCorrection(in: snapshot) == nil)
+        snapshot.scopeCorrections = [thread.id: correction(12, 0)]
+        #expect(reading.scopeCorrection(in: snapshot) == nil)
+        let current = correction(12, 1)
+        snapshot.scopeCorrections = [thread.id: current]
+        #expect(reading.scopeCorrection(in: snapshot) == current)
+        #expect(reading.scopeEdit == nil)
+        reading.scopeEdit = current.initial
+        #expect(current.wideningNotice(for: current.initial) == nil)
+        reading.scopeEdit?.origin = .unrestricted
+        #expect(current.wideningNotice(for: reading.scopeEdit ?? current.initial) != nil)
+        #expect(reading.draft == "Unsent follow-up")
+        #expect(reading.question(in: snapshot)?.scopeEdit == nil)
+        snapshot.conversations[0].turns.append(turn)
+        #expect(reading.scopeCorrection(in: snapshot) == nil)
+        snapshot.conversations = [thread]
+        snapshot.conversations[0].archived = true
+        #expect(reading.scopeCorrection(in: snapshot) == nil)
+        snapshot.conversations = []
+        #expect(reading.scopeCorrection(in: snapshot) == nil)
+        reading.overview()
+        #expect(reading.scopeEdit == nil)
+        reading.select(thread)
+        #expect(reading.draft == "Unsent follow-up")
+    }
+}

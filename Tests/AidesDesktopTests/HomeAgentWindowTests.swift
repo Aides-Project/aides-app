@@ -21,7 +21,8 @@ extension HomeAgentDesktopTests {
         if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
             NSApplication.shared.finishLaunching()
         }
-        checkOrdinarySelection()
+        let correctionsOnly = ProcessInfo.processInfo.environment["AIDES_HOME_SCOPE_WINDOWS"] == "1"
+        if !correctionsOnly { checkOrdinarySelection() }
         let suite = "home-preview-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -34,7 +35,7 @@ extension HomeAgentDesktopTests {
         try await DesktopLocalization.$shared.withValue(localization) {
             for sample in Sample.allCases {
                 let replay = ProcessInfo.processInfo.environment["AIDES_HOME_WINDOW_REPLAY"] != nil
-                guard replay == sample.usesReplay else { continue }
+                guard replay == sample.usesReplay, !correctionsOnly || sample.correction else { continue }
                 let language: AppLanguage = sample.english ? .english : .simplifiedChinese
                 var domain = old
                 domain["aides.language"] = language.rawValue
@@ -46,7 +47,7 @@ extension HomeAgentDesktopTests {
                 defaults.set(sample.compact ? 28 : 16, forKey: DesktopTypography.contentKey)
                 try await capture(sample, in: directory, defaults: defaults)
             }
-            try await checkChatRoundTrip(defaults)
+            if !correctionsOnly { try await checkChatRoundTrip(defaults) }
         }
     }
 
@@ -183,11 +184,13 @@ extension HomeAgentDesktopTests {
         case compactKeyboard, queuedMessage, compactQueuedMessage
         case updatedTask, compactTrimmed, trimmed
         case scopeChinese, scopeEnglish, deviceChinese, deviceEnglish
+        case correctionChinese, correctionEnglish
+        var correction: Bool { self == .correctionChinese || self == .correctionEnglish }
         var usesReplay: Bool { [.scopeChinese, .scopeEnglish, .deviceChinese, .deviceEnglish].contains(self) }
         var settingsPane: Bool { self == .settings || self == .settingsEnglish }
-        var english: Bool { compact && self != .compact && self != .scopeChinese && self != .deviceChinese || [.englishDark, .noModel, .off, .later, .editing, .history, .dependency, .settingsEnglish].contains(self) }
-        var dark: Bool { [.scopeEnglish, .deviceEnglish, .englishDark, .compactEnglish, .quiet, .details, .later, .withdrawn, .history, .queue, .settingsEnglish, .compactWithdrawn, .compactKeyboard].contains(self) }
-        var compact: Bool { usesReplay || [.compact, .compactEnglish, .compactInterrupted, .compactWithdrawn, .compactUpdatedTask, .compactKeyboard, .compactQueuedMessage, .compactTrimmed].contains(self) }
+        var english: Bool { compact && ![.compact, .scopeChinese, .deviceChinese, .correctionChinese].contains(self) || [.englishDark, .noModel, .off, .later, .editing, .history, .dependency, .settingsEnglish].contains(self) }
+        var dark: Bool { [.correctionEnglish, .scopeEnglish, .deviceEnglish, .englishDark, .compactEnglish, .quiet, .details, .later, .withdrawn, .history, .queue, .settingsEnglish, .compactWithdrawn, .compactKeyboard].contains(self) }
+        var compact: Bool { correction || usesReplay || [.compact, .compactEnglish, .compactInterrupted, .compactWithdrawn, .compactUpdatedTask, .compactKeyboard, .compactQueuedMessage, .compactTrimmed].contains(self) }
         var sourceWithdrawn: Bool { self == .withdrawn || self == .compactWithdrawn }
         var theme: DesktopTheme {
             switch self {
@@ -205,7 +208,7 @@ extension HomeAgentDesktopTests {
         let model = ModelProfile(name: "Workspace MLX", kind: .mlx, endpoint: "", model: "test", downloadAvailable: true)
         let reading = HomeAgentReading()
         var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 8)
-        if sample.settingsPane || sample.usesReplay {
+        if sample.settingsPane || sample.usesReplay || sample.correction {
             let studio = PairedDevice(name: "Studio")
             let laptop = PairedDevice(name: "MacBook")
             workspace.previewConnection(.init(mode: .remote("https://home.example.invalid")))
@@ -241,6 +244,22 @@ extension HomeAgentDesktopTests {
         waiting.isRead = true
         snapshot.items = [linked, grouped, waiting]
         switch sample {
+        case .correctionChinese, .correctionEnglish:
+            let studio = try #require(workspace.state.devices.first)
+            var thread = HomeAgentConversation()
+            let question = sample.english ? "Which exports from my laptop to Studio are running?" : "我的笔记本发往 Studio 的导出任务，哪些还在运行？"
+            let answer = sample.english ? "Which device started the export?" : "导出是从哪台设备发起的？"
+            thread.turns = Array(repeating: .init(question: question, answer: answer), count: 2)
+            snapshot.conversations = [thread]
+            snapshot.items = []
+            snapshot.scopeCorrections = [thread.id: .init(
+                title: sample.english ? "Export" : "导出", statuses: [.running],
+                devices: workspace.state.devices.map { .init(id: $0.id, name: $0.name) },
+                initial: .init(revision: snapshot.revision, turn: 1, origin: .pending, target: .device(studio.id))
+            )]
+            reading.select(thread)
+            reading.draft = sample.english ? "And tomorrow?" : "明天呢？"
+            reading.scroll.wrappedValue.scrollTo(edge: .bottom)
         case .scopeChinese, .scopeEnglish, .deviceChinese, .deviceEnglish:
             // Keep the synthetic host's turn verbatim. Translate its one
             // citation to the isolated preview's existing source identity.
@@ -428,6 +447,38 @@ extension HomeAgentDesktopTests {
             try data.write(to: directory.appending(path: name + ".png"), options: .atomic)
         }
         try save(sample.rawValue)
+        if sample.correction {
+            let scope = try #require(reading.scopeCorrection(in: snapshot))
+            let thread = try #require(reading.target.conversation)
+            let editor = try #require(composer(in: host))
+            try #require(window.makeFirstResponder(editor))
+            let text = reading.draft
+            let range = NSRange(location: 0, length: 2)
+            editor.setSelectedRange(range)
+            #expect(reading.scopeEdit == nil)
+            #expect(hasControl("home-agent-adjust-scope", in: host))
+            #expect(!hasControl("home-agent-scope-origin", in: host))
+            for adjusted in [false, true] {
+                var edit = scope.initial
+                if adjusted { edit.origin = .unrestricted }
+                reading.scopeEdit = edit
+                try await Task.sleep(for: .milliseconds(165))
+                host.layoutSubtreeIfNeeded()
+                #expect(workspace.home.canRequery(edit, conversationID: thread, workspaceID: snapshot.workspaceID) == adjusted)
+                #expect(hasControl("home-agent-scope-origin", in: host))
+                #expect(hasControl("home-agent-scope-target", in: host))
+                #expect(hasControl("home-agent-requery", in: host))
+                #expect(editor === composer(in: host) && window.firstResponder === editor)
+                #expect(reading.draft == text && editor.string == text && editor.selectedRange() == range)
+                try save(sample.rawValue + (adjusted ? "Adjusted" : "Expanded"))
+            }
+            snapshot.scopeCorrections = nil
+            workspace.home.preview(snapshot)
+            try await Task.sleep(for: .milliseconds(135))
+            host.layoutSubtreeIfNeeded()
+            #expect(!hasControl("home-agent-adjust-scope", in: host))
+            #expect(reading.scopeEdit == nil && reading.draft == text)
+        }
         if sample == .queuedMessage || sample == .compactQueuedMessage {
             #expect(hasControl("home-agent-queued", in: host))
             reading.expanded = nil
