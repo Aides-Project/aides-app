@@ -389,12 +389,10 @@ struct ReadConditions: Sendable {
         // mention now may corroborate an explicit binding, never select it.
         let title = name.lowercased()
         let full = NSRegularExpression.escapedPattern(for: title)
-        let alias = title.wholeMatch(of: /([a-z]{3,}) [a-z]+/).map {
-            // Require a complete name boundary. Do not interpret the first
-            // word of a different compound name as the selected list.
-            #"|\#($0.1)(?=$|[.,，。]|\s+(?:using|with|for|according to)\s+|的)"#
-        } ?? ""
-        let target = #"(?<![\w-])(?:\#(full)(?![\w-]|\s+\d)\#(alias))"#
+        let alias = title.wholeMatch(of: /([a-z]{3,}) [a-z]+/).map { "|\($0.1)" } ?? ""
+        // A word boundary alone also matches the start of a longer label.
+        // Require the same end of the object for full and shortened names.
+        let target = #"(?<![\w-])(?:\#(full)(?![\w-])\#(alias))(?=\s*(?:$|[.,，。?!！？;；])|\s+(?:using|with|for|according to)\s+|的)"#
         guard question.range(of: target, options: .regularExpression) != nil else { return false }
         var body = text.lowercased().trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ".。")))
             .replacingOccurrences(of: correction, with: "", options: .regularExpression)
