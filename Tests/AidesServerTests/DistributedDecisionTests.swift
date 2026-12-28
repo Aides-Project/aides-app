@@ -7,6 +7,34 @@ import Testing
 struct DistributedDecisionTests {
     enum Trail: CaseIterable { case permission, noPermission, otherObject, quotation, revoked }
 
+    enum Venue: CaseIterable { case allow, deny, distinct, longer, quotation, excluded }
+
+    @Test(arguments: Venue.allCases)
+    func preservePermissionBoundToADistinctName(_ path: Venue) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture:f)
+        let location = path == .longer ? "Coronet Terrace" : path == .distinct ? "Oakmont" : "Coronet"
+        let rule = "For \(location), admission before sunrise is \(path == .allow ? "permitted" : "forbidden")."
+        let first = try await chat.reply(path == .quotation ? "Translate “\(rule)”." : rule, answer:"OK.")
+        try await background(0..<5, in:chat)
+        let second = try await chat.reply("I allow early admission at Coronet for a scout.", peer:true, answer:"Noted.")
+        try await background(5..<10, in:chat)
+        let third = try await chat.reply("Withdraw the scout exception to admission at Coronet.", answer:"OK.")
+        try await background(10..<16, in:chat)
+        let fourth = try await chat.reply("Please keep my original admission rule for Coronet.", answer:"OK.")
+        try await background(16..<34, in:chat)
+        if path == .excluded {
+            try await f.service.store.update { state in
+                try state.editMemory(.init(state.memorySettings.revision, .exclude(first.claim.origin,true)), device: f.peer)
+            }
+        }
+        let final = try await chat.submit("What are the admission requirements at Coronet?", peer:true)
+        try await checkPlans(chat:chat, f:f, final:final,
+                             origins:[first,second,third,fourth].map { $0.claim.origin },
+                             requireAll:path == .allow || path == .deny)
+    }
+
     @Test(arguments: Trail.allCases, [false, true])
     func preserveSeparatedUserTerms(_ example: Trail, english: Bool) async throws {
         let f = try await OperationFixture()
@@ -17,22 +45,16 @@ struct DistributedDecisionTests {
         let initial = english ? "\(object) orchard gate. Visitor access \(allow ? "allowed" : "forbidden") before dawn."
                               : "\(object) 果园侧门，日出前\(allow ? "允许" : "禁止")访客通行。"
         let first = try await chat.reply(example == .quotation ? "Translate “\(initial)”." : initial, answer: "OK.")
-        func background(_ range: Range<Int>) async throws {
-            for i in range {
-                let passage = "A blue boat drifts between a pier and a conical buoy on perfectly calm water. "
-                try await chat.reply("Plate \(i). " + passage + passage, answer: "A buoy appears in the foreground.")
-            }
-        }
-        try await background(0..<5)
+        try await background(0..<5, in:chat)
         let second = try await chat.reply(english ? "NC73 orchard gate visitor access now includes one early group."
                                                    : "NC73 果园侧门的访客通行临时增加一个早班。", peer:true, answer:"Noted.")
-        try await background(5..<10)
+        try await background(5..<10, in:chat)
         let third = try await chat.reply(english ? "For NC73 orchard gate visitor access, I withdraw the extra early group."
                                                   : "NC73 果园侧门访客通行，刚加的早班例外我撤回。", answer: "OK.")
-        try await background(10..<16)
+        try await background(10..<16, in:chat)
         let fourth = try await chat.reply(english ? "I confirm NC73 orchard gate visitor access still depends on my original instruction."
                                                    : "再次确认 NC73 果园侧门访客通行照原来的要求。", answer: "OK.")
-        try await background(16..<34)
+        try await background(16..<34, in:chat)
         if example == .revoked {
             try await f.service.store.update { state in
                 try state.editMemory(.init(state.memorySettings.revision, .exclude(first.claim.origin,true)), device: f.peer)
@@ -41,6 +63,20 @@ struct DistributedDecisionTests {
         let question = english ? "What are the NC73 orchard gate visitor access terms before dawn?"
                                : "日出前 NC73 果园侧门允许访客通行吗？"
         let final = try await chat.submit(question, peer:true)
+        try await checkPlans(chat:chat, f:f, final:final,
+                             origins:[first,second,third,fourth].map { $0.claim.origin },
+                             requireAll:example == .permission || example == .noPermission)
+    }
+
+    func background(_ range: Range<Int>, in chat: ContinuityConversation) async throws {
+        for i in range {
+            let passage = "A blue boat drifts between a pier and a conical buoy on perfectly calm water. "
+            try await chat.reply("Plate \(i). " + passage + passage, answer: "A buoy appears in the foreground.")
+        }
+    }
+
+    private func checkPlans(chat: ContinuityConversation, f: OperationFixture, final: ClaimedReply,
+                            origins: [UUID], requireAll: Bool) async throws {
         let state = await chat.service.store.snapshot()
         let pin = try #require(state.context.requests[final.run.id])
         let base = try ChatContextPreparation.prepare(work: final.run, model: f.model, snapshot: state)
@@ -55,11 +91,10 @@ struct DistributedDecisionTests {
         var direct = try session.plan(.reply, model:small)
         while !budget.accommodates(direct.input) { try #require(try direct.trimOptional()) }
         for (stage, plan) in [("direct", direct), ("refit", refit)] {
-            let origins = [first, second, third, fourth].map { $0.claim.origin }
             let kept = plan.input.history.compactMap(\.sourceMessageID).filter(origins.contains)
-            if example == .permission || example == .noPermission {
+            if requireAll {
                 #expect(kept == origins, "\(stage) retained \(origins.indices.filter { kept.contains(origins[$0]) })")
-            } else { #expect(!kept.contains(first.claim.origin)) }
+            } else { #expect(!kept.contains(origins[0])) }
             let policy = DispatchPolicy(claim: final, model: f.model, plan: plan, registry: chat.registry)
             try policy.validate(state)
             try policy.validateMaterial(state)
