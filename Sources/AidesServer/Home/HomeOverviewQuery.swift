@@ -648,8 +648,8 @@ extension ServerState {
         }
 
         if turn.operation == .explanation { return .init(.general) }
-        let omission = turn.omission(in: question, previous: record?.overviewCursor?.restrictions?.exclusion)
-        if turn.releasedRole != nil || omission != nil {
+        let edit = turn.filterEdit(in: question, previous: record?.overviewCursor?.restrictions?.exclusion)
+        if turn.releasedRole != nil || edit != nil {
             guard bound == nil, let cursor = record?.overviewCursor, let scope = record?.overviewScope,
                   !cursor.exceptions, record?.generalIndices?.isEmpty != false, (record?.generalTail ?? 0) == 0,
                   let source = originalHomeSearch(cursor, in: conversation, device: device),
@@ -662,7 +662,7 @@ extension ServerState {
             result.originFilter = cursor.originFilter
             result.targetFilter = cursor.targetFilter
             result.statusFilter = cursor.statusFilter
-            switch omission {
+            switch edit {
             case nil:
                 guard let release = turn.releasedRole else { return .unverifiedDevice() }
                 for field in [release, query.deviceRole].compactMap({ $0 }) {
@@ -676,6 +676,16 @@ extension ServerState {
                 // A wider population needs a fresh authorization pass.
                 refresh = true
             case .unsupported: return .unverifiedDevice()
+            case .status(let states):
+                guard !source.exact, !source.retryAdvice, !states.isEmpty || !source.statuses.isEmpty
+                else { return .unverifiedDevice() }
+                reduced.statuses = states
+                result.statusFilter = conversation.turns.count
+                refresh = !source.statuses.isEmpty && (states.isEmpty || !states.isSubset(of: source.statuses))
+            case .removeExclusion:
+                guard source.exclusion != nil else { return .unverifiedDevice() }
+                reduced.exclusion = nil
+                refresh = true
             case .predicate(let subject, let predicate):
                 guard source.exclusion == nil,
                       let omission = homeExclusion((subject, predicate), caller: device) else { return .unverifiedDevice() }
@@ -997,7 +1007,7 @@ extension ServerState {
             query.countOnly = false
             baseSearch = cursor.search
             addedFilter = cursor.originFilter
-            statusFilter = conversation.turns.count
+            statusFilter = cursor.statusFilter ?? conversation.turns.count
         } else if baseSearch == nil && coverage == nil && !explicitRole && query.deviceRole == nil && query.positions.isEmpty && query.absolutePosition == nil,
                   !query.replyCheck && !query.retryAdvice && !query.currentPage && !query.compare,
                   !(query.countOnly && intent.language.asksForTotal),
@@ -1014,7 +1024,7 @@ extension ServerState {
             query.countOnly = count
             baseSearch = cursor.search
             addedFilter = cursor.originFilter
-            statusFilter = conversation.turns.count
+            statusFilter = cursor.statusFilter ?? conversation.turns.count
         } else if query.focus == .general && (intent.statusFollowUp != nil ||
             (intent.unresolvedProgress && (saved != nil || intent.language.refersToList))) {
             return .init(.choose)

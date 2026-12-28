@@ -457,16 +457,42 @@ enum HomeExclusion: Codable, Equatable, Sendable {
     case task(UUID)
 }
 
+extension HomeListIntent {
+    /// Only a complete filter directive can replace a status or lift a
+    /// restriction. Parse the same original wording when restoring a cursor.
+    var filterDirective: HomeTurnIntent.FilterEdit? {
+        guard !quoted, !subject.ambiguous,
+              language.words.contains("filter") || language.words.contains("exclusion") ||
+                language.words.contains("restriction") || language.text.contains("状态") ||
+                language.text.contains("排除") else { return nil }
+        let text = subject.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        if text.wholeMatch(of: /(?:please )?(?:remove|clear|drop) (?:the )?exclusion(?: filter)?|请?(?:取消|解除|清除)排除(?:条件|限制|筛选)/) != nil {
+            return .removeExclusion
+        }
+        if text.wholeMatch(of: /(?:please )?(?:remove|clear|drop) (?:the )?status (?:filter|restriction)|请?(?:取消|解除|清除)状态(?:限制|筛选条件|筛选)/) != nil {
+            return .status([])
+        }
+        guard let prefix = text.prefixMatch(of: /(?:please )?(?:set|change|switch) (?:the )?status filter to |请?(?:把|将)?状态(?:筛选条件|限制|筛选)?(?:改为|改成|换成)/) else { return nil }
+        let value = HomeWorkspaceLanguage(String(text[prefix.range.upperBound...]))
+        guard value.states.count == 1, !value.negatesStatus, !value.unsupportedFilter, !value.inclusiveScope,
+              !value.text.contains(/\b(?:not|or|and|from|target|device|recent|last)\b|或者|设备|最近|发起/),
+              Self.containsOnlyPredicates(value.text) else { return .unsupported }
+        return .status(value.states)
+    }
+}
+
 extension HomeTurnIntent {
-    enum Omission {
+    enum FilterEdit {
         case title(String), predicate(String, String), refresh, unsupported
+        case status(Set<WorkStatus>), removeExclusion
     }
 
     /// Only a literal governed by an exclusion is a negative operand.
     /// The host will resolve that name inside the entire verified list.
     /// Never reinterpret an unverified negative operand as a selection.
-    func omission(in question: String, previous: HomeExclusion?) -> Omission? {
+    func filterEdit(in question: String, previous: HomeExclusion?) -> FilterEdit? {
         guard writing == .none, operation != .explanation else { return nil }
+        if let edit = request.filterDirective { return releasedRole == nil ? edit : .unsupported }
         let language = request.language
         if let title = request.subject.label, !request.subject.ambiguous,
            let range = question.range(of: title, options: .literal) {

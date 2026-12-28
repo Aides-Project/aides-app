@@ -481,8 +481,15 @@ extension ServerState {
         // still be selected at the end of the replay.
         let statusFirst = (cursor.statusFilter ?? .max) < (cursor.originFilter ?? .min)
         func applyStatus() -> Bool {
-            guard let index = cursor.statusFilter, conversation.turns.indices.contains(index),
-                  let replacement = HomeListIntent(conversation.turns[index].question).sameOriginStatus else { return true }
+            guard let index = cursor.statusFilter else { return true }
+            guard conversation.turns.indices.contains(index) else { return false }
+            let request = HomeListIntent(conversation.turns[index].question)
+            if case .status(let states) = request.filterDirective {
+                guard !base.exact, !base.retryAdvice else { return false }
+                base.statuses = states
+                return true
+            }
+            guard let replacement = request.sameOriginStatus else { return true }
             guard !base.exact, base.deviceRole == .origin || (statusFirst && base.deviceRole == nil) else { return false }
             base.statuses = [replacement]
             return true
