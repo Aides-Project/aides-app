@@ -7,6 +7,7 @@ import Testing
 @testable import AidesServer
 
 // INCLUDE MLX FIXTURE
+// INCLUDE FITTED INPUT
 
 struct OfflineQAProbe {
     private struct Batch: Decodable {
@@ -17,6 +18,7 @@ struct OfflineQAProbe {
         let histories: [History]?
         let thinking: String
         let greedy: Bool?
+        let captureInput: Bool?
     }
 
     private struct History: Decodable {
@@ -51,6 +53,7 @@ struct OfflineQAProbe {
         var assemblyMS: Double?
         var verifiedDocuments: [Int]?
         var sentDocuments: [Int]?
+        var fittedInput: FittedInput?
     }
 
     private actor FirstText {

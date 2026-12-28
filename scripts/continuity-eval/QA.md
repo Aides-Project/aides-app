@@ -9,7 +9,7 @@
 ]
 ```
 
-`DRIVER` 是本说明所在的工具目录，保留其中的 `qa.py`、`QA.swift`、`run.py` 和 `MLXFixture.swift`。它可以与指定的独立测试包 `PKG` 在不同位置。使用现有完整依赖、与包匹配的 Metal 库、Aides 已验证的单个模型目录和工作区的锁脚本。安装标记、同卷克隆、可用空间和隔离条件见 [MLX.md](MLX.md)。
+`DRIVER` 是本说明所在的工具目录，保留其中的 `qa.py`、`QA.swift`、`run.py`、`MLXFixture.swift` 和 `FittedInput.swift`。它可以与指定的独立测试包 `PKG` 在不同位置。使用现有完整依赖、与包匹配的 Metal 库、Aides 已验证的单个模型目录和工作区的锁脚本。安装标记、同卷克隆、可用空间和隔离条件见 [MLX.md](MLX.md)。
 
 ```sh
 python3 -B "$DRIVER/qa.py" --repo "$PKG" --lock "$LOCK" \
@@ -72,3 +72,11 @@ python3 -B "$DRIVER/budget.py" --compare "$OUT/fixed.jsonl" "$OUT/adaptive.jsonl
 ```
 
 每档窗口单独对照。18 道开发用例覆盖直答、更正、撤销、双文档、同一来源多段和不同长度近文。首段与耗时只计完成的题，输入输出用量按已返回的回执统计。峰值为进程累计 MLX 峰值。精确命中排除达到输出上限的题。小样本 P95 仅作观察。CPU 侧可在已含测试的独立包用 `"$LOCK" swift test --disable-automatic-resolution --no-parallel --filter AdaptiveContextBudgetTests` 复验有无引用与模拟派发次数，不需要设备推理。
+
+## 复核合成末轮的真实输入
+
+保留原命令，给 `qa.py --final --mlx-window 4096` 加 `--capture-input`。只用无个人内容的合成题，不传评分键。逐题的 `fittedInput.messages` 按送入模型聊天模板的角色和正文排列，包含应用要求、已渲染的历史和带引用的本轮请求。它不含模板控制符、内部推理或实际设备目录。`offset` 为原始合成聊天从零开始的消息序号。附加引用的位置、来源角色、版本和截断标志见 `fittedInput.references`。省略原因见 `omitted`，不作为输入传给模型。
+
+只有分词拟合通过、派发复核通过且有实际输入用量，才写出这一份。没有记录时不能推断已送达。若 `refits` 大于零，记录的是最后一次拟合的版本。核对 `inputTokens`、`error` 和可见回答时分开计量，不能把送达当成答对。
+
+CPU 对照可以用 `run.py export --initial-window 4096 --capture-input`。此时同名字段记录的只是主机拟合，`normal` 为该窗口首次请求，`small` 另做估算裁剪，没有真实分词或模型调用。两种离线测量均跳过查阅规划和其他工作流，前面的对话固定为题中给出的文本。

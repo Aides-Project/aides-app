@@ -77,6 +77,8 @@ def main():
     parser.add_argument("--mlx-metal", type=Path, required=True)
     parser.add_argument("--variant", help="Expected Aides model ID, otherwise use the verified revision")
     parser.add_argument("--final", action="store_true", help="Replay synthetic Export turns and generate only the final reply")
+    parser.add_argument("--capture-input", action="store_true",
+                        help="With --final, include validated synthetic role texts and references after MLX fitting")
     parser.add_argument("--respect-peer", action="store_true", help="With --final, follow each peer flag instead of always using the peer")
     parser.add_argument("--limit", type=int, help="Use only the first N cases")
     parser.add_argument("--context-length", "--mlx-window", dest="mlx_window", type=int, help="Default 512, or 4096 with --final")
@@ -96,6 +98,8 @@ def main():
         if args.system or args.mlx_window not in (4096, 8192):
             parser.error("--final requires 4096 or 8192 and no --system.")
     else:
+        if args.capture_input:
+            parser.error("--capture-input requires --final.")
         if args.respect_peer:
             parser.error("--respect-peer requires --final.")
         if args.max_output is None:
@@ -114,6 +118,7 @@ def main():
                      maxOutput=args.max_output, questions=[row["ask"] for row in rows])
         probe, src = probe_source(args.final)
         if args.final:
+            batch["captureInput"] = args.capture_input
             batch["histories"] = [dict(turns=expand(row)["turns"], documents=row.get("documents"),
                                        peer=not args.respect_peer or row.get("peer", False))
                                   for row in rows]
@@ -131,6 +136,8 @@ def main():
         fields = ("result", "inputTokens", "outputTokens", "ms", "ttft", "peakBytes", "error")
         if args.final:
             fields += ("stage", "seeded", "fitted", "refits", "inputBytes", "atLimit", "direct", "assemblyMS")
+            if args.capture_input:
+                fields += ("fittedInput",)
         with args.out.open("x") as out:
             for question, observation in zip(rows, observations):
                 sample = {key: observation.get(key) for key in fields}

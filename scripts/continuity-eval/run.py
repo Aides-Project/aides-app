@@ -103,6 +103,8 @@ def run_probe(args, repo, directory, probe, src, mlx=None):
     target = repo / "Tests/AidesServerTests" / (probe + ".swift")
     if "// INCLUDE MLX FIXTURE" in src:
         src = src.replace("// INCLUDE MLX FIXTURE", (HERE / "MLXFixture.swift").read_text())
+    if "// INCLUDE FITTED INPUT" in src:
+        src = src.replace("// INCLUDE FITTED INPUT", (HERE / "FittedInput.swift").read_text())
     if "// INCLUDE MLX REPLAY" in src:
         src = src.replace("// INCLUDE MLX REPLAY", (HERE / "MLXReplay.swift").read_text())
     environment = dict(os.environ, AIDES_ENABLE_MLX="0")
@@ -133,6 +135,7 @@ def export(args):
     src = (HERE / ("Planning.swift" if planning else "Export.swift")).read_text()
     materials = args.mode == "materials"
     if args.mode == "export":
+        src = src.replace("__CAPTURE_INPUT__", str(args.capture_input).lower())
         src = src.replace("__INITIAL_WINDOW__", str(args.initial_window or "nil"))
     if materials:
         probe = "OfflineMaterialsProbe"
@@ -287,6 +290,8 @@ def main():
         x.add_argument("--cases", type=Path, required=mode == "materials",
                        default=HERE / ("plans.json" if mode == "plan" else "cases.json"))
         if mode == "export":
+            x.add_argument("--capture-input", action="store_true",
+                           help="Include the fitted synthetic role texts and reference metadata (no inference)")
             x.add_argument("--initial-window", type=int, choices=(4096, 8192),
                            help="Pin the host context length for every turn, including the seeded history")
         if mode == "materials":

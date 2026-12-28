@@ -1,9 +1,11 @@
 // Copied only into the requested isolated checkout during an opt-in run.
 import AidesCore
-import AidesExecution
+@testable import AidesExecution
 import Foundation
 import Testing
 @testable import AidesServer
+
+// INCLUDE FITTED INPUT
 
 struct OfflineContinuityExport {
     struct Row: Decodable {
@@ -18,7 +20,7 @@ struct OfflineContinuityExport {
         let position: String
         let truncated: Bool
     }
-    struct Sample: Encodable {
+    private struct Sample: Encodable {
         let id: String
         let window: String
         let text: String
@@ -29,11 +31,13 @@ struct OfflineContinuityExport {
         let trims: Int
         let extraCalls: Int
         let assemblyMS: Int
+        let fittedInput: FittedInput?
     }
 
     @Test func exportSyntheticContextOnly() async throws {
         let directory = URL(fileURLWithPath: __SYNTHETIC_DIRECTORY__)
         let cases = try JSONDecoder().decode([Row].self, from: Data(contentsOf: directory.appending(path: "input.json")))
+        let captureInput = __CAPTURE_INPUT__
         let initialWindow: Int? = __INITIAL_WINDOW__
         var samples = [Sample]()
         for row in cases {
@@ -104,7 +108,8 @@ struct OfflineContinuityExport {
                         samples.append(Sample(id: row.id, window: window, text: review, sources: sources,
                             omitted: plan.trace.omissions, bytes: plan.trace.estimatedBytes,
                             reviewBytes: review.utf8.count, trims: trims, extraCalls: plan.trace.calls - 1,
-                            assemblyMS: Int(Date().timeIntervalSince(start) * 1000)))
+                            assemblyMS: Int(Date().timeIntervalSince(start) * 1000),
+                            fittedInput: captureInput ? try FittedInput(plan, transcript: messages) : nil))
                     }
                 }
                 // Only the provider response is synthetic. Commit the fixed transcript,

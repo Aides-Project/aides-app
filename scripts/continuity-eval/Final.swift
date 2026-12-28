@@ -55,6 +55,7 @@ extension OfflineQAProbe {
         let first = FirstText()
         var row = Observation(index: index, greedy: batch.greedy ?? false, stage: "fixture", seeded: 0, refits: 0)
         var fittedDocuments: [Int]?
+        var captured: (ContextPlan, [Message])?
         do {
             let f = try await OperationFixture()
             defer { f.cleanup() }
@@ -103,12 +104,15 @@ extension OfflineQAProbe {
                     let sent = Set(plan.trace.sources.filter { $0.kind == .reference }.map(\.location.id))
                     fittedDocuments = documentIDs.indices.filter { sent.contains(documentIDs[$0]) }
                 }
+                if batch.captureInput == true {
+                    captured = (plan, state.app.chats[0].messages)
+                }
                 do {
                     try await generate(request, model: location, first: first, start: start, row: &row) {
-                        await first.fit()
                         let live = await store.snapshot()
                         try policy.validate(live)
                         try policy.validateMaterial(live)
+                        await first.fit()
                     }
                     if let n = row.inputTokens, let m = row.outputTokens {
                         row.atLimit = m >= min(location.contextLength - n, request.maxOutputTokens)
@@ -132,7 +136,12 @@ extension OfflineQAProbe {
                 ? String(describing: error) : String(describing: type(of: error))
         }
         row.fitted = await first.fitted
-        if row.fitted == true, row.inputTokens != nil { row.sentDocuments = fittedDocuments }
+        if row.fitted == true, row.inputTokens != nil {
+            row.sentDocuments = fittedDocuments
+            if let (plan, messages) = captured {
+                row.fittedInput = try FittedInput(plan, transcript: messages)
+            }
+        }
         row.peakBytes = MLXRuntime.reviewBenchmarkPeakBytes
         return row
     }
