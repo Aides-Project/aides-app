@@ -147,6 +147,39 @@ struct HomeOverviewFilterTests {
         }
     }
 
+    @Test func assignmentAndOriginApplyToOneRecordEvenWithoutAName() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await f.service.store.update { state in
+            var board = state.devices ?? DeviceBoard()
+            board.host = f.owner
+            board.aliases = [DeviceAlias(f.owner, value: "Orchid"), DeviceAlias(f.peer, value: "Dahlia")]
+            state.devices = board
+            state.revise()
+        }
+        let first = try await submit("Proof", in: f, by: f.owner, target: f.peer)
+        let second = try await submit("Proof", in: f, by: f.peer, target: f.owner)
+        let third = try await submit("Etching", in: f, by: f.owner, target: f.owner)
+        for (question, expected) in [
+            ("Which tasks came from Orchid and were assigned to Dahlia?", [first]),
+            ("列出由 Dahlia 发起、目标设备为 Orchid 的任务。", [second]),
+            ("Show task “Proof” submitted by Orchid and assigned to Dahlia", [first]),
+            ("「Proof」任务由 Dahlia 发起且目标为 Dahlia 吗？", []),
+            ("Which tasks are assigned to Orchid?", [second, third]),
+            ("分配给 Dahlia 的任务有哪些？", [first]),
+            ("List the tasks from Orchid", [first, third])
+        ] {
+            let turn = try await ask(question, on: f.service, as: f.owner)
+            #expect(Set(turn.tasks?.map(\.chatID) ?? []) == Set(expected), "\(question) → \(turn.answer)")
+            if expected.isEmpty { #expect(turn.answer.contains("couldn’t verify a task")) }
+        }
+        for question in ["Which jobs came from Orchid and were assigned to Dahlia South?",
+                         "列出不是 Orchid 发起但目标设备为 Dahlia 的任务。"] {
+            let turn = try await ask(question, on: f.service, as: f.owner)
+            #expect(turn.tasks?.isEmpty != false, "\(question) → \(turn.answer)")
+        }
+    }
+
     @Test func identicalTargetsCannotProveThatTheInitiatingDevicesMatch() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

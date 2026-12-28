@@ -13,6 +13,7 @@ struct HomeListIntent {
     let originClause: HomeOriginClause
 
     let assignedTarget: UUID?
+    let invalidAssignment: Bool
 
     init(_ question: String, devices: [(id: UUID, name: String)] = []) {
         let parsed = HomeWorkspaceLanguage.subject(HomeReplyHistory.afterTopicBoundary(question) ?? question)
@@ -29,9 +30,17 @@ struct HomeListIntent {
             }
         }
         if !parsed.ambiguous { raw = Self.scopedBody(raw) }
-        let joint = !devices.isEmpty && parsed.label != nil ? HomeOriginClause.joint(raw, devices: devices) : nil
-        originClause = joint?.0 ?? HomeOriginClause(raw, aliases: devices.map(\.name))
-        assignedTarget = joint?.1
+        let assignment = devices.isEmpty ? nil : HomeOriginClause.assignment(raw, devices: devices)
+        switch assignment {
+        case let .resolved(source, id):
+            originClause = source
+            assignedTarget = id
+            invalidAssignment = false
+        default:
+            originClause = HomeOriginClause(raw, aliases: devices.map(\.name))
+            assignedTarget = nil
+            invalidAssignment = assignment != nil
+        }
         raw = originClause.predicate
         // The responder is not the task's originating device. Keep a
         // separate device qualifier if the sentence contains both.
@@ -416,6 +425,7 @@ extension ServerState {
         }
         result.recent = result.recent || source.recent
         result.deviceRole = .origin
+        result.assignedTarget = source.assignedTarget
         result.participant = source.participant
         result.countOnly = source.countOnly && !source.replyCheck
         result.replyCheck = source.replyCheck

@@ -81,36 +81,59 @@ struct HomeOriginClause {
 }
 
 extension HomeOriginClause {
-    /// Parse an explicit assignment independently of the sender. Only
-    /// remove the target phrase if both complete aliases are present, and
-    /// every other qualifier is still accounted for by the original query.
-    static func joint(_ text: String, devices: [(id: UUID, name: String)]) -> (Self, UUID)? {
-        let markers = text.matches(of: /\b(?:targeted at|assigned to run on|targeting|target device(?: is| was)?)\s+|(?:目标设备|指定设备)\s*(?:为|是)?\s*/)
-        guard markers.count == 1, let marker = markers.first else { return nil }
+    /// Assignment is a second condition on a request, not a different
+    /// candidate set. Separate its governed noun before interpreting
+    /// status or scope. An unresolved assignment cannot fall back to a
+    /// successful match on just the initiating device.
+    enum Assignment {
+        case invalid
+        case resolved(HomeOriginClause, UUID)
+    }
+
+    static func assignment(_ text: String, devices: [(id: UUID, name: String)]) -> Assignment? {
+        let prefix = /\b(?:targeted at|assigned to(?: run on)?|targeting|target device(?: is| was)?|to run on|sent to)\s+(?:the\s+)?|(?:目标(?:设备|端)?(?:为|是)|目标设备|指定设备|分配给|指定|交给)\s*(?:为|是)?\s*/
+        let location = /在\s*(?=[^，。！？、；,;]{1,64}?\s*上?(?:执行|运行))/
+        let marks = text.matches(of: prefix) + text.matches(of: location)
+        guard !marks.isEmpty else { return nil }
+        guard marks.count == 1, let marker = marks.first else { return .invalid }
         let tail = text[marker.range.upperBound...]
-        let hits = devices.filter { device in
+        let isLocation = marker.output.first == "在"
+        // Do not interpret “currently running” or a writing request as a
+        // device. An actual target must be a complete authorized alias.
+        let hits = devices.compactMap { device -> (UUID, String.Index)? in
             let name = device.name.lowercased()
-            guard !name.isEmpty, tail.hasPrefix(name) else { return false }
-            let rest = tail.dropFirst(name.count).trimmingCharacters(in: .whitespaces)
-            return rest.isEmpty || rest.contains(/^(?:[,;，、；的]|(?:from|submitted|started|created|launched)\b)/)
+            guard !name.isEmpty, tail.hasPrefix(name) else { return nil }
+            var end = tail.index(tail.startIndex, offsetBy: name.count)
+            let predicate = tail[end...].prefixMatch(of: /^\s*上?(?:执行|运行)/)
+            if isLocation && predicate == nil { return nil }
+            if let predicate { end = predicate.range.upperBound }
+            let remaining = tail[end...].trimmingCharacters(in: .whitespaces)
+            guard remaining.isEmpty ||
+                remaining.contains(/^(?:[,;，、；的吗呢]|并|且|和|由|从|(?:from|submitted|started|created|launched|and|that|which|but|are|were|is|was)\b)/) else { return nil }
+            return (device.id, end)
         }
-        guard hits.count == 1, let target = hits.first else { return nil }
-        let end = tail.index(tail.startIndex, offsetBy: target.name.lowercased().count)
+        let hasOrigin = text.contains(/\b(?:from|submitted|started|launched|originated|originating)\b|发起|提交|来自/)
+        guard hits.count == 1, let (id, end) = hits.first else { return hasOrigin ? .invalid : nil }
         let remainder = text.replacingCharacters(in: marker.range.lowerBound..<end, with: " ")
         let source = Self(remainder, aliases: devices.map(\.name))
-        guard let name = source.name, !source.blocked else { return nil }
-        let origins = devices.filter { HomeOverviewQuery.key($0.name) == name }
-        guard origins.count == 1, let sender = origins.first else { return nil }
-        let residual = remainder.replacingOccurrences(of: sender.name.lowercased(), with: " ")
-            .replacing(/^(?:check\s+|核对|查一下)/, with: " ")
-        guard HomeListIntent.containsOnlyPredicates(residual) else { return nil }
-        return (source, target.id)
+        guard !source.blocked, !remainder.contains(/\b(?:not|nor|neither|either|or|excluding|except)\b|不含|排除|不(?:是|要|由)|并非|(?:或|还是)/) else { return .invalid }
+        var predicate = remainder
+        if let name = source.name {
+            let origins = devices.filter { HomeOverviewQuery.key($0.name) == name }
+            guard origins.count == 1, let sender = origins.first,
+                  let range = remainder.range(of: sender.name.lowercased(), options: .literal) else { return .invalid }
+            predicate.replaceSubrange(range, with: " ")
+        } else if hasOrigin { return .invalid }
+        predicate = predicate.replacing(/^(?:check\s+|核对|查一下|查看)/, with: " ")
+            .replacing(/并且|且/, with: " ")
+        guard HomeListIntent.containsOnlyPredicates(predicate) else { return .invalid }
+        return .resolved(source, id)
     }
 }
 
 extension ServerState {
     func homeTurn(_ text: String, initial: Bool) -> HomeTurnIntent {
-        guard text.lowercased().contains(/\b(?:from|start(?:ed)?|launch(?:ed)?|submit(?:ted)?|initiate(?:d)?|created|sent|originating)\b|来自|发起|提交|发出|创建/) else {
+        guard text.lowercased().contains(/\b(?:from|start(?:ed)?|launch(?:ed)?|submit(?:ted)?|initiate(?:d)?|created|sent|originating|assigned|target(?:ed|ing)?|to run on)\b|来自|发起|提交|发出|创建|目标|指定|执行|运行|分配给|交给/) else {
             return HomeTurnIntent(text, initial: initial)
         }
         let paired = app.devices.compactMap { row -> (id: UUID, name: String)? in

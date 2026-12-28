@@ -46,6 +46,26 @@ struct HomeWorkspaceLanguage {
                 body.append(character)
             }
         }
+        // A concrete noun phrase can designate the title without
+        // quotation marks. Bind only a delimited phrase, not leftover
+        // constraints from an inventory question. The regular authorized
+        // search still has to verify the complete title.
+        if start == nil, label == nil {
+            let text = body.lowercased()
+            if let phrase = text.firstMatch(of: /\bthe\s+([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+){0,5}?)\s+(?:task|job)\b/),
+               text[phrase.range.upperBound...].contains(/^\s*(?:$|[,.?!;]|(?:for|from|on|to|with|itself|assigned|targeted|submitted|is|has|was|still)\b)/),
+               !text.contains(/\b(?:means?|translate|define|explain the (?:term|word))\b/) {
+                let noun = String(phrase.1)
+                let language = Self(noun)
+                if !language.workspace, language.states.isEmpty, !language.replyPredicate, !language.refersToList,
+                   !language.negatesStatus, !language.unsupportedFilter,
+                   language.words.isDisjoint(with: ["another", "next", "previous", "current", "latter", "former", "other", "same", "assigned", "original"]),
+                   !HomeListIntent.containsOnlyPredicates(noun),
+                   HomeOverviewQuery.ordinals(in: noun, comparing: false)?.isEmpty == true {
+                    return (text.replacingCharacters(in: phrase.1.startIndex..<phrase.1.endIndex, with: " "), noun, false)
+                }
+            }
+        }
         return (body, label, start != nil)
     }
 

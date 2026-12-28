@@ -41,12 +41,17 @@ struct HomeOverviewQuery {
     init(_ question: String, initial: Bool = false, parsed: HomeListIntent? = nil) {
         let intent = parsed ?? HomeListIntent(question)
         let subject = intent.subject
+        if intent.invalidAssignment {
+            conflictingDeviceRoles = true
+            focus = .choose
+            return
+        }
         if intent.originClause.blocked { focus = .choose; return }
         if let name = subject.label {
             terms = [name]
             exact = true
         }
-        if initial, !exact, !subject.ambiguous, let base = intent.language.initialInventory {
+        if initial, intent.assignedTarget == nil, !exact, !subject.ambiguous, let base = intent.language.initialInventory {
             let selection = Self(base)
             if selection.focus == .progress && selection.statuses == intent.language.states && selection.terms.isEmpty {
                 self = selection
@@ -202,7 +207,8 @@ struct HomeOverviewQuery {
         }
         let here = intent.localDevice
         let host = has("主机", "workspace host", "the host")
-        if allSources { deviceRole = nil }
+        if assignedTarget != nil { deviceRole = intent.originClause.name == nil ? .target : .origin }
+        else if allSources { deviceRole = nil }
         else if origin { deviceRole = .origin }
         else if target { deviceRole = .target }
         else if host || execution { deviceRole = .execution }
@@ -295,7 +301,7 @@ struct HomeOverviewQuery {
             focus = .general
             return
         }
-        if exact && (deviceRole == nil || participant != nil) { return }
+        if assignedTarget != nil || exact && (deviceRole == nil || participant != nil) { return }
         var rest = initialPage ? selection : (intent.combinesDevices ? intent.withoutDeviceQuantifier : text)
         if replyCheck && !initialPage {
             let subject = language.replyPopulation
@@ -406,6 +412,7 @@ struct HomeOverviewQuery {
     /// Names are hints only. Resolve them to exactly one authorized device,
     /// then compare IDs even when a second device has the same display label.
     func resolveDevice(in state: ServerState, caller: UUID) -> UUID? {
+        if deviceRole == .target, let assignedTarget { return assignedTarget }
         switch participant {
         case .caller: return caller
         case .host: return state.devices?.host
@@ -528,7 +535,7 @@ extension ServerState {
         }
         if turn.operation == .explanation { return .init(.general) }
         if intent.originClause.blocked || query.conflictingDeviceRoles ||
-            (intent.assignedTarget != nil && query.deviceRole != .origin) { return .init(.choose) }
+            (intent.assignedTarget != nil && query.deviceRole != (intent.originClause.name == nil ? .target : .origin)) { return .init(.choose) }
         let bound = conversation.itemVersion
         if turn.writing == .none, query.focus == .general, !HomeReplyHistory.freshTopic(question),
            bound != nil || conversation.turns.last?.tasks?.isEmpty == false ||
