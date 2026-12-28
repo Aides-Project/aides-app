@@ -818,3 +818,71 @@ extension BindingAuditTests {
         #expect((await f.service.store.snapshot()).agentReceipts(claim.run.id).isEmpty)
     }
 }
+
+extension BindingAuditTests {
+    @Test(arguments: [
+        ("Use only this message.", false),
+        ("只按本条消息回答。", false),
+        ("Read Birch desk instead.", false),
+        ("只查 Birch desk。", false),
+        ("Keep the answer short.", true),
+        ("翻译这句话：“只按本条消息回答。”", true)
+    ])
+    func recheckReadAfterPeerUpdate(_ message: String, _ keep: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, claim) = try await prepare(f, "Find the record titled Wild Fern in Cedar desk.", titles: true)
+        let store = f.service.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        var turn = seed
+        _ = try turn.prepareLookup(model: f.model)
+        let list = try #require(turn.offers.first { $0.op == "read_operation" })
+        _ = try await turn.evaluate(#"{"requests":[{"op":"read_operation","handle":"\#(list.handle)","input":{"limit":2,"filter":{"title":"Wild Fern"}}}]}"#, latest: latest)
+        let proof = try turn.evidence()
+        let fitted = try turn.plan(.reply, model: f.model)
+        try #require(try fitted.input.reviewableText().contains("record-loans-2"))
+        let original = try #require(fitted.fittedReads)
+        try await f.sendFollowUp(to: claim, mode: .steer, message)
+        let update = try turn.syncSteering(in: await latest())
+        try #require(!update.entries.isEmpty)
+        if keep {
+            try original.validate(update)
+        } else {
+            #expect(throws: ApprovalExpired.self) { try original.validate(update) }
+        }
+        var recovered = seed
+        try await recovered.restore(proof, latest: latest)
+        for var candidate in [turn, recovered] {
+            let reply = try candidate.plan(.reply, model: f.model)
+            let visible = try reply.input.reviewableText().contains("record-loans-2")
+            #expect(visible == keep)
+            if !keep {
+                #expect(reply.fittedReads?.results.isEmpty != false)
+            }
+        }
+        #expect((await latest()).agentReceipts(claim.run.id).count == 1)
+    }
+
+    @Test(arguments: [
+        "Check record ID: record-loans-3 in Cedar desk.",
+        "在 Cedar desk 里只查编号：record-loans-3。",
+        "Check the first two records in Cedar desk sorted by ID descending.",
+        "Show the first two records in Cedar desk by descending ID, with title Wild Fern.",
+        "Show the first two records in Cedar desk by descending ID, record ID: record-loans-2."
+    ])
+    func unsupportedRecordSelectorsDoNotBecomeBroadReads(_ text: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, claim) = try await prepare(f, text, titles: true, selectors: true)
+        var turn = seed
+        _ = try turn.prepareLookup(model: f.model)
+        if let offer = turn.offers.first(where: { $0.op == "read_operation" }) {
+            let request = #"{"requests":[{"op":"read_operation","handle":"\#(offer.handle)","input":{"limit":2}}]}"#
+            let store = f.service.store
+            await #expect(throws: LookupFailure.self) {
+                try await turn.evaluate(request, latest: { await store.snapshot() })
+            }
+        }
+        #expect((await f.service.store.snapshot()).agentReceipts(claim.run.id).isEmpty)
+    }
+}
