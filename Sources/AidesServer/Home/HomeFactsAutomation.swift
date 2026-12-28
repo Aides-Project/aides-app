@@ -5,8 +5,13 @@ struct HomeRuleSource {
     let id: UUID
     let binding: ComponentBinding
     let version: Int
-    let name: String?
+    fileprivate let searchableName: String?
     let connection: UUID?
+
+    var name: String? {
+        guard let line = searchableName else { return nil }
+        return line.count <= 48 ? line : String(line.prefix(47)) + "…"
+    }
 
     /// Rule names are management labels visible in the paired account
     /// directory. Classify before shortening. Never use a label as evidence,
@@ -15,8 +20,7 @@ struct HomeRuleSource {
         guard let text, text.utf8.count <= 512, ModelContent.classify(text) == .ordinary,
               text.range(of: #"[\p{C}@/\\]"#, options: .regularExpression) == nil else { return nil }
         let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard !line.isEmpty else { return nil }
-        return line.count <= 48 ? line : String(line.prefix(47)) + "…"
+        return line.isEmpty ? nil : line
     }
 
     init?(_ id: UUID, raw: CJ, in state: ServerState, now: Date) {
@@ -42,14 +46,22 @@ struct HomeRuleSource {
         self.id = id
         self.binding = binding
         self.version = version
-        self.name = Self.label(raw["name"]?.stringValue)
+        self.searchableName = Self.label(raw["name"]?.stringValue)
         // Mixed connectors can also have independent local operations.
         self.connection = descriptor["connection"] == nil ? nil : settings["connection"]?.uuid
     }
 
     var pin: String {
-        "\(id)/\(version)/\(binding.id)/\(binding.version)/\(binding.generation?.uuidString ?? "")/\(name ?? "")"
+        "\(id)/\(version)/\(binding.id)/\(binding.version)/\(binding.generation?.uuidString ?? "")/\(searchableName ?? "")"
     }
+}
+
+/// A transient, per-question result. The UI can explain a match outside its
+/// six examples without putting the list into Home storage or model evidence.
+struct HomeConnectionMatch: Sendable {
+    let count: Int
+    let name: String?
+    let crossArea: Bool
 }
 
 extension ServerState {
@@ -76,13 +88,55 @@ extension ServerState {
     }
 
     func homeAutomationFacts(now: Date) -> [HomeCandidate] {
-        var grouped: [UUID: [HomeRuleSource]] = [:]
         var result: [HomeCandidate] = []
+        visitHomeAutomations(now: now) { item, _, _ in result.append(item) }
+        return result
+    }
+
+    /// Rebuild only the requested groups, in a single pass over the rules.
+    /// A stale item cannot authorize a name, even if its six examples are
+    /// unchanged. Each predicate sees exactly one complete, approved label.
+    func homeConnectionMatches(_ items: [HomeAgentItem], for device: UUID, now: Date,
+                               matching: (String) -> Bool) -> [String: HomeConnectionMatch] {
+        guard let workspaceID, let ledger = homeAgent, ledger.workspace == workspaceID,
+              ledger.active(now), !ledger.settings.muted.contains(.connection),
+              (try? requirePairedDevice(device)) != nil else { return [:] }
+        var requested = [UUID: HomeAgentItem]()
+        for item in items where item.kind == .connection {
+            if let connection = item.connectionID { requested[connection] = item }
+        }
+        guard !requested.isEmpty else { return [:] }
+
+        var results = [String: HomeConnectionMatch]()
+        visitHomeAutomations(now: now, connections: Set(requested.keys)) { source, rules, crossArea in
+            guard let key = source.connectionID, let item = requested[key],
+                  item.id == Host.digest(workspaceID.uuidString + "/" + source.id),
+                  item.version == Host.digest(item.id + "/" + source.version) else { return }
+            var current = source
+            current.version = item.version
+            guard ledger.visible(current, now: now) else { return }
+            var count = 0
+            var name: String?
+            for rule in rules {
+                guard let label = rule.searchableName, matching(label) else { continue }
+                count += 1
+                if name == nil { name = HomeOverviewTask.label(rule.name) }
+            }
+            results[item.version] = HomeConnectionMatch(count: count, name: name, crossArea: crossArea)
+        }
+        return results
+    }
+
+    private func visitHomeAutomations(now: Date, connections: Set<UUID>? = nil,
+                                      _ visit: (HomeCandidate, [HomeRuleSource], Bool) -> Void) {
+        var grouped: [UUID: [HomeRuleSource]] = [:]
         for (id, raw) in components.rules {
             guard raw["trigger"] != .string("record"), raw["current"] == nil,
                   let status = raw["status"]?.stringValue else { continue }
             if status == "interrupted" || (status == "failed" && raw["network"] != .bool(true)) {
-                if let item = homeFailedAutomation(id, raw: raw, now: now) { result.append(item) }
+                if connections == nil, let item = homeFailedAutomation(id, raw: raw, now: now) {
+                    visit(item, [], false)
+                }
                 continue
             }
             // Most rules are healthy. Check the committed link state and
@@ -90,6 +144,7 @@ extension ServerState {
             guard raw["enabled"] == .bool(true), ["ready", "completed", "queued", "failed"].contains(status),
                   let budget = raw["budget"]?.intValue, let spent = raw["spent"]?.intValue, spent < budget,
                   let binding = raw["binding"]?.uuid, let key = components.settings[binding]?["connection"]?.uuid,
+                  connections?.contains(key) != false,
                   let link = accounts.links[key], !link.paused, link.cleanup == nil,
                   let row = components.connections[key], row["id"]?.uuid == key, row["workspace"]?.uuid == workspaceID
             else { continue }
@@ -111,11 +166,11 @@ extension ServerState {
             ] : []
             let pins = [link.generation.uuidString] + ordered.map(\.pin)
             guard let version = try? TaskBasis.fingerprint(pins) else { continue }
-            result.append(HomeCandidate(id: "connection/\(connection)", version: version, kind: .connection,
-                                        connectionID: connection, count: ordered.count, evidence: evidence,
-                                        sourceNames: Array(ordered.compactMap(\.name).prefix(6))))
+            let item = HomeCandidate(id: "connection/\(connection)", version: version, kind: .connection,
+                                     connectionID: connection, count: ordered.count, evidence: evidence,
+                                     sourceNames: Array(ordered.lazy.compactMap(\.name).prefix(6)))
+            visit(item, ordered, areas > 1)
         }
-        return result
     }
 
     /// Interrupted operations have no verified outcome. Never announce that
