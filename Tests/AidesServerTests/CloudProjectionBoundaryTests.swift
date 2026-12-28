@@ -228,3 +228,67 @@ struct CloudProjectionBoundaryTests {
         #expect(try gateway.trace(task, device: f.owner, in: renamed).sources.allSatisfy { $0.location.workspaceSource == nil })
     }
 }
+
+extension CloudProjectionBoundaryTests {
+    @Test(arguments: ["isolated", "generated", "fallback", "revoked"])
+    func automaticTitleUsesOnlyAnApprovedOpeningAndRechecksTheReceipt(_ mode: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let store = f.service.store
+        let opening = "Draft an invitation HZ54."
+        try await store.update { state in
+            state.app.chats = [Chat(title: "New Chat", role: .task, projectID: f.project.id,
+                                    areaID: f.chat.areaID, id: f.chat.id, awaitsAutomaticTitle: true)]
+            state.revise()
+        }
+        let route = try await switchToCloud(f)
+        let initial = await store.snapshot()
+        var choice = TurnSelection(revision: try #require(initial.contextRevision))
+        choice.modelID = route.modelID
+        choice.connectionID = route.connectionID
+        choice.credentialRevision = route.credentialRevision
+        choice.preferenceRevision = initial.app.settings.preferenceRevision
+        choice.messageOnly = true
+        let input = NewMessage(text: opening + "\nSecond line VB82.", modelID: route.modelID, approveCloud: true,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil, selection: mode == "isolated" ? choice : nil, expectedRoute: route)
+        _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
+        let claim = try #require(try await store.claimQueuedReply())
+        let count = Mutex(0)
+        let client = ModelClient(exchange: { request in
+            let wire = String(decoding: try #require(request.httpBody), as: UTF8.self)
+            let step = count.withLock { $0 += 1; return $0 }
+            #expect(wire.contains("HZ54") && !wire.contains("isolated-provider-key"))
+            #expect(wire.contains("Write a short, specific title") == (step == 2))
+            if mode == "revoked", step == 2 {
+                try await store.update { state in
+                    try state.editMemory(.init(state.contextRevision ?? 0, .exclude(claim.origin, true)), device: f.owner)
+                }
+            }
+            let result = step == 1 ? "Draft RG12." : (mode == "generated" ? "Welcome" : "---")
+            let json: [String: Any] = ["status":"completed", "output":[["type":"message","role":"assistant",
+                "content":[["type":"output_text","text":result]]]], "usage":["input_tokens":20,"output_tokens":1]]
+            return HTTPPayload(statusCode: 200, body: try JSONSerialization.data(withJSONObject: json))
+        }, exchangeLines: { _,_ in throw ModelExecutionError.unavailable })
+        let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
+                                   localModels: f.service.localModels, client: client)
+        let registry = ComponentRegistry(workspace: f.service.host.directory)
+        let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(), registry: registry)
+        try #require(await runtime.run() == .completed)
+        let titles = ReplyFollowUp(gateway: gateway, registry: registry)
+        await titles.schedule(claim)
+        if mode != "isolated" {
+            for _ in 0..<200 {
+                let state = await store.snapshot()
+                if state.context.calls.values.contains(where: { $0.purpose == .title && $0.receivedAt != nil }) { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        await titles.stop()
+        let end = await store.snapshot()
+        let expected = mode == "generated" ? "Welcome" : (mode == "fallback" ? opening : "New Chat")
+        #expect(end.app.chats[0].title == expected)
+        #expect(count.withLock { $0 } == (mode == "isolated" ? 1 : 2))
+        #expect(end.context.calls.values.filter { $0.receivedAt != nil }.count == count.withLock { $0 })
+    }
+}
