@@ -34,7 +34,8 @@ struct ChatModelPickerTests {
     @Test func chatGPTListsAnEstimatedAllowanceOnlyWhenKnown() throws {
         var state = AppState()
         let id = CloudPreviewData.save(.chatGPTSubscription, to: &state)
-        try #require(state.enableCloudConnection(id))
+        let enabled = state.enableCloudConnection(id)
+        try #require(enabled)
         let index = try #require(state.models.firstIndex { $0.connectionID == id })
         state.models[index].contextLength = nil
         let model = state.models[index].id
