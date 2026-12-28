@@ -168,9 +168,17 @@ struct LookupIntent {
             unsplitNames.formUnion(mentions.unsplit)
             excluded.formUnion(mentions.excluded)
             suspended = suspended || mentions.ambiguous
-            if (documents || !filenames.isEmpty), mentions.excluded.isEmpty,
-               has(head,#"(?:等我(?:批准|确认|同意)|(?:先|暂时)?(?:不要|别|勿)(?:再)?(?:打开|开|读|查|使?用)它?了?$|\b(?:do not|don['’]t|never)\s+(?:open|read|check|access|use)(?: (?:it|them|that|yet|now))*[. ]*$|\b(?:after|until|once) (?:i|we) (?:approve|confirm)\b)"#) {
-                suspended = true
+            if documents || !filenames.isEmpty {
+                // A retraction targets the pending request even when it does
+                // not repeat a filename. A refusal with a different literal
+                // object remains local to that object.
+                if head.contains(/^(?:我|请)?(?:撤[销回]|取消)(?:刚才|上面|前面|这[次个]|该|本次|上述)?的?(?:请求|查阅|读取|操作|指令)?[. ]*$/) ||
+                   head.contains(/^(?:(?:i|please) )?(?:(?:cancel|withdraw|retract)(?: (?:that|this|the|my|it)(?: (?:previous|last))?(?: (?:request|instruction|read))?)?|never mind|hold off)[. ]*$/) {
+                    suspended = true
+                } else if mentions.excluded.isEmpty,
+                          has(head,#"(?:等我(?:批准|确认|同意)|(?:先|暂时)?(?:不要|别|勿)(?:再)?(?:打开|开|读取?|查[阅看]?|使?用)(?:它|了?$)|\b(?:do not|don['’]t|never)\s+(?:open|read|check|access|use)(?: (?:it|them)\b|(?: (?:that|yet|now))*[. ]*$)|\b(?:after|until|once) (?:i|we) (?:approve|confirm)\b)"#) {
+                    suspended = true
+                }
             }
         }
         suspended = suspended || replacing
