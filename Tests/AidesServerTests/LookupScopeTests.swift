@@ -193,6 +193,12 @@ struct LookupScopeTests {
                      "Check Standard.md and ‘winter/Standard.md’.",
                      "Read the following files: ‘winter/Standard.md’ and ‘Standard.md’.",
                      "Read draft Standard.md.", "Read archive/Standard.md and Standard.md.",
+                     "“打开 Broken.md”和“查阅 Standard.md”是例子。",
+                     "“打开 Broken.md”和“查阅 Standard.md”只执行后一个，等我确认。",
+                     "“打开 Broken.md”和“查阅 Standard.md 和其他文件”。只执行后者。",
+                     "Translate ‘Read Broken.md’ and ‘Read Standard.md’. Execute only the second one.",
+                     "‘Read Broken.md’ and ‘Delete Standard.md’. Execute only the second one.",
+                     "‘Read Broken.md’ and ‘Read Standard.md’. Do not execute either.",
                      "Open Missing.md in this workspace.","Read Standard.md and Missing.md.",
                      "先打开 Standard.md，先别开，等我确认。","Read Standard.md. Actually, don't read it yet.",
                      "Open Standard.md after I approve.","Check Standard.md. Correction: I mean Missing.md only.",
@@ -314,6 +320,8 @@ struct LookupScopeTests {
     }
 
     @Test(arguments:["Only check Standard.md.", "Only check Standard.md for me.",
+                     "“打开 Broken.md”和“查阅 Standard.md”，请只执行后一个。",
+                     "‘Read Standard.md’ and ‘Read Broken.md’. Execute only the first one.",
                      "Please open these files only: Standard.md.", "Read the following files only: Standard.md.",
                      "只查看以下文件：Standard.md。", "仅查看这些文档：Standard.md。",
                      "Do not read archive/Broken.md. Open Standard.md.",
