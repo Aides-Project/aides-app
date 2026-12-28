@@ -725,7 +725,7 @@ struct ChatView: View {
             if current, let source = edit.homeTask {
                 let name = chatTitle(chat)
                 let device = workspace.deviceLabel(source.origin)
-                Text(L10n.text("Running in “\(name)” · Submitted from \(device)"))
+                Text(L10n.text("The task submitted from \(device) is running in “\(name)”."))
             } else if !sendingFollowUp && workspace.pendingFollowUps[chat.id] == nil {
                 Text(workspace.home.isRechecking ? L10n.text("Checking the workspace…") :
                         L10n.text("This task changed or is unavailable. Check it again in Home."))

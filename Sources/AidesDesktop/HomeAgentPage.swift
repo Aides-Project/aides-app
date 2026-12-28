@@ -606,7 +606,7 @@ struct HomeAgentPage: View {
             if !singleRow {
                 HStack(spacing: 10) {
                     Label {
-                        Text(snapshot.modelAvailable ? local : L10n.text("No model · Workspace status only"))
+                        Text(snapshot.modelAvailable ? local : L10n.text("Without a model, Home can only check workspace status."))
                             .fixedSize(horizontal: false, vertical: true)
                     } icon: { Image(systemName: "desktopcomputer") }
                     .desktopUIFont(.callout)
