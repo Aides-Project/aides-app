@@ -59,7 +59,7 @@ struct HomeWorkspaceLanguage {
     }
 
     var refersToList: Bool {
-        mentions("these tasks", "those tasks", "of those", "of these", "this list", "that list", "the list above",
+        mentions("these tasks", "those tasks", "of those", "of these", "of them", "this list", "that list", "the list above",
                  "these items", "those items", "above tasks", "above items", "these results", "those results",
                  "这个清单", "整个清单", "原清单", "刚才那份", "这批", "这些", "那些", "刚才的清单", "上一份", "那一批", "这一组", "它们", "前面那些", "这份清单", "这个列表", "上述", "上面的", "刚列出", "刚才列")
     }

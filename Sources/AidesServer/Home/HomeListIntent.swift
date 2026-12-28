@@ -9,7 +9,8 @@ struct HomeListIntent {
 
     init(_ question: String) {
         let parsed = HomeWorkspaceLanguage.subject(question)
-        language = HomeWorkspaceLanguage(parsed.body.lowercased())
+        let raw = parsed.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        language = HomeWorkspaceLanguage(parsed.label == nil ? HomeWorkspaceLanguage.selection(raw) : raw)
         quoted = parsed.label != nil
     }
 
@@ -95,8 +96,9 @@ struct HomeListIntent {
     }
 
     var singleReference: Bool {
-        language.refersToObject || asksAboutStart || has("this item", "this entry", "that one", "for it", "for this one",
-            "about it", "for that one", "它开始", "它已经", "这项", "那项", "这一件", "那一条", "该项", "为它", "给它", "围绕它")
+        language.refersToObject || asksAboutStart ||
+            language.text.range(of: #"\b(?:this (?:item|entry)|that one|(?:for|about) it|for (?:this|that) one)\b"#,
+                                options: .regularExpression) != nil || has("它开始", "它已经", "这项", "那项", "这一件", "那一条", "该项", "为它", "给它", "围绕它")
     }
 
     var independentScenario: Bool {

@@ -40,10 +40,10 @@ struct HomeOverviewQuery {
             terms = [name]
             exact = true
         }
-        let text = subject.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        let intent = HomeListIntent(question)
+        let text = intent.language.text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         func has(_ phrases: String...) -> Bool { phrases.contains { text.contains($0) } }
         let language = HomeWorkspaceLanguage(text)
-        let intent = HomeListIntent(question)
         let writing = HomeWriting(question: text) == .compose
         let draftFollowUp = has("about it", "about them", "for this one", "针对这", "关于这") ||
             (writing && has("these", "those", "them", "the list", "above", "这些", "这几", "它们", "上述", "以上", "这份列表"))
@@ -108,7 +108,7 @@ struct HomeOverviewQuery {
             focus = .detail
             return
         }
-        if !exact && language.asksForTotal {
+        if !exact && (language.asksForTotal || (countOnly && language.refersToList)) {
             countOnly = true
             requiresList = true
             focus = .detail
@@ -237,16 +237,16 @@ struct HomeOverviewQuery {
                 rest = rest.replacingOccurrences(of: phrase, with: " ")
             }
         }
-        if text.hasPrefix("check ") { rest.removeFirst(6) }
+        if rest.hasPrefix("check ") { rest.removeFirst(6) }
         if here { rest = rest.replacingOccurrences(of: "this mac", with: " ") }
         if host { rest = rest.replacingOccurrences(of: "host", with: " ") }
         if rest.contains(where: { !$0.isASCII }) {
             for phrase in Self.chineseGrammar { rest = rest.replacingOccurrences(of: phrase, with: " ") }
         }
-        if inclusive && language.workspace, let label = rest.range(
-            of: #"(?:\b(?:even|including|included|whether|regardless)\b|\band (?:indicate|mark|say which|show which|tell me which)\b)"#,
-            options: .regularExpression), HomeWorkspaceLanguage(String(rest[..<label.lowerBound])).workspace {
-            rest = String(rest[..<label.lowerBound])
+        if inclusive && language.workspace {
+            // Keep any project, name or device constraint in the tail.
+            rest = rest.replacingOccurrences(of: #"\band (?:indicate|mark|say which|show which|tell me which)\b"#,
+                                              with: " ", options: .regularExpression)
         }
         let wordsLeft = rest.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter {
             !Self.grammar.contains($0) && !HomeWorkspaceLanguage.scopeTokens.contains($0) && !(writing && ["draft", "write", "compose", "summary", "report", "update", "on", "help"].contains($0))
@@ -468,6 +468,10 @@ extension ServerState {
                   let cursor = prior.overviewCursor, let scope = prior.overviewScope,
                   conversation.turns.indices.contains(cursor.search), cursor.shown >= 0 else { return .init(.choose) }
             guard let search = originalHomeSearch(cursor, in: conversation, device: device) else { return .init(.choose) }
+            if whole && requestedCount {
+                let predicate = intent.language.states
+                if !predicate.isEmpty && predicate != search.statuses { return .init(.choose) }
+            }
             addedFilter = cursor.originFilter
             previous = scope
             query = search
