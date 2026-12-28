@@ -81,6 +81,10 @@ extension HomeOverviewPage {
         if let replyCount, let total = totalMatches, total > 0 {
             let missing = total - replyCount
             if missing == 0 {
+                if total == 1 {
+                    return [zh ? "提问时能核实的这项任务已生成回复。请到原任务核对外部操作回执。" :
+                        "The one verified task had a reply at query time. Check the original receipt for any external action."]
+                }
                 return [zh ? "提问时可核实的 \(total) 项任务都已生成回复。外部操作是否完成，请查看原任务回执。" :
                     "At query time, all \(total) verified tasks had replies. Check the original receipts for external actions."]
             }

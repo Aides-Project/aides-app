@@ -159,6 +159,7 @@ struct HomeOverviewScopeTests {
             #expect(mine.page.focus == .review && mine.page.replyCount == nil && mine.writing == .none, "\(text)")
         }
         for text in ["Are any jobs waiting for you to write back?", "Which are awaiting an assistant reply?",
+                     "Are we waiting for any answers?", "Which ones are awaiting the assistant’s reply?", "哪些还在等你回答？",
                      "哪些还在等我的助手回复？", "Do all the tasks I submitted have replies?",
                      "Have all tasks submitted across both devices received answers?", "我发起的全部任务都收到回答了吗？"] {
             let result = try plan(text, in: state, by: f.owner, id: id)
@@ -305,7 +306,7 @@ struct HomeOverviewScopeTests {
         let assistant = try plan("Which are still waiting for an assistant response?", in: state, by: f.owner, id: id)
         #expect(assistant.page.totalMatches == 10 && assistant.page.replyCount == 0)
         try assistant.save(assistant.answer(interpretation: nil).text, in: &state, now: .now)
-        for text in ["只列例外。", "Show me only the exceptions."] {
+        for text in ["只列例外。", "Show me only the exceptions.", "Show only those without one."] {
             let answer = try plan(text, in: state, by: f.owner, id: id)
             #expect(answer.page.totalMatches == 10 && answer.page.replyCount == 0 && !answer.supportsGeneration)
         }

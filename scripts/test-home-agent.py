@@ -185,7 +185,7 @@ def exercise(server, installed=None, answers=False, history=None):
     mine = ask_same("Are any jobs waiting for me to respond?")
     require("0 matching items waiting for your input" in mine["answer"], "Wrong user review count")
     theirs = ask_same("Are any jobs waiting for you to respond?")
-    require("all 1 verified tasks had replies" in theirs["answer"] and not theirs.get("tasks"),
+    require("one verified task had a reply" in theirs["answer"] and not theirs.get("tasks"),
             "An assistant reply was mistaken for a request for user input")
     proof = ask_same("Can a reply prove an external action was completed?")
     require("does not prove execution" in proof["answer"] and not proof.get("tasks"),
@@ -193,7 +193,7 @@ def exercise(server, installed=None, answers=False, history=None):
     server.stop()
     server.start()
     gaps = ask_same("Only the exceptions")
-    require("all 1 verified tasks had replies" in gaps["answer"] and not gaps.get("tasks"),
+    require("one verified task had a reply" in gaps["answer"] and not gaps.get("tasks"),
             "Lost the coverage scope or fabricated an exception on restart")
     require(not b.request("GET", "/home")["conversations"], "Coverage answers crossed devices")
     print("PASS paired Home distinguishes waiting roles, replies and execution, with restart and no model")

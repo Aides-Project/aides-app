@@ -17,7 +17,7 @@ struct HomeListIntent {
         // separate device qualifier if the sentence contains both.
         if parsed.label == nil && HomeWorkspaceLanguage(raw).replyPredicate {
             raw = HomeReplyPopulation.normalizingInitiator(in: raw)
-            let author = #"\bfrom (?:(?:the |an? |my )?assistant|you|aides)\b"#
+            let author = #"\bfrom (?:(?:the |an? |my )?assistant|you)\b"#
             let remainder = raw.replacingOccurrences(of: author, with: " ", options: .regularExpression)
             raw = HomeWorkspaceLanguage(remainder).replyPredicate ? remainder :
                 raw.replacingOccurrences(of: author, with: "assistant", options: .regularExpression)
@@ -298,8 +298,10 @@ extension HomeListIntent {
     /// A generic quantifier by itself cannot turn another subject
     /// (e.g. projects or customers) into the previous task list.
     var unresolvedPopulation: Bool {
-        guard language.checksReplies, !language.waitingForReply else { return false }
-        let predicate = language.replyPopulation.text
+        guard language.checksReplies, !language.waitingForReply, !language.exceptionsOnly else { return false }
+        // A quantifier cannot acquire a noun from the next sentence.
+        // Requests to explain an external receipt have their own subject.
+        let predicate = HomeWorkspaceLanguage(firstClause).replyPopulation.text
         let tokens = predicate.split { !$0.isLetter && !$0.isNumber }.map(String.init)
         let known = HomeOverviewQuery.grammar.union(HomeWorkspaceLanguage.scopeTokens).union([
             "entries", "entry", "set", "group", "batch", "those", "them", "each", "above", "previous",

@@ -140,13 +140,13 @@ struct HomeWorkspaceLanguage {
     /// ("my …") cannot distinguish the user from a third party.
     var awaitedActor: AwaitedActor? {
         guard mentions("wait", "等", "need") else { return nil }
-        if text.contains(/\b(?:waiting (?:for|on)|awaiting)\s+(?:(?:an?|the|my|our) )?(?:assistant|aides|you)\b|等(?:待)?(?:我的?|你(?:的)?)?(?:助手|aides)/) {
+        if text.contains(/\b(?:waiting (?:for|on)|awaiting)\s+(?:(?:an?|the|my|our) )?(?:assistant|aides|you)(?:['’]s)?\b|等(?:待)?(?:(?:我的?|你的?)?(?:助手|aides)|你的?(?:回复|答复|回答))/) {
             return .assistant
         }
         if text.contains(/\b(?:waiting (?:for|on)|awaiting|needs?)\s+(?:me|the user|(?:my|your) (?:input|approval|response|reply|answer|decision))\b|等(?:待)?(?:用户|我(?:的)?(?:回复|答复|回答|审批|确认|处理|输入|操作|决定|来|一下|[，？。 ]|$))/) {
             return .user
         }
-        if text.contains(/\b(?:waiting (?:for|on)|awaiting)\s+(?:(?:an?|the) )?(?:response|repl(?:y|ies)|answer)s?\b/) {
+        if text.contains(/\b(?:waiting (?:for|on)|awaiting)\s+(?:(?:an?|the|any) )?(?:response|repl(?:y|ies)|answer)s?\b/) {
             if text.contains(/\b(?:reply|response|answer)\s+from\s+(?!(?:(?:the|an?) )?(?:assistant|aides|you)\b)/) { return .other }
             return .assistant
         }
