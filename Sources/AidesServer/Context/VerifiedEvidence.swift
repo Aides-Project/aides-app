@@ -26,6 +26,9 @@ struct VerifiedEvidence: Codable, Sendable {
         let outcome: Outcome
         let points: [Point]
         var automatic = false
+        // An optional digest binds an exact-title predicate to this
+        // request. Old broad results cannot satisfy a narrowed request.
+        var titleRestriction: String?
 
         /// The two requests have distinct receipt identities. Both prove a
         /// plain prefix; a predicate, projection or sort cannot stand in for it.
