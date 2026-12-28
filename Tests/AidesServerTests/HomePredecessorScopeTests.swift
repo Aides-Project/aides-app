@@ -6,6 +6,55 @@ struct HomePredecessorScopeTests {
     private let english = "What quantity did I give the copper basket?"
     private let chinese = "我之前说的红铜提篮的数量是多少？"
 
+    @Test func aQuestionAboutAnAuthoredStatementDoesNotBreakItsLaterPredecessorChain() {
+        for first in ["I ordered 27 units of the copper basket.", "I ordered 43 units of the copper basket."] {
+            for suffix in ["", " How should I display them?", " Can you put it in a sentence?"] {
+                let users = [first + suffix, "Use that quantity for the afternoon.",
+                             "Use that quantity for the copper basket.", "Explain a compass."]
+                #expect(HomeReplyHistory.required(english, users: users) == [0, 1, 2])
+                #expect(HomeReplyHistory.required(english, users: users, positions: [0, 2, 3, 4]) == nil)
+            }
+        }
+    }
+
+    @Test func distinguishAnAttachedQuestionFromARequestForAnOldValue() {
+        for (question, first, aside, change, related) in [
+            (english, "I have not decided the quantity for the copper basket.", " How should I describe it?",
+             " Could you replace it with the earlier quantity?", "My sister built the copper basket."),
+            (chinese, "红铜提篮的数量尚未确定。", "该怎么描述它？",
+             "能把它改成刚才的数量吗？", "红铜提篮和柳条篮都在仓库。")
+        ] {
+            for extra in ["", rows] {
+                for suffix in ["", aside] {
+                    let history = [first + suffix + extra, related, "A separate report.", "Discuss tides."]
+                    #expect(HomeReplyHistory.required(question, users: history) == [0, 1])
+                    #expect(HomeReplyHistory.required(question, users: [history[0]], positions: [3]) == [0])
+                }
+                #expect(HomeReplyHistory.required(question, users: [first + change + extra]) == nil)
+            }
+        }
+    }
+
+    @Test func aRelativeClauseIsNotTheObjectOfAnEdit() {
+        let records = ["The copper basket that faces east has quantity 32.", "The lamps need glass.",
+                       "The copper basket goes outside.", "Glass will arrive soon.", "List some colors."]
+        #expect(HomeReplyHistory.required(english, users: records) == [0, 2])
+        #expect(HomeReplyHistory.required(english, users: ["For the copper basket use that quantity."]) == nil)
+    }
+
+    @Test func aHeadingLimitCannotEraseAnExplicitDependencyOrARelevantCell() {
+        for (question, dependent, cell) in [
+            (english, "Use that quantity for the copper basket.", "copper basket | same as above"),
+            (chinese, "红铜提篮沿用刚才的数量。", "红铜提篮 | 沿用上面的数量")
+        ] {
+            for source in [dependent, cell] {
+                for headings in ["", "\nWool\nSilk\nClay", "\nWool\nSilk\nClay\nGlass"] {
+                    #expect(HomeReplyHistory.required(question, users: [source + headings + rows]) == nil)
+                }
+            }
+        }
+    }
+
     @Test func anExplicitAssignmentOrStatusCanBindItsOwnSubject() {
         for (question, facts) in [
             (english, ["This copper basket has quantity 26.", "I have a copper basket and its quantity is 26.",
