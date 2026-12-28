@@ -201,7 +201,7 @@ struct HomeInferenceBenchmarkTests {
         #expect(requests.withLock { $0.last?.context.blocks.first?.text } == list)
         let over = try await run(["window": 65_536, "evidence": [list + list, "A second record"]], profile: large)
         #expect(over.error == "inputLimit" && over.dispatches == 0)
-        #expect(requests.withLock { $0.count } == 5)
+        #expect(requests.withLock { $0.count } == submitted.count + production.dispatches + extended.dispatches)
     }
 }
 #endif
