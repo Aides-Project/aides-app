@@ -1178,3 +1178,52 @@ extension BindingAuditTests {
         #expect((await live()).agentReceipts(claim.run.id).count == 2)
     }
 }
+
+extension BindingAuditTests {
+    @Test
+    func bothEqualitiesMustSurviveEveryEncoding() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let question = "Read the item named Wild Fern with the yellow tag from Cedar desk."
+        let (turn, _) = try await prepare(f, question, titles: true)
+        let rules = ReadConditions(question, operations: turn.catalog.operations)
+        let selector = try #require(rules.recordRestriction)
+        func clause(_ field: String, _ value: String, _ op: String = "eq") -> CJ {
+            .object(["field": .string(field), "op": .string(op), "value": .string(value)])
+        }
+        let title = clause("title", "Wild Fern")
+        let tag = clause("tags", "yellow")
+        for qualified in [[title, tag], [tag, title]] {
+            #expect(selector.matches(.object(["where": .array(qualified)])))
+        }
+        for wrong in [[title], [tag], [tag, tag], [title, title], [title, clause("tags", "yellow", "ne")],
+                      [title, tag, clause("tags", "gray")]] {
+            #expect(!selector.matches(.object(["where": .array(wrong)])))
+        }
+        #expect(!selector.matches(.object(["filter": .object(["title": .string("Wild Fern")]),
+                                           "where": .array([tag])])))
+        let missing = question.replacingOccurrences(of: "tag", with: "category")
+        #expect(ReadConditions(missing, operations: turn.catalog.operations).forbidden)
+    }
+
+    @Test
+    func exclusionCannotMoveTheReadToAnUnverifiedKey() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let text = "Show the title of record-loans-2 from Cedar desk."
+        let (seed, _) = try await prepare(f, text, titles: true, selectors: true)
+        let ops = seed.catalog.operations
+        let old = ReadConditions(text, operations: ops)
+        try #require(old.recordRestriction?.singleID == true)
+        let edit = "Use record-loans-3 instead and leave record-loans-2 out."
+        let positive = old.revision(edit, operations: ops)
+        #expect(positive.replacesKey && !positive.forbidden)
+        #expect(positive.recordRestriction?.target == old.recordRestriction?.target)
+        let unsupported = old.revision("If that is wrong. " + edit, operations: ops)
+        #expect(unsupported.forbidden)
+        #expect(!old.revision("Quote “" + edit + "”", operations: ops).replacesKey)
+        #expect(!old.revision("Use record-loans-3 and exclude record-loans-4.", operations: ops).replacesKey)
+        #expect(!ReadConditions("List the first two rows.", operations: ops)
+            .revision(edit, operations: ops).replacesKey)
+    }
+}
