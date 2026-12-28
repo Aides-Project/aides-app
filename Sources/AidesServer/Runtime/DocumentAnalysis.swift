@@ -223,7 +223,9 @@ extension TurnPreparation {
             progress[i].finish(stage, at: .now)
             // A valid empty answer finishes the job but supplies no evidence.
             if outcome != .matched { turn.analysisGaps += 1 }
-            try await publish(stage != .completed ? .gap : i == workers.count - 1 ? .ready : .verified)
+            let final = i == workers.count - 1
+            if final { turn.analysisGaps += review.uncheckedComparisons.count }
+            try await publish(stage != .completed || (final && turn.analysisGaps > 0) ? .gap : final ? .ready : .verified)
         }
         let current = await latest()
         try policy.validate(current)

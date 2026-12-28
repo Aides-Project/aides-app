@@ -22,6 +22,28 @@ struct DocumentReview: Sendable {
     private let jobs: [Job]
     private var callsByJob = [UUID: UUID]()
     private var findings = [UUID: [Hit]]()
+    private var labels = [UUID: Set<String>]()
+
+    private static func field(_ text: String) -> (name: String, value: String)? {
+        guard let split = text.firstIndex(where: { ":：=".contains($0) }) else { return nil }
+        let name = text[..<split].trimmingCharacters(in: .whitespaces)
+        let value = text[text.index(after: split)...].trimmingCharacters(in: .whitespaces)
+        guard name.utf8.count <= 64, name.contains(where: \.isLetter), !value.isEmpty else { return nil }
+        return (name, value)
+    }
+
+    /// A verbatim location alone cannot establish a cross-source comparison.
+    /// Flag a skipped counterpart when the same field is present here but
+    /// the two analysts pointed at entirely different fields.
+    var uncheckedComparisons: Set<UUID> {
+        let selected = findings.mapValues { rows in Set(rows.compactMap { Self.field($0.text)?.name }) }
+        return Set(selected.compactMap { id, fields in
+            guard !fields.isEmpty, let available = labels[id] else { return nil }
+            return selected.contains(where: { other, names in
+                id != other && fields.isDisjoint(with: names) && !available.isDisjoint(with: names)
+            }) ? id : nil
+        })
+    }
 
     init(owner: AttemptToken, model: UUID, jobs: [Job]) throws {
         guard AnalysisWorkerProgress.supportedCounts.contains(jobs.count),
@@ -62,6 +84,7 @@ struct DocumentReview: Sendable {
         guard (1...2).contains(quotes.count), Set(quotes).count == quotes.count,
               quotes.allSatisfy({ !$0.isEmpty }) else { return .invalid }
         var hits = [Hit]()
+        var keys = Set<String>()
         let parts = items.filter { $0.required && $0.kind == .reference && $0.source.id == job.document }
         var cutStart = false
         for (offset, item) in parts.enumerated() {
@@ -73,6 +96,7 @@ struct DocumentReview: Sendable {
             for (index, line) in lines.enumerated() {
                 if index == 0 && cutStart || index == lines.count - 1 && cuts.end { continue }
                 let text = line.trimmingCharacters(in: .whitespaces)
+                if keys.count < 128, let label = Self.field(text)?.name { keys.insert(label) }
                 guard quotes.contains(where: { $0.utf8.elementsEqual(text.utf8) }) else { continue }
                 // A repeated line, including an overlapping page slice, is
                 // not a unique location. Keep the original references only.
@@ -82,6 +106,7 @@ struct DocumentReview: Sendable {
             cutStart = cuts.start
         }
         guard hits.count == quotes.count else { return .invalid }
+        labels[id] = keys
         findings[id] = hits
         return .matched
     }
@@ -90,6 +115,7 @@ struct DocumentReview: Sendable {
     /// or document content is copied into this navigation hint.
     func summary(_ sources: [ContextCitation]) throws -> String {
         guard findings.count == jobs.count else { throw ObsoleteAttempt() }
+        let unchecked = uncheckedComparisons
         var pointers = [String]()
         var fields = [String: [(document: UUID, value: String)]]()
         var differs = false
@@ -99,16 +125,16 @@ struct DocumentReview: Sendable {
             }
             guard let first = citations.first, let hits = findings[job.id] else { throw ObsoleteAttempt() }
             if hits.isEmpty { pointers.append("No verified match for document starting at " + first.id) }
+            if unchecked.contains(job.id) {
+                pointers.append("Unconfirmed comparison for " + first.id + ". Recheck the corresponding field in the original")
+            }
             for hit in hits {
                 let matches = citations.filter { $0.location == hit.source }
                 guard matches.count == 1, let key = matches.first?.id else { throw ObsoleteAttempt() }
                 pointers.append("\(key) line \(hit.line)")
                 // Only compare literal key/value rows. Similar labels or
                 // differing values alone never decide which source applies.
-                guard let split = hit.text.firstIndex(where: { ":：=".contains($0) }) else { continue }
-                let name = hit.text[..<split].trimmingCharacters(in: .whitespaces)
-                let value = hit.text[hit.text.index(after: split)...].trimmingCharacters(in: .whitespaces)
-                guard name.utf8.count <= 64, name.contains(where: \.isLetter), !value.isEmpty else { continue }
+                guard let (name, value) = Self.field(hit.text) else { continue }
                 if fields[name]?.contains(where: { $0.document != job.document && $0.value != value }) == true {
                     differs = true
                 }
