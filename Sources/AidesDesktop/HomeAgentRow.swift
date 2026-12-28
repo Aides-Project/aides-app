@@ -173,6 +173,9 @@ struct HomeAgentRow: View {
             .accessibilityIdentifier("home-agent-more")
         }
         .desktopUIFont(.body)
+        // AppKit owns the menu key loop. Leave room for the reading edge and
+        // the slightly taller ellipsis button when the row wraps.
+        .environment(\.actionMenuFocusInset, 30)
     }
 
     /// Never offer a reminder after the last known opportunity to act.
