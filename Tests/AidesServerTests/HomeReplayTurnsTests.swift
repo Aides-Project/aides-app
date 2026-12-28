@@ -5,6 +5,41 @@ import Testing
 @testable import AidesServer
 
 extension HomeReplayTests {
+    @Test func oneDeviceAnswerReplaysTheOriginalSearchUnderCurrentPermissions() async throws {
+        let story = """
+        {"id":"missing","fixture":"tasks","tasks":[
+          {"id":"blue","title":"Violet","device":"peer"},
+          {"id":"red","title":"Violet","device":"peer","status":"failed"},
+          {"id":"local","title":"Violet"},{"id":"other","title":"Garden","device":"peer"}],"events":[
+          {"op":"ask","conversation":"q","text":"List queued tasks from Elm","inspectPlan":true},
+          {"op":"restart"},
+          {"op":"ask","device":"peer","conversation":"q","text":"From Studio","inspectPlan":true},
+          {"op":"excludeTask","task":"blue","device":"peer"},
+          {"op":"ask","conversation":"q","text":"MacBook","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"How many in total?","inspectPlan":true},
+          {"op":"ask","conversation":"r","text":"来自 Elm 的“Violet”现在怎样？","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"r","text":"我指的是 MacBook","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"s","text":"Which jobs from Elm are queued?","inspectPlan":true},
+          {"op":"ask","conversation":"s","text":"New topic: how do plants grow?","inspectPlan":true},
+          {"op":"ask","conversation":"s","text":"From Studio","inspectPlan":true}
+        ]}
+        """
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        for i in [0, 6, 8] {
+            #expect(steps[i].plan?.pendingDevice == true && steps[i].plan?.shown == 0)
+            #expect(steps[i].plan?.permitsGeneration == false)
+        }
+        #expect(steps[2].status == 409 && steps[2].plan == nil)
+        #expect(steps[3].status == 200)
+        for i in [4, 5, 7] {
+            #expect(steps[i].plan?.totalMatches == 1 && steps[i].plan?.permitsGeneration == false)
+        }
+        #expect(steps[4].snapshot?.conversations.first?.turns.last?.answer.contains("Garden") == true)
+        #expect(steps[7].snapshot?.conversations.first?.turns.last?.answer.contains("失败") == true)
+        #expect(steps[9].plan?.permitsGeneration == true && steps[9].plan?.historyCount == 0)
+        #expect(steps[10].plan?.priorAnchor == HomeReplay.Plan.Anchor.none && steps[10].plan?.shown == 0)
+    }
+
     @Test(arguments: ["completed", "waiting", "failed", "queued"])
     func checkingOneNamedTaskDoesNotFilterByItsAnswerOrReplaceTheExceptionPopulation(_ status: String) async throws {
         let story = """

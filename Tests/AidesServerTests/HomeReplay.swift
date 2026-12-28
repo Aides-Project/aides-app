@@ -166,7 +166,7 @@ enum HomeReplay {
                 $0.value.id == reply.conversation.id && $0.owner == reply.device
             }
             if HomeReplyHistory.freshTopic(reply.question) { priorAnchor = .none }
-            else if prior?.pendingOrigin != nil { priorAnchor = .pendingDevice }
+            else if prior?.pendingOrigin != nil || prior?.pendingLookup != nil { priorAnchor = .pendingDevice }
             else if prior?.previousList != nil { priorAnchor = .list }
             else if let cursor = prior?.overviewCursor {
                 let turns = reply.conversation.turns
@@ -174,7 +174,7 @@ enum HomeReplay {
                     HomeWorkspaceLanguage.subject(turns[cursor.search].question).label != nil
                 priorAnchor = named && cursor.shown == 1 && prior?.overviewScope?.partial != true ? .selection : .list
             } else { priorAnchor = .none }
-            pendingDevice = reply.page.pendingOrigin != nil
+            pendingDevice = reply.page.pendingOrigin != nil || reply.page.pendingLookup != nil
             clarification = Self.diagnostic(reply, query: query, anchor: priorAnchor)
             operation = String(describing: query.focus)
             resultScope = String(describing: reply.page.focus)

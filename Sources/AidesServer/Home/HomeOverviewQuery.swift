@@ -276,6 +276,11 @@ struct HomeOverviewQuery {
         if here { rest = rest.replacingOccurrences(of: "this mac", with: " ") }
         if host { rest = rest.replacingOccurrences(of: "host", with: " ") }
         if rest.contains(where: { !$0.isASCII }) {
+            // Keep a source preposition separate from a preceding verb.
+            // Longest-match removal of 列出来 would consume 来 in 列出来自.
+            if deviceRole == .origin {
+                rest = rest.replacingOccurrences(of: "来自", with: " 来自 ")
+            }
             for phrase in Self.chineseGrammar { rest = rest.replacingOccurrences(of: phrase, with: " ") }
         }
         if inclusive && language.workspace {
@@ -416,6 +421,7 @@ struct HomeOverviewPage: Sendable {
     var deviceRole: HomeOverviewQuery.DeviceRole?
     var unresolvedDevice = false
     var pendingOrigin: HomeOverviewAnchor?
+    var pendingLookup: Int?
     var priorPositions: [Int] = []
 
     init(_ focus: Focus, rows: [HomeOverviewRow] = []) {
@@ -477,7 +483,25 @@ extension ServerState {
         resolveHomeChoice(&query, intent: intent, record: record, conversation: conversation, device: device, now: now)
         if query.focus == .choose { return .init(.choose) }
         let saved = record?.overviewCursor
-        let replacesOrigin = intent.originCorrection != nil || intent.amendsOrigin ||
+        let awaitingDevice = record?.pendingLookup != nil || record?.pendingOrigin != nil
+        let supplied = awaitingDevice ? homeDeviceAnswer(intent, caller: device) : nil
+        if let lookup = record?.pendingLookup,
+           supplied != nil || intent.originCorrection != nil || intent.language.exceptionsOnly ||
+           intent.language.continuation || intent.language.countOfSelection && !intent.language.workspace {
+            guard let supplied, conversation.turns.indices.contains(lookup),
+                  let completed = HomeOverviewQuery.completing(conversation.turns[lookup].question,
+                                                               initial: lookup == 0, with: supplied) else {
+                var waiting = HomeOverviewPage(.choose)
+                waiting.unresolvedDevice = true
+                waiting.deviceRole = .origin
+                waiting.pendingLookup = lookup
+                return waiting
+            }
+            query = completed
+            baseSearch = lookup
+            addedFilter = conversation.turns.count
+        }
+        let replacesOrigin = supplied != nil || intent.originCorrection != nil || intent.amendsOrigin ||
             (query.deviceRole == .origin && intent.language.priorReplyGroup)
         let correction = replacesOrigin ? record?.pendingOrigin : nil
         if let pending = record?.pendingOrigin, correction == nil, !intent.quoted,
@@ -518,7 +542,7 @@ extension ServerState {
             conversation.turns.indices.contains(cursor.search) &&
                 HomeWorkspaceLanguage.subject(conversation.turns[cursor.search].question).label != nil
         } == true
-        let useOrigin = coverage == nil && !explicitRole && !intent.devicePopulation &&
+        let useOrigin = baseSearch == nil && coverage == nil && !explicitRole && !intent.devicePopulation &&
             (correction != nil || namedRefinement || intent.amendsOrigin || referringToHomeOrigin(intent, query: query))
         if useOrigin && query.focus != .more && query.focus != .change && !query.retryAdvice && query.positions.isEmpty && query.absolutePosition == nil {
             let anchor = correction ?? (query.replyCheck ? record?.previousList : nil)
@@ -677,6 +701,9 @@ extension ServerState {
         let selected = query.resolveDevice(in: self, caller: device)
         if query.deviceRole != nil && selected == nil {
             page.unresolvedDevice = true
+            if !rechecking, parent == nil, baseSearch == nil, query.hasIsolatedOrigin(intent) {
+                page.pendingLookup = conversation.turns.count
+            }
             return page
         }
         if exceptions { page.replyCount = 0 }

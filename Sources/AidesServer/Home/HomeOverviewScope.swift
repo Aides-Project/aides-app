@@ -254,6 +254,7 @@ extension HomeAgentLedger.Conversation {
     mutating func remember(_ page: HomeOverviewPage, question: String) {
         let index = value.turns.count
         pendingOrigin = page.pendingOrigin
+        pendingLookup = page.pendingOrigin == nil ? page.pendingLookup : nil
         if page.unresolvedDevice {
             overviewCursor = nil
             overviewScope = nil

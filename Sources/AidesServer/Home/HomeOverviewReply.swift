@@ -74,6 +74,10 @@ extension HomeOverviewPage {
                 : "The local model is unavailable. I can still check task progress, recent replies and decisions waiting for you."]
         }
         if unresolvedDevice {
+            if pendingLookup != nil {
+                return [zh ? "从哪台设备发起？只需回复完整设备名，我会按刚才的条件重新查找。" :
+                    "Which device started the work? Reply with its full name to check the same filters again."]
+            }
             if pendingOrigin != nil {
                 return [zh ? "无法唯一确定发起设备。请用“来自”加上设备的完整名称，我会重新核对原清单。" :
                     "Which device started the task? Say “from” followed by its full device name to recheck the earlier list."]
