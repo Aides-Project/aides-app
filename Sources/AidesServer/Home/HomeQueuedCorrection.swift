@@ -13,7 +13,10 @@ struct HomeQueuedCorrection: Sendable {
     /// Point back to that line in the same untrusted record. Never drop
     /// surrounding constraints or turn the row into an independent source.
     private var selectedRow: (key: String, text: String)? {
-        guard original.utf8.count > 2_048, original.contains(where: { $0.isNewline }) else { return nil }
+        // Only search a short correction for a single matching row. A
+        // second long list stays intact without a quadratic cross-check.
+        guard original.utf8.count > 2_048, queued.utf8.count <= 2_048,
+              original.contains(where: { $0.isNewline }) else { return nil }
         var result: (String, String)?
         for line in original.split(whereSeparator: { $0.isNewline }) {
             guard line.utf8.count <= 256, let split = line.firstIndex(where: { $0 == ":" || $0 == "：" }) else { continue }

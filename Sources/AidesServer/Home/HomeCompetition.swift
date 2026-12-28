@@ -181,9 +181,9 @@ enum HomeCompetition {
             let (events, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
             async let background = measure(meter, arm: arm, wake: wake) {
                 let inference = HomeInference(library: library)
-                if sample.mode == .reply, let window = sample.window, let prompt = sample.question {
-                    let fixed = try inference.benchmark(at: window)
-                    _ = try await fixed.reply(model: model, question: prompt, evidence: sample.evidence,
+                if sample.mode == .reply, let prompt = sample.question {
+                    let local = try sample.window.map { try inference.benchmark(at: $0) } ?? inference
+                    _ = try await local.reply(model: model, question: prompt, evidence: sample.evidence,
                         history: (sample.history ?? []).map { ($0.question, $0.answer) },
                         language: sample.language ?? "en") {}
                 } else {

@@ -42,7 +42,7 @@ enum HomeInferenceBenchmark {
 
         var hasValidCoverage: Bool {
             if mode == .reply {
-                guard window != nil, candidate == nil, requiredEvidence == nil,
+                guard candidate == nil, requiredEvidence == nil,
                       let question, !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                       (language?.utf8.count ?? 0) <= 32, (history?.count ?? 0) <= 6,
                       evidence.count <= HomeInferencePurpose.conversation.evidenceLimit else { return false }

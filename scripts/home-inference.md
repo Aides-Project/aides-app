@@ -25,7 +25,7 @@ Use synthetic JSON Lines. IDs can repeat across comparison modes. A fixed window
 | No extra fields | default | Try 1,024 and then 2,048 if the rendered template exceeds the first limit. |
 | window | fixed | Fit once at 512, 1,024, 2,048, 4,096, 8,192, 16,384, 32,768 or 65,536. An unsupported model capacity fails before dispatch. |
 | mode and window | queuedCorrection | Compare two unwrapped synthetic requests at the fixed window. The host applies the live comparison prompt and verifies the result. |
-| mode, window and question | reply | Answer a local Home question using up to 12 ordered evidence records. Optional fields are language, history and includeReply. |
+| mode and question, optional window | reply | Answer a local Home question using up to 12 ordered evidence records. Optional fields are language, history and includeReply. |
 | requiredEvidence | adaptive | Use distinct one-based indexes of live sources necessary for an action. Only these sources may exceed 8 KiB. On a template overflow, try up to 4,096 and 8,192. A missing or redundant citation blocks positive advice. |
 | candidate | connection, handoff or queuedCorrection | Run the same classification, citation check, permitted reason and window policy as the live coordinator. Supply neither window nor requiredEvidence. |
 
@@ -45,7 +45,7 @@ Keep generated cases and answers outside the repository. Use at most 2,000 rows 
 
 Use the same records in each arm. Place decisive evidence at different positions across tasks and keep a separate answer key. To confirm a genuine long-context run, check that `dispatches` is 1, `error` is absent and `inputTokens` exceeds 8,192, 16,384 or 32,768 as intended. A requested window alone does not establish prompt length. A rejected fit has zero dispatches and may lack token counts. The 16,384, 32,768 and 65,536 arms have a 180-second per-case deadline. Size the driver's `--timeout` for the entire batch.
 
-For questions, set `mode` to `reply`. Supply a nonempty `question`, an `evidence` array and a fixed `window`. The optional `history` array holds up to six objects with nonempty `question` and `answer` strings, oldest first. Use `language` of `zh-Hans` for Chinese or `en` for English. The default is English. For queue comparisons, set `mode` to `queuedCorrection` and supply the original and queued texts in order. Leave out `candidate` and `requiredEvidence` in both modes.
+For questions, set `mode` to `reply`. Supply a nonempty `question`, an `evidence` array and optionally a fixed `window`. Omit `window` for the production fit, per-field limits and 90-second deadline. The output then omits `requestedWindow`. The optional `history` array holds up to six objects with nonempty `question` and `answer` strings, oldest first. Use `language` of `zh-Hans` for Chinese or `en` for English. The default is English. For queue comparisons, set `mode` to `queuedCorrection` and supply the original and queued texts in order. Leave out `candidate` and `requiredEvidence` in both modes.
 
 Reply text is omitted by default. Only use `includeReply` set to `true` for explicitly synthetic questions needing independent review. The server requires both temporary files to share one private directory owned by the current user. Keep the exported report in a private directory too. Only a validated answer appears in `reply`. Competition runs always omit answer text.
 
@@ -53,7 +53,7 @@ Reply text is omitted by default. Only use `includeReply` set to `true` for expl
 
 Use one row per fresh process with an optional foreground question, then append `--competition soloCold`, `--competition cold`, `--competition soloHot` or `--competition hot`. Optionally pass `--foreground qwen3.5-9b-4bit`. The competing arms start the foreground request at a weight read or the start of generation. Compare queue wait and first visible text against the matching solo arm. Check `preempted` and the background cancellation receipt before counting a successful interruption.
 
-For a foreground Home question, use one `mode:"reply"` row with a fixed window and omit `includeReply`. With `--competition prefill` the ordinary question starts as prompt processing begins in a warm runtime. With `cold` it starts during weight loading. Compare `foreground.queueWaitMS`, `firstTextMS`, `background.error`, and whether the worker was preempted. The 180-second diagnostic limit does not change the normal 20-second observation or 90-second Home question deadline.
+For a foreground Home question, use one `mode:"reply"` row with an optional fixed window and omit `includeReply`. With `--competition prefill` the ordinary question starts as prompt processing begins in a warm runtime. With `cold` it starts during weight loading. Compare `foreground.queueWaitMS`, `firstTextMS`, `background.error`, and whether the worker was preempted. The 180-second diagnostic limit does not change the normal 20-second observation or 90-second Home question deadline.
 
 ## Two paired clients
 
