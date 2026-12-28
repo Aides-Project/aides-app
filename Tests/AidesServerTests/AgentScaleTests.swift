@@ -814,8 +814,12 @@ extension AgentScaleTests {
         if method {
             #expect(!turn.offers.contains { $0.op == "read_operation" })
             if accounts > 1 && !exhausted && !turn.offers.contains(where: { $0.op == "read_resource" }) {
-                // A comparison with an unavailable second target can stop before the appendix.
-                #expect(!turn.needsLookup && turn.offers.isEmpty)
+                // An incomplete comparison may still need clarification.
+                // No data operation was offered. It cannot count as a verified page.
+                #expect(turn.needsLookup && turn.completedPageCount == nil)
+                #expect(turn.verifiedCount == 0 && !turn.offers.contains { $0.op == "invoke_operation" })
+                let reply = try turn.plan(.reply, model: f.model)
+                #expect(!reply.input.applicationInstructions.contains("read from the user's selected source"))
                 #expect((await latest()).agentReceipts(claim.run.id).isEmpty)
                 return
             }
