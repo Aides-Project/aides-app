@@ -324,6 +324,16 @@ extension HomeAgentDesktopTests {
 }
 
 extension HomeAgentDesktopTests {
+    @Test @MainActor func compactDeadlineNamesTheReminder() {
+        let end = Date(timeIntervalSince1970: 1_800_000_000)
+        let date = HomeAgentCopy.date(end)
+        for kind in [HomeAgentItem.Kind.meeting, .approval] {
+            var item = HomeAgentItem(id: "pending", version: "active", kind: kind)
+            item.expiresAt = end
+            #expect(HomeAgentRow.compactDeadline(for: item) == L10n.text("Reminder ends \(date)"))
+        }
+    }
+
     @Test @MainActor func snoozeOnlyOffersTimesBeforeTheFirstDeadline() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         var item = HomeAgentItem(id: "timed", version: "active", kind: .meeting)
