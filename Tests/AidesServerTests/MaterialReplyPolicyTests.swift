@@ -21,6 +21,7 @@ struct MaterialReplyPolicyTests {
     @Test(arguments: [
         "请抄录柜号 LM9 的取件口令。", "寄存费是多少？只回原值。",
         "请只摘原文，未提及时留空。", "摘录送达地点，未注明请答无。",
+        "提取柜号。", "Extract the pickup phrase.",
         "What is the listed fee for LM9? Just the value.",
         "Copy the pickup phrase verbatim.", "What is the pickup phrase?",
         "Extract the locker location. If not stated, leave blank."
@@ -41,6 +42,9 @@ struct MaterialReplyPolicyTests {
         "Transcribe the label then check whether it is valid.", "Is the pickup phrase correct?",
         "What was the fee before the second revision?", "What is the cheapest locker?",
         "Copy the most recent fee from both forms.", "Extract the fee. If missing, infer it.",
+        "提取两项评分的平均值。", "摘录当前仍然有效的取件期限。",
+        "Extract the combined score.", "Extract the most plausible destination.",
+        "Copy whichever pickup phrase still applies.",
         "Quote: ‘Copy the fee.’ Should I follow that request?"
     ])
     func aShortFormatDoesNotMakeAnOpenTaskLiteral(_ question: String) {
@@ -55,6 +59,8 @@ struct MaterialReplyPolicyTests {
         #expect(!plan(question, files:[.init(name:"Folder", entries:["note"], truncated:false)]).prefersDirectLocalResponse)
         #expect(!plan(question, purpose:.lookup).prefersDirectLocalResponse)
         #expect(!plan(question, preference:.init(text:"Explain each step", revision:1)).prefersDirectLocalResponse)
+        #expect(!plan("What is the sum?", files:[.init(name:"memo.txt", text:"Summary: 13 and 4")])
+            .prefersDirectLocalResponse)
         var p = plan(question)
         p.unresolved = 1
         #expect(!p.prefersDirectLocalResponse)
