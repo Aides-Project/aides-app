@@ -14,6 +14,11 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         var delivery: Delivery?
         var assessedBy: UUID?
         var suggested = false
+        var capacityFailure: HomeObservation.Capacity?
+
+        func needsAssessment(_ model: ModelProfile) -> Bool {
+            !read && !dismissed && assessedBy != model.id && capacityFailure?.matches(model) != true
+        }
     }
 
     struct Conversation: Codable, Equatable, Sendable {

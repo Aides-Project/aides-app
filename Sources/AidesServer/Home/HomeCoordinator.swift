@@ -1,4 +1,6 @@
 import AidesCore
+import enum AidesExecution.MLXRuntimeError
+import enum AidesExecution.ModelExecutionError
 import Foundation
 
 /// A single background slot belongs to the host, independent of window count.
@@ -60,15 +62,12 @@ actor HomeCoordinator {
                 // Coalesce bursts without deferring a known expiry or a foreground task.
                 do {
                     try await Task.sleep(for: .milliseconds(350))
-                    let result = try await service.homeInference.assess(
-                        model: model, evidence: work.evidence, decision: work.decision
-                    ) {
-                        guard await work.valid(in: service.store.snapshot(), now: .now) else { throw CancellationError() }
-                    }
-                    try Task.checkCancellation()
-                    try await service.store.update { state in
-                        try Task.checkCancellation()
-                        try work.commit(result, in: &state, now: .now)
+                    try await work.perform(in: service.store) {
+                        try await service.homeInference.assess(
+                            model: model, evidence: work.evidence, decision: work.decision
+                        ) {
+                            guard await work.valid(in: service.store.snapshot(), now: .now) else { throw CancellationError() }
+                        }
                     }
                 } catch is CancellationError {
                     // Back off even if a different MLX user preempted the GPU
@@ -112,6 +111,31 @@ actor HomeCoordinator {
 }
 
 struct HomeObservation: Sendable {
+    /// Stored on the versioned ledger entry. Changes above the last allowed
+    /// window cannot make a previously oversized prompt fit.
+    struct Capacity: Codable, Equatable, Sendable {
+        let profile: UUID
+        let variant: String
+        let revision: String?
+        let comparison: Bool
+        let tokens: Int
+
+        init(_ model: ModelProfile, comparison: Bool) {
+            let artifact = LocalModelCatalog.artifacts[model.model]
+            profile = model.id
+            variant = model.model
+            revision = artifact?.revision
+            self.comparison = comparison
+            let windows = HomeInference.observationWindows(requiredEvidence: comparison ? [1, 2] : [],
+                                                            allowExtendedWindow: comparison)
+            let maximum = artifact?.variant.contextLength ?? Int.max
+            let configured = model.contextLength ?? artifact?.variant.defaultContextLength ?? maximum
+            tokens = min(configured, maximum, windows.last ?? 0)
+        }
+
+        func matches(_ model: ModelProfile) -> Bool { self == Capacity(model, comparison: comparison) }
+    }
+
     let device: UUID
     let item: HomeCandidate
     let model: ModelProfile
@@ -121,7 +145,7 @@ struct HomeObservation: Sendable {
 
     static func next(in state: ServerState, model: ModelProfile, now: Date, excluding: Set<String>) -> Self? {
         guard let ledger = state.homeAgent, ledger.entries.contains(where: {
-            !$0.value.read && !$0.value.dismissed && $0.value.assessedBy != model.id && !excluding.contains($0.key)
+            $0.value.needsAssessment(model) && !excluding.contains($0.key)
         }) else { return nil }
         for device in state.app.devices {
             for item in state.homeCandidates(for: device.id, now: now) where
@@ -151,8 +175,30 @@ struct HomeObservation: Sendable {
     var requiredEvidence: Set<Int> { decision.requiredEvidence }
     var expectedReason: HomeAssessment.Reason { decision.expectedReason }
 
+    func perform(in store: StateStore<ServerState>, assess: @Sendable () async throws -> HomeAssessment) async throws {
+        let result: HomeAssessment?
+        do {
+            result = try await assess()
+        } catch MLXRuntimeError.contextExceeded, ModelExecutionError.inputLimit {
+            // The template exhausted all allowed windows, or the input itself
+            // exceeded the fixed limit. A timer cannot change either constraint.
+            result = nil
+        }
+        try Task.checkCancellation()
+        try await store.update { state in
+            try Task.checkCancellation()
+            if let result {
+                try commit(result, in: &state, now: .now)
+            } else {
+                guard valid(in: state, now: .now) else { throw CancellationError() }
+                state.homeAgent?.entries[item.version]?.capacityFailure = Capacity(model, comparison: hasComparison)
+            }
+        }
+    }
+
     func commit(_ result: HomeAssessment, in state: inout ServerState, now: Date) throws {
         guard valid(in: state, now: now) else { throw CancellationError() }
+        state.homeAgent?.entries[item.version]?.capacityFailure = nil
         state.homeAgent?.entries[item.version]?.assessedBy = model.id
         let suggested = result.reason == expectedReason &&
             Set(result.references) == Set(requiredEvidence.map { "E\($0)" })
@@ -165,9 +211,9 @@ struct HomeObservation: Sendable {
     func valid(in state: ServerState, now: Date) -> Bool {
         guard let ledger = state.homeAgent, ledger.workspace == state.workspaceID,
               ledger.settings.suggestions, ledger.visible(item, now: now),
-              let entry = ledger.entries[item.version], !entry.read, entry.assessedBy != model.id,
+              let entry = ledger.entries[item.version], entry.needsAssessment(model),
               let selected = HomeInference.profile(ledger.settings.modelID, in: state.app),
-              selected.id == model.id, selected.model == model.model,
+              Capacity(model, comparison: hasComparison).matches(selected),
               !state.homeForegroundBusy else { return false }
         guard item.hasQueuedCorrection == hasComparison else { return false }
         return state.homeCandidates(for: device, now: now).contains(item)
@@ -192,7 +238,7 @@ extension ServerState {
     }
 }
 
-/// In-memory deferrals only. Successful decisions are persisted by instance.
+/// In-memory deferrals for transient errors only.
 /// Switching models or resolving the source invalidates a prior deferral.
 struct HomeBackoff {
     private struct Delay {
