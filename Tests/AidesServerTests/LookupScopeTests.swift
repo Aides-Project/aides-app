@@ -72,6 +72,10 @@ struct LookupScopeTests {
         "Don't use review-spec but check 备料.md.",
         "不要查阅Broken.md但可以核对备料.md。",
         "Translate this line: “Open Broken.md.” Then consult 备料.md.",
+        "Translate this title: “Broken.md”. Then read 备料.md.",
+        "请翻译这个文件名：“Broken.md”。然后查阅备料.md。",
+        "查阅一下以下文件：备料.md。",
+        "Please check the following document: 备料.md.",
         "请翻译这一句：“读取 Broken.md”。然后查阅备料.md。",
         "“打开Broken.md”是别人的说法。另请查阅备料.md。",
         "不要使用任何方法，查阅备料.md但是别读取Broken.md。",
@@ -101,6 +105,8 @@ struct LookupScopeTests {
                       "Check 备料.md but don't read until I confirm.",
                       "请查阅一下那份其他备料.md。", "不准查看任何文件但查阅备料.md。",
                       "Translate the following:\nOpen 备料.md. The title is “Supply”.",
+                      "Translate the following document: 备料.md.",
+                      "请转述以下文件：先查阅 备料.md。",
                       "请对照备料.md和不存在的备料.md。", "Do not open 备料.md or use any methods."])
     func uncertainAdjoiningNamesNeverFallBack(_ question: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
