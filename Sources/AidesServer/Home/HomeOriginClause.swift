@@ -118,6 +118,20 @@ extension HomeOriginClause {
         /\b(?:targeted at|assigned to(?: run on)?|targeting|target(?: device)?(?: is| was)?|(?:scheduled )?to run on|sent to)\s+(?:the\s+)?|(?:执行(?:目标|设备)|目标(?:设备|端)?|指定设备|分配给|指定|交给)\s*(?:为|是|在|也是)?\s*/
     }
 
+    /// A state such as 正在运行 has no device operand. Locate only
+    /// the nearest site phrase, not the 在 of 现在 across a whole clause.
+    static func sites(in text: String) -> [Regex<Substring>.Match] {
+        guard text.contains("执行") || text.contains("运行") else { return [] }
+        let marker = /(?:安排在|要到|在|到)\s*(?=\s*[^在到，。！？、；,;]{1,64}?\s*上?(?:执行|运行))/
+        return text.matches(of: marker).filter { match in
+            let prefix = text[..<match.range.lowerBound]
+            if match.output.first == "在", prefix.last == "现" || prefix.last == "正" { return false }
+            let suffix = text[match.range.upperBound...]
+            guard let verb = suffix.firstMatch(of: /上?(?:执行|运行)/) else { return false }
+            return !suffix[..<verb.range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
     struct Argument {
         let role: HomeOverviewQuery.DeviceRole
         let range: Range<String.Index>
@@ -148,8 +162,7 @@ extension HomeOriginClause {
     /// modifiers must not fall back to matching the union of display names.
     static func assignment(_ text: String, devices: [(id: UUID, name: String)]) -> Assignment? {
         let targetCue = text.contains(/\b(?:target(?:ed|ing)?|assigned to|(?:scheduled )?to run on|sent to|both roles)\b|目标|指定|分配给|交给|执行设备/)
-        let location = /(?:安排在|(?:要)?到|在)\s*(?=[^，。！？、；,;]{1,64}?\s*上?(?:执行|运行))/
-        let sites = text.matches(of: location)
+        let sites = Self.sites(in: text)
         guard targetCue || !sites.isEmpty else { return nil }
         let hasOrigin = text.contains(/\b(?:from|submitted|started|launched|origin(?:ated|ating)?)\b|发起|提交|来自/)
         let prefix = Self.targetPrefix

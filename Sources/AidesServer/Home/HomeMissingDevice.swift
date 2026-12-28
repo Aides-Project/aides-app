@@ -200,7 +200,8 @@ extension HomeListIntent {
     var containsTargetRestriction: Bool {
         let body = subject.body.lowercased()
         return body.contains(HomeOriginClause.targetPrefix) ||
-            body.contains(/\b(?:as (?:the |their )?target|run (?:it )?on)\b|(?:安排在|在|到)[^，。！？、；,;]{1,64}上?(?:执行|运行)/)
+            body.contains(/\b(?:as (?:the |their )?target|run (?:it )?on)\b/) ||
+            !HomeOriginClause.sites(in: body).isEmpty
     }
 }
 
