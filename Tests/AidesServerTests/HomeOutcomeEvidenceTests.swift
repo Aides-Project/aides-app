@@ -126,7 +126,29 @@ struct HomeOutcomeEvidenceTests {
             "回执写着甲方 09:15 已签收。按这份回执，乙方几点签收？",
             "回执写着甲方 09:15 已签收。按这份回执，甲方几点签收？另外乙方付款了吗？"
         ] {
-            needsProof(try ask(q, f, state))
+            let plan = try ask(q, f, state)
+            needsProof(plan)
+            let explanation = plan.answer(interpretation: nil).text
+            #expect(explanation.contains(plan.chinese ? "可公开" : "safe to share"), "\(q)")
         }
     }
+
+    #if DEBUG
+    @Test func identifyingTheDeviceDoesNotVerifyTheConditionForWriting() async throws {
+        let story = """
+        {"id":"missing-receipt","fixture":"tasks","tasks":[
+          {"id":"a","title":"Lilac","device":"owner"},
+          {"id":"b","title":"Lilac","device":"peer"}],"events":[
+          {"op":"ask","conversation":"p","text":"Draft a note only if the client received the queued task “Lilac” from one particular device.","inspectPlan":true},
+          {"op":"restart"},
+          {"op":"ask","conversation":"p","text":"MacBook.","inspectPlan":true},
+          {"op":"ask","conversation":"d","text":"Draft a note on the queued task “Lilac” from MacBook.","inspectPlan":true}
+        ]}
+        """
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        #expect(steps[0].plan?.pendingDevice == true && steps[0].plan?.permitsGeneration == false)
+        #expect(steps[2].plan?.totalMatches == 1 && steps[2].plan?.permitsGeneration == false)
+        #expect(steps[3].plan?.totalMatches == 1 && steps[3].plan?.permitsGeneration == true)
+    }
+    #endif
 }
