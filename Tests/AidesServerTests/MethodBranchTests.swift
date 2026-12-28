@@ -223,7 +223,11 @@ extension AgentScaleTests {
         var changed = await live()
         changed.components.settings[source] = nil
         await #expect(throws: (any Error).self) { try await withdrawn.restore(evidence, latest: fixedState(changed)) }
-        try await f.sendFollowUp(to: claim, mode: .steer, "Do not use Catalog 0.")
+        let ops = turn.catalog.operations
+        #expect(!ReadConditions("Do not use any method.", operations: ops).forbidden)
+        #expect(!ReadConditions("不要用那个方法。", operations: ops).forbidden)
+        try await f.sendFollowUp(to: claim, mode: .steer,
+            accounts == 1 ? "请不要用 Catalog 0。" : "Do not use Catalog 0.")
         _ = try turn.syncSteering(in: await live())
         #expect(turn.completedPageCount == nil)
         let latest = try turn.plan(.reply, model: f.model)
