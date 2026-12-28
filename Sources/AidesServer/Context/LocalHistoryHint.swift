@@ -14,11 +14,11 @@ enum LocalHistoryHint {
     /// Fall back to the short-range search if no distant hit is anchored.
     static func revisions(_ question: String, in history: ChatHistory) async throws -> [Message]? {
         guard !history.revisionOriginals.isEmpty,
-              question.utf8.count <= 512, let end = question.firstIndex(where: { "?？".contains($0) }),
+              question.utf8.count <= 512,
               !TaskContext.continues(question), !TaskContext.historical(question),
               !TaskContext.hasChoice(question), !TaskContext.startsScope(question),
               CloudBoundary.classify(question) == .ordinary else { return nil }
-        let subject = String(question[..<end])
+        let subject = String(question.prefix { !"?？".contains($0) })
         let query = HistoryQuery(subject)
         guard !query.hasIdentifier, query.searchTerms.count >= 3 else { return nil }
         let originals = history.revisionOriginals
@@ -67,7 +67,8 @@ enum LocalHistoryHint {
         guard chosen.contains(where: distant) else { return nil }
         let chinese = hasHan(subject)
         let foreign = originals.filter { hasHan($0.text) != chinese && !chosen.contains($0) }
-        if (chosen.count > 1 || originals.contains(where: { $0.id != chosen[0].id && query.score($0.text) >= 10 })),
+        if let end = question.firstIndex(where: { "?？".contains($0) }),
+           (chosen.count > 1 || originals.contains(where: { $0.id != chosen[0].id && query.score($0.text) >= 10 })),
            foreign.contains(where: distant),
            NLLanguageRecognizer.dominantLanguage(for:subject) == (chinese ? .simplifiedChinese : .english),
            #available(macOS 26, *) {
@@ -280,23 +281,35 @@ extension ChatHistory {
     /// The suffix already ends at a gap or revocation. Only short statements
     /// in the same task are considered, never an assistant's generated text.
     static func revisionOriginals(in tail: ArraySlice<[Message]>, localPairs: [UUID: LocalPair],
-                                  restricted: Set<UUID>) -> [Message] {
+                                  restricted: Set<UUID>, topicStart: Int) -> [Message] {
         var users = [Message]()
-        for pair in tail.reversed() {
-            let user = pair[0]
-            if TaskContext.startsScope(user.text) {
+        // A long assistant reply is never itself a revision. Its length
+        // must not disqualify the user's own short statement. Keep the
+        // short-pair sample and a separate bounded share for checked
+        // originals whose answers drew on prior turns.
+        var compact = 0, dependent = 0
+        for i in tail.indices.reversed() {
+            let pair = tail[i], user = pair[0]
+            // ChatHistory has already checked the current segment for
+            // changes of scope while it validated these exact pairs.
+            if i < topicStart, TaskContext.startsScope(user.text) {
                 // A request to restore the prior version of a field
                 // belongs with the edit. A task cancellation cuts the chain.
                 guard user.text.utf8.count <= 512, RecallPolicy.direct(user.text) == user.text,
                       user.text.firstMatch(of: /^\s*(?:请)?撤回[^。！？\n]{1,64}[，,。]\s*恢复(?:之前|原来|上次)/) != nil
                 else { break }
             }
-            guard user.text.utf8.count <= 512, pair[1].text.utf8.count <= 384,
+            guard user.text.utf8.count <= 512,
                   let grant = localPairs[user.id], !grant.usesMemory,
                   grant.updatedUserText == nil, grant.updatedAssistantText == nil,
                   !restricted.contains(user.id) || grant.parents?.isEmpty == false else { continue }
+            if compact < TaskContext.nearbyTurns, pair[1].text.utf8.count <= 384 {
+                compact += 1
+            } else if dependent < TaskContext.nearbyTurns, grant.parents?.isEmpty == false {
+                dependent += 1
+            } else { continue }
             users.append(user)
-            if users.count == 24 { break }
+            if compact == TaskContext.nearbyTurns && dependent == TaskContext.nearbyTurns { break }
         }
         return users
     }
