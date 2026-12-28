@@ -7,10 +7,8 @@ import Testing
 struct HomeConnectionLookupTests {
     /// Create real independent grants and schedules in memory. Number their
     /// labels after sorting host-issued IDs so 07 and 51 are always off-card.
-    static func fixture(extraConnection: Bool = false) async throws
-        -> (state: ServerState, device: UUID, connection: UUID, now: Date) {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
+    static func fixture(root: URL, extraConnection: Bool = false) async throws
+        -> (state: ServerState, device: UUID, connection: UUID, now: Date, host: AccountFixture) {
         let f = try await AccountFixture(root.appending(path: "host"))
         let main = try await f.connect()
         let extra = extraConnection ? try await f.connect() : nil
@@ -43,7 +41,11 @@ struct HomeConnectionLookupTests {
         _ = try state.requireReauthorization(main.id, retired: false)
         state.revise()
         state.reconcileHome(now: now, force: true)
-        return (state, f.owner.id, main.id, now)
+        let prepared = state
+        try await f.service.store.update { $0 = prepared }
+        let saved = await f.service.store.snapshot()
+        try #require(saved.homeAutomationFacts(now: now).contains { $0.connectionID == main.id && $0.count == 51 })
+        return (saved, f.owner.id, main.id, now, f)
     }
 
     private static func rename(_ id: UUID, to name: String, in state: inout ServerState) throws {
@@ -53,7 +55,10 @@ struct HomeConnectionLookupTests {
     }
 
     @Test func searchableLabelsExceedCardLimitButStayOutOfEvidenceAndLedger() async throws {
-        let (state, device, connection, now) = try await Self.fixture(extraConnection: true)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (state, device, connection, now, host) = try await Self.fixture(root: root, extraConnection: true)
+        defer { withExtendedLifetime(host) {} }
         let snapshot = try state.homeSnapshot(for: device, now: now)
         let main = try #require(snapshot.items.first { $0.connectionID == connection })
         let other = try #require(snapshot.items.first { $0.connectionID != connection })
@@ -79,9 +84,8 @@ struct HomeConnectionLookupTests {
         #expect(!String(decoding: saved, as: UTF8.self).contains("Archive"))
         // Search labels are derived again from permitted source records
         // after reloading, and never cached as part of the Home ledger.
-        var loaded = try AppJSON.decoder().decode(ServerState.self, from: state.workspaceSnapshot())
-        try loaded.restoreRows(state.workspaceRows())
-        loaded.reconcileHome(now: now, force: true)
+        let reopened = try await AidesService(host: host.service.host)
+        let loaded = await reopened.store.snapshot()
         let restored = try loaded.homeSnapshot(for: device, now: now)
         let matches = loaded.homeConnectionMatches(restored.items, for: device, now: now) { $0 == "Archive 51" }
         let version = try #require(restored.items.first { $0.connectionID == connection }?.version)
@@ -91,7 +95,10 @@ struct HomeConnectionLookupTests {
     }
 
     @Test func completeLabelStillNeedsCurrentPermissionAndAVisibleVersion() async throws {
-        let (initial, device, connection, now) = try await Self.fixture()
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (initial, device, connection, now, host) = try await Self.fixture(root: root)
+        defer { withExtendedLifetime(host) {} }
         var state = initial
         let ids = state.components.rules.keys.sorted()
         try #require(ids.count == 51)

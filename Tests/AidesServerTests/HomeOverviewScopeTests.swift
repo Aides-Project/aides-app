@@ -129,7 +129,10 @@ struct HomeOverviewScopeTests {
 extension HomeOverviewScopeTests {
     #if DEBUG
     @Test func connectionLookupVerifiesLabelsBeyondTheSixVisibleExamplesInBothLanguages() async throws {
-        let (state, device, connection, now) = try await HomeConnectionLookupTests.fixture()
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (state, device, connection, now, host) = try await HomeConnectionLookupTests.fixture(root: root)
+        defer { withExtendedLifetime(host) {} }
         let snapshot = try state.homeSnapshot(for: device, now: now)
         let source = try #require(snapshot.items.first { $0.connectionID == connection })
         for (question, expected, zh) in [
