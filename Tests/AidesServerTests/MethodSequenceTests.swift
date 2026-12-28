@@ -3,6 +3,50 @@ import Testing
 @testable import AidesServer
 
 extension AgentScaleTests {
+    @Test(arguments: [
+        ("Review the sample. Inspect Catalog 0.", "Catalog 0", true),
+        ("Check Catalog 1.", "Catalog 1", true),
+        ("Inspect Catalog 0. Inspect Catalog 1.", "Catalog 1", false)
+    ])
+    func directListBeforeOptionalMethod(_ question: String, _ target: String, _ single: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(2, enabled: 2, perPackage: 1, on: f,
+                          guidance: "Wait for my confirmation before reading.", paged: true)
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        let claim = try await chat.submit(question, peer: true)
+        let state = await latest()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        guard case .request(let plan) = try turn.prepareLookup(model: f.model) else {
+            Issue.record("An optional method alone must not impose its prerequisites")
+            return
+        }
+        let chosen = try #require(turn.catalog.operations.first { $0.component == target })
+        let other = try #require(turn.catalog.operations.first { $0.component != target })
+        let handle = try #require(turn.offers.first { $0.handle.hasPrefix(chosen.handle + "-") }?.handle)
+        let alternative = turn.offers.first { $0.handle.hasPrefix(other.handle + "-") }
+        #expect((alternative == nil) == single)
+        #expect(turn.offers.contains { $0.op == "load_skill" })
+        #expect(!turn.items.contains { $0.kind == .skill })
+        func page(_ handle: String) -> String {
+            #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":2}}]}"#
+        }
+        if single {
+            #expect(try !plan.input.reviewableText().contains(other.component))
+            let wrong = alternative?.handle ?? (other.handle + String(handle.suffix(9)))
+            await #expect(throws: LookupFailure.self) { try await turn.evaluate(page(wrong), latest: latest) }
+            #expect((await latest()).agentReceipts(claim.run.id).isEmpty)
+        }
+        _ = try await turn.evaluate(page(handle), latest: latest)
+        let receipts = (await latest()).agentReceipts(claim.run.id)
+        #expect(receipts.count == 1 && receipts.first?.1["binding"]?.uuid == chosen.binding.id)
+    }
+
     // The model may choose a guide voluntarily. It cannot already know
     // that guide or its appendix when it proposes the load.
     @Test(arguments: ["direct", "combined", "automatic", "named", "pending", "bounded"])
