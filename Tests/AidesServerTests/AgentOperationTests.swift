@@ -636,7 +636,14 @@ extension AgentOperationTests {
                         } else {
                             output = try #require(stale.withLock { $0 })
                         }
-                    } else { output = "计划摘要。" }
+                    } else {
+                        // The final model request must also exclude the lookup
+                        // instructions and handles, regardless of its labels.
+                        #expect(!request.context.applicationInstructions.contains(Lookup.rules))
+                        #expect(!request.context.applicationInstructions.contains("invoke_operation"))
+                        #expect(request.context.blocks.allSatisfy { $0.offers == nil })
+                        output = "计划摘要。"
+                    }
                 }
                 return ModelOutput(text:output,inputTokens:50,outputTokens:5)
             })
