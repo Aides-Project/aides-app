@@ -88,6 +88,25 @@ struct DocumentReviewTests {
         #expect(throws: ObsoleteAttempt.self) { try review.summary([citations[0]]) }
     }
 
+    @Test(arguments: [false, true])
+    func aLocatedLineCanMissTheFieldAvailableInBothSources(_ reverse: Bool) throws {
+        let passages = [part(first, "出发地：渔村"), part(second, "出发地：广场\n资料编号：FT12")]
+        let citations = [ContextCitation(id: "R2", kind: .reference, location: passages[1].source, label: "B"),
+                         ContextCitation(id: "R1", kind: .reference, location: passages[0].source, label: "A")]
+        var review = try DocumentReview(owner: owner, model: model, jobs: [first, second])
+        let a = UUID(), b = UUID()
+        let calls = [a: receipt(), b: receipt()]
+        try review.bind(a, to: first)
+        try review.bind(b, to: second)
+        let rows = [(first.id, a, "出发地：渔村"), (second.id, b, "资料编号：FT12")]
+        for (job, call, line) in reverse ? Array(rows.reversed()) : rows {
+            #expect(try review.collect(job, call: call, note: line, calls: calls, items: passages) == .matched)
+        }
+        let hint = try review.summary(citations)
+        #expect(hint.contains("R2 line 2") && hint.contains("Unconfirmed comparison for R2"))
+        #expect(!hint.contains("Unconfirmed comparison for R1") && !hint.contains("FT12"))
+    }
+
     @Test func multipleRowsWithOneLabelDoNotEraseEarlierDifferences() throws {
         let passages = [part(first, "Rate: 2\nRate: 3"), part(second, "Rate: 3")]
         let citations = [ContextCitation(id: "R1", kind: .reference, location: passages[0].source, label: "A"),

@@ -378,8 +378,9 @@ struct DocumentAnalysisTests {
                 #expect(final.components(separatedBy: gate).count == 2)
                 let unrelated = !firstSource && scenario == .localUnrelated
                 if unrelated {
-                    // A unique verbatim line verifies location only. No missing
-                    // slot is reported, even though this line cannot answer.
+                    // A location remains useful, but no corresponding field
+                    // was checked in this original.
+                    #expect(final.contains("Unconfirmed comparison for " + source.id))
                     #expect(text.hasSuffix(footer))
                     #expect(!final.contains(source.id + " line 3"))
                     #expect(final.components(separatedBy: footer).count == 2)
@@ -394,7 +395,7 @@ struct DocumentAnalysisTests {
                 return
             }
             #expect(final.contains("different values") == (scenario == .local))
-            #expect(summary.missing == (missing ? 1 : 0))
+            #expect(summary.missing == (missing || scenario == .localUnrelated ? 1 : 0))
             #expect(summary.workers?.map(\.stage) == [.completed, secondFailed ? .failed : .completed])
             let encoded = String(decoding: try AppJSON.encoder().encode(page), as: UTF8.self)
             #expect(!encoded.contains("PrivateNote") && !encoded.contains("Gate:"))
