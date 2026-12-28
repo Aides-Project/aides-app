@@ -46,7 +46,7 @@ struct HomeTurnIntent {
         let intent = HomeListIntent(text, devices: devices)
         request = intent
         var selection = HomeOverviewQuery(text, initial: initial, parsed: intent)
-        let reply = intent.singleReplyInquiry
+        let reply = intent.singleReplyInquiry && !HomeCoverageIntent.hasGroupSubject(intent.language)
         if reply {
             selection.focus = .detail
             selection.replyCheck = false
@@ -106,7 +106,8 @@ struct HomeTurnIntent {
               !query.conflictingDeviceRoles, !request.containsTargetRestriction, query.relation == nil,
               !query.currentPage, query.positions.isEmpty, query.absolutePosition == nil,
               !request.wholeWorkspace, !request.earlierPopulation, !language.priorReplyGroup,
-              !language.wantsComparison, !language.exceptionsOnly, query.focus != .change else { return self }
+              !language.wantsComparison, !language.exceptionsOnly, query.focus != .change,
+              !HomeCoverageIntent.hasGroupSubject(language) else { return self }
         if request.asksAboutCurrentTiming {
             turn.operation = .progress
         } else if operation == .explanation {
@@ -233,6 +234,8 @@ extension HomeListIntent {
             return line.wholeMatch(of: /(?:what does|what is the meaning of)\s*(?:the (?:term|word|phrase))?\s*(?:mean)?/) != nil ||
                 line.contains(/^(?:请|帮我)?(?:解释|说明)?\s*(?:一下)?\s*(?:这个|这|一)?(?:词|术语|词语|概念)?(?:的)?(?:意思|含义|是什么意思|是什么含义|指什么|(?:是)?(?:什么|啥)意思|怎么(?:解释|理解))$/)
         }
+        if !language.workspace, line.wholeMatch(of: /what is an? [\p{L}-]+(?: [\p{L}-]+){0,2}/) != nil,
+           language.words.isDisjoint(with: ["i", "your", "our", "you", "it", "this", "that"]) { return true }
         if language.words.isDisjoint(with: ["it", "this", "that"]), line.wholeMatch(of: /what does [\p{L}-]+ mean/) != nil { return true }
         return line.wholeMatch(of: /(?:what does (?:the )?(?:term|word|phrase) [\p{L} -]+ mean|(?:please )?define (?:the )?(?:term|word|phrase) [\p{L} -]+)/) != nil ||
             line.wholeMatch(of: /[\p{Han}]{1,10}(?:这个|这|一)(?:词|概念|术语)(?:的)?(?:是什么意思|指什么|是什么含义)/) != nil

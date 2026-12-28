@@ -608,7 +608,8 @@ extension ServerState {
             waiting.pendingOrigin = HomeOverviewAnchor(scope: scope, cursor: cursor)
             return waiting
         }
-        if turn.updatesTarget {
+        let changeTarget = turn.updatesTarget && record?.pendingLookup == nil
+        if changeTarget {
             guard saved != nil, bound == nil else { return .unverifiedDevice() }
             query.focus = .progress
         }
@@ -619,9 +620,18 @@ extension ServerState {
         // A device may itself have a name that looks like a task state.
         // Accept the complete name as an answer only to a pending device
         // prompt. An unrelated prompt does not start a new search.
-        let directDevice = !newTopic && (awaitingDevice || intent.deviceAnswerOnly)
+        var directDevice = !newTopic && (awaitingDevice || intent.deviceAnswerOnly)
             ? homeDeviceAnswer(intent, caller: device) : nil
+        if !newTopic, record?.pendingLookup != nil, turn.updatesTarget, let id = intent.assignedTarget,
+           let name = homeOverviewDeviceName(id) {
+            directDevice = .named(HomeOverviewQuery.key(name))
+        }
         if awaitingDevice && directDevice != nil { query.focus = .general }
+        if !general, saved != nil, query.focus == .general, query.countOnly, query.deviceRole == nil,
+           !intent.quoted, intent.language.text.wholeMatch(of: /(?:一?共|总共|合计)有?(?:多少|几)(?:个|项|条)?/) != nil {
+            query.focus = .detail
+            query.requiresList = true
+        }
         if !awaitingDevice && directDevice != nil && query.focus == .general && saved == nil {
             return .init(.choose)
         }
@@ -651,7 +661,10 @@ extension ServerState {
             guard let cursor = saved, let scope = record?.overviewScope,
                   let selection = homeDeviceAnswer(intent, caller: device),
                   let source = originalHomeSearch(cursor, in: conversation, device: device),
-                  source.focus == .progress, !source.replyCheck, !cursor.exceptions else { return .init(.choose) }
+                  !cursor.exceptions,
+                  HomeMissingDevice(role: .origin, base: source).choosing(selection, in: self, caller: device) != nil,
+                  HomeMissingDevice(role: .target, base: source).choosing(selection, in: self, caller: device) != nil
+            else { return .unverifiedDevice() }
             query.participant = selection
             guard let id = query.resolveDevice(in: self, caller: device) else { return .init(.choose) }
             var waiting = HomeOverviewPage(.choose)
@@ -669,7 +682,7 @@ extension ServerState {
             guard conversation.turns.indices.contains(lookup),
                   let missing = homeMissingDevice(conversation.turns[lookup].question, initial: lookup == 0, caller: device),
                   missing.matches(record?.pendingRestrictions, in: self, caller: device) else { return .init(.choose) }
-            guard let supplied, let completed = missing.applying(supplied, in: self, caller: device) else {
+            guard let supplied, let completed = missing.applying(supplied, reply: turn, in: self, caller: device) else {
                 return missing.waiting(for: lookup, in: self, caller: device)
             }
             query = completed
@@ -706,16 +719,14 @@ extension ServerState {
             let cursor = pending.cursor
             guard conversation.turns.indices.contains(selected.turn),
                   let source = originalHomeSearch(cursor, in: conversation, device: device),
-                  source.focus == .progress, !source.replyCheck, source.assignedTarget == nil,
-                  let name = homeDeviceAnswer(HomeListIntent(conversation.turns[selected.turn].question), caller: device) else {
-                return .init(.choose)
-            }
-            query = source
-            query.deviceRole = roleAnswer
-            query.participant = name
-            guard query.resolveDevice(in: self, caller: device) == selected.id else { return .init(.choose) }
+                  let name = homeDeviceAnswer(HomeListIntent(conversation.turns[selected.turn].question), caller: device),
+                  let amended = HomeMissingDevice(role: roleAnswer, base: source).choosing(name, in: self, caller: device),
+                  (roleAnswer == .target ? amended.assignedTarget : amended.resolveDevice(in: self, caller: device)) == selected.id
+            else { return .unverifiedDevice() }
+            query = amended
             baseSearch = cursor.search
-            addedFilter = selected.turn
+            addedFilter = roleAnswer == .origin ? selected.turn : cursor.originFilter
+            targetFilter = roleAnswer == .target ? selected.turn : cursor.targetFilter
             statusFilter = cursor.statusFilter
         }
         let replacesOrigin = supplied != nil || intent.originCorrection != nil || intent.amendsOrigin ||
@@ -755,7 +766,7 @@ extension ServerState {
         // A restriction on “those” must prove the original population
         // before publishing a subset. An explicit refresh is a new scan.
         var parent: (search: HomeOverviewQuery, scope: HomeOverviewScope)?
-        if turn.updatesTarget {
+        if changeTarget {
             guard baseSearch == nil, !awaitingDevice, coverage == nil,
                   let scope = record?.overviewScope, let cursor = saved, !cursor.exceptions,
                   let source = originalHomeSearch(cursor, in: conversation, device: device),

@@ -24,7 +24,10 @@ struct HomeMissingDevice {
         return page
     }
 
-    func applying(_ answer: HomeOverviewQuery.Participant, in state: ServerState, caller: UUID) -> HomeOverviewQuery? {
+    /// A bare name inherits the requested role. An explicit answer
+    /// must agree with it. A full alias can itself contain role words.
+    func applying(_ answer: HomeOverviewQuery.Participant, reply: HomeTurnIntent? = nil,
+                  in state: ServerState, caller: UUID) -> HomeOverviewQuery? {
         var result = base
         var supplied = base
         supplied.assignedTarget = nil
@@ -32,9 +35,25 @@ struct HomeMissingDevice {
         supplied.participant = answer
         guard let id = supplied.resolveDevice(in: state, caller: caller),
               (try? state.requirePairedDevice(id)) != nil else { return nil }
+        if let reply {
+            let hint = reply.request
+            let raw = hint.subject.body.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            let exact = state.homeOverviewDeviceName(id)?.localizedCaseInsensitiveCompare(raw) == .orderedSame
+            if !exact {
+                let explicitSource = hint.originVerb || hint.language.text.contains(/\b(?:source|origin)\b|来源|发起端/)
+                if explicitSource && role != .origin { return nil }
+                if let marked = reply.query.deviceRole, marked != role && !hint.localDevice { return nil }
+                if hint.containsTargetRestriction && role != .target { return nil }
+            }
+        }
         switch role {
         case .origin:
             guard base.deviceRole == nil || base.deviceRole == .target else { return nil }
+            if base.deviceRole == .target {
+                guard let target = base.resolveDevice(in: state, caller: caller),
+                      (try? state.requirePairedDevice(target)) != nil else { return nil }
+                result.assignedTarget = target
+            }
             result.deviceRole = .origin
             result.participant = answer
         case .target:
@@ -44,6 +63,19 @@ struct HomeMissingDevice {
         case .execution: return nil
         }
         return result
+    }
+
+    /// Both asking for a role and applying the answer must be possible
+    /// for the same saved search. Only replace the role the user chose.
+    func choosing(_ device: HomeOverviewQuery.Participant, in state: ServerState, caller: UUID) -> HomeOverviewQuery? {
+        guard base.focus == .progress, !base.replyCheck, base.deviceRole != .execution else { return nil }
+        var retained = base
+        if role == .target { retained.assignedTarget = nil }
+        if retained.deviceRole == role {
+            retained.deviceRole = nil
+            retained.participant = nil
+        }
+        return Self(role: role, base: retained).applying(device, in: state, caller: caller)
     }
 }
 

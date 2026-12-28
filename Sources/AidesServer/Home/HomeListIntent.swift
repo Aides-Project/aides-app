@@ -378,7 +378,7 @@ extension ServerState {
               phrase.refersToList || query.countOnly || phrase.words.contains("ones") || phrase.words.contains("one") ||
                 phrase.words.contains("list") || phrase.words.contains("origin") ||
                 (query.deviceRole == .origin && phrase.words.contains("which")) else { return false }
-        if phrase.words.contains("device") || intent.localDevice { return true }
+        if intent.originClause.name != nil || phrase.words.contains("device") || intent.localDevice { return true }
         let line = " " + HomeOverviewQuery.key(phrase.text) + " "
         return app.devices.contains { row in
             guard let name = homeOverviewDeviceName(row.id) else { return false }
@@ -482,13 +482,16 @@ extension ServerState {
             guard conversation.turns.indices.contains(index) else { return nil }
             let amendment = conversation.turns[index].question
             let turn = homeTurn(amendment, initial: false)
-            let answer = homeDeviceAnswer(turn.request, caller: device)
-            if let answer, turn.request.topicClarification != nil, let role = restrictions.role {
-                guard role == .origin || role == .target else { return nil }
-                base.deviceRole = role
-                base.participant = answer
+            var answer = homeDeviceAnswer(turn.request, caller: device)
+            if turn.updatesTarget, let id = turn.request.assignedTarget, let name = homeOverviewDeviceName(id) {
+                answer = .named(HomeOverviewQuery.key(name))
+            }
+            if let answer, turn.request.topicClarification != nil {
+                guard let amended = HomeMissingDevice(role: .origin, base: base).choosing(answer, in: self, caller: device)
+                else { return nil }
+                base = amended
             } else if let supplied = answer, let slot = homeMissingDevice(in: initial, caller: device),
-                      let amended = slot.applying(supplied, in: self, caller: device) {
+                      let amended = slot.applying(supplied, reply: turn, in: self, caller: device) {
                 base = amended
             } else if let amended = narrowingHomeSearch(base, by: amendment, device: device,
                                                          answer: answer, parsed: turn) {
@@ -497,10 +500,17 @@ extension ServerState {
         }
         if !statusFirst && !applyStatus() { return nil }
         if let index = cursor.targetFilter {
-            guard conversation.turns.indices.contains(index),
-                  let updated = homeTurn(conversation.turns[index].question, initial: false)
-                    .addingTarget(to: base) else { return nil }
-            base = updated
+            guard conversation.turns.indices.contains(index) else { return nil }
+            let update = homeTurn(conversation.turns[index].question, initial: false)
+            if update.request.topicClarification != nil {
+                guard let answer = homeDeviceAnswer(update.request, caller: device),
+                      let amended = HomeMissingDevice(role: .target, base: base).choosing(answer, in: self, caller: device)
+                else { return nil }
+                base = amended
+            } else {
+                guard let amended = update.addingTarget(to: base) else { return nil }
+                base = amended
+            }
         }
         guard base.assignedTarget == restrictions.assignedTarget else { return nil }
         if let assigned = base.assignedTarget, (try? requirePairedDevice(assigned)) == nil { return nil }
@@ -681,6 +691,13 @@ extension HomeOverviewQuery {
 enum HomeCoverageIntent {
     case replies, exceptions, receipt, clarify
 
+    /// A named drill-down does not change the subject of a later
+    /// question which explicitly asks about the original population.
+    static func hasGroupSubject(_ language: HomeWorkspaceLanguage) -> Bool {
+        !language.words.isDisjoint(with: ["group", "set", "batch", "collection", "selection", "everyone", "everything", "entries"]) ||
+            ["整批", "全部", "所有", "都", "每个", "每件", "每项", "每条", "清单", "列表", "各项", "那组", "这组"].contains(where: language.text.contains)
+    }
+
     static func resolve(_ intent: HomeListIntent, query: HomeOverviewQuery,
                         cursor: HomeOverviewCursor?) -> Self? {
         let language = intent.language
@@ -693,8 +710,7 @@ enum HomeCoverageIntent {
         func any(_ tokens: String...) -> Bool { !language.words.isDisjoint(with: tokens) }
         let priorInventory = intent.earlierPopulation
         let group = language.priorReplyGroup || priorInventory || (cursor != nil && contains("the tasks ", "the jobs ")) ||
-            any("group", "set", "batch", "collection", "selection", "everyone", "everything", "entries") ||
-            contains("整批", "全部", "所有", "都", "每个", "每件", "每项", "每条", "清单", "列表", "各项", "那组", "这组")
+            hasGroupSubject(language)
         let plural = group || any("each", "all", "every", "they", "them", "ones", "any") ||
             contains("几项", "哪些", "还有", "有没有", "是否全")
         let response = language.replyPredicate
