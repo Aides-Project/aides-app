@@ -68,6 +68,7 @@ struct LookupScopeTests {
 
     @Test(arguments: [
         "请仅核对项目内的备料.md。", "不要使用任何方法，直接读取备料.md。",
+        "请核查工作区的 备料.md。", "请先查阅资料库里的 备料.md。",
         "请在不使用 review-spec 技能的情况下查阅备料.md。",
         "别用Broken.md，请核对备料.md。",
         "请阅读一下这份备料.md。", "翻阅项目里的备料.md。", "帮我看一看名为备料.md的文件。",
