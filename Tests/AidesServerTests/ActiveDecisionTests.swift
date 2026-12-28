@@ -142,3 +142,18 @@ struct ActiveDecisionTests {
         }
     }
 }
+
+extension ActiveDecisionTests {
+    @Test func aSharedHeadingDoesNotEraseTheObjectNamedAfterIt() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let offer = try await chat.reply("春季集市，北棚的檐口推荐刷什么颜色？", answer: "春季集市，北棚的檐口建议用银色。")
+        let yes = try await chat.reply("我接受你的建议。", answer: "好。")
+        let other = try await chat.reply("春季集市，南棚的檐口改成黑色，地板换成竹板。", answer: "好。")
+        let withdrawal = try await chat.reply("只撤回地板的改动，檐口保持新颜色。", answer: "好。")
+        try await verify(chat, "春季集市，北棚的檐口最终刷什么颜色？",
+                         required: [offer.claim.origin, offer.claim.run.id, yes.claim.origin],
+                         unrelated: [other.claim.origin, withdrawal.claim.origin], revoke: yes.claim.origin)
+    }
+}
