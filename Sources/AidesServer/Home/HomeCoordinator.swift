@@ -141,7 +141,7 @@ struct HomeObservation: Sendable {
     let model: ModelProfile
     var comparison: HomeQueuedCorrection?
     var hasComparison: Bool { comparison != nil }
-    var evidence: [String] { comparison?.evidence ?? item.evidence }
+    var evidence: [String] { comparison.map { [$0.original, $0.queued] } ?? item.evidence }
 
     static func next(in state: ServerState, model: ModelProfile, now: Date, excluding: Set<String>) -> Self? {
         guard let ledger = state.homeAgent, ledger.entries.contains(where: {

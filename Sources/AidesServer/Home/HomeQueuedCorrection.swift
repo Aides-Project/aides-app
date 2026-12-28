@@ -46,3 +46,52 @@ extension ServerState {
         return HomeQueuedCorrection(version: version, original: original, queued: queued)
     }
 }
+
+extension HomeQueuedCorrection {
+    /// Verify the exact subject and both incompatible values, not just two
+    /// model-supplied record numbers. Never put the extracted spans on a card.
+    func verify(_ text: String, citations: [String]) -> (reason: HomeAssessment.Reason, references: [String]) {
+        let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if line == "No" { return (.quiet, []) }
+        if line == "Unknown" { return (.insufficientEvidence, []) }
+        let fields = line.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard citations.count == 2, fields.count == 3, line.utf8.count <= 256,
+              !line.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              fields.allSatisfy({ !$0.isEmpty && $0.count <= 48 && $0.contains { $0.isLetter || $0.isNumber } })
+        else { return (.invalid, []) }
+        let (subject, old, new) = (fields[0], fields[1], fields[2])
+        guard subject.count >= 2, ![old, new].contains(subject),
+              !old.localizedCaseInsensitiveContains(new), !new.localizedCaseInsensitiveContains(old),
+              let prior = Self.statement(about: subject, in: original),
+              let later = Self.statement(about: subject, in: queued),
+              Self.contains(old, in: prior), Self.contains(new, in: later),
+              !Self.contains(new, in: prior) else { return (.insufficientEvidence, []) }
+        return (.conflict, citations)
+    }
+
+    private static func statement(about subject: String, in request: String) -> String? {
+        // Require a single shared subject. Never combine a key from one
+        // reservation with a value from another row of the same request.
+        guard let match = request.range(of: subject, options: [.literal, .caseInsensitive]),
+              request[match.upperBound...].range(of: subject, options: [.literal, .caseInsensitive]) == nil,
+              contains(subject, in: request) else { return nil }
+        let before = request[..<match.lowerBound].suffix(112)
+        let after = request[match.upperBound...].prefix(112)
+        let boundary: (Character) -> Bool = { $0.isNewline || "。？！!?".contains($0) }
+        let start = before.lastIndex(where: boundary).map { before.index(after: $0) } ?? before.startIndex
+        let end = after.firstIndex(where: boundary) ?? after.endIndex
+        let clause = String(request[start..<end])
+        guard !clause.contains(where: { "“”‘’「」『』\"`".contains($0) }) else { return nil }
+        return clause
+    }
+
+    private static func contains(_ value: String, in statement: String) -> Bool {
+        guard let range = statement.range(of: value, options: [.literal, .caseInsensitive]) else { return false }
+        func partial(_ a: Character?, _ b: Character?) -> Bool {
+            guard let a, let b else { return false }
+            return a.isNumber && b.isNumber || a.isASCII && b.isASCII && a.isLetter && b.isLetter
+        }
+        return !partial(statement[..<range.lowerBound].last, value.first)
+            && !partial(value.last, statement[range.upperBound...].first)
+    }
+}

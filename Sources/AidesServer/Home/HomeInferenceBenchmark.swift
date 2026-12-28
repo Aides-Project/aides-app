@@ -153,10 +153,7 @@ enum HomeInferenceBenchmark {
                 result = try await $attempted.withValue({ window in attempts.withLock { $0.append(window) } }) {
                     try await $dispatched.withValue({ dispatches.withLock { $0 += 1 } }) {
                         if let decision = sample.candidate {
-                            let evidence = decision == .queuedCorrection
-                                ? HomeQueuedCorrection(version: "", original: sample.evidence[0], queued: sample.evidence[1]).evidence
-                                : sample.evidence
-                            return try await inference.assess(model: model, evidence: evidence, decision: decision, validate: {})
+                            return try await inference.assess(model: model, evidence: sample.evidence, decision: decision, validate: {})
                         }
                         if let required = sample.requiredEvidence {
                             return try await inference.assess(model: model, evidence: sample.evidence,
