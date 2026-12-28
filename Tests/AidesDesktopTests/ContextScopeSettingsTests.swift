@@ -5,6 +5,47 @@ import Testing
 
 @MainActor
 struct ContextScopeSettingsTests {
+    @Test func unrelatedSyncCanKeepAPickerOnlyAfterRecheckingTheCatalog() throws {
+        let workspace = Workspace(preview: true)
+        let local = try #require(workspace.state.chatModels.first { $0.kind.isLocal })
+        var chat = Chat(title: "Posters", role: .task, areaID: UUID())
+        let reviewed = try #require(ChatTurnTarget(workspace, chat: chat, model: local))
+        var next = reviewed.initialSelection(21)
+        let document = TurnOption(UUID(), .reference, "Notes", "", eligible: false, version: 3)
+        next.includeLocal(document)
+        workspace.state.revision += 1
+        let synced = try #require(ChatTurnTarget(workspace, chat: chat, model: local))
+        #expect(synced != reviewed && reviewed.sameReview(as: synced))
+        #expect(synced.accepts(next, in: .init(revision: 21, items: [document])))
+        #expect(!synced.accepts(next, in: .init(revision: 22, items: [document])))
+        #expect(!synced.accepts(next, in: .init(revision: 21, items: [])))
+        workspace.state.settings.preferenceRevision += 1
+        #expect(!reviewed.sameReview(as: ChatTurnTarget(workspace, chat: chat, model: local)))
+        workspace.state.settings.preferenceRevision -= 1
+        chat.areaID = UUID()
+        #expect(!reviewed.sameReview(as: ChatTurnTarget(workspace, chat: chat, model: local)))
+    }
+
+    @Test func olderDisplayPayloadsDoNotInventAnOwnerOrUpgradeALocalOption() throws {
+        let legacy = TurnOption(UUID(), .instruction, "defaults", "", eligible: false)
+        let encoded = try AppJSON.encoder().encode(legacy)
+        #expect(!String(decoding: encoded, as: UTF8.self).contains("displayScope"))
+        let decoded = try AppJSON.decoder().decode(TurnOption.self, from: encoded)
+        #expect(decoded.displayScope == nil)
+        #expect(!decoded.canChoose(local: false, preview: "Shown", selection: .init(revision: 0)))
+        var trace = ContextTrace()
+        trace.sources = [.init(id: "R1", kind: .instruction, location: .init(legacy.id), label: "defaults")]
+        let old = try AppJSON.decoder().decode(ChatCitationTrace.self, from: AppJSON.encoder().encode(trace))
+        #expect(ChatCitationIndex(old, blocks: []).entries.first?.displayScope == nil)
+        let area = ContextScope.area(UUID())
+        let response = ChatCitationTrace(trace: trace, anchors: [:], displayScopes: ["R1": area])
+        var index = ChatCitationIndex(response, blocks: [])
+        let entry = try #require(index.entries.first)
+        #expect(entry.displayScope == area)
+        index.revoke(entry)
+        #expect(index.entries.isEmpty)
+    }
+
     @Test func selectedMaterialAndProjectCheckCannotShareADraft() async throws {
         let workspace = Workspace(preview: true)
         let local = try #require(workspace.state.chatModels.first { $0.kind.isLocal })
