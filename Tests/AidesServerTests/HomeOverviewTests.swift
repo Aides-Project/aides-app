@@ -33,6 +33,28 @@ struct HomeOverviewTests {
         return chat
     }
 
+    @Test func recheckingOneQuestionProjectsOnlyItsAuthorizedHistory() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let first = UUID(), second = UUID()
+        let conversation = ContinuityConversation(fixture: f)
+        let source = try await conversation.reply("Check the latest status", answer: "Draft")
+        _ = try await ask("Which tasks just completed?", f, id: first)
+        _ = try await ask("Which tasks need attention?", f, id: second)
+        let state = await f.service.store.snapshot()
+        let all = try state.homeSnapshot(for: f.owner, now: .now)
+        let current = try state.homeSnapshot(for: f.owner, now: .now, conversationID: first)
+        #expect(all.conversations.count == 2)
+        #expect(current.conversations.map(\.id) == [first])
+        #expect(current.items == all.items && current.settings == all.settings)
+        #expect(try state.homeSnapshot(for: f.owner, now: .now, conversationID: UUID()).conversations.isEmpty)
+        var withdrawn = state
+        withdrawn.context.forgotten[source.claim.origin] = true
+        withdrawn.revise()
+        #expect(try withdrawn.homeSnapshot(for: f.owner, now: .now, conversationID: first).conversations.isEmpty)
+        #expect(try withdrawn.homeSnapshot(for: f.owner, now: .now, conversationID: second).conversations.count == 1)
+    }
+
     @Test func liveStatusCanAnswerWithoutAnyAttentionItemsOrExposingMessageBodies() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
