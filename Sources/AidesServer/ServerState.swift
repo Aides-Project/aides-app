@@ -250,6 +250,9 @@ struct ServerState: Codable, Sendable {
         reflectFollowUpTransition(runs[index])
         if status.isTerminal {
             let task = runs[index].id
+            if let choice = context.requests[task]?.selection?.preferredName {
+                context.nameChoices[choice.ticket] = nil
+            }
             context.pendingChatCards[task] = nil
             finishAgentReceipts(task)
             if status != .completed { context.mail[task] = nil }

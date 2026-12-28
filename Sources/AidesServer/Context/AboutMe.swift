@@ -46,6 +46,7 @@ struct NameChoice: Sendable {
     let scope: ResolvedScope
     let model: TaskBasis.Model
     let expires: Date
+    var acceptedTask: UUID?
 }
 
 extension ServerState {
@@ -96,15 +97,17 @@ extension ServerState {
         return PreferredNamePreview(name: name, use: reference)
     }
 
-    mutating func consumePreferredName(_ use: PreferredNameUse, device: UUID, chat: Chat, model: ModelProfile) throws {
+    mutating func consumePreferredName(_ use: PreferredNameUse, device: UUID, chat: Chat, model: ModelProfile, task: UUID) throws {
         guard use.device == device, use.chat == chat.id, use.workspace == workspaceID,
-              let choice = context.nameChoices[use.ticket], choice.reference == use,
+              let choice = context.nameChoices[use.ticket], choice.reference == use, choice.acceptedTask == nil,
               choice.expires > .now, choice.credential == WorkspaceSession.current?.credential,
               choice.model == .init(model), choice.scope == (try resolve(chat)),
               context.details?.settings.preferredName.revision == use.revision,
               !runs.contains(where: { $0.chatID == chat.id && !$0.status.isTerminal })
         else { throw Abort(.conflict, reason: "Select your preferred name again. Your draft was kept.") }
-        context.nameChoices[use.ticket] = nil
+        // Consumption is bound to this task. It is not an authorization for
+        // another submission or for a fresh server process after restart.
+        context.nameChoices[use.ticket]?.acceptedTask = task
     }
 }
 

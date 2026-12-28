@@ -379,7 +379,7 @@ struct AidesService: Sendable {
             }
             let scope = try state.resolve(state.app.chats[index])
             if let use = input.selection?.preferredName {
-                try state.consumePreferredName(use, device: deviceID, chat: state.app.chats[index], model: model)
+                try state.consumePreferredName(use, device: deviceID, chat: state.app.chats[index], model: model, task: replyID)
                 if state.app.chats[index].messages.isEmpty {
                     state.app.chats[index].disableAutomaticTitle()
                 }

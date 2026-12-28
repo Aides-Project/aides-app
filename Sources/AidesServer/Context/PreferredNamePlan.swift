@@ -14,6 +14,9 @@ extension ServerState {
 
     func selectedName(_ pin: ContextRequest, model: ModelProfile) throws -> String {
         guard let choice = pin.selection?.preferredName, pin.selection?.compatibleWithPreferredName == true,
+              let grant = context.nameChoices[choice.ticket], grant.reference == choice, grant.acceptedTask == pin.taskID,
+              grant.expires > .now, grant.model == TaskBasis.Model(model), grant.scope == pin.scope,
+              grant.credential.map({ tokenOwners[$0] == pin.deviceID }) ?? true,
               choice.workspace == workspaceID, choice.device == pin.deviceID, choice.chat == pin.scope.chatID,
               model.kind.supportsPreferredName, model.id == pin.modelID,
               let record = context.details?.settings.preferredName, record.revision == choice.revision,
