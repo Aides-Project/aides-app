@@ -276,7 +276,7 @@ struct LookupIntent {
                                   with:"$1 ",options:.regularExpression)
             .replacingOccurrences(of:#"(\.[a-z][a-z0-9]{0,9})\s*(和|与|以?及|对比|而非|而不是)(?=[\p{L}\p{N}_-]+\.)"#,
                                   with:"$1 $2 ",options:.regularExpression)
-        let list = listing && body.replacing(name,with:"").wholeMatch(of:/[\s、]*(?:(?:and|then|与|和|及)[\s、]*)?/) != nil
+        let list = listing && body.replacing(name,with:"").wholeMatch(of:/[\s、]*(?:(?:and|then|与|和|及)[\s、]*)?\.?/) != nil
         let veto = denied ? body.range(of:negative,options:.regularExpression) : nil
         var result = Addresses(), previous: String.Index?
         // Library names are flat. A request for a path must never turn
