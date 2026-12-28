@@ -3,9 +3,11 @@
 
 // This driver also replays older source snapshots. A concrete plan's
 // preference takes precedence over this original presentation-only rule.
-private protocol OriginalReplyPreference {}
+private protocol OriginalReplyPreference {
+    var presentationOffer: PresentationOffer? { get }
+}
 extension ContextPlan: OriginalReplyPreference {}
-private extension OriginalReplyPreference where Self == ContextPlan {
+private extension OriginalReplyPreference {
     var prefersDirectLocalResponse: Bool { presentationOffer != nil }
 }
 
