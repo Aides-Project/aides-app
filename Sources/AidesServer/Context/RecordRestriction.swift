@@ -153,14 +153,23 @@ struct RecordRestriction: Equatable, Sendable {
                 guard command.wholeMatch(of: /(?:please )?(?:find|read|check|show|look up)(?: only)?(?: the)?\s*/.ignoresCase()) != nil
                 else { value = ""; return }
                 if tail.contains(/\s+(?:in|from)\s+/.ignoresCase()) {
-                    // An ordinary setting can accompany an explicit source
-                    // after the title. Keep the introductory clause in
-                    // scope checks. Never discard a second list address.
-                    guard let setting = prefix.0.wholeMatch(of: /[Ii]n the ([a-z]+),\s*/),
-                          !operations.contains(where: {
-                              Self.names($0, String(prefix.1)) || Self.names($0, String(setting.1)) ||
-                              $0.localAreaName?.caseInsensitiveCompare(String(setting.1)) == .orderedSame
-                          }) else { value = ""; return }
+                    // Match a leading area on the very same operation as
+                    // the trailing list. Never silently drop a second list.
+                    let place = String(prefix.1).trimmingCharacters(in: .whitespaces)
+                    guard !operations.contains(where: { Self.names($0, place) }) else { value = ""; return }
+                    if prefix.0.prefixMatch(of: /in\s+/.ignoresCase()) != nil,
+                       lists.contains(where: { $0.localAreaName?.caseInsensitiveCompare(place) == .orderedSame }) {
+                        lists.removeAll { $0.localAreaName?.caseInsensitiveCompare(place) != .orderedSame }
+                        lead = command
+                    } else {
+                        // Keep ordinary setting phrases under the general
+                        // scope checks, not the exact record shortcut.
+                        guard let setting = prefix.0.wholeMatch(of: /[Ii]n the ([a-z]+),\s*/),
+                              !operations.contains(where: {
+                                  Self.names($0, String(setting.1)) ||
+                                  $0.localAreaName?.caseInsensitiveCompare(String(setting.1)) == .orderedSame
+                              }) else { value = ""; return }
+                    }
                 } else {
                     lists.removeAll { !Self.names($0, String(prefix.1)) }
                     addressed = true
