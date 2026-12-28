@@ -93,9 +93,11 @@ struct HomeHistoryEvidence {
     }
 
     private(set) var missing: Source?
+    private(set) var missingPosition: Int?
 
     private mutating func refuse(_ source: Source, _ index: Int? = nil) -> Set<Int>? {
         missing = source
+        missingPosition = index.map { order[$0] }
         note(source, index)
         return nil
     }
@@ -469,12 +471,37 @@ struct HomeHistoryEvidence {
         }
     }
 
+    /// Scope only the dependency check. Never remove text from a retained
+    /// turn. A demonstrative in an independent sentence cannot make a
+    /// correction elsewhere in the message depend on a previous turn.
+    private func referenceScope(_ index: Int) -> String {
+        let original = users[index].statement
+        let parts = original.replacing(/(?:[.!?;]\s+|[。！？；]|\n+)/, with: "\n")
+            .split(whereSeparator: \.isNewline)
+        guard parts.count > 1, !declarations[index].isEmpty else { return original }
+        let query = HistoryQuery(text)
+        let relevant = declarations[index].union(requestedFields).union(identifiers)
+        let kept = parts.filter { part in
+            let sentence = HomeHistoryTurn(String(part))
+            guard sentence.relative, !sentence.continues, !sentence.material,
+                  !part.contains(/\b(?:it|its|same|previous|earlier|above|former|latter|them)\b|它|沿用|其余|其他条件|照旧|同前/),
+                  part.contains(/\b(?:these|those|this|that)\s+\p{L}+\s+\p{L}+|(?:刚才|前面|上面)的\p{L}{2,}|[这那]一?[个条项组串]\p{L}{2,}/)
+            else { return true }
+            var hits = [String]()
+            _ = query.score(String(part), matches: &hits)
+            return !relevant.isDisjoint(with: hits)
+        }
+        guard !kept.isEmpty, kept.count < parts.count else { return original }
+        return kept.joined(separator: ". ")
+    }
+
     /// Resolve an intra-turn possessive only when the same authored
     /// declaration actually names the queried subject before assigning
     /// the field. A reference to an earlier value still needs its source.
     /// Never consult the assistant turn to establish either endpoint.
     private func bindsWithinTurn(_ index: Int) -> Bool {
-        let line = users[index].statement
+        let line = referenceScope(index)
+        if line != users[index].statement && !HomeHistoryTurn(line).relative { return true }
         guard !declarations[index].isEmpty,
               !line.contains(/\b(?:same|previous|earlier|prior|above|former|latter|those|these|them)\b|上[述面一]|前面|刚才|沿用|其余|其他条件/),
               let link = line.firstMatch(of: /\b(?:it|its)\b|\b(?:this|that)\b(?!\s+(?:is|was|the|my|our|a|an)\b)|它|[这那]一?[个条项组串]/) else { return false }
@@ -529,8 +556,7 @@ struct HomeHistoryEvidence {
                 if follows && group.contains(index - 1), group.insert(index).inserted {
                     note(.continuation, index, related: index - 1)
                 }
-                let pointsBack = turn.relative && !bindsWithinTurn(index)
-                guard group.contains(index), follows || pointsBack else { continue }
+                guard group.contains(index), follows || (turn.relative && !bindsWithinTurn(index)) else { continue }
                 guard index > 0, order[index] - order[index - 1] == 1,
                       !recall || !users[index - 1].asksOnly else { return refuse(.missingPredecessor, index) }
                 if group.insert(index - 1).inserted { note(.predecessor, index - 1, related: index) }
