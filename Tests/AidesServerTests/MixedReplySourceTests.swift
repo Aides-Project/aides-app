@@ -16,7 +16,11 @@ struct MixedReplySourceTests {
 
         init(_ root: URL, question: String, csv: String = "day,minutes\nMonday,20\nTuesday,30",
              secondCSV: Bool = false, note: String = "Second document.", forecast: Bool = false) async throws {
-            let f = try LookupFixture(root, question: question, file: "Practice.csv", contents: csv, chooseBoth: true)
+            // A report grants both measured inputs together. Don't submit
+            // the real request with an unrelated one-file + skill selection
+            // before the second document exists.
+            let f = try LookupFixture(root, question: question, file: forecast ? "week.csv" : "Practice.csv",
+                                      contents: csv, chooseBoth: !forecast)
             var state = f.state
             let bytes = Data((secondCSV ? "day,minutes\nMonday,5\nTuesday,5" : note).utf8)
             let other = LibraryDocument(binding: f.first.binding, name: secondCSV ? "Other.csv" : "Notes.md",
@@ -26,6 +30,10 @@ struct MixedReplySourceTests {
             var request = f.pin
             request.basis = nil
             request.basisVersion = nil
+            if forecast {
+                request.selection = TurnSelection(revision: state.contextRevision ?? 0)
+                request.selection?.modelID = f.model.id
+            }
             request.selection?.documents = [f.first.id, other.id]
             if forecast {
                 request.selection?.approved = [f.first.id, other.id]
