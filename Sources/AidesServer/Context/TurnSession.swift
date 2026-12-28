@@ -740,6 +740,17 @@ struct ReadConditions: Sendable {
 
     // All later instructions can only narrow a fitted read. The fingerprint
     // is compared against the intersection, never the new sentence alone.
+    func revision(_ text: String, operations: [ComponentContextRead]) -> Self {
+        var added = Self(text, operations: operations, revising: true)
+        if added.recordRestriction == nil, let next = recordRestriction?.revisingID(text), let source = next.target {
+            added.recordRestriction = next
+            added.scope = added.scope?.intersection([source.id]) ?? [source.id]
+            added.readOnly = true
+            if added.scope?.isEmpty == true { added.forbidden = true }
+        }
+        return added
+    }
+
     mutating func narrow(to additional: Self, readOnly: Bool, replacing: Bool = false) {
         forbidden = forbidden || additional.forbidden
         prior = prior || additional.prior
@@ -957,6 +968,18 @@ struct TurnSession: Sendable {
     // A complete correction can replace one selector, never a grant. Both
     // ends must already be exact local reads on the one selected account.
     private func correctsList(_ old: ReadConditions, with new: ReadConditions) -> Bool {
+        // An ID-only correction can keep a loaded method, never swap
+        // its list, remove a limit or grant a different operation.
+        if local, !usedWorkspace, new.readOnly, !old.forbidden, !new.forbidden,
+           !old.prior, !new.prior, !old.method, !new.method,
+           request.projectWork == nil, request.editIntent == nil, request.sensitiveReply == nil,
+           old.recordRestriction?.singleID == true, new.recordRestriction?.singleID == true,
+           let target = old.recordRestriction?.target, new.recordRestriction?.target == target,
+           old.scope == [target.id], new.scope == old.scope,
+           let op = try? catalog.operation(target), op.effects == "read", !op.mutatingAction,
+           !op.privateTurn, op.revision != nil, ReadConditions.pagedList(op) {
+            return true
+        }
         guard local, !usedWorkspace, loaded.isEmpty, selection?.skill == nil,
               request.projectWork == nil, request.editIntent == nil, request.sensitiveReply == nil,
               !old.forbidden, !new.forbidden, !old.method, !new.method, !old.prior, !new.prior,
@@ -990,7 +1013,7 @@ struct TurnSession: Sendable {
             verifiedPages.removeAll()
             var mayReplace = !current.noLookup
             for item in current.entries {
-                let additional = ReadConditions(item.text, operations: catalog.operations, revising: true)
+                let additional = combined.revision(item.text, operations: catalog.operations)
                 let replace = mayReplace && item.direct == item.text && correctsList(combined, with: additional)
                 combined.narrow(to: additional, readOnly: current.readOnly, replacing: replace)
                 if replace { mayReplace = false }
@@ -1034,7 +1057,7 @@ struct TurnSession: Sendable {
         func validate(_ updates: SteeringSnapshot) throws {
             var combined = initial
             for item in updates.entries where item.sequence > sequence {
-                let added = ReadConditions(item.text, operations: operations, revising: true)
+                let added = combined.revision(item.text, operations: operations)
                 let previous = combined
                 combined.narrow(to: added, readOnly: updates.readOnly)
                 let changed = combined.continuation != previous.continuation ||

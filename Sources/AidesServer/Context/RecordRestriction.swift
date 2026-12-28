@@ -6,7 +6,7 @@ import Foundation
 struct RecordRestriction: Equatable, Sendable {
     private enum Kind: String { case title, identifier, order }
     private var kind = Kind.title
-    private let value: String
+    private var value: String
     private var qualifier: [String: String] = [:]
     var singleID: Bool { kind == .identifier && resolved }
     var ordered: Bool { kind == .order && resolved }
@@ -36,7 +36,7 @@ struct RecordRestriction: Equatable, Sendable {
             let locations = lists.filter { op in
                 if op.hasListName(source) { return true }
                 guard let split = source.range(of: " in ", options: [.backwards, .caseInsensitive]),
-                      op.choiceTitle.components(separatedBy: " · ").last?.caseInsensitiveCompare(
+                      op.localAreaName?.caseInsensitiveCompare(
                         String(source[split.upperBound...])) == .orderedSame else { return false }
                 return op.hasListName(String(source[..<split.lowerBound]))
             }
@@ -190,6 +190,20 @@ struct RecordRestriction: Equatable, Sendable {
         exactRecordCommand = addressed && action.effects == "read" && !action.mutatingAction &&
             (marker.output.hasPrefix("标题") ? command.isEmpty :
                 command.wholeMatch(of: /(?:please )?(?:find|read|check|show|look up)(?: only)?(?: the)?(?: (?:entry|record|item))?/.ignoresCase()) != nil)
+    }
+
+    // A change of key has no authority of its own. Retain the exact
+    // operation and binding version. Both IDs must be unquoted literals.
+    func revisingID(_ text: String) -> Self? {
+        guard singleID, text.utf8.count <= 512, text == RecallPolicy.direct(text) else { return nil }
+        let clauses = text.split { ".。!！;；\n".contains($0) }
+        guard let last = clauses.last?.trimmingCharacters(in: .whitespaces),
+              let edit = last.wholeMatch(of: /(?:(?:please )?(?:use|go by|read|check)\s+|改(?:用|查)\s*)([a-zA-Z0-9_-]{2,120})(?: instead)?\s*(?:and (?:leave|exclude|omit)|[，,]\s*(?:排除|不要|别用))\s*([a-zA-Z0-9_-]{2,120})(?: out)?/.ignoresCase()),
+              edit.1 != edit.2, edit.1.contains(where: \.isNumber), edit.1.contains(where: \.isLetter),
+              edit.2 == value || edit.1 == value else { return nil }
+        var result = self
+        result.value = String(edit.1)
+        return result
     }
 
     var resolved: Bool { !value.isEmpty && target != nil }
