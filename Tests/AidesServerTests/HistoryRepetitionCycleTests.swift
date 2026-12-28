@@ -172,3 +172,32 @@ extension HistoryRepetitionCycleTests {
     }
 }
 #endif
+
+extension HistoryRepetitionCycleTests {
+    @Test(arguments: ["可以再帮我把插图缩小一半吗？", "能不能再把刚才的操作撤销一次？"])
+    func politeRepeatedActionsRemainSeparate(_ request: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let receipt = "收到，我会再处理一次。"
+        let first = try await chat.reply(request, answer: receipt)
+        let next = try await chat.reply(request, answer: receipt)
+        let check = try await chat.reply("我刚才提出了几次请求？", peer: true)
+        let sent = check.plan.input.history.compactMap(\.sourceMessageID)
+        #expect(sent == [first.claim.origin, first.claim.run.id, next.claim.origin, next.claim.run.id])
+    }
+
+    @Test(arguments: ["陶艺展的展柜上午不用 RD26。", "陶艺展的展柜下午用 RD26。", "陶艺展的展柜备用钥匙用 RD26。"])
+    func theSameCodeWithDifferentQualificationsIsNotACopy(_ other: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("我把陶艺展的展柜编号定为 PX48。", answer: "收到。")
+        let first = try await chat.reply("怎么摆放桌椅？", answer: "陶艺展的展柜上午用 RD26。")
+        let next = try await chat.reply("有必要准备胶带吗？", answer: other)
+        let check = try await chat.reply("陶艺展的展柜有什么安排？", peer: true)
+        let sent = check.plan.input.history.compactMap(\.sourceMessageID)
+        #expect(sent.contains(first.claim.run.id) && sent.contains(next.claim.run.id))
+        #expect(check.plan.input.history.contains { $0.role == .assistant && $0.text == other })
+    }
+}
