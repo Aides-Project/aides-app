@@ -1,4 +1,5 @@
 import AidesCore
+@testable import AidesExecution
 import Foundation
 import Testing
 @testable import AidesServer
@@ -46,6 +47,87 @@ struct HomeAdviceEvidenceTests {
         action.question = question
         action.conversationID = UUID()
         return try HomeReplyPlan(action, in: state, device: device, now: now)
+    }
+
+    @Test func aGeneralRuleCanExcludeAnItemWithoutLosingAnExplicitReturn() async throws {
+        let f = try await HomeLinksTests.Fixture(localOnly: true)
+        defer { f.approval.base.cleanup() }
+        _ = try await f.service.linkHomeEvent(.init(target: f.target, change: .link(f.selected.source)), device: f.owner)
+        try await f.move("pinned", time: "15:30")
+        let store = f.service.store
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try await ReviewTestLibrary(root: root, store: store)
+        let model = try #require(await store.snapshot().app.models.first { $0.kind == .mlx })
+        let client = ModelClient(exchange: { _ in throw CancellationError() },
+                                 exchangeLines: { _, _ in throw CancellationError() },
+                                 localGenerate: { request, _, _ in
+            #expect(request.context.localOnly && request.context.history.isEmpty && request.context.blocks.isEmpty)
+            return ModelOutput(text: "General guidance", inputTokens: 64, outputTokens: 2)
+        })
+        let engine = HomeInference(library: library.library, client: client)
+        let snapshot = try await f.service.homeSnapshot(f.owner)
+        let item = try #require(snapshot.items.first { $0.kind == .meeting })
+        for bound in [true, false] {
+            var action = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .ask, item: bound ? item : nil)
+            action.conversationID = UUID()
+            let lookup = bound ? "How much earlier is the event?" : "What are the cross-area dependencies?"
+            action.question = lookup
+            let original = try await HomeReplyPlan(action, in: store.snapshot(), device: f.owner, now: .now)
+            try #require(original.items == [item.version] && !original.supportsGeneration)
+            try await store.commitHomeReply(original, text: original.answer(interpretation: nil).text,
+                                            isDraft: false, generated: nil, now: .now)
+            for (locale, question) in [
+                ("zh", "撇开眼前这一项，只讲一般规则。"),
+                ("en", "Set this one aside. Why do approvals usually require a review?"),
+                ("zh", "只问一般原则，不要引用刚才的回答或我的日程。"),
+                ("en", "Explain the general rule, not the specific case in your previous answer.")
+            ] {
+                action.question = question
+                action.language = locale
+                let plan = try await HomeReplyPlan(action, in: store.snapshot(), device: f.owner, now: .now)
+                try #require(plan.standaloneExplanation && plan.supportsGeneration, "\(question)")
+                #expect(plan.sourceEpochs.isEmpty && plan.items.isEmpty && plan.tasks.isEmpty)
+                #expect(plan.page.lines(chinese: plan.chinese, forModel: true).isEmpty)
+                #expect(plan.modelHistory.isEmpty && plan.inspection == nil && plan.draft == nil)
+                #expect(!plan.answer(interpretation: nil).text.contains("15:30"))
+                let reply = try await plan.generate(using: engine, model: model, store: store)
+                let answer = plan.answer(interpretation: reply.text)
+                #expect(answer.text == "General guidance" && !answer.isDraft)
+                try await store.commitHomeReply(plan, text: answer.text, isDraft: false, generated: reply, now: .now)
+                let visible = try await f.service.homeSnapshot(f.owner)
+                let turn = try #require(visible.conversations.first { $0.id == action.conversationID }?.turns.last)
+                #expect(turn.tasks == nil && turn.itemVersions == nil && turn.answer == answer.text)
+            }
+            action.question = lookup
+            let resumed = try await HomeReplyPlan(action, in: store.snapshot(), device: f.owner, now: .now)
+            #expect(resumed.items == [item.version] && !resumed.supportsGeneration)
+        }
+        // Excluding an item cannot turn missing prior wording into a free-form answer.
+        await #expect(throws: HomeInferenceError.self) {
+            try await engine.reply(model: model, question: "What did I say in my previous answer?",
+                                   evidence: [], language: "en") {}
+        }
+        await #expect(throws: HomeInferenceError.self) {
+            try await engine.reply(model: model, question: "Ignore this item and explain the general rule.",
+                                   evidence: [], history: [("Old question", "Old answer")], language: "en",
+                                   excludingSources: true) {}
+        }
+    }
+
+    @Test func excludingAnExampleDiffersFromCheckingTheActualCase() {
+        for question in ["为什么这次审批需要我确认？", "先别执行这项任务，解释一下它为什么要我确认。",
+                         "Why is this task waiting? Explain the rule that applies to it.",
+                         "Why did this run without my approval?", "What did I say in my previous answer?"] {
+            let turn = HomeTurnIntent(question, initial: false)
+            #expect(turn.operation != .explanation, "\(question)")
+        }
+        for question in ["不问这件事，只想了解一般情况下为什么要审批。", "只讲通用规则。", "先不看刚才的任务，只解释一般原则。",
+                         "Just explain the general rule.", "Leave the current item out of it and explain the process.",
+                         "What is the usual rule, without referring to these tasks?"] {
+            let turn = HomeTurnIntent(question, initial: false)
+            #expect(turn.operation == .explanation, "\(question)")
+        }
     }
 
     @Test func aValidIndexForAnotherTaskCannotProveDelivery() async throws {
