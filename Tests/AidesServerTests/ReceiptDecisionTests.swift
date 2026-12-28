@@ -56,7 +56,8 @@ struct ReceiptDecisionTests {
 }
 
 extension ReceiptDecisionTests {
-    @Test(arguments: ["Keep the name cedar.md.", "例句是“请把报告改为 spruce.md。”沿用原要求。"])
+    @Test(arguments: ["Keep the name cedar.md.", "例句是“请把报告改为 spruce.md。”沿用原要求。",
+                      "保留 cedar.md，参考 notes.md。", "Keep cedar.md. Refer to LOG.md."])
     func retainingTheOriginalTargetDoesNotWithdrawIt(_ wording: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -74,8 +75,10 @@ extension ReceiptDecisionTests {
         #expect(request.projectWork?.intent.report == "cedar.md")
     }
 
-    @Test(arguments: [false, true])
-    func anAlternateReportCannotUseAnOldApproval(_ voted: Bool) async throws {
+    @Test(arguments: [false, true],
+          ["报告改成周报.md。", "把名字换成『周报.md』。", "Use spruce.md instead.",
+           "Keep cedar.md. Replace the report with notes.md.", "保留 cedar.md，或改名为 next.md？"])
+    func anAlternateReportCannotUseAnOldApproval(_ voted: Bool, _ change: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let service = f.service
@@ -105,7 +108,7 @@ extension ReceiptDecisionTests {
         try #require(await execute(resumed) == .waiting)
         let original = try await vote()
         if voted { _ = try await service.decide(parent.run.id, input: original, device: f.owner) }
-        try await f.sendFollowUp(to: resumed, mode: .steer, "报告改成 spruce.md。")
+        try await f.sendFollowUp(to: resumed, mode: .steer, change)
         await #expect(throws: (any Error).self) {
             try await service.decide(parent.run.id, input: original, device: f.owner)
         }
