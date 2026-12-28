@@ -101,6 +101,7 @@ struct ContextPlan: Sendable {
     // A known missing series cannot be supplied by model-generated numbers.
     // This host question remains valid if an optional prompt is removed.
     private(set) var chartClarification: String?
+    var queuedClarification: String?
     private var plainInput: ModelContext?
     var canvasInput: CanvasInputGrant?
     var projectDraftsAllowed = false

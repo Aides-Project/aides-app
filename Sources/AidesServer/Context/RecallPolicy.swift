@@ -45,6 +45,24 @@ struct LookupIntent {
     static let use = #"(?:使用|用|按|依照|遵循|借助|运行|\b(?:use|using|with|follow|apply)\b)"#
     static let methodUse = use + #"\s*(?:the\s+)?(?:(?:技能|方法|\bskill\b)\s*)?"#
 
+    /// Both objects must refer to the same prior task. Timing alone leaves
+    /// the comparison target open. Extra clauses may supply facts or change
+    /// the request, so keep those on the normal path.
+    static func queuedComparison(_ text: String) -> String? {
+        guard text.utf8.count <= 320, RecallPolicy.direct(text) == text else { return nil }
+        let command = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard command.range(of: negative + "|" + condition, options: .regularExpression) == nil else { return nil }
+        let pair = #"(?:[上前]一?[项个]|原)任务(?:给出|交付|生成)?的\p{Han}{1,6}[和与](?:其|那次的)\p{Han}{1,6}"#
+        let zh = "^\(lead)(?:\(examine)\(pair)|把\(pair)\(examine))(?:一遍|一下)?[。！]?$"
+        if command.range(of: zh, options: .regularExpression) != nil {
+            return "本条消息未带入原任务的内容，尚未核对。请回到原任务查看可用的操作详情，再发一条消息，附上要核对的内容和原始依据。"
+        }
+        let noun = #"[a-z]+(?: [a-z]+)?"#
+        let en = "^\(lead)\(examine) (?:the )?(?:previous|last|prior|original) task['’]s \(noun) (?:with|against) its \(noun)[.!]?$"
+        guard command.range(of: en, options: .regularExpression) != nil else { return nil }
+        return "The original result was not included in this message. I haven’t verified it. Return to the original task to review any available operation details, then send the result and its supporting material in a new message."
+    }
+
     fileprivate static func methodID(in clause: String) -> String? {
         guard let match = clause.range(of:methodUse + #"[a-z0-9]+(?:-[a-z0-9]+)+(?![a-z0-9_-]|\.[a-z0-9])"#, options:.regularExpression),
               let id = clause[match].firstMatch(of:/[a-z0-9]+(?:-[a-z0-9]+)+$/) else { return nil }

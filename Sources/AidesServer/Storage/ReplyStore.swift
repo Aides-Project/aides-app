@@ -164,37 +164,61 @@ extension ServerState {
         return true
     }
 
-    // The host already owns this one fixed question. Only a standalone
-    // request without evidence, operations or prior lookups can omit dispatch.
-    func canClarifyChartLocally(_ policy: DispatchPolicy) -> Bool {
+    // Only a fixed host question without evidence, operations or prior
+    // lookups can omit dispatch. Recheck the same links at commit time.
+    func canClarifyLocally(_ policy: DispatchPolicy) -> Bool {
         let plan = policy.plan
         let id = policy.claim.run.id
-        guard plan.chartClarification != nil, plan.purpose == .reply, plan.presentationOffer == nil,
+        guard plan.purpose == .reply, plan.presentationOffer == nil,
               !plan.trace.restricted, plan.trace.sources.isEmpty, plan.coverage.missing == 0,
               plan.input.history.isEmpty, plan.input.attachments.isEmpty, plan.input.excerpts.isEmpty,
               plan.input.blocks.allSatisfy({ $0.citation == DeviceTurn.citation && $0.kind == .progress }),
-              !plan.dependencies.mail, !plan.dependencies.deviceOperation, plan.dependencies.uses.isEmpty
-        else { return false }
-        // A withheld local preference also records an omission. Check the
-        // actual first message rather than inferring lost history from it.
-        guard let chat = app.chats.first(where: { $0.id == policy.claim.chatID }),
-              chat.messages.first?.id == policy.claim.origin,
-              context.requests[id]?.selection == nil, context.requests[id]?.projectWork == nil,
+              !plan.dependencies.mail, !plan.dependencies.deviceOperation, plan.dependencies.uses.isEmpty,
+              let chat = app.chats.first(where: { $0.id == policy.claim.chatID }),
+              let pin = context.requests[id], pin.selection == nil, pin.projectWork == nil,
               context.mail[id] == nil, pendingChatAttachments?[id] == nil else { return false }
+        if plan.queuedClarification != nil {
+            // A later sibling may have answered the question independently.
+            // Match the adjacent pair and its durable queue receipt by ID.
+            guard plan.chartClarification == nil, policy.model.kind.isLocal,
+                  pin.steering.sequence == 0, !pin.hasQuestion, pin.queueHistoryRevision != nil,
+                  let parent = pin.queuedAfter, let prior = context.requests[parent],
+                  prior.projectWork != nil, prior.basisVersion == 2,
+                  prior.scope.workspaceID == pin.scope.workspaceID, prior.scope.path == pin.scope.path,
+                  let run = runs.first(where: { $0.id == parent }), run.status == .completed,
+                  run.operationSeal != nil, run.inputMessageID == prior.origin, run.chatID == chat.id,
+                  let end = context.traces[parent]?.completedAtRevision, end <= pin.historyEnd,
+                  context.traces[parent]?.restricted == true, !canReplay(run, for: pin, local: true),
+                  let i = chat.messages.firstIndex(where: { $0.id == pin.origin }), i >= 2,
+                  chat.messages[i-1].role == .assistant, chat.messages[i-1].id == parent,
+                  chat.messages[i-2].role == .user, chat.messages[i-2].id == prior.origin,
+                  prior.followUps?.contains(where: { item in
+                      let receipt = item.display
+                      return item.deviceID == pin.deviceID && receipt.mode == .queue && receipt.status == .started &&
+                          receipt.taskID == parent && receipt.chatID == chat.id && receipt.originMessageID == prior.origin &&
+                          receipt.queuedTaskID == id && receipt.id == pin.origin
+                  }) == true, !context.calls.values.contains(where: { $0.taskID == id }) else { return false }
+        } else {
+            // A withheld preference also records an omission. Only the first
+            // message can receive the standalone chart question.
+            guard plan.chartClarification != nil, chat.messages.first?.id == policy.claim.origin else { return false }
+        }
         return !context.calls.values.contains { $0.attemptID == policy.claim.owner.attemptID } &&
             !components.receipts.values.contains { $0["task"]?.uuid == id }
     }
 
-    mutating func completeChartClarification(_ policy: DispatchPolicy, elapsed: Int) throws {
+    mutating func completeLocalClarification(_ policy: DispatchPolicy, elapsed: Int) throws {
         try policy.validate(self, verifyFiles: false)
-        guard canClarifyChartLocally(policy), let question = policy.plan.chartClarification else {
+        let queued = policy.plan.queuedClarification
+        guard canClarifyLocally(policy), let question = queued ?? policy.plan.chartClarification else {
             throw ObsoleteAttempt()
         }
         var trace = policy.plan.trace
         trace.calls = 0
         trace.estimatedBytes = 0
         trace.firstTextMilliseconds = elapsed
-        context.finalCoverage = (policy.claim.run.id, 0, 0)
+        if queued != nil { trace.restricted = true }
+        context.finalCoverage = (policy.claim.run.id, 0, queued == nil ? 0 : 1)
         try commitReply(policy.claim, model: policy.model, trace: trace, completion: .clarification(question))
     }
 
