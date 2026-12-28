@@ -300,19 +300,31 @@ extension TaskContext {
                 // An explicit adoption can itself be withdrawn. Preserve
                 // just the adjacent qualification with the same evidence.
                 // Do not promote the proposal or compute a replacement.
-                if turns.indices.contains(end),
-                   case .adopt? = DecisionResponse(turns[end - 1][0].text),
+                if history.withdrawal(afterAdoptionAt: end - 1) != nil,
                    eligible(turns[end], rollback: true),
-                   let position = history.order[turns[end - 1][1].id],
-                   history.order[turns[end][0].id] == position + 1,
-                   adjacentResponse(turns[end - 1][1], reply: turns[end][0], allowingRollback: true),
-                   bytes + turns[end][0].text.utf8.count + turns[end][1].text.utf8.count <= budget,
-                   turns[end][0].text.contains(/^(?:我(?:们)?只?)?撤[回销][^，。]{0,10}(?:采纳|接受)|^(?i:(?:I |we )?(?:withdraw|retract) (?:my |that |the |our )?acceptance\b)/) {
+                   bytes + turns[end][0].text.utf8.count + turns[end][1].text.utf8.count <= budget {
                     return turns[root...end]
                 }
                 return turns[root..<end]
             }
         }
         return nil
+    }
+}
+
+extension ChatHistory {
+    // Only an immediate, explicit retraction of an actual acceptance can
+    // qualify it. Retain the user's full wording, including partial changes.
+    func withdrawal(afterAdoptionAt slot: Int) -> Message? {
+        guard taskTurns.indices.contains(slot + 1), case .adopt? = DecisionResponse(taskTurns[slot][0].text)
+        else { return nil }
+        let reply = taskTurns[slot][1], next = taskTurns[slot + 1][0]
+        guard let position = order[reply.id], order[next.id] == position + 1,
+              let grant = localPairs[next.id], !grant.derived, !restrictedIDs.contains(grant.reply),
+              TaskContext.adjacentResponse(reply, reply: next, allowingRollback: true),
+              RecallPolicy.direct(next.text) == next.text,
+              next.text.contains(/^(?:我(?:们)?只?)?撤[回销][^，。]{0,10}(?:采纳|接受)|^(?i:(?:I |we )?(?:withdraw|retract) (?:my |that |the |our )?acceptance\b)/)
+        else { return nil }
+        return next
     }
 }

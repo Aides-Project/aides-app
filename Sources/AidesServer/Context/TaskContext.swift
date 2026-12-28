@@ -786,6 +786,11 @@ extension TaskContext {
                 if (j == i + 1 && (!acknowledgement || Self.amendment(next.text))) || paired(i, j) ||
                     (shared >= 2 && !incidental) || HistoryQuery.repeatsSubject(user.text, in: next.text) {
                     keep(next)
+                    if j == i + 1, !lookBack, candidates.contains(j+1),
+                       quotes.contains(where: { $0.original.id == next.id }) || ranked.contains(next.id),
+                       let withdrawal = history.withdrawal(afterAdoptionAt: j) {
+                        keep(withdrawal)
+                    }
                     // A reply to a question may be split over two turns.
                     // Reuse the same checked three-turn link as older hits,
                     // only when the first part was actually retained.
