@@ -99,12 +99,14 @@ def main():
                         help="Default 512, 4096 with --final, 8192 with --raw-turns")
     parser.add_argument("--max-output", type=int, help="Default 48, or cap the normal reply limit with --final")
     parser.add_argument("--system", default="", help="Fixed application instructions for every question")
-    parser.add_argument("--thinking", choices=("production", "off"), default="production")
+    parser.add_argument("--thinking", choices=("production", "off", "template"), default="production")
     parser.add_argument("--greedy", action="store_true",
                         help="Offline QA only. Set MLX temperature to zero and record greedy=true in each result. "
                              "Default uses normal model sampling (greedy=false), independent of --thinking.")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if args.thinking == "template" and not args.final:
+        parser.error("--thinking template is only a control for --final")
     if args.mlx_window is None:
         args.mlx_window = 4096 if args.final else 8192 if args.raw_turns else 512
     if args.limit is not None and args.limit < 1:
