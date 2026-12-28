@@ -1439,7 +1439,7 @@ final class Workspace {
                   !message.isEmpty, let device = session.credential?.deviceID,
                   let chat = state.chats.first(where: { $0.id == id }),
                   !nameDrafts.contains(id), turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
-                  target.current(in:state,workspace:currentWorkspaceID) else { throw changed }
+                  target.current(in: self) else { throw changed }
             guard ModelContent.classify(message) == .ordinary else {
                 throw ServerError.response(status:400, message:L10n.text("Follow-ups are unavailable for this task or message."))
             }
@@ -1458,7 +1458,7 @@ final class Workspace {
                     sent = true
                     return
                 }
-                guard target.current(in:state, workspace:currentWorkspaceID),
+                guard target.current(in: self),
                       !nameDrafts.contains(id), turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
                       pendingFollowUps[id]?.id == retryID else { throw changed }
                 attempt = previous

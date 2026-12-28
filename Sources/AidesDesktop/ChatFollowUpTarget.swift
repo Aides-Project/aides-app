@@ -12,6 +12,7 @@ struct ChatFollowUpTarget: Encodable, Equatable, Sendable {
     let cloudPreferenceRevision: Int?
     let expectedApproval: UUID?
     private let allowedModes: [ChatFollowUpMode]?
+    private(set) var homeTask: HomeTaskContinuation?
 
     func allows(_ mode: ChatFollowUpMode) -> Bool { allowedModes?.contains(mode) != false }
 
@@ -55,17 +56,50 @@ struct ChatFollowUpTarget: Encodable, Equatable, Sendable {
     func current(in state: AppState, workspace: UUID?) -> Bool {
         guard let chat = state.chats.first(where: { $0.id == chatID }),
               let task = Self.active(in: chatID, state: state) else { return false }
-        return Self(task: task, chat: chat, state: state, workspaceID: workspace, route: route) == self
+        guard var candidate = Self(task: task, chat: chat, state: state, workspaceID: workspace, route: route) else { return false }
+        candidate.homeTask = homeTask
+        return candidate == self
+    }
+
+    @MainActor func current(in workspace: Workspace) -> Bool {
+        guard current(in: workspace.state, workspace: workspace.currentWorkspaceID) else { return false }
+        guard let homeTask else { return true }
+        guard let session = ChatSession(workspace), session.device == homeTask.viewer,
+              !workspace.home.isRechecking, let snapshot = workspace.home.snapshot,
+              snapshot.settings.enabled, snapshot.workspaceID == workspaceID,
+              snapshot.continuations?.contains(homeTask) == true,
+              homeTask.task.chatID == chatID, homeTask.task.messageID == originMessageID,
+              homeTask.task.taskID == taskID, homeTask.attemptID == attemptID,
+              homeTask.task.link(in: workspace.state) != nil,
+              Self.active(in: chatID, state: workspace.state)?.status == .running else { return false }
+        return true
+    }
+
+    @MainActor static func fromHome(_ ref: HomeAgentTaskReference, conversation: UUID,
+                                    in workspace: Workspace) -> Self? {
+        let state = workspace.state
+        guard let pin = workspace.home.snapshot?.continuations?.first(where: {
+            $0.conversationID == conversation && $0.task == ref
+        }), let task = active(in: ref.chatID, state: state), let chat = state.chats.first(where: { $0.id == ref.chatID }),
+        let model = state.chatModels.first(where: { $0.id == chat.modelID }),
+        let route = ChatModelRoute(model, in: state),
+        workspace.chatRoutesSeen[chat.id].map({ $0 == route }) ?? true,
+        var target = Self(task: task, chat: chat, state: state, workspaceID: workspace.currentWorkspaceID, route: route),
+        target.allows(.steer) else { return nil }
+        target.homeTask = pin
+        return target.current(in: workspace) ? target : nil
     }
 
     func request(_ key: UUID, mode: ChatFollowUpMode, text: String,
                  review: ChatFollowUpReview? = nil) -> ChatFollowUpRequest {
         let approved = review?.matches(self, mode: mode, text: text) == true
-        return ChatFollowUpRequest(workspaceID: workspaceID, chatID: chatID, taskID: taskID,
+        var request = ChatFollowUpRequest(workspaceID: workspaceID, chatID: chatID, taskID: taskID,
             originMessageID: originMessageID, attemptID: attemptID, requestID: key,
             mode: mode, text: text, expectedRoute: route, approveCloud: approved,
             cloudPreferenceRevision: approved ? cloudPreferenceRevision : nil,
             expectedApproval: mode == .queue ? expectedApproval : nil)
+        request.homeTask = homeTask
+        return request
     }
 }
 

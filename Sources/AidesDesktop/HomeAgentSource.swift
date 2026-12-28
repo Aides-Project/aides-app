@@ -1,6 +1,16 @@
 import AidesCore
 import SwiftUI
 
+@MainActor @Observable
+final class HomeTaskDraft {
+    let id = UUID()
+    let target: ChatFollowUpTarget
+    var text = ""
+
+    init(_ target: ChatFollowUpTarget) { self.target = target }
+    var binding: Binding<String> { Binding(get: { self.text }, set: { self.text = $0 }) }
+}
+
 /// A one-shot request to reveal the original review UI. Decisions still use
 /// the same task or activity controls and their existing authorization checks.
 @MainActor @Observable

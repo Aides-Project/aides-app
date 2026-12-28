@@ -4,6 +4,45 @@ import Testing
 @testable import AidesDesktop
 
 struct HomeAgentDesktopTests {
+    #if DEBUG
+    @Test @MainActor func homeEditKeepsBothDraftsSeparateAndRequiresTheSameLiveCitation() throws {
+        let peer = try FollowWindowPeer()
+        defer { peer.close() }
+        let workspace = peer.workspace
+        let reference = HomeAgentTaskReference(chatID: peer.chat.id, taskID: peer.task.id,
+                                               messageID: peer.origin.id, version: "current")
+        let conversation = UUID()
+        var snapshot = HomeAgentSnapshot(workspaceID: peer.cursor.workspaceID, revision: 1)
+        let source = HomeTaskContinuation(conversationID: conversation, task: reference, viewer: peer.device,
+                                          origin: peer.device, attemptID: try #require(peer.task.followUpAttemptID))
+        let reading = HomeAgentReading()
+        reading.draft = "Private Home question"
+        workspace.home.preview(snapshot)
+        func resolve() -> ChatFollowUpTarget? {
+            ChatFollowUpTarget.fromHome(reference, conversation: conversation, in: workspace)
+        }
+        #expect(resolve() == nil)
+        snapshot.continuations = [source]
+        workspace.home.preview(snapshot)
+        let target = try #require(resolve())
+        let edit = HomeTaskDraft(target)
+        #expect(edit.text.isEmpty && peer.attempts.isEmpty && peer.initialSubmissions.isEmpty)
+        edit.binding.wrappedValue = "Only check the dates."
+        let request = target.request(UUID(), mode: .steer, text: edit.text)
+        #expect(request.homeTask == source && request.text == edit.text && !request.approveCloud)
+        #expect(reading.draft == "Private Home question")
+        #expect(ChatFollowUpTarget.fromHome(reference, conversation: UUID(), in: workspace) == nil)
+        peer.state.tasks[0].followUpModes = [.queue]
+        peer.publish()
+        #expect(resolve() == nil)
+        peer.state.tasks[0].followUpModes = nil
+        peer.state.tasks[0].followUpAttemptID = UUID()
+        peer.publish()
+        #expect(resolve() == nil && !target.current(in: workspace))
+        #expect(edit.text == "Only check the dates." && peer.initialSubmissions.isEmpty)
+    }
+    #endif
+
     @Test @MainActor func queueHeadingUsesOnlyALiveShortChatTitleAndKeepsOtherQueueCountsDistinct() {
         var chat = Chat(title: "Plan the week", role: .task)
         var state = AppState()
