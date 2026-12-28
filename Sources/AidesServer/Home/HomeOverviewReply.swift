@@ -73,6 +73,14 @@ extension HomeOverviewPage {
             return forModel ? [] : [zh ? "本地模型当前不可用。我仍可以查找任务进度、最近的回复和待你处理的事项。"
                 : "The local model is unavailable. I can still check task progress, recent replies and decisions waiting for you."]
         }
+        if unresolvedDevice {
+            if pendingOrigin != nil {
+                return [zh ? "无法唯一确定发起设备。请用“来自”加上设备的完整名称，我会重新核对原清单。" :
+                    "Which device started the task? Say “from” followed by its full device name to recheck the earlier list."]
+            }
+            return [zh ? "无法唯一确定这台设备。请提供不同的设备别名，或用“这台设备”查询本机发起的任务。"
+                : "I can’t identify a unique device. Use a distinct device alias, or ask about tasks from this device."]
+        }
         if focus == .choose {
             return [zh ? "请先选择具体事项，或告诉我任务名称。要确认或更改操作，请打开原任务或审批。"
                 : "Choose an item or tell me its task name. To confirm or change anything, open the original task or approval."]
@@ -101,10 +109,6 @@ extension HomeOverviewPage {
                     "The previous search had no verified matches. Check the task name or try a different filter."]
             }
             if continuation { return lines + [zh ? "没有更多可核实的匹配项。" : "There are no more verified matches."] }
-            if unresolvedDevice {
-                return [zh ? "无法唯一确定这台设备。请提供不同的设备别名，或用“这台设备”查询本机发起的任务。"
-                    : "I can’t identify a unique device. Use a distinct device alias, or ask about tasks from this device."]
-            }
             if countOnly && totalMatches == 0 {
                 return [zh ? "提问时可核实的匹配项共 0 项。" : "I can verify 0 matches in the current scope."]
             }

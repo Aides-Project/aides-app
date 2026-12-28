@@ -411,6 +411,7 @@ struct HomeOverviewPage: Sendable {
     var relation: HomeOverviewQuery.Relation?
     var deviceRole: HomeOverviewQuery.DeviceRole?
     var unresolvedDevice = false
+    var pendingOrigin: HomeOverviewAnchor?
     var priorPositions: [Int] = []
 
     init(_ focus: Focus, rows: [HomeOverviewRow] = []) {
@@ -470,7 +471,18 @@ extension ServerState {
         if newTopic && (query.focus == .detail || query.focus == .more) { return .init(.choose) }
         let record = newTopic ? nil : homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }
         let saved = record?.overviewCursor
-        let coverage = HomeCoverageIntent.resolve(intent, query: query, cursor: record?.previousList?.cursor ?? saved)
+        let replacesOrigin = intent.originCorrection != nil || intent.amendsOrigin ||
+            (query.deviceRole == .origin && intent.language.priorReplyGroup)
+        let correction = replacesOrigin ? record?.pendingOrigin : nil
+        if let pending = record?.pendingOrigin, correction == nil, !intent.quoted,
+           intent.language.exceptionsOnly || intent.language.countOfSelection || intent.language.continuation {
+            var waiting = HomeOverviewPage(.choose)
+            waiting.deviceRole = .origin
+            waiting.unresolvedDevice = true
+            waiting.pendingOrigin = pending
+            return waiting
+        }
+        let coverage = HomeCoverageIntent.resolve(intent, query: query, cursor: correction?.cursor ?? record?.previousList?.cursor ?? saved)
         if coverage == .clarify { return .init(.choose) }
         let askedCount = query.replyCheck || coverage == .replies ? intent.language.replyPopulation : nil
         if askedCount?.invalidCount == true { return .init(.choose) }
@@ -501,15 +513,28 @@ extension ServerState {
                 HomeWorkspaceLanguage.subject(conversation.turns[cursor.search].question).label != nil
         } == true
         let useOrigin = coverage == nil && !explicitRole && !intent.devicePopulation &&
-            (namedRefinement || intent.amendsOrigin || referringToHomeOrigin(intent, query: query))
+            (correction != nil || namedRefinement || intent.amendsOrigin || referringToHomeOrigin(intent, query: query))
         if useOrigin && query.focus != .more && query.focus != .change && !query.retryAdvice && query.positions.isEmpty && query.absolutePosition == nil {
-            guard let cursor = (query.replyCheck ? record?.previousList?.cursor : nil) ?? saved,
+            let anchor = correction ?? (query.replyCheck ? record?.previousList : nil)
+            guard let cursor = anchor?.cursor ?? saved, let scope = anchor?.scope ?? record?.overviewScope,
                   let source = originalHomeSearch(cursor, in: conversation, device: device),
-                  !query.replyCheck || !source.exact,
-                  let amended = narrowingHomeSearch(source, by: question, device: device) else {
-                return .init(.choose)
+                  !query.replyCheck || !source.exact else { return .init(.choose) }
+            guard var amended = narrowingHomeSearch(source, by: question, device: device) else {
+                // Do not fall through to the unfiltered list on a later
+                // “only exceptions”. Retain an anchor for a single device
+                // correction only if no other new predicate would be lost.
+                var waiting = HomeOverviewPage(.choose)
+                waiting.unresolvedDevice = true
+                waiting.deviceRole = .origin
+                if !query.recent && intent.language.states.isEmpty && !intent.quoted &&
+                   !intent.language.unsupportedFilter && askedCount?.count == nil && !intent.groupsByOrigin {
+                    var savedFilter = cursor
+                    savedFilter.exceptions = query.replyCheck || correction?.cursor.exceptions == true
+                    waiting.pendingOrigin = HomeOverviewAnchor(scope: scope, cursor: savedFilter)
+                }
+                return waiting
             }
-            guard let scope = (query.replyCheck ? record?.previousList?.scope : nil) ?? record?.overviewScope else { return .init(.choose) }
+            if correction?.cursor.exceptions == true { amended.replyCheck = true }
             parent = (source, scope)
             query = amended
             baseSearch = cursor.search

@@ -7,6 +7,7 @@ struct HomeListIntent {
     let language: HomeWorkspaceLanguage
     let subject: (body: String, label: String?, ambiguous: Bool)
     let quoted: Bool
+    let independentInventory: Bool
     private let endsInQuestion: Bool
 
     init(_ question: String) {
@@ -15,12 +16,20 @@ struct HomeListIntent {
         var raw = parsed.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         // The responder is not the task's originating device. Keep a
         // separate device qualifier if the sentence contains both.
+        let original = raw
         if parsed.label == nil {
             let clause = HomeWorkspaceLanguage(raw)
             if (clause.workspace || clause.replyPredicate) && !Self.groupsByOrigin(clause) {
                 raw = HomeWorkspaceLanguage.normalizingInitiator(in: raw)
             }
         }
+        let before = HomeWorkspaceLanguage(original)
+        // A bare universal quantifier does not give an unknown subject
+        // (e.g. "all projects") authority to replace the previous list.
+        let taskSubject = before.workspace || !before.words.isDisjoint(with: ["item", "items", "entries"])
+        let prior = before.refersToList || (before.priorReplyGroup &&
+            !before.text.contains(/(?:事项|任务)(?:里|中)[，,]?\s*每一[条项]/))
+        independentInventory = taskSubject && raw != original && !prior
         if parsed.label == nil && HomeWorkspaceLanguage(raw).replyPredicate {
             let author = #"\bfrom (?:(?:the |an? |my )?assistant|you)\b"#
             let remainder = raw.replacingOccurrences(of: author, with: " ", options: .regularExpression)
@@ -103,6 +112,7 @@ struct HomeListIntent {
     }
 
     var devicePopulation: Bool {
+        if independentInventory && language.checksReplies && !singleReference { return true }
         guard !quoted, !singleReference, language.checksReplies, !language.waitingForUser,
               originVerb || localDevice || has("from "), !groupsByOrigin,
               !has("from the list", "from that list", "from this list", "from the group") else { return false }
@@ -127,6 +137,17 @@ struct HomeListIntent {
         let clause = /^(?:(?:我?(?:指|说|要|问)(?:的)?(?:是)?|[只就仅]看)\s*)?(?:由|从|在)?\s*(.+?)\s*上?(?:发起|提交|创建|发出)(?:的)?(?:[那这]?一?[个项条件份]?)?(?:任务)?$/
         guard let match = line.wholeMatch(of: clause) else { return nil }
         return HomeOverviewQuery.key(String(match.1))
+    }
+
+    /// A bare correction is meaningful only while the last request is
+    /// explicitly waiting for an origin. Never search an inventory by
+    /// the remaining words in a correction.
+    var originCorrection: String? {
+        guard !quoted, !language.workspace, language.states.isEmpty, !language.replyPredicate,
+              !language.unsupportedFilter, !language.continuation else { return nil }
+        let expression = /^(?:(?:i (?:mean|meant)|from|only from)\s+|(?:我?(?:指|说|问)(?:的)?是|来自|从)\s*)(.+)$/
+        guard let value = language.text.wholeMatch(of: expression) else { return nil }
+        return HomeOverviewQuery.key(String(value.1))
     }
 
     var amendsOrigin: Bool {
@@ -244,7 +265,9 @@ extension ServerState {
         var source = HomeOverviewQuery(text)
         let intent = HomeListIntent(text)
         if intent.localDevice { source.participant = .caller }
-        else if prior.exact, source.resolveDevice(in: self, caller: device) == nil,
+        else if let label = intent.originCorrection, intent.clarifyingDevice == nil, source.resolveDevice(in: self, caller: device) == nil {
+            source.participant = .named(label)
+        } else if prior.exact, source.resolveDevice(in: self, caller: device) == nil,
                 let label = intent.clarifyingDevice {
             source.participant = .named(label)
             guard source.resolveDevice(in: self, caller: device) != nil else { return nil }
@@ -489,6 +512,7 @@ enum HomeCoverageIntent {
             if language.exceptionsOnly || narrow || language.priorReplyGroup || priorInventory { return .clarify }
             return nil
         }
+        if intent.independentInventory { return nil }
         if intent.singleReference && !group || query.distribution || query.relation != nil ||
             query.deviceRole == .execution || query.deviceRole == .target || intent.localDevice ||
             intent.originVerb { return nil }

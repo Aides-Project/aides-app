@@ -188,7 +188,7 @@ struct HomeWorkspaceLanguage {
     var checksReplies: Bool {
         if exceptionsOnly { return true }
         guard !waitingForUser, replyPredicate else { return false }
-        return priorReplyGroup || waitingForReply ||
+        return priorReplyGroup || waitingForReply || !words.isDisjoint(with: ["these", "those", "they"]) ||
             (words.contains("assistant") && !words.isDisjoint(with: ["which", "who", "entries", "items", "ones"])) ||
             !words.isDisjoint(with: ["all", "every", "each", "exceptions", "missing", "without", "unanswered"]) ||
             mentions("每个", "全部", "都", "一组", "例外", "还没", "哪些没", "未生成", "哪些未",

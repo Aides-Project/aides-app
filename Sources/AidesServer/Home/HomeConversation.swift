@@ -108,6 +108,7 @@ struct HomeReplyPlan: Sendable {
               current.model?.id == model?.id, current.model?.model == model?.model,
               current.page.focus == page.focus, current.page.hasMore == page.hasMore,
               current.page.scope == page.scope, current.page.issue == page.issue,
+              current.page.pendingOrigin == page.pendingOrigin, current.page.unresolvedDevice == page.unresolvedDevice,
               current.page.totalMatches == page.totalMatches, current.page.firstDeadline == page.firstDeadline,
               current.page.rows.map({ $0.task?.authorization }) == page.rows.map({ $0.task?.authorization }),
               current.items == items, current.tasks == tasks else {

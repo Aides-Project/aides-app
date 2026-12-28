@@ -78,7 +78,7 @@ extension HomeWorkspaceLanguage {
     static func normalizingInitiator(in line: String) -> String {
         var value = line
         let anyDevice = #"\b(?:(?:from|on|across|by|using)\s+)?(?:all|both|any|each|every|different|multiple|various)(?: of)?(?: the| my| our| paired| available| connected)* devices?\b|(?:来自|从|由|在)?(?:所有|全部|各|不同|多)(?:台|个)?(?:已配对的?|配对的?)?设备(?:上)?"#
-        let owner = #"\b(?:i|we)(?: have| had|['’]ve)? (?:initiated|launched|started|created|submitted|sent|requested)(?!\s+(?:on|from|using|by|via)\b)|(?:我|我们)(?:之前|刚才|曾经|已经)?(?:发起|提交|创建|发出)(?:过|了)?的?(?=(?:全部|所有|哪些|任务|什么|每|这|那|\s|$))"#
+        let owner = #"\b(?:i|we)(?: have| had|['’]ve)? (?:initiated|launched|started|created|submitted|sent|requested)(?!\s+(?:on|from|using|by|via)\b)|(?:我|我们)(?:之前|刚才|曾经|已经)?(?:发起|提交|创建|发出)(?:过|了)?的?(?=(?:全部|所有|哪些|任务|事项|什么|每|这|那|\s|$))"#
         value = value.replacingOccurrences(of: anyDevice, with: " all devices ", options: .regularExpression)
         value = value.replacingOccurrences(of: owner, with: " ", options: .regularExpression)
         // A passive verb without an origin argument is not a name.

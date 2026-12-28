@@ -253,6 +253,13 @@ struct HomeOverviewCursor: Codable, Equatable, Sendable {
 extension HomeAgentLedger.Conversation {
     mutating func remember(_ page: HomeOverviewPage, question: String) {
         let index = value.turns.count
+        pendingOrigin = page.pendingOrigin
+        if page.unresolvedDevice {
+            overviewCursor = nil
+            overviewScope = nil
+            previousList = nil
+            return
+        }
         let subject = HomeWorkspaceLanguage.subject(question)
         let single = subject.label != nil && !subject.ambiguous && page.totalMatches == 1 && page.issue == nil
         if HomeReplyHistory.freshTopic(question) || subject.ambiguous || (subject.label != nil && !single) {
