@@ -405,7 +405,7 @@ extension HomeAgentDesktopTests {
 }
 
 extension HomeAgentDesktopTests {
-    @Test @MainActor func progressDisablesOnlyTheHistoricalReferenceAndKeepsTheDraft() {
+    @Test @MainActor func progressUsesOnlyTheFreshlyProjectedReferenceAndKeepsTheDraft() {
         let changed = HomeAgentTaskReference(chatID: UUID(), taskID: UUID(), messageID: UUID(), version: "old")
         let stable = HomeAgentTaskReference(chatID: UUID(), taskID: UUID(), messageID: UUID(), version: "other")
         let latest = HomeAgentTaskReference(chatID: changed.chatID, taskID: changed.taskID,
@@ -421,6 +421,8 @@ extension HomeAgentDesktopTests {
         reader.draft = "My question"
         #expect(reader.openTask(changed, conversation: thread.id, turn: 0, in: snapshot) != nil)
         snapshot.conversations[0].turns[0].updatedTaskIDs = [changed.taskID]
+        snapshot.conversations[0].turns[0].tasks = [latest, stable]
+        #expect(reader.openTask(latest, conversation: thread.id, turn: 0, in: snapshot)?.task == latest)
         #expect(reader.openTask(changed, conversation: thread.id, turn: 0, in: snapshot) == nil)
         #expect(reader.openTask(stable, conversation: thread.id, turn: 0, in: snapshot) != nil)
         #expect(reader.draft == "My question")
@@ -429,7 +431,7 @@ extension HomeAgentDesktopTests {
         followup.tasks = [latest]
         snapshot.conversations[0].turns.append(followup)
         #expect(reader.openTask(latest, conversation: thread.id, turn: 1, in: snapshot) != nil)
-        #expect(reader.openTask(latest, conversation: thread.id, turn: 0, in: snapshot) == nil)
+        #expect(reader.openTask(stable, conversation: thread.id, turn: 1, in: snapshot) == nil)
         #expect(reader.openTask(changed, conversation: thread.id, turn: 0, in: snapshot) == nil)
         snapshot.conversations = []
         #expect(reader.question(in: snapshot) == nil)
