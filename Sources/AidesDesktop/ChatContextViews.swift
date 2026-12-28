@@ -146,18 +146,24 @@ struct ChatContextPicker: View {
         }
     }
 
-    private var cloudReview: some View {
-        Section {
+    private func cloudReview(_ options: ContextOptions) -> some View {
+        let required = selection.lookup && selection.requiresCloudLookup(in: options)
+        return Section {
             VStack(alignment: .leading, spacing: 6) {
                 Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: $selection.lookup)
                     .accessibilityIdentifier("chat-context-lookup")
-                    .disabled(selection.canvasSummary != nil || selection.selectedOnly == true)
+                    .disabled(required || selection.canvasSummary != nil || selection.selectedOnly == true)
                 Text(selection.lookup
                      ? L10n.text("Lookups may send this cloud model permitted results beyond your selection, including other areas and projects. Local-only content is excluded.")
                      : L10n.text("Expand sources to review them before allowing this cloud model to use them. Additional lookups are off."))
                     .desktopUIFont(.callout)
                     .foregroundStyle(selection.lookup ? AnyShapeStyle(DesktopWarning()) : AnyShapeStyle(DesktopSecondary()))
                     .fixedSize(horizontal: false, vertical: true)
+                if required {
+                    Text(ccText("Deselect components and document analysis before turning lookups off.",
+                                "如需关闭额外检索，请先取消所选组件和文档分析。"))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                }
                 if selection.selectedOnly != true && selection.canvasSummary == nil {
                     Text(ccText("An ordinary follow-up can also include eligible recent messages from this chat with the same model.",
                                 "普通追问还可能包含本对话中使用同一模型、符合条件的近期问答。"))
@@ -255,7 +261,7 @@ struct ChatContextPicker: View {
                                 DesktopSectionHeader(L10n.text("Workspace references"))
                             }
                         }
-                        if !model.kind.isLocal { cloudReview }
+                        if !model.kind.isLocal { cloudReview(options) }
                         catalog(options)
                         if selection.selectedOnly != true && model.kind.isLocal && !options.replyWidgets.isEmpty {
                             Section {
@@ -566,7 +572,6 @@ struct ChatContextPicker: View {
             selection.approved.removeAll { $0 == item.id }
             selection.documents.removeAll { $0 == item.id }
             selection.approved.append(item.id)
-            if item.kind == .progress && !model.kind.isLocal { selection.lookup = true }
             if item.kind == .reference && model.kind.isLocal { selection.documents.append(item.id) }
         })
     }
@@ -763,6 +768,7 @@ struct UsedContext: View {
 extension TurnOption {
     func canChoose(local: Bool, preview: String?, selection: TurnSelection) -> Bool {
         if selection.messageOnly == true { return false }
+        if !local && kind == .progress && !selection.lookup { return selection.approved.contains(id) }
         if selection.selectedOnly == true && kind != .reference && kind != .skill { return false }
         if selection.hasReportChoices && !selection.approved.contains(id) {
             return local && kind == .reference && selection.documents.count < 2 && selection.analysisConnector != id

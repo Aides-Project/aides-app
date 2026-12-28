@@ -386,8 +386,10 @@ private struct MemorySettingsPage: View {
                         .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
                 }
             }
-            MemoryInheritance(state: workspace.state, scope: editor.scope, settings: settings, open: openParent)
-                .id(editor.scope)
+            if editor.scope != .global {
+                MemoryInheritance(state: workspace.state, scope: editor.scope, settings: settings, open: openParent)
+                    .id(editor.scope)
+            }
             if initial == .global && editor.scope == .global {
                 VStack(alignment: .leading, spacing: 6) {
                     DesktopPicker(L10n.text("Local refinement"), selection: Binding(
@@ -400,9 +402,10 @@ private struct MemorySettingsPage: View {
         }
         // Keep the single instruction within reach above any growing list.
         // In an empty scope, lead with the common Add memory action instead.
-        if groups.showsSearch { instructions(groups) }
+        let hasContent = groups.showsSearch || !groups.instructions.isEmpty
+        if hasContent { instructions(groups) }
         memories(groups)
-        if !groups.showsSearch { instructions(groups) }
+        if !hasContent { instructions(groups) }
     }
 
     @ViewBuilder

@@ -83,6 +83,7 @@ struct ChatTurnTarget: Equatable {
         let approved = Set(selection.approved)
         let allowed = options.items.filter { route.kind.isLocal || $0.eligible }
         let documents = Set(allowed.filter { $0.kind == .reference }.map(\.id))
+        guard route.kind.isLocal || selection.lookup || !selection.requiresCloudLookup(in: options) else { return false }
         guard selection.selectedOnly != true || (options.supportsSelectedOnly == true &&
               selection.compatibleWithSelectedOnly && !selection.lookup && selection.approvePreference != true &&
               approved.allSatisfy { selection.documents.contains($0) || selection.skill == $0 }),
@@ -114,6 +115,10 @@ extension ChatDocumentRequest {
 
 extension TurnSelection {
     var withinLimits: Bool { approved.count <= 64 && documents.count <= 8 }
+
+    func requiresCloudLookup(in options: ContextOptions) -> Bool {
+        analysisDocuments != nil || options.items.contains { $0.kind == .progress && approved.contains($0.id) }
+    }
 
     mutating func useOnlyMaterial(_ on: Bool) {
         selectedOnly = on ? true : nil
@@ -416,7 +421,9 @@ struct ChatTurnBar: View {
                 }
                 ForEach(selection.chips(in: items)) { item in
                     let prefix = selection.analysisDocuments?.firstIndex(of: item.id).map { "\($0 + 1). " } ?? ""
-                    chip(prefix + item.displayTitle, icon: item.kind == .skill ? "sparkles" : "doc.text", id: item.id)
+                    let owner = item.kind == .memory || item.kind == .instruction ? item.displayScope : nil
+                    let name = owner.map { $0.scopeTitle(in: workspace.state) + " · " } ?? ""
+                    chip(prefix + name + item.displayTitle, icon: item.kind == .skill ? "sparkles" : "doc.text", id: item.id)
                 }
                 if let assigned = selection.analysisDocuments {
                     Button(ChatAgentProgress.choice(assigned.count)) { review(nil) }
