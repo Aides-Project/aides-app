@@ -126,6 +126,7 @@ struct HomeAdviceEvidenceTests {
         }
         for question in ["不问这件事，只想了解一般情况下为什么要审批。", "只讲通用规则。", "先不看刚才的任务，只解释一般原则。",
                          "Just explain the general rule.", "Leave the current item out of it and explain the process.",
+                         "只谈一般原则，别把这项任务当成案例。", "Only the general rule, without tying it to this task.",
                          "What is the usual rule, without referring to these tasks?"] {
             let turn = HomeTurnIntent(question, initial: false)
             #expect(turn.operation == .explanation, "\(question)")
