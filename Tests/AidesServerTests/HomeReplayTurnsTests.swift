@@ -227,3 +227,40 @@ extension HomeReplayTests {
     }
 }
 #endif
+
+#if DEBUG
+extension HomeReplayTests {
+    @Test func resumingAfterAnAsideNeverRepeatsAPageAndRefreshDoesNotReuseAnOldOrdinal() async throws {
+        let queue = (1...18).map { #"{"id":"q\#($0)","title":"Job \#($0)"}"# }.joined(separator: ",")
+        let story = #"""
+        {"id":"resume","fixture":"tasks","tasks":[\#(queue)],"events":[
+          {"op":"ask","conversation":"c","text":"Which tasks are queued?","inspectPlan":true},
+          {"op":"ask","conversation":"c","text":"What is 3 plus 9?","inspectPlan":true},
+          {"op":"restart"},
+          {"op":"ask","conversation":"c","text":"接着上次的清单往后列。","inspectPlan":true},
+          {"op":"ask","conversation":"c","text":"比较第二页的第一项和第三项。","inspectPlan":true},
+          {"op":"ask","conversation":"c","text":"Can you give me the total?","inspectPlan":true},
+          {"op":"ask","conversation":"c","text":"Continue the list","inspectPlan":true},
+          {"op":"ask","conversation":"c","text":"后面还有吗？","inspectPlan":true},
+          {"op":"ask","conversation":"c","text":"Show more","inspectPlan":true},
+          {"op":"startTask","task":"q1"},{"op":"completeTask","task":"q1"},
+          {"op":"ask","conversation":"c","text":"What about the 17th one?","inspectPlan":true},
+          {"op":"ask","conversation":"c","text":"请重新列出刚才的清单。","inspectPlan":true},
+          {"op":"ask","conversation":"c","text":"Next page","inspectPlan":true}
+        ]}
+        """#
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        func refs(_ i: Int) -> [HomeAgentTaskReference] { steps[i].snapshot?.conversations.first?.turns.last?.tasks ?? [] }
+        #expect(steps.allSatisfy { $0.status == 200 })
+        #expect(steps[1].plan?.permitsGeneration == true && steps[1].plan?.evidenceCount == 0)
+        try #require(refs(3).count == 8)
+        #expect(refs(4) == [refs(3)[0], refs(3)[2]])
+        #expect(steps[5].plan?.totalMatches == 18 && steps[5].plan?.permitsGeneration == false)
+        #expect(Set((refs(0) + refs(3) + refs(6)).map(\.taskID)).count == 18)
+        #expect(refs(7).isEmpty && refs(8).isEmpty && refs(11).isEmpty)
+        for i in [7, 8, 11] { #expect(steps[i].plan?.permitsGeneration == false) }
+        #expect(steps[12].plan?.totalMatches == 17 && refs(12).count == 8)
+        #expect(steps[13].plan?.continuation == true && refs(13).count == 8)
+    }
+}
+#endif
