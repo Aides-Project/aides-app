@@ -568,7 +568,7 @@ struct ReadConditions: Sendable {
         // an unfinished procedure or a second clause cannot prove this.
         let exact = selected && method == nil && exclusive && returned == counts[0].1
         let optionalFirst = exact || menuTitle ? "?" : ""
-        let en = #"^(?:please )?\#(use)(?:(?:only|just) )?(?:read|inspect|check|show(?: me)?) (?:only )?(?:(?:the )?first )\#(optionalFirst)#(?: (?:of|in|from) \#(english))\#(omitted)(?: only)?$"#
+        let en = #"^(?:please )?\#(use)(?:(?:only|just) )?(?:read|inspect|check|show(?: me)?) (?:only )?(?:(?:the )?first |exactly )\#(optionalFirst)#(?: (?:of|in|from) \#(english))\#(omitted)(?: only)?$"#
         let zh = #"^请?\#(using)[仅只]?(?:查[看阅]?|读取?|看) *(?:\#(chinese) *的?)\#(omitted)(?:前 *)\#(optionalFirst)#(?:记录|样本)?$"#
         return text.range(of: en + "|" + zh, options: .regularExpression) != nil ? counts[0].1 : nil
     }
@@ -1151,7 +1151,8 @@ struct TurnSession: Sendable {
         guard let best, (method == nil && conditions?.addressedPage == target) ||
               ReadConditions.firstPageGoal(question, action: action, method: method?.entry.name,
                                            selected: selected, returned: best.count) == cap else { return }
-        if best.count < min(best.total, cap) {
+        let exactCount = question.range(of: #"\bexactly\b"#, options: [.caseInsensitive, .regularExpression]) != nil
+        if best.count < (exactCount ? cap : min(best.total, cap)) {
             incompletePageCount = best.count
             return
         }
