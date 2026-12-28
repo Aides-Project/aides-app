@@ -2,6 +2,14 @@ import AidesCore
 import Foundation
 import Vapor
 
+private extension TurnSelection {
+    var documentMethodOnly: Bool {
+        guard let skill, selectedOnly != true, compatibleWithSelectedOnly,
+              workspaceSources?.isEmpty != false else { return false }
+        return Set(approved).isSubset(of:Set(documents).union([skill]))
+    }
+}
+
 /// Private, immutable upper bound. Fingerprints contain no document bytes,
 /// preview text or credentials. Only a later plan can make an item necessary.
 struct TaskBasis: Codable, Sendable {
@@ -164,7 +172,8 @@ extension ContextRequest {
         let instruction = temporary ?? message.text
         let intent = LookupIntent(instruction)
         let approved = Set(selection?.approved ?? [])
-        let fileLookup = (selection == nil || ((local || selection?.lookup == true) && selection?.documents.isEmpty == true &&
+        let selectedMethodRead = local && !work.approvedCloud && intent.methodLeadsRead && selection?.documentMethodOnly == true
+        let fileLookup = (selection == nil || selectedMethodRead || ((local || selection?.lookup == true) && selection?.documents.isEmpty == true &&
             selection?.selectedOnly != true && selection?.skill == nil && selection?.workspaceSources?.isEmpty != false)) &&
             projectWork == nil && editIntent == nil && work.handoffID == nil && sensitiveReply == nil &&
             state.pendingChatAttachments?[taskID] == nil
@@ -189,13 +198,16 @@ extension ContextRequest {
         let requestedMethod = lookup.permitsMethod ? intent.namedMethod : nil
         if literal, intent.methodLeadsRead {
             // Removing a method prefix to identify the following titles
-            // is valid only for one already available automatic method.
+            // is valid only for one available method. A manual one must
+            // already have been explicitly selected by binding ID.
             let methods = (state.bindings ?? []).filter { binding in
                 binding.kind == .skill && binding.area == scope.areaID && binding.entry.lowercased() == requestedMethod &&
+                    (!selectedMethodRead || binding.id == selection?.skill) &&
                     (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID }))
             }
             if !local || work.approvedCloud || methods.count != 1 ||
-                !methods.allSatisfy({ $0.enabled && !$0.manual && state.componentsAllowed($0) && state.bindingInTime($0.id) }) {
+                !methods.allSatisfy({ $0.enabled && (selectedMethodRead || !$0.manual) &&
+                    state.componentsAllowed($0) && state.bindingInTime($0.id) }) {
                 lookup = .messageOnly
             }
         }
@@ -203,10 +215,10 @@ extension ContextRequest {
             // Resolve each positive name against the same area and project before
             // forming any menu. No guessing from the eligible subset, negative
             // clauses, method or a later planner search. Ambiguity fails closed.
-            lookup = intent.filenames.count > 1 ? .namedList : .namedDocument
+            lookup = intent.filenames.count > 1 || selectedMethodRead ? .namedList : .namedDocument
             // A picked connector isn't a Library copy. Do not substitute a
             // same-named copy when a folder is unavailable or was revoked.
-            let picked = !approved.isEmpty && !approved.isSubset(of: Set((state.documents ?? []).map(\.id)))
+            let picked = !selectedMethodRead && !approved.isEmpty && !approved.isSubset(of: Set((state.documents ?? []).map(\.id)))
             if picked {
                 if local, !work.approvedCloud, !intent.conflictingNames, intent.unsplitNames.isEmpty, intent.namedMethod == nil,
                    intent.filenames.count == 1, let name = intent.filenames.first {
@@ -257,6 +269,10 @@ extension ContextRequest {
         let exclusive = recall == .selectedOnly
         let sources = selection?.workspaceSources ?? []
         let copies = Set(selection?.documents ?? [])
+        let resolvedSelection = selectedMethodRead && lookup.named && !namedIDs.isEmpty && copies.isSubset(of:namedIDs)
+        if selectedMethodRead, literal, !resolvedSelection {
+            throw Abort(.badRequest, reason:"Remove conflicting sources or clarify which materials to use.")
+        }
         let allowDocuments = intent.documents || lookup.named || selection?.lookup == true
         if !lookup.canDiscover || lookup.named {
             guard sensitiveReply == nil, work.handoffID == nil, projectWork == nil, editIntent == nil,
@@ -264,7 +280,7 @@ extension ContextRequest {
                   selection?.canvasSummary == nil, selection?.canvasRevision == nil, selection?.reportCanvas == nil,
                   sources.isEmpty || lookup == .noDiscovery,
                   lookup != .noDocuments || copies.isEmpty,
-                  !messageOnly || (copies.isEmpty && !exclusive && state.pendingChatAttachments?[taskID] == nil)
+                  !messageOnly || ((copies.isEmpty || resolvedSelection) && !exclusive && state.pendingChatAttachments?[taskID] == nil)
             else { throw Abort(.badRequest, reason:"Remove conflicting sources or clarify which materials to use.") }
         }
         if !lookup.permitsMethod, selection?.skill != nil {
@@ -321,7 +337,8 @@ extension ContextRequest {
                       settings["fileGrants"]?["source"] != nil || settings["directoryID"] != nil else { continue }
             } else if lookup.named {
                 if binding.kind == .skill {
-                    guard !namedIDs.isEmpty, binding.entry.lowercased() == requestedMethod else { continue }
+                    guard !namedIDs.isEmpty, binding.entry.lowercased() == requestedMethod,
+                          !selectedMethodRead || binding.id == selection?.skill else { continue }
                 } else {
                     guard binding.kind == .connector, state.documents?.contains(where:{
                         namedIDs.contains($0.id) && $0.binding == binding.id
@@ -439,8 +456,14 @@ extension ContextRequest {
                       basis.lookupScope == .namedDocument, basis.operationGrants == nil, basis.bindings.isEmpty,
                       basis.documents.isEmpty, location.onlyNamedFile else { throw StorageError("Invalid file locator.") }
             }
+            let selectedMethodRead = selection.map { choice in
+                guard choice.documentMethodOnly, let id = choice.skill else { return false }
+                return basis.target.provider.isLocal && !basis.approvedCloud && basis.lookupScope == .namedList &&
+                    basis.bindings[id.uuidString] != nil && !basis.documents.isEmpty &&
+                    Set(choice.documents.map(\.uuidString)).isSubset(of:Set(basis.documents.keys))
+            } ?? false
             guard basis.recall == .excluded, basis.notes.isEmpty, basis.reference == nil,
-                  selection == nil || ((basis.target.provider.isLocal || selection?.lookup == true) && selection?.documents.isEmpty == true &&
+                  selection == nil || selectedMethodRead || ((basis.target.provider.isLocal || selection?.lookup == true) && selection?.documents.isEmpty == true &&
                         selection?.selectedOnly != true && selection?.skill == nil && selection?.workspaceSources?.isEmpty != false),
                   basis.documents.count <= (basis.lookupScope == .namedList ? LookupLimits.prefetchReads :
                     basis.lookupScope == .namedPair ? 2 : 1)
