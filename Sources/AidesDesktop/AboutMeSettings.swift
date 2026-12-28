@@ -193,8 +193,8 @@ struct AboutMeSettings: View {
                 if let current = draft, next[current.field].revision > current.base.revision,
                    next[current.field].value == nil {
                     draft = nil
-                    notice = ccText("Cleared on another device. Choose Set to enter a new value.",
-                                    "已在另一台设备清除。如需重新设置，请输入新值。")
+                    notice = ccText("This value has been cleared. Choose Set to enter a new value.",
+                                    "此项已清除。如需重新设置，请输入新值。")
                 }
                 if let clearing, profile?[clearing] != next[clearing] { self.clearing = nil }
                 profile = next
@@ -261,12 +261,13 @@ struct AboutMeSettings: View {
                         }
                     } else { ScheduleZoneChoice(selected: active.value) { draft?.value = $0 } }
                     if current != active.base {
-                        Text(ccText("Changed on another device", "另一台设备改了这项设置")).foregroundStyle(DesktopWarning())
+                        Text(ccText("The saved value changed. Compare it with your draft.", "保存的值已变化，请与草稿核对。")).foregroundStyle(DesktopWarning())
                         if let latest = current.value { Text(verbatim: latest) }
                         SettingsActions(alignment: .leading) {
                             Button(ccText("Use latest", "使用最新值")) { draft = nil }
                             if current.value != nil {
                                 Button(ccText("Keep draft", "保留草稿")) { _ = draft?.retain(after: current) }
+                                    .accessibilityIdentifier("about-keep-draft")
                             }
                         }
                     } else {
@@ -317,8 +318,11 @@ struct AboutMeSettings: View {
             } catch {
                 guard scope.session == session else { return }
                 if case ServerError.response(400, _) = error {
-                    notice = ccText("Check the value. Use a short name without line breaks or credentials.",
-                                    "请检查输入。称呼应简短，不含换行或凭据。")
+                    notice = field == .scheduleTimeZone
+                        ? ccText("Choose a valid time zone such as Asia/Tokyo or UTC.",
+                                 "请选择有效的时区，如 Asia/Tokyo 或 UTC。")
+                        : ccText("Use a short name without line breaks or credentials.",
+                                 "请使用简短的称呼，不含换行或凭据。")
                 } else {
                     notice = ccText("Save not confirmed. Check the latest value before retrying.", "尚未确认保存。请核对最新值后再试。")
                     retry += 1

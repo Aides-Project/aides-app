@@ -2,10 +2,13 @@
 import AidesCore
 import AppKit
 import SwiftUI
+import Synchronization
 import Testing
 @testable import AidesDesktop
 
 private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
+    static let record = Mutex(AboutMeValue())
+    static let writes = Mutex(0)
     static let device = UUID(), workspace = UUID(), chat = UUID()
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -17,7 +20,13 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
             let response = try #require(HTTPURLResponse(url: url, statusCode: token == "Bearer legacy" ? 404 : 200,
                                                         httpVersion: nil, headerFields: nil))
             let data: Data
-            if url.path.hasSuffix("/schedule-zone") {
+            if url.path.hasSuffix("/about-me/edit"), token == "Bearer blank" {
+                // A real write with a lost acknowledgement. The client must
+                // read again, never submit a second time by itself.
+                Self.writes.withLock { $0 += 1 }
+                Self.record.withLock { $0 = AboutMeValue("Aurora", revision: 1) }
+                throw URLError(.networkConnectionLost)
+            } else if url.path.hasSuffix("/schedule-zone") {
                 guard token == "Bearer clock" else { throw ServerError.invalidResponse }
                 data = try AppJSON.encoder().encode(AboutMeValue("Asia/Tokyo", revision: 1))
             } else if url.path.hasSuffix("/about-me/preferred-name") {
@@ -36,6 +45,7 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
             } else {
                 let id = try #require(UUID(uuidString: url.lastPathComponent))
                 var value = AboutMe(workspace: id)
+                if token == "Bearer blank" { value.preferredName = Self.record.withLock { $0 } }
                 if token == "Bearer populated" {
                     value.preferredName = .init("Orchid-兰", revision: 1)
                     value.scheduleTimeZone = .init("Asia/Tokyo", revision: 1)
@@ -54,6 +64,8 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
     func syntheticWindows() async throws {
         let output = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["AIDES_ABOUT_SCREENSHOTS"]))
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        AboutMeTransport.writes.withLock { $0 = 0 }
+        AboutMeTransport.record.withLock { $0 = AboutMeValue() }
         let suite = "about-me-" + UUID().uuidString
         let prefs = try #require(UserDefaults(suiteName: suite))
         defer { prefs.removePersistentDomain(forName: suite) }
@@ -204,6 +216,22 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                     let restored = try #require(inputs(in: view).first)
                     #expect(restored.stringValue == "Aurora")
                     try capture("restored")
+                    try await press("about-save")
+                    try capture("unconfirmed")
+                    #expect(AboutMeTransport.writes.withLock { $0 } == 1)
+                    try await press("about-keep-draft")
+                    AboutMeTransport.record.withLock { $0 = .init("Briar", revision: 2) }
+                    workspace.state.revision += 1
+                    try await settle()
+                    try capture("conflict")
+                    try await press("about-keep-draft")
+                    #expect(inputs(in: view).first?.stringValue == "Aurora")
+                    AboutMeTransport.record.withLock { $0 = .init(nil, revision: 3) }
+                    workspace.state.revision += 1
+                    try await settle()
+                    try capture("deleted")
+                    #expect(inputs(in: view).isEmpty)
+                    #expect(AboutMeTransport.writes.withLock { $0 } == 1)
                 }
             }
         }
