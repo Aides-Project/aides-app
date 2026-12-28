@@ -294,6 +294,7 @@ enum RecallPolicy: String, Codable, Sendable {
     var excludesHistory: Bool { self == .excluded || self == .selectedOnly }
 
     fileprivate static let limitAnswer = #"(?:restrict|confine|limit) (?:yourself|(?:the|your) (?:answer|response|reply)) to"#
+    fileprivate static let picked = #"(?:所选|已选|附件|\b(?:selection|attachments?|(?:selected|attached) (?:materials?|sources?|files?|documents?|pdfs?))\b)"#
 
     static let quotePattern = #"(?m)^\s*>[^\n]*|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|(?<![A-Za-z])'(?:[^']|(?<=[A-Za-z])'(?=[A-Za-z]))*'|\x60[^\x60]*\x60"#
 
@@ -380,6 +381,7 @@ enum RecallPolicy: String, Codable, Sendable {
         let except = #"除\#(material)(?:以)?外[，,\s]*\#(veto)(?:再)?(?:参考|使用|读|看)(?:任何|其他|其余)(?:资料|材料|来源|文档|文件)"#
         let only = #"(?:只|仅)(?:能|可)?(?:限于?|以|用|使用|从|按|根据|依据|概括|看|查看|读|总结|参考|分析|核对|基于)"# + material +
             #"|以\#(material)\s*(?:作)?为唯一(?:来源|依据)|\#(except)"# +
+            #"|\b(?:only|just|solely|exclusively)\s+\#(LookupIntent.read)\s+(?:the |this |my )?\#(Self.picked)"# +
             #"|\b(?:(?:only|just|solely|exclusively|\#(Self.limitAnswer))\s+(?:(?:use|using|from|in|on|summarize|analyze|the|this|my|these|attached|enclosed|selected)\s+){0,5}"# +
             english + #"|"# + english + #"\s+(?:only|alone|in isolation|(?:as|is) (?:the )?(?:sole|only) (?:permitted )?source)\b)"#
         let compare = #"(?:结合|沿用|对照|根据|参照)(?:本?项目的?|我[们的]*)?(?:记忆|上次|之前|以往|已保存)|\b(?:using|use|apply|against|with|compare to)\s+(?:(?:my|our|the|project)\s+)*(?:saved|prior|previous|last|memor(?:y|ies))\b"#
@@ -446,7 +448,7 @@ enum LookupScope: String, Codable, Sendable {
     }
 
     init(_ original: String, limitedToNames: Bool = false, selectedMethod: Bool = false, selectedOnly: Bool = false,
-         timeLimitedMaterial: Bool = false) {
+         timeLimitedMaterial: Bool = false, hasMaterial: Bool = false) {
         let direct = RecallPolicy.direct(original)
         let text = direct.lowercased()
         let veto = #"(?:禁[止用]|不(?:允许|要|可|准|得|使用|用|调用|必|希望|需要|是让)|没有让|请勿|(?<!分)别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
@@ -551,7 +553,7 @@ enum LookupScope: String, Codable, Sendable {
             self = .messageOnly
         }
         else if !read, !limitedToNames, direct != original, has(text,#"润色|译|解释|改写|原文|\b(?:rewrite|summarize|edit|translate|rephrase|quote)\b"#) {
-            self = .messageOnly
+            self = hasMaterial && has(text,RecallPolicy.picked) ? .noDiscovery : .messageOnly
         }
         else if files { self = .noDocuments }
         else if methods { self = .noMethods }

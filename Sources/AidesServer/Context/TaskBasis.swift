@@ -192,14 +192,17 @@ extension ContextRequest {
             (intent.conflictingNames || !intent.filenames.isEmpty)
         var lookup = LookupScope(instruction, limitedToNames:literal,
                                  selectedMethod:selection?.skill != nil, selectedOnly:selection?.selectedOnly == true,
-                                 timeLimitedMaterial:temporary != nil)
-        if local, !work.approvedCloud, !intent.excluded.isEmpty, !copies.isEmpty {
-            // A checked copy is mandatory. Ask before sending it if the
-            // user also excludes it. A veto alone licenses no discovery.
-            if state.documents?.contains(where: { copies.contains($0.id) && intent.excludes($0.name.lowercased()) }) == true {
+                                 timeLimitedMaterial:temporary != nil, hasMaterial:supplied)
+        if !intent.excluded.isEmpty {
+            // Required material cannot be silently removed. A provider
+            // approval never overrides the user's current exclusion.
+            if state.pendingChatAttachments?[taskID]?.files.contains(where: { intent.excludes($0.name.lowercased()) }) == true ||
+                (!copies.isEmpty && state.documents?.contains(where: { copies.contains($0.id) && intent.excludes($0.name.lowercased()) }) == true) {
                 throw Abort(.badRequest, reason:"Remove conflicting sources or clarify which materials to use.")
             }
-            if !literal, lookup.canDiscover { lookup = lookup.permitsMethod ? .noDiscovery : .messageOnly }
+            if !literal, lookup.canDiscover, supplied || selection?.lookup == true {
+                lookup = lookup.permitsMethod ? .noDiscovery : .messageOnly
+            }
         }
         if temporary != nil, lookup == .standard { lookup = .noDiscovery }
         if temporary != nil, lookup == .noDocuments { lookup = .messageOnly }
