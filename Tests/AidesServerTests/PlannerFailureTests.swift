@@ -10,6 +10,9 @@ import Testing
 struct PlannerFailureTests {
     enum Failure: CaseIterable, Sendable {
         case length, empty, nativeWindow, input, badForm, stop, revoke, cancel, provider
+        case malformedAfterRead, repeatAfterRead
+
+        var afterRead: Bool { self == .malformedAfterRead || self == .repeatAfterRead }
     }
 
     @Test(arguments: Failure.allCases, [true, false])
@@ -22,6 +25,11 @@ struct PlannerFailureTests {
         try await AgentScaleTests().install(1, enabled: 1, perPackage: 1, on: f, paged: true)
         let registry = ComponentRegistry(workspace: host.directory)
         let docs = try await store.update { state -> [UUID] in
+            if failure.afterRead {
+                let dataset = try #require(state.components.datasets.keys.first)
+                state.components.datasets[dataset]?.records["rows"] = (1...3).map { .object(["id": .string("water-\($0)")]) }
+                state.revise()
+            }
             guard selected else { return [] }
             try registry.install(LocalImport(at: ComponentTests.library), state: &state)
             let library = try #require(state.installed?.values.first { $0.manifest.id != "synthetic0" })
@@ -52,14 +60,24 @@ struct PlannerFailureTests {
         _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
         let owner = try #require(try await store.claimQueuedReply())
         let wires = Mutex<[String]>([])
+        // A complete and exclusive first page should not need a second
+        // decision. A separate comparison still gets that opportunity.
+        let secondPlan = failure.afterRead && selected
         let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
             exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, _ in
                 let wire = try request.context.reviewableText()
                 let n = wires.withLock { $0.append(wire); return $0.count }
                 #expect(!wire.contains("Unselected-72"))
+                func proposal() throws -> ModelOutput {
+                    let offer = try #require(request.context.blocks.flatMap { $0.offers ?? [] }.first { $0.op == "read_operation" })
+                    let output = #"{"requests":[{"op":"read_operation","handle":"\#(offer.handle)","input":{"limit":2}}]}"#
+                    return ModelOutput(text: output, inputTokens: 32, outputTokens: 8)
+                }
                 if n == 1 {
                     #expect(request.requiresCompleteOutput && wire.contains("read_operation"))
                     switch failure {
+                    case .malformedAfterRead, .repeatAfterRead:
+                        return try proposal()
                     case .revoke:
                         try await store.update { state in state.bindings = nil; state.revise() }
                         throw ModelExecutionError.outputLimit
@@ -69,15 +87,28 @@ struct PlannerFailureTests {
                     case .empty: throw ModelExecutionError.unexpectedResponse
                     case .nativeWindow: throw MLXRuntimeError.contextExceeded
                     case .input: throw ModelExecutionError.inputLimit
-                    case .badForm: return ModelOutput(text: #"{"action":"answer","text":"unverified"}"#, inputTokens: 14, outputTokens: 4)
+                    case .badForm: return ModelOutput(text: #"{"action":"answer","text":"untrusted-finish-837"}"#, inputTokens: 14, outputTokens: 4)
                     case .stop: return ModelOutput(text: #"{"action":"answer"}"#, inputTokens: 12, outputTokens: 3)
                     }
                 }
-                #expect(n == 2)
-                #expect(request.context.blocks.contains { $0.kind == .progress && $0.label == "Lookup status" })
+                if n == 2, secondPlan {
+                    #expect(request.requiresCompleteOutput)
+                    if failure == .malformedAfterRead {
+                        return ModelOutput(text: #"{"action":"answer","text":"untrusted-finish-837"}"#, inputTokens: 21, outputTokens: 5)
+                    }
+                    return try proposal()
+                }
+                #expect(n == (secondPlan ? 3 : 2))
+                #expect(!wire.contains("untrusted-finish-837"))
+                #expect(request.context.blocks.allSatisfy { $0.offers == nil })
+                if !failure.afterRead || (secondPlan && failure == .malformedAfterRead) {
+                    #expect(request.context.blocks.contains { $0.kind == .progress && $0.label == "Lookup status" })
+                }
+                #expect(wire.contains("water-1") == failure.afterRead && wire.contains("water-2") == failure.afterRead)
+                #expect(!wire.contains("water-3"))
                 #expect(!wire.contains("No matching evidence found."))
                 #expect(wire.contains("North-48") == selected && wire.contains("Lake-36") == selected)
-                return ModelOutput(text: "The list could not be checked.", inputTokens: 16, outputTokens: 6)
+                return ModelOutput(text: failure.afterRead ? "water-1, water-2" : "The list could not be checked.", inputTokens: 16, outputTokens: 6)
             })
         let gateway = ModelGateway(host: host, store: store, chatGPT: f.service.chatGPT,
                                    localModels: local.library, client: client)
@@ -87,9 +118,12 @@ struct PlannerFailureTests {
         let calls = end.context.calls.values.filter { $0.taskID == owner.run.id && $0.dispatchedAt != nil }
         let stop = failure == .revoke || failure == .cancel || failure == .provider
         #expect((status == .completed) != stop)
-        #expect(wires.withLock { $0.count } == (stop ? 1 : 2))
-        #expect(calls.filter { $0.purpose == .lookup }.count == 1)
+        #expect(wires.withLock { $0.count } == (stop ? 1 : (secondPlan ? 3 : 2)))
+        #expect(calls.filter { $0.purpose == .lookup }.count == (secondPlan ? 2 : 1))
         #expect(calls.filter { $0.purpose == .reply }.count == (stop ? 0 : 1))
-        #expect(end.agentReceipts(owner.run.id).isEmpty)
+        #expect(end.agentReceipts(owner.run.id).count == (failure.afterRead ? 1 : 0))
+        if failure.afterRead {
+            #expect(end.app.chats.first { $0.id == f.chat.id }?.messages.last?.text == "water-1, water-2")
+        }
     }
 }
