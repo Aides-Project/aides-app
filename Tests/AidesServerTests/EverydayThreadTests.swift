@@ -12,9 +12,34 @@ struct EverydayThreadTests {
         case canoe, garden, studio, dinner, posters
         case paint, printer, ferryDock, signal
         case key, booth, label, film, canyon
+        case library, course, lemons, kiosk
 
         var turns: [(String, String)] {
             switch self {
+            case .library: [
+                ("春季旧书交流日排在周四下午，四楼。我是志愿者。", "收到，届时需要一起安排引导和登记。"),
+                ("改了！周二上午，去一楼。", "记下了，周二上午在一楼。"),
+                ("楼层恢复之前那个，只是时间变了。", "明白，恢复四楼，周二上午。")
+            ]
+            case .course: [
+                ("The creek rescue workshop uses a yellow folder and a steel badge.", "Noted. The folder is yellow and the badge is steel."),
+                ("换成蓝色的，胸章也改用木片做。", "了解，颜色和材质都有了调整。"),
+                ("撤回材质的变动，颜色不动。", "收到，材质回到最早那版。")
+            ]
+            case .lemons: [
+                ("For the afternoon lemonade crew, put Jed at the gate and Fay at the till.", "All right."),
+                ("Swap their jobs, please.", "OK. Fay will be at the gate."),
+                ("Scratch that. No swap after all.", "Got it.")
+            ]
+            case .kiosk: [
+                ("市集的咨询亭是哪天开放？我这里先排在周一，南门。", "我没有日程，暂按周一南门。"),
+                ("我改到周二下午了，改在展廊。", "收到，周二下午在展廊。"),
+                ("撤回改地点这一项，其他照办。", "好的。")
+            ]
+            case .library: "春季旧书交流日什么时候到？去哪一层？请把修订和我最后的要求都考虑进去。"
+            case .course: "Can you help? For the creek rescue workshop, what colour and material should I order now?"
+            case .lemons: "Who will be where at the afternoon lemonade crew handover? Please account for our last exchange."
+            case .kiosk: "按刚才讨论的结果，我对外要怎么介绍市集的咨询亭？开放时间和具体地点各是什么？"
             case .classTrip: [
                 ("昨天在河湾灯塔旁的木工教室给我和儿子报了亲子课。", "好呀。"),
                 ("我们俩星期六下午去，带两把直尺。", "明白。"),
@@ -263,6 +288,11 @@ extension EverydayThreadTests {
 }
 
 extension EverydayThreadTests {
+    @Test(arguments: [Story.library, .course, .lemons, .kiosk])
+    func revisedFactsAcrossQuestions(_ story: Story) async throws {
+        try await consecutiveFactsStayWithTheirSpeakers(28, story)
+    }
+
     @Test(arguments: [Story.key, .booth, .label, .film, .canyon])
     func partialReversalWithNaturalFollowUp(_ story: Story) async throws {
         try await consecutiveFactsStayWithTheirSpeakers(28, story)
