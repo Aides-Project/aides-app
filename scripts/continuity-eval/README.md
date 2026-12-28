@@ -12,7 +12,7 @@ python3 -B "$driver" observe "$OUT/base.json" "$OUT/next.json" --out "$OUT/runs.
 python3 -B "$driver" score "$OUT/base.json" "$OUT/next.json" --responses "$OUT/runs.json" --out "$OUT/summary.json"
 ```
 
-在同一份合成题上另跑 `export --initial-window 4096` 或 `8192`，可以从首轮就固定主机预算。结果的 `normal` 是本次指定窗口下校验过的首份回复请求，`small` 在此基础上按估算成本再缩至 4096。未指定时沿用原先的大窗与再次缩窗对照。这里只对固定历史和末轮回复做组装，未执行模型、查阅或工具。真实分词和二次拟合另用 `qa.py --final` 的 `refits` 与实际输入用量核验。
+在同一份合成题上另跑 `export --initial-window`，从首轮固定主机预算。可选 4096、8192、16384、32768、65536、131072 或 262144。结果的 `normal` 是本次指定窗口下校验过的首份回复请求，`small` 在此基础上按估算成本再缩至 4096。未指定时沿用原先的大窗与再次缩窗对照。这里只对固定历史和末轮回复做组装，未执行模型、查阅或工具。真实分词和二次拟合另用 `qa.py --final` 的 `refits` 与实际输入用量核验。两侧加 `--capture-input` 可比对[历史来源、窗口与耗时](QA.md#窗口与历史筛选)。
 
 也可把 export 的工作树替换为系统临时目录下独立、无 Git 元数据的 git archive 包，增加 `--archive-revision "$FULL_SHA"`。修订由调用方声明，另行校验源码。export 临时独占创建测试文件，仅在文件身份及内容相同时收回。用完核对并清掉自己生成的副本、导出正文和编译产物，保留汇总。
 

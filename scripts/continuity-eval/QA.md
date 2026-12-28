@@ -39,7 +39,7 @@ python3 -B "$DRIVER/qa.py" --final --repo "$PKG" --lock "$LOCK" \
   --thinking off --greedy --max-output 24 --out "$OUT/final-direct.jsonl"
 ```
 
-移除 `--thinking off --greedy --max-output 24` 并另选输出文件，即可按应用默认模板、采样和回复上限对照。移除 `--limit 2` 跑全批。窗口默认 4096，也可指定 8192。禁用额外的 `--system`。每题使用独立工作区，同一模型和窗口贯穿固定历史和提问。历史轮由主端提交并直接保存给定回答，默认配对端提问。加 `--respect-peer` 则沿用题目中的 peer，缺省时由主端提问。
+移除 `--thinking off --greedy --max-output 24` 并另选输出文件，即可按应用默认模板、采样和回复上限对照。移除 `--limit 2` 跑全批。窗口默认 4096，可选档位见下文。禁用额外的 `--system`。每题使用独立工作区，同一模型和窗口贯穿固定历史和提问。历史轮由主端提交并直接保存给定回答，默认配对端提问。加 `--respect-peer` 则沿用题目中的 peer，缺省时由主端提问。
 
 末轮向 MLX 传递应用组装的原生角色与实际回复计划。遇到模板超窗，只在推理前按应用顺序移除可选上下文并复核依赖。`fitted` 表示通过模板预算并到达推理前回调。`refits` 记录再次拟合次数，`assemblyMS` 记录取得快照后的末轮组装和初次校验，均不含固定历史写入。`stage`、`seeded` 和 `error` 可定位未成功的题目。`requestedMaxOutput` 只能收窄应用上限，`atLimit` 表示计数达到实际可用上限。此模式不运行工具、后续回答审核和界面渲染。
 
@@ -80,3 +80,44 @@ python3 -B "$DRIVER/budget.py" --compare "$OUT/fixed.jsonl" "$OUT/adaptive.jsonl
 只有分词拟合通过、派发复核通过且有实际输入用量，才写出这一份。没有记录时不能推断已送达。若 `refits` 大于零，记录的是最后一次拟合的版本。核对 `inputTokens`、`error` 和可见回答时分开计量，不能把送达当成答对。
 
 CPU 对照可以用 `run.py export --initial-window 4096 --capture-input`。此时同名字段记录的只是主机拟合，`normal` 为该窗口首次请求，`small` 另做估算裁剪，没有真实分词或模型调用。两种离线测量均跳过查阅规划和其他工作流，前面的对话固定为题中给出的文本。
+
+### 窗口与历史筛选
+
+两侧均可选 4096、8192、16384、32768、65536、131072、262144。MLX 在加载前按已核实的模型版本检查上限，超限直接报错。例如上限 128000 的模型不能测 131072。主机侧使用合成模型，可独立检查预算。扩大窗口不会放开历史权限、延长检索范围或要求填满可用空间。
+
+用同一份工具和纯对话合成题逐个跑两版。下例使用临时归档，独立工作树去掉 `--archive-revision "$FULL_SHA"`。每次对照用新输出目录。CPU 侧没有导入内联资料的步骤，请勿用含 `documents` 的题对比两个入口。
+
+```sh
+for W in 4096 8192; do
+  python3 -B "$DRIVER/run.py" export --repo "$PKG" --lock "$LOCK" \
+    --archive-revision "$FULL_SHA" --cases "$CASES" --initial-window "$W" \
+    --capture-input --out "$OUT/host-$W.json"
+  python3 -B "$DRIVER/qa.py" --final --repo "$PKG" --lock "$LOCK" \
+    --archive-revision "$FULL_SHA" --cases "$CASES" --mlx-window "$W" \
+    --mlx-dir "$MODEL" --mlx-metal "$METALLIB" --respect-peer --capture-input \
+    --thinking off --greedy --max-output 24 --out "$OUT/native-$W.jsonl"
+done
+```
+
+下列字段只在 `fittedInput` 中。消息 ID 沿用合成对话的零起始序号，排除末问。数组按原话顺序去重，角色及实际排列仍看 `messages` 和 `references`。
+
+- `history.count` 和 `bytes` 统计所有历史消息及其 UTF-8 正文字节。`eligible` 是主机历史索引中的消息，`recent` 和 `recentBytes` 反映近期池，`earlier` 是早期检索池。各池用途不同。
+- `prepared` 是准备好的近史，`ranked` 是进入会话的历史检索项。`candidates` 合并这两个可观察集合。组装时还会抑制部分条目，或从合格原话补入任务摘录。`initial` 是初次主机拟合结果，不能把所有候选差额都归因于窗口。
+- `entered` 是该样本最终留下的历史 ID，含摘录。`trimmed` 是首次结果里有、再拟合后已消失的 ID。`neverEntered` 是两次结果中均未出现的历史 ID，可能出于授权、相关性或首次预算。摘录若只保留一部分，仍算进入，具体看引用的 `truncated`。
+- `budget.window` 是本样本窗口，`hostInputLimit` 和 `hostInputCost` 是主机预算与估计用量。`responseLimit` 为宿主回复上限，MLX 另记请求上限 `requestedOutput` 和按模板计量后可用的 `effectiveOutput`。实际用量见外层 `inputTokens` 和 `outputTokens`。
+- `hostMS` 从末问准备计至首次校验，CPU 两档共享。`refitMS` 在 CPU 侧计缩窗检查和裁剪，在 MLX 侧计最后一次重试前的累计耗时，已包含在生成侧 `ms` 中。原有 CPU `assemblyMS` 仍累计至当档审阅完成。以上均不含前面固定对话的创建耗时。
+
+分别核对近史的两个上限。先运行字节组，5 对合计 24000 字节应保留 5 对，加一个字节应保留末 4 对，4 对合计 25200 字节仍应保留 4 对。单独加 `--pairs` 生成并检查 512 对短对话，合计 6034 字节，近期池应有末 511 对。检查的是 `recent`，早期原件仍可能按问题相关性以摘录形式进入。长组会逐轮写入和校验，耗时较长。
+
+```sh
+python3 -B "$DRIVER/capture-check.py" --make "$OUT/bytes.json"
+python3 -B "$DRIVER/run.py" export --repo "$PKG" --lock "$LOCK" \
+  --archive-revision "$FULL_SHA" --cases "$OUT/bytes.json" --initial-window 32768 \
+  --capture-input --out "$OUT/host-bytes.json"
+python3 -B "$DRIVER/capture-check.py" --check "$OUT/host-bytes.json"
+python3 -B "$DRIVER/capture-check.py" --pairs --make "$OUT/pairs.json"
+python3 -B "$DRIVER/run.py" export --repo "$PKG" --lock "$LOCK" \
+  --archive-revision "$FULL_SHA" --cases "$OUT/pairs.json" --initial-window 32768 \
+  --capture-input --out "$OUT/host-pairs.json"
+python3 -B "$DRIVER/capture-check.py" --pairs --check "$OUT/host-pairs.json"
+```
