@@ -137,9 +137,29 @@ struct ContextPlan: Sendable {
         // answer. Leave structured inputs, branches and multiple operands
         // alone. Decimal digits avoid treating ordinary Han words as operands.
         guard text.utf8.count <= 320, !text.contains(where: { $0.isNewline }),
-              !text.contains(/[={}`<>]|[?？].*\S|\p{Nd}\P{Nd}+\p{Nd}/),
+              !text.contains(/[={}`<>]|[?？].*\S/),
               !text.contains(/如果|若|除非|(?i:\b(?:if|unless)\b)/) else { return false }
-        return true
+        return !text.contains(/\p{Nd}\P{Nd}+\p{Nd}/) || (input.history.isEmpty && Self.literalEventDraft(text))
+    }
+
+    // A single calendar date or clock time may contain several digit runs.
+    // Only count these as literals in a self-contained drafting request.
+    // Nothing is removed from the actual message or converted into a date.
+    private static func literalEventDraft(_ text: String) -> Bool {
+        let line = text.lowercased()
+        guard line.contains(/写|起草|拟[一份个条封]|\b(?:draft|write|compose)\b/),
+              !line.contains(#/[+−×÷*%？?「」“”"‘’]|换算|时区|提前|推迟|调整|改[为成到]|比较|删|去[掉除]|\b(?:compare|convert|utc|gmt|earlier|later|change|move|remove|omit|except|without)\b/#)
+        else { return false }
+        let month = #"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"#
+        let date = #"(?:\d{4}年)?\d{1,2}月\d{1,2}[日号]|\b(?:"# + month + #" \d{1,2}|\d{1,2} "# + month + #")\b"#
+        var remaining = line
+        for pattern in [date, #"\d{1,2}(?:[:：]\d{2}|[点时](?:\d{1,2}分?)?)"#,
+                        #"\b(?:room|gate|booth|hall) [a-z]?\d{1,4}\b|[a-z]?\d{1,4}(?:号[厅楼门]|室)"#] {
+            if let match = remaining.range(of: pattern, options: .regularExpression) {
+                remaining.replaceSubrange(match, with: " ")
+            }
+        }
+        return !remaining.contains(/\p{Nd}/)
     }
 
     private(set) var steering = SteeringSnapshot()
