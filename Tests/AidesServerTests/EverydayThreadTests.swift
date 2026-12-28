@@ -8,7 +8,7 @@ import Testing
 /// not a labeled task, an explicit correction or another copy of the topic.
 struct EverydayThreadTests {
     enum Story {
-        case classTrip, birdCount, ceramics, loan, tasting
+        case classTrip, birdCount, ceramics, loan, tasting, ferry
 
         var turns: [(String, String)] {
             switch self {
@@ -32,6 +32,11 @@ struct EverydayThreadTests {
                 ("还之前麻烦提醒段墨把帆布袋也一起送来。", "需要辨认一下吗？"),
                 ("袋子外面绣了一尾橙色的鱼。", "知道了。")
             ]
+            case .ferry: [
+                ("My parents are taking a spring ferry crossing to Windmill Island.", "Sounds good."),
+                ("Outbound seats face the harbor near the stairs.", "Understood."),
+                ("Return seats are beside the orange rail.", "Noted.")
+            ]
             case .tasting: [
                 ("At yesterday's tasting we added a seasonal jam on ticket RD72.", "What size did you settle on?"),
                 ("Nia chose half pints for this one.", "Got it."),
@@ -46,6 +51,7 @@ struct EverydayThreadTests {
             case .birdCount: "For that shoreline bird count, whom am I meeting, where and what should I take along?"
             case .ceramics: "For the pottery swap at North tram depot, who is the contact and how can I reach them?"
             case .loan: "北窗旁那套彩铅归还时还要配什么，怎么认出来？"
+            case .ferry: "For the spring ferry crossing to Windmill Island, where are the outbound and return seats?"
             case .tasting: "For our seasonal jam on ticket RD72, who chose the size, which size and how is it packed?"
             }
         }
@@ -66,6 +72,10 @@ struct EverydayThreadTests {
             }
             try await chat.reply(prompt, answer: reply)
         }
+    }
+
+    @Test func parallelFactsSupplyDifferentPartsOfTheCurrentQuestion() async throws {
+        try await consecutiveFactsStayWithTheirSpeakers(28, .ferry)
     }
 
     @Test(arguments: [3, 19, 28, 64], [Story.classTrip, .birdCount, .ceramics, .loan, .tasting])
