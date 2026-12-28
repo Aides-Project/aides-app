@@ -136,3 +136,7 @@ python3 -B "$DRIVER/run.py" export --repo "$PKG" --lock "$LOCK" \
   --capture-input --out "$OUT/host-pairs.json"
 python3 -B "$DRIVER/capture-check.py" --pairs --check "$OUT/host-pairs.json"
 ```
+
+### 普通末轮模板对照
+
+在相同的 `--final` 题目上保持模型、窗口、采样和输出上限一致。默认 `--thinking production` 由当版应用按本轮材料和本地模型决定。`--thinking template` 对照采用模型模板默认行为，仅保留展示协议所需的闭合。`--thinking off` 请求直接回答。三次分别记录 `direct`，该值是传给模板的请求，不能证明模型一定照做。没有成稿时分别核对停止原因、是否达到上限、用量和已发送的次数。所有选项只影响此次独立复验。

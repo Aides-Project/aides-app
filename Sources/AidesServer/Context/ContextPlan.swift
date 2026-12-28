@@ -121,6 +121,27 @@ struct ContextPlan: Sendable {
         guard input.userUpdates.isEmpty, text.utf8.count <= 160 else { return false }
         return text.wholeMatch(of: #/\s*(?:请?(?:只|仅)(?:回复|输出)|(?i:reply|respond) (?:only )?with)\s*(?:[A-Z][A-Z0-9_-]{1,23}|"[^"\n]{1,32}"|“[^”\n]{1,32}”|「[^」\n]{1,32}」)[.。]?\s*/#) != nil
     }
+
+    /// The compact template exhausted its full response allowance
+    /// on ordinary, self-contained drafts. Keep the model default on other
+    /// variants, working documents, revisions in progress and longer threads.
+    func prefersDirectLocalResponse(for variant: String) -> Bool {
+        if prefersDirectLocalResponse { return true }
+        guard variant == "qwen3.5-4b-4bit", purpose == .reply, sideQuestionID == nil,
+              input.userUpdates.isEmpty, input.attachments.isEmpty, input.excerpts.isEmpty,
+              input.blocks.allSatisfy({ $0.kind == .progress && $0.citation == DeviceTurn.citation }),
+              verifiedIDs.isEmpty, unresolved == 0, input.history.count <= 2,
+              input.history.reduce(0, { $0 + $1.text.utf8.count }) <= 768 else { return false }
+        let text = input.currentMessage.text
+        // A compact request is a scheduling hint, never a claim about the
+        // answer. Leave structured inputs, branches and multiple operands
+        // alone. Decimal digits avoid treating ordinary Han words as operands.
+        guard text.utf8.count <= 320, !text.contains(where: { $0.isNewline }),
+              !text.contains(/[={}`<>]|[?？].*\S|\p{Nd}\P{Nd}+\p{Nd}/),
+              !text.contains(/如果|若|除非|(?i:\b(?:if|unless)\b)/) else { return false }
+        return true
+    }
+
     private(set) var steering = SteeringSnapshot()
     var sideQuestionID: UUID?
     var fittedReads: TurnSession.ReadScope?

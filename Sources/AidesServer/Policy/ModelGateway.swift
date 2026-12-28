@@ -101,7 +101,7 @@ struct ModelGateway: Sendable {
                 var request = ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
                     context: input, maxOutputTokens: policy.outputLimit(for: purpose), localModel: location,
                     requiresCompleteOutput: requireComplete,
-                    prefersDirectLocalResponse: purpose == .reply && policy.plan.prefersDirectLocalResponse)
+                    prefersDirectLocalResponse: purpose == .reply && policy.plan.prefersDirectLocalResponse(for: location.modelID))
                 if purpose == .reply, let offer = policy.plan.presentationOffer {
                     request.localCanvasHeader = offer.creationHeader
                     request.allowsPresentationFallback = true
