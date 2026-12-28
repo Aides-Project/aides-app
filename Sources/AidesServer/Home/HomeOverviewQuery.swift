@@ -8,7 +8,7 @@ struct HomeOverviewQuery {
         case general, review, progress, detail, choose, change, more
     }
     enum Relation: Equatable, Sendable { case any, crossArea, advancedEvent }
-    enum DeviceRole: Equatable, Sendable { case origin, target, execution }
+    enum DeviceRole: String, Codable, Equatable, Sendable { case origin, target, execution }
     enum Participant: Sendable { case caller, host, named(String) }
 
     var focus: Focus
@@ -75,7 +75,7 @@ struct HomeOverviewQuery {
             focus = .change
             return
         }
-        if language.negatesStatus && !replyCheck {
+        if replyCheck ? intent.replyClause.negatesStatus : language.negatesStatus {
             focus = .choose
             return
         }
@@ -120,7 +120,7 @@ struct HomeOverviewQuery {
             focus = .detail
             return
         }
-        if !exact && (language.asksForTotal || (countOnly && language.refersToList)) {
+        if !exact && !intent.devicePopulation && (language.asksForTotal || (countOnly && language.refersToList)) {
             countOnly = true
             requiresList = true
             focus = .detail
@@ -210,16 +210,16 @@ struct HomeOverviewQuery {
         }
         let oneReference = intent.singleReference && !intent.wholeWorkspace &&
             (!intent.asksAboutStart || !language.workspace || language.refersToObject)
-        if !exact && (retryAdvice || oneReference || (replyCheck && (!language.workspace || language.priorReplyGroup))) {
+        if !exact && (retryAdvice || oneReference || (replyCheck && !intent.devicePopulation && (!language.workspace || intent.earlierPopulation))) {
             focus = .detail
             return
         }
-        if !positions.isEmpty || ((draftFollowUp || language.refersToList || language.wantsComparison) && !exact) {
+        if !positions.isEmpty || ((draftFollowUp || language.refersToList || language.wantsComparison) && !exact && !intent.devicePopulation) {
             focus = .detail
             return
         }
         let inclusive = intent.allStates
-        statuses = inclusive ? [] : language.states
+        statuses = inclusive ? [] : (replyCheck ? intent.replyStates : language.states)
         let attention = has("automation", "connection", "自动化", "连接", "attention", "waiting", "pending", "approval", "blocked",
                             "intervene", "needs me", "need me", "my input", "priority", "prioriti",
                             "do next", "待办", "待处理", "等我", "等待我", "要我", "待我", "需要处理", "需处理", "等待中", "需要我", "介入", "审批", "阻塞", "我来处理", "我处理", "需要我来",
@@ -233,7 +233,7 @@ struct HomeOverviewQuery {
         if !initialPage && (progress || attention) && text.split(whereSeparator: { !$0.isLetter }).contains("first") {
             wantsPriority = true
         }
-        if replyCheck && language.workspace { focus = .progress }
+        if replyCheck && (language.workspace || intent.devicePopulation) { focus = .progress }
         else if inclusive || !statuses.isEmpty || (intent.genericList && !attention) { focus = .progress }
         else if compare && !exact && !language.workspace { focus = .detail; return }
         else if attention || wantsPriority { focus = .review }
@@ -250,6 +250,9 @@ struct HomeOverviewQuery {
         var rest = initialPage ? selection : text
         if replyCheck && !initialPage {
             (rest, expectedPopulation) = language.replyPopulation
+            if deviceRole != nil {
+                rest = rest.replacingOccurrences(of: #"\b(?:entries|entry|group)\b|(?:这|那)?(?:一|整)(?:组|批)|(?:这|那)些"#, with: " ", options: .regularExpression)
+            }
         }
         if writing {
             for phrase in ["帮我写", "写一份", "一份", "起草", "简报", "摘要", "汇总", "报告", "草稿", "关于", "所有", "全部"] {
@@ -292,7 +295,7 @@ struct HomeOverviewQuery {
         compare summarize summary match matches
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 
-    private static let chineseGrammar = (HomeWorkspaceLanguage.scopeWords + [
+    static let chineseGrammar = (HomeWorkspaceLanguage.scopeWords + [
         "自动化", "连接", "一共", "共有", "总共", "多少项", "多少", "几项", "几个", "数量", "总数", "最紧急", "紧急", "最急", "最早", "所有", "全部",
         "要我", "等待", "需要处理", "需处理", "哪些事", "处理过", "任何", "过去 24 小时", "过去24小时", "有哪些", "有哪", "有没有", "哪些", "哪个",
         "解释一下", "解释", "说明", "原因", "影响", "建议", "哪一个", "什么", "怎么", "为什么", "怎么样", "下一步", "等我", "等待我", "等待中", "需要我", "该做什么",
@@ -377,9 +380,19 @@ struct HomeOverviewPage: Sendable {
     var refreshedSearch: Int?
     var originFilter: Int?
     var statusFilter: Int?
+    var restrictions: HomeSearchRestrictions?
     var origins: [String: Int]?
     var hasUnverifiedTerms = false
     var replyCount: Int?
+    // The original group may need a freshness check, but a general
+    // instruction to look for receipts must not attach tasks as proof.
+    static func receiptGuidance(changed: Bool = false) -> Self {
+        var result = Self(.choose)
+        result.receiptOnly = true
+        if changed { result.issue = .changed }
+        return result
+    }
+
     var receiptOnly = false
     var coverageCursor: HomeOverviewCursor?
     var retryAdvice = false
@@ -431,7 +444,9 @@ extension ServerState {
             }
         }
         let intent = HomeListIntent(question)
-        if intent.language.negatesStatus && !query.replyCheck { return .init(.choose) }
+        // A coverage check changes what to report, not which subjects
+        // are permitted. Never upgrade a failed parse to the prior list.
+        if query.focus == .choose { return .init(.choose) }
         var baseSearch: Int?
         var addedFilter: Int?
         var statusFilter: Int?
@@ -440,9 +455,7 @@ extension ServerState {
         let coverage = HomeCoverageIntent.resolve(intent, query: query, cursor: saved)
         if coverage == .clarify { return .init(.choose) }
         if coverage == .receipt && !intent.language.priorReplyGroup {
-            var proof = HomeOverviewPage(.choose)
-            proof.receiptOnly = true
-            return proof
+            return .receiptGuidance()
         }
         let groupCursor = record?.previousList?.cursor ?? saved
         if coverage != nil {
@@ -460,10 +473,12 @@ extension ServerState {
             query.deviceRole = nil
         }
         let explicitRole = query.deviceRole == .execution || query.deviceRole == .target
-        let useOrigin = coverage == nil && !explicitRole && (intent.amendsOrigin || referringToHomeOrigin(intent, query: query))
+        let useOrigin = coverage == nil && !explicitRole && !intent.devicePopulation &&
+            (intent.amendsOrigin || referringToHomeOrigin(intent, query: query))
         if useOrigin && query.focus != .more && query.focus != .change && !query.retryAdvice && query.positions.isEmpty && query.absolutePosition == nil {
             guard let cursor = (query.replyCheck ? record?.previousList?.cursor : nil) ?? saved,
                   let source = originalHomeSearch(cursor, in: conversation, device: device),
+                  !query.replyCheck || !source.exact,
                   let amended = narrowingHomeSearch(source, by: question, device: device) else {
                 return .init(.choose)
             }
@@ -599,6 +614,7 @@ extension ServerState {
             page.unresolvedDevice = true
             return page
         }
+        page.restrictions = HomeSearchRestrictions(query: query, selected: selected)
         if query.statuses.count == 1 { page.status = query.statuses.first }
         page.recent = query.recent
         func include(_ candidate: HomeOverviewRow) {
@@ -643,6 +659,7 @@ extension ServerState {
                 include(candidate)
             }
             scan.finish(&page, previous: previous, rechecking: rechecking, exact: query.exact)
+            if page.receiptOnly { return .receiptGuidance(changed: page.issue == .changed) }
             if ((whole && comparing && !exceptions && page.rows.count < 2) || (retry && page.rows.count != 1)) && page.issue == nil { return .init(.choose) }
             return page
         }
@@ -672,6 +689,7 @@ extension ServerState {
             include(item.map { row($0, resolved: task) } ?? .init(item: nil, task: task))
         }
         scan.finish(&page, previous: previous, rechecking: rechecking, exact: query.exact)
+        if page.receiptOnly { return .receiptGuidance(changed: page.issue == .changed) }
         if let expected = query.expectedPopulation, page.issue == nil, page.totalMatches != expected {
             var uncertain = HomeOverviewPage(.choose)
             uncertain.issue = .uncertainFilter

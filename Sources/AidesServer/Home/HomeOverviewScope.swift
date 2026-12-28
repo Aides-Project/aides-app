@@ -223,6 +223,23 @@ struct HomeOverviewAnchor: Codable, Equatable, Sendable {
     let cursor: HomeOverviewCursor
 }
 
+/// Final restrictions of the search, not a history of partially parsed
+/// amendments. The original turn still supplies the title and operation.
+/// A stored device is a constraint, never a substitute for a live grant.
+struct HomeSearchRestrictions: Codable, Equatable, Sendable {
+    let states: [WorkStatus]
+    let recent: Bool
+    let role: HomeOverviewQuery.DeviceRole?
+    let device: UUID?
+
+    init(query: HomeOverviewQuery, selected: UUID?) {
+        states = query.statuses.sorted { $0.rawValue < $1.rawValue }
+        recent = query.recent
+        role = query.deviceRole
+        device = selected
+    }
+}
+
 struct HomeOverviewCursor: Codable, Equatable, Sendable {
     let search: Int
     var page: Int
@@ -230,6 +247,7 @@ struct HomeOverviewCursor: Codable, Equatable, Sendable {
     var exceptions: Bool
     var originFilter: Int?
     var statusFilter: Int?
+    var restrictions: HomeSearchRestrictions?
 }
 
 extension HomeAgentLedger.Conversation {
@@ -260,12 +278,12 @@ extension HomeAgentLedger.Conversation {
             let original = page.refreshedSearch ?? index
             overviewScope = page.scope
             overviewCursor = page.scope.map { _ in
-                HomeOverviewCursor(search: original, page: index, shown: page.rows.count, exceptions: page.replyCount != nil, originFilter: page.originFilter, statusFilter: page.statusFilter)
+                HomeOverviewCursor(search: original, page: index, shown: page.rows.count, exceptions: page.replyCount != nil, originFilter: page.originFilter, statusFilter: page.statusFilter, restrictions: page.restrictions)
             }
         } else if page.replyCount != nil, page.issue == nil, let saved = page.coverageCursor ?? overviewCursor {
             overviewScope = page.scope
             previousList = nil
-            overviewCursor = HomeOverviewCursor(search: saved.search, page: index, shown: page.rows.count, exceptions: true, originFilter: saved.originFilter, statusFilter: saved.statusFilter)
+            overviewCursor = HomeOverviewCursor(search: saved.search, page: index, shown: page.rows.count, exceptions: true, originFilter: saved.originFilter, statusFilter: saved.statusFilter, restrictions: page.restrictions)
         }
     }
 }
