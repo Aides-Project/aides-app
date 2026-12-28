@@ -25,7 +25,8 @@ extension EnvironmentValues {
 extension ComponentReceipts {
     func homeReviewable(_ review: HomeAgentReview?) -> ComponentReceiptInbox.Item? {
         guard let target = review?.target(in: workspace), target.taskID == nil, let page = target.pageID,
-              let inbox, inbox.isCurrent, inbox.project == target.projectID, !inbox.busy, inbox.reviewing == nil else {
+              let area = target.areaID, let inbox, inbox.isCurrent, inbox.area == area,
+              inbox.project == target.projectID, !inbox.busy, inbox.reviewing == nil else {
             return nil
         }
         return inbox.items.first {

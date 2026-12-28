@@ -50,6 +50,7 @@ final class ComponentReceiptInbox {
     private var recent = [ComponentJSON]()
     private var automations = [ComponentJSON]()
     var isCurrent: Bool { client.epoch == epoch }
+    var area: UUID? { client.area }
     var project: UUID? { client.project }
 
     func projectName(in workspace: Workspace) -> String? {

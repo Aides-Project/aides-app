@@ -251,7 +251,8 @@ struct HomeAgentPage: View {
         if let last = reading.lastSnoozed,
            let item = snapshot.snoozed.first(where: last.matches), let end = item.snoozedUntil {
             SettingsActions {
-                Text(L10n.text("Checking again at \(HomeAgentCopy.date(end))"))
+                Button(L10n.text("Moved to Later")) { reading.managing = true }.desktopLink()
+                Text(L10n.text("Checking again at \(HomeAgentCopy.when(end))"))
                 Button(L10n.text("Undo")) { handle(.change(.resume), item: item, snapshot: snapshot) }
             }
         }
@@ -272,8 +273,13 @@ struct HomeAgentPage: View {
             .accessibilityIdentifier("home-agent-expand-all")
         }
         if !snapshot.snoozed.isEmpty, !snapshot.snoozed.contains(where: { reading.lastSnoozed?.matches($0) == true }) {
-            Button(L10n.text("Later (\(snapshot.snoozed.count))")) { reading.managing = true }
-                .desktopLink()
+            SettingsActions {
+                Button(L10n.text("Later (\(snapshot.snoozed.count))")) { reading.managing = true }
+                    .desktopLink()
+                if let next = snapshot.snoozed.compactMap(\.snoozedUntil).min() {
+                    Text(L10n.text("Checking again at \(HomeAgentCopy.when(next))"))
+                }
+            }
         }
     }
 
@@ -308,6 +314,9 @@ struct HomeAgentPage: View {
         let following = (snapshot.items + snapshot.snoozed).filter { $0.followUntil != nil }
         if !following.isEmpty {
             DesktopSectionHeader(L10n.text("Following"))
+            Text(L10n.text("Home checks these items when they change. Following doesn’t turn on notifications."))
+                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                .fixedSize(horizontal: false, vertical: true)
             ForEach(following) { item in
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: item.title).desktopContentFont()

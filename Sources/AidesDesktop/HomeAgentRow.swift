@@ -35,6 +35,7 @@ struct HomeAgentRow: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityValue(item.isRead ? L10n.text("Read, still pending") : L10n.text("Unread"))
+            .help(item.isRead ? L10n.text("Read, still pending") : L10n.text("Unread"))
 
             if primary || expanded || item.snoozedUntil != nil {
                 sourceLine
@@ -90,6 +91,10 @@ struct HomeAgentRow: View {
         let deadlineInSummary = (primary || expanded) && (item.kind == .meeting || item.kind == .approval)
         if let expires = item.expiresAt, !deadlineInSummary {
             Text(L10n.text("Expires \(HomeAgentCopy.date(expires))")).fixedSize(horizontal: false, vertical: true)
+        }
+        if !expanded, item.snoozedUntil == nil, let end = item.followUntil {
+            Text(L10n.text("Following changes until \(HomeAgentCopy.when(end))"))
+                .fixedSize(horizontal: false, vertical: true)
         }
         if item.snoozedUntil == nil {
             Button(expanded ? L10n.text("Hide details") : L10n.text("Why now?")) { event(.expand) }

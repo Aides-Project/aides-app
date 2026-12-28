@@ -129,5 +129,7 @@
   "The service stopped before the reply finished. Opening the task won’t restart it.": "服务停止时，回复还没完成。打开任务不会自动重试。",
   "Unsent draft": "未发送的草稿",
   "Ask locally…": "在本地提问…",
-  "Ask about task progress…": "可以问任务进度…"
+  "Ask about task progress…": "可以问任务进度…",
+  "Moved to Later": "已移到稍后",
+  "Home checks these items when they change. Following doesn’t turn on notifications.": "这些事项有变化时，主页会再次核对。关注不会自动开启通知。"
 }
