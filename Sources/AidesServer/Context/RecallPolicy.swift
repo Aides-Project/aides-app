@@ -13,6 +13,7 @@ struct LookupIntent {
     var conflictingNames = false
     var suspended = false
     var namedMethod: String?
+    var methodLeadsRead = false
 
     fileprivate static let lead = #"\s*(?:请|帮[我忙]|麻烦|实际|你|现在|[这本]次|直接|仔细|另[外]?|可以|但|再|然后|接着|先|逐项|分别|我(?:需要|[想只]?让)你|[只仅](?:能|准|许|可)?|(?:please|actually|now|then|also|just|can you|could you|i (?:only )?(?:want|need) you to|only)\s+)*"#
     fileprivate static let examine = #"(?:核[实对查]|审查|检[查验]|对[照比]|比较|\b(?:check|compare|review|verify|audit)\b)"#
@@ -23,7 +24,10 @@ struct LookupIntent {
         #"(?:\s+(?:these|the following) (?:files?|documents?) only|\s*(?:以下|这些)(?:文件|文档))\s*"#
 
     fileprivate static func methodID(in clause: String) -> String? {
-        guard let id = clause.firstMatch(of: /(?:使用|运行|用|按|\b(?:use|using|apply|follow)\s+)(?:the )?\s*([a-z0-9]+(?:-[a-z0-9]+)+)\b(?!\.[a-z0-9])/) else { return nil }
+        guard let id = clause.firstMatch(of: /(?:使用|运行|用|按|\b(?:use|using|apply|follow)\s+)(?:the )?\s*([a-z0-9]+(?:-[a-z0-9]+)+)(?![a-z0-9_-]|\.[a-z0-9])/) else { return nil }
+        let tail = clause[id.range.upperBound...]
+        if let next = tail.first, next.isLetter || next.isNumber,
+           tail.range(of:"^(?:技能|方法|\(read)|\(examine))",options:.regularExpression) == nil { return nil }
         return String(id.output.1)
     }
 
@@ -84,7 +88,8 @@ struct LookupIntent {
                 break
             }
             let scoped = has(head,start + source + #"[^，。!?]{0,36}"# + origin)
-            let application = has(head,use + #"\s*(?:the )?(?:技能|方法|skill\b|[a-z0-9]+(?:-[a-z0-9]+)+\b)"#) ||
+            let method = head.contains("-") ? Self.methodID(in:head) : nil
+            let application = method != nil || has(head,use + #"\s*(?:the )?(?:技能|方法|skill\b)"#) ||
                 has(head,start + use + #"[^。?!]{0,48}(?:指南|\b(?:guide|method)\b)"#)
             let directed = comparing || reading || application || revision || has(head,start + source)
             let joined = value.startIndex > clauses.startIndex && ",，".contains(clauses[clauses.index(before:value.startIndex)])
@@ -96,15 +101,25 @@ struct LookupIntent {
                 mentions = Self.addresses(in:tail.last == "." ? String(tail.dropLast()) : tail,
                                           directive:false,listing:true,command:nil)
                 if mentions.requested.isEmpty { supplied = true; suspended = suspended || mentions.ambiguous; break }
-            } else {
-                mentions = addresses.contains(".") ? Self.addresses(in:addresses, outer:head, directive:directed, listing:listing && joined,
-                    command:start + "(?:\(examine)|\(read)|\(source))") : Addresses()
-            }
+            } else if addresses.contains(".") {
+                var command = start + "(?:\(examine)|\(read)|\(source))"
+                if let method {
+                    let prefix = start + use + #"\s*(?:the )?"# + NSRegularExpression.escapedPattern(for:method) +
+                        #"\s*(?:(?:技能|方法|skill|to)\s*)?"# + "(?:\(examine)|\(read))"
+                    if has(head,prefix) {
+                        command = prefix
+                        methodLeadsRead = true
+                    }
+                }
+                mentions = Self.addresses(in:addresses, outer:head, directive:directed, listing:listing && joined,
+                                          command:command)
+            } else { mentions = Addresses() }
             let target = has(head,origin) || !mentions.requested.isEmpty
             requestsSource = requestsSource || (target && (reading || scoped || comparing))
             let review = has(head,start + #"(?:审查|\breview\b)"#)
-            if application, let id = Self.methodID(in:head) {
-                namedMethod = id
+            if let method {
+                if methodLeadsRead, let namedMethod, namedMethod != method { suspended = true }
+                namedMethod = method
             }
             methods = methods || review || (comparing && target) || application || has(head,start + #"(?:按|依照)"# + origin)
             documents = documents || review || ((comparing || reading) && target) || scoped ||
@@ -163,8 +178,10 @@ struct LookupIntent {
             return clause.replacingOccurrences(of:qualified ? verb + modifier : verb,with:"",options:.regularExpression)
         } ?? clause
         let object = raw.replacingOccurrences(of:#"^\s*(?:一下|一遍)"#,with:"",options:.regularExpression)
-        let qualifiers = #"^\s*(?:[这那该此][一两二三0-9]?[个份篇](?:文件|文档|资料)?|(?:当前|本)?(?:项目|工作区|资料库)[内中里]?的|(?:文件|文档)?名为)"#
-        let body = object.replacingOccurrences(of:qualifiers,with:"",options:.regularExpression)
+        let location = #"^\s*(?:当前|本)?(?:项目|工作区|(?:资料)?库)(?:[内中里]的?|的)"#
+        let located = object.replacingOccurrences(of:location,with:"",options:.regularExpression)
+        let qualifiers = #"^\s*(?:[这那该此][一两二三0-9]?[个份篇](?:文件|文档|资料)?|(?:文件|文档)?名为)"#
+        let body = located.replacingOccurrences(of:located == object ? qualifiers : "^(?:名为|\(read)|\(examine))",with:"",options:.regularExpression)
             .replacingOccurrences(of:#"(\#(prohibition)(?:再)?(?:打开|读取?|查[阅看]?|看|使用|用))(?=[\p{L}\p{N}_-])"#,
                                   with:"$1 ",options:.regularExpression)
             .replacingOccurrences(of:#"(\.[a-z][a-z0-9]{0,9})(和|与|以?及|对比|而非|而不是)(?=[\p{L}\p{N}_-]+\.)"#,
@@ -180,7 +197,7 @@ struct LookupIntent {
             return result
         }
         if raw != body {
-            result.unsplit = Set([raw,object].flatMap { $0.matches(of:name).map { String($0.output) } })
+            result.unsplit = Set([raw,object,located].flatMap { $0.matches(of:name).map { String($0.output) } })
                 .subtracting(body.matches(of:name).map { String($0.output) })
         }
         for item in body.matches(of:name) {

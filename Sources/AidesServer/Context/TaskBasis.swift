@@ -187,6 +187,18 @@ extension ContextRequest {
         var location: WorkspaceReadBasis?
         var namedFile: TaskBasis.NamedFile?
         let requestedMethod = lookup.permitsMethod ? intent.namedMethod : nil
+        if literal, intent.methodLeadsRead {
+            // Removing a method prefix to identify the following titles
+            // is valid only for one already available automatic method.
+            let methods = (state.bindings ?? []).filter { binding in
+                binding.kind == .skill && binding.area == scope.areaID && binding.entry.lowercased() == requestedMethod &&
+                    (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID }))
+            }
+            if !local || work.approvedCloud || methods.count != 1 ||
+                !methods.allSatisfy({ $0.enabled && !$0.manual && state.componentsAllowed($0) && state.bindingInTime($0.id) }) {
+                lookup = .messageOnly
+            }
+        }
         if lookup.canDiscover, literal {
             // Resolve each positive name against the same area and project before
             // forming any menu. No guessing from the eligible subset, negative
