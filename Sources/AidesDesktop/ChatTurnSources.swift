@@ -288,7 +288,8 @@ struct ChatTurnBar: View {
                               : L10n.text("Review sources after a model or permission change."), systemImage: "exclamationmark.triangle")
                             .accessibilityIdentifier("chat-review-invalid-sources")
                         Button(L10n.text("Review sources")) { review(nil) }.disabled(target == nil)
-                        Button(L10n.text("Clear")) { workspace.clearSources(in: chat.id) }
+                        Button(workspace.nameDrafts.contains(chat.id) ? ccText("Remove from this message", "从本条移除")
+                    : L10n.text("Clear")) { workspace.clearSources(in: chat.id) }
                     }.desktopUIFont(.callout)
                 } else if sources.failure == nil { ProgressView().controlSize(.small) }
             }
@@ -400,6 +401,7 @@ struct ChatTurnBar: View {
             HStack(spacing: 6) {
                 if selection.preferredName != nil {
                     Label(ccText("Preferred name for just this local reply", "我的称呼，仅本次本地起草"), systemImage: "person")
+                        .accessibilityIdentifier("name-local-draft")
                 }
                 if selection.messageOnly == true {
                     Button(L10n.text("This message only")) { review(nil) }
@@ -456,7 +458,8 @@ struct ChatTurnBar: View {
                 if selection.lookup || selection.approvePreference == true {
                     Button(L10n.text("Cloud approval")) { review(nil) }
                 }
-                Button(L10n.text("Clear")) { workspace.clearSources(in: chat.id) }
+                Button(workspace.nameDrafts.contains(chat.id) ? ccText("Remove from this message", "从本条移除")
+                    : L10n.text("Clear")) { workspace.clearSources(in: chat.id) }
             }.padding(.horizontal, 3)
         }
         .scrollIndicators(.hidden)

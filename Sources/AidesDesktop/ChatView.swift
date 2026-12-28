@@ -233,7 +233,7 @@ struct ChatView: View {
             Spacer(minLength: 4)
             DesktopActionMenu(iconOnly: true) {
                 if chat.archivedAt == nil {
-                    Button(L10n.text("Skills and references")) {
+                    Button(L10n.text("Context for next message")) {
                         guard target.current(in: workspace) else { return }
                         reviewContext()
                     }
@@ -748,8 +748,8 @@ struct ChatView: View {
         }
         .buttonStyle(ChatToolbarButtonStyle())
         .disabled(workspace.isWorking || turnTarget == nil)
-        .help(ccText("Skills and references\n/ for skills, @ for sources", "技能与引用\n输入 / 选择技能，输入 @ 选择来源"))
-        .accessibilityLabel(L10n.text("Skills and references"))
+        .help(ccText("Context for next message\n/ for skills, @ for sources", "下一条消息的上下文\n输入 / 选择技能，输入 @ 选择来源"))
+        .accessibilityLabel(L10n.text("Context for next message"))
     }
 
     private var attachmentMenu: some View {
@@ -948,8 +948,10 @@ struct ChatView: View {
         let message = original.trimmed
         let attachments = draftAttachments
         let chatID = chat.id
+        let reviewed = ChatReviewBaseline(workspace.turnSelections[chatID])
         Task {
-            guard ChatSession(workspace) == session, canSendDraft else { return }
+            guard ChatSession(workspace) == session, canSendDraft, original == draft,
+                  reviewed.matches(workspace.turnSelections[chatID]) else { return }
             if let composition {
                 await composition.send(message, selectedModel, attachments, approval)
                 return

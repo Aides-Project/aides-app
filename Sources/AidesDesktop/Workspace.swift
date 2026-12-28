@@ -146,7 +146,13 @@ final class Workspace {
     private(set) var pendingFollowUps: [UUID: ChatFollowUpDelivery] = [:]
     var cloudError: String?
     var error: String?
-    var connectionError: String?
+    var connectionError: String? {
+        didSet {
+            if connectionError != nil {
+                for draft in nameDrafts { invalidateName(in: draft) }
+            }
+        }
+    }
     private(set) var localRecovery: LocalPairingRecovery?
     private(set) var connectionActionError: String?
     var isWorking = false

@@ -12,7 +12,9 @@ struct AboutMeDraft: Equatable {
     }
     var changed: Bool { value != (base.value ?? "") }
     var valid: Bool {
-        field == .preferredName ? (1...40).contains(value.trimmed.count) : AboutMeField.validZone(value)
+        field == .preferredName
+            ? (1...40).contains(value.trimmed.count) && value.contains(where: \.isLetter)
+            : AboutMeField.validZone(value)
     }
     mutating func retain(after latest: AboutMeValue) -> Bool {
         guard latest.revision > base.revision, latest.value != nil else { return false }
@@ -54,11 +56,51 @@ struct ScheduleZoneChoice: View {
     }
 }
 
+struct AboutMeSourceSheet: View {
+    let workspace: Workspace
+    let revision: Int
+    @ViewState private var exit = ChatSheetExit()
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack {
+            HStack {
+                DesktopSectionHeader(ccText("About me", "关于我"))
+                Spacer()
+                Button(L10n.text("Done")) { exit.request(dismiss) }.buttonStyle(.desktopFlat)
+            }.padding(16)
+            Divider()
+            AboutMeSettings(workspace: workspace, usedRevision: revision)
+        }
+        .managementSheetSize()
+        .chatSheetExit($exit)
+    }
+}
+
 struct AboutMeSettings: View {
     let workspace: Workspace
+    var usedRevision: Int?
     var navigate: ((SettingsPane) -> Void)?
     @ViewState private var profile: AboutMe?
     @ViewState private var draft: AboutMeDraft?
+    @ViewState private var draftOwner: Owner?
+    @ViewState private var awaitingRefresh = false
+
+    /// An interrupted draft stays only in the presenting window. Reopening
+    /// the editor requires a live read for the same workspace and device.
+    private struct Owner: Equatable {
+        let workspace: UUID
+        let host: String
+        let device: UUID
+        let reset: Int
+        init?(_ key: Scope) {
+            guard let id = key.workspace, let peer = key.session, let device = peer.device else { return nil }
+            workspace = id
+            host = peer.host
+            self.device = device
+            reset = peer.reset
+        }
+    }
     @ViewState private var problem: String?
     @ViewState private var notice: String?
     @ViewState private var saving = false
@@ -88,17 +130,31 @@ struct AboutMeSettings: View {
                 if let notice { Text(notice).foregroundStyle(DesktopSecondary()) }
             }
             if key.session == nil {
-                Text(ccText("Reconnect to the workspace host to try again.", "连接工作区主机后再试。"))
+                Text(ccText("Reconnect to the workspace host. This page will refresh automatically.", "请连接工作区主机。连接后此页会自动刷新。"))
             } else if key.workspace == nil {
                 Text(needsHost)
             } else if let problem {
                 Section {
                     Text(problem).foregroundStyle(DesktopWarning())
-                    Button(L10n.text("Retry")) { retry += 1 }
+                    Button(problem == needsHost ? ccText("Check again after updating", "更新后重新检查") : L10n.text("Retry")) {
+                        retry += 1
+                    }
                 }
             } else if let profile, profile.workspace == key.workspace {
+                if let usedRevision {
+                    if profile.preferredName.value == nil {
+                        Text(ccText("Your preferred name has since been cleared. The original reply stays in the chat.",
+                                    "称呼已清除，原回复仍保留在聊天中。"))
+                    } else if profile.preferredName.revision != usedRevision {
+                        Text(ccText("Changed since this reply. This page shows the current name.",
+                                    "称呼已更改。这里显示的是现在的称呼。"))
+                    } else {
+                        Text(ccText("This name was provided to the host’s local model for that reply only.",
+                                    "此称呼仅在那次回复中提供给主机的本地模型。"))
+                    }
+                }
                 field(.preferredName, profile.preferredName)
-                field(.scheduleTimeZone, profile.scheduleTimeZone)
+                if usedRevision == nil { field(.scheduleTimeZone, profile.scheduleTimeZone) }
                 if let navigate {
                     Section {
                         Text(ccText("Manage remembered facts and standing instructions separately. Your account name and email signature won’t change.",
@@ -118,8 +174,22 @@ struct AboutMeSettings: View {
         .task(id: key) {
             guard let id = key.workspace, key.session != nil else { profile = nil; return }
             do {
-                let next: AboutMe = try await workspace.authenticated().get(["about-me", id.uuidString])
+                let next: AboutMe
+                if usedRevision != nil {
+                    var nameOnly = AboutMe(workspace: id)
+                    nameOnly.preferredName = try await workspace.authenticated().get(["about-me", id.uuidString, "preferred-name"])
+                    next = nameOnly
+                } else { next = try await workspace.authenticated().get(["about-me", id.uuidString]) }
                 guard !Task.isCancelled, scope == key, next.workspace == id else { return }
+                if draft != nil, draftOwner != Owner(key) {
+                    draft = nil
+                    notice = ccText("The workspace or device changed. The unsaved edit was discarded.",
+                                    "工作区或设备已变更，未保存的修改已丢弃。")
+                } else if awaitingRefresh && draft != nil {
+                    notice = ccText("Reconnected. Review your unsaved edit before saving.",
+                                    "已重新连接。请核对未保存的修改后再保存。")
+                }
+                awaitingRefresh = false
                 if let current = draft, next[current.field].revision > current.base.revision,
                    next[current.field].value == nil {
                     draft = nil
@@ -135,7 +205,21 @@ struct AboutMeSettings: View {
                 else { problem = ccText("Couldn’t read these settings.", "暂时无法读取这些设置。") }
             }
         }
-        .onChange(of: key.session) { _, _ in profile = nil; clearing = nil; draft = nil; notice = nil }
+        .onChange(of: key.session) { _, current in
+            profile = nil
+            clearing = nil
+            problem = nil
+            if draft?.changed == true {
+                awaitingRefresh = true
+                notice = ccText("Your changes haven’t been saved. Reconnect to this workspace to review them.",
+                                "修改尚未保存。重新连接此工作区后可继续核对。")
+                if current != nil && draftOwner != Owner(key) {
+                    draft = nil
+                    notice = ccText("The workspace or device changed. The unsaved edit was discarded.",
+                                    "工作区或设备已变更，未保存的修改已丢弃。")
+                }
+            } else { draft = nil; notice = nil }
+        }
         .alert(clearTitle(clearing ?? .preferredName), isPresented: Binding(
             get: { clearing != nil }, set: { if !$0 { clearing = nil } }), presenting: clearing) { field in
                 Button(L10n.text("Cancel"), role: .cancel) {}
@@ -150,7 +234,8 @@ struct AboutMeSettings: View {
     }
 
     private func clearTitle(_ field: AboutMeField) -> String {
-        field == .preferredName ? ccText("Clear preferred name", "清除称呼") : ccText("Clear default time zone", "清除默认时区")
+        field == .preferredName ? ccText("Clear preferred name", "清除称呼")
+            : ccText("Use the creating device’s time zone", "恢复为创建时的设备时区")
     }
 
     private func field(_ field: AboutMeField, _ current: AboutMeValue) -> some View {
@@ -158,17 +243,22 @@ struct AboutMeSettings: View {
         let title = isName ? ccText("Preferred name", "我的称呼") : ccText("Time zone for new schedules", "新建定时任务的默认时区")
         return Section {
             VStack(alignment: .leading, spacing: 9) {
-                Text(ccText(isName ? "For one introduction or draft, choose it in Skills and references. Only the local model on the host receives it for that reply."
+                Text(ccText(isName ? "In chat, open “Context for next message” and choose “Preferred name for a local draft”. Only the host’s local model receives it for that reply."
                                     : "Choose a different time zone for any new schedule. Existing rules won’t change.",
-                            isName ? "起草介绍时，可在聊天的「技能与引用」中选择。仅供主机上的本地模型回复一次。"
+                            isName ? "在聊天中打开「下一条消息的上下文」，选「用我的称呼在本地起草」。仅供主机上的本地模型回复一次。"
                                    : "可为单条定时任务另选时区。更改默认值不影响已有规则。"))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 if let active = draft, active.field == field {
                     let value = Binding(get: { draft?.value ?? "" }, set: { draft?.value = $0 })
                     if isName {
-                        TextField(ccText("Nickname, up to 40 characters", "昵称，最多 40 个字符"), text: value)
+                        TextField(ccText("Up to 40 characters, including a letter", "最多 40 个字符，含汉字或字母"), text: value)
                             .desktopInput(.name).focused($focused).onAppear { focused = true }
                             .accessibilityIdentifier("about-name-input")
+                        if !active.value.isEmpty && !active.valid {
+                            Text(ccText("Enter 1–40 characters, including at least one letter.",
+                                        "请输入 1 至 40 个字符，至少含一个汉字或字母。"))
+                                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                        }
                     } else { ScheduleZoneChoice(selected: active.value) { draft?.value = $0 } }
                     if current != active.base {
                         Text(ccText("Changed on another device", "另一台设备改了这项设置")).foregroundStyle(DesktopWarning())
@@ -194,12 +284,13 @@ struct AboutMeSettings: View {
                     SettingsActions(alignment: .leading) {
                         Button {
                             notice = nil
+                            draftOwner = Owner(scope)
                             draft = AboutMeDraft(field, record: current)
                         } label: {
                             Label(current.value == nil ? ccText("Set", "设置") : ccText("Change", "更改"), systemImage: "pencil")
                         }.accessibilityIdentifier("about-edit-" + field.rawValue)
                         if current.value != nil {
-                            Button(clearTitle(field)) { clearing = field }
+                            Button(clearTitle(field)) { clearing = field }.desktopLink()
                         }
                     }.disabled(draft != nil)
                 }
@@ -208,7 +299,8 @@ struct AboutMeSettings: View {
     }
 
     private func write(_ field: AboutMeField, _ action: AboutMeEdit.Action) {
-        guard !saving, let session = scope.session, let stored = profile, stored.workspace == scope.workspace,
+        guard !saving, !awaitingRefresh, problem == nil, let session = scope.session,
+              let stored = profile, stored.workspace == scope.workspace, draft == nil || draftOwner == Owner(scope),
               draft == nil || (draft?.field == field && draft?.base == stored[field]) else { return }
         let edit = AboutMeEdit(workspace: stored.workspace, field: field, revision: stored[field].revision, action: action)
         saving = true

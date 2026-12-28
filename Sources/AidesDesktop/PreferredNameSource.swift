@@ -1,6 +1,19 @@
 import AidesCore
 import SwiftUI
 
+enum NameReview: Equatable {
+    case idle, loading(UUID), unavailable, selected(PreferredNameUse), removing
+
+    func allows(_ selection: TurnSelection, constrained: Bool) -> Bool {
+        switch self {
+        case .loading, .unavailable: false
+        case .idle: !constrained || selection.preferredName != nil
+        case .selected(let use): selection.preferredName == use
+        case .removing: !selection.hasChoices
+        }
+    }
+}
+
 enum NameDraftText {
     static var reselect: String {
         ccText("Your draft is still here. Select your preferred name again or remove it before sending.",
@@ -33,8 +46,12 @@ struct PreferredNameSource: View {
     let options: ContextOptions
     let attached: Bool
     @Binding var selection: TurnSelection
+    @Binding var review: NameReview
     @ViewState private var preview: PreferredNamePreview?
-    @ViewState private var loading = false
+    private var loading: Bool {
+        if case .loading = review { return true }
+        return false
+    }
     @ViewState private var failed = false
 
     var body: some View {
@@ -54,12 +71,9 @@ struct PreferredNameSource: View {
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 if let preview, let name = preview.name, let use = preview.use {
                     Text(verbatim: name).privacySensitive().textSelection(.enabled)
-                    if selection.preferredName != use {
-                        Button(ccText("Select this name", "选择此称呼")) {
-                            var next = target.initialSelection(options.revision)
-                            next.preferredName = use
-                            selection = next
-                        }.accessibilityIdentifier("name-choose")
+                    if selection.preferredName == use {
+                        Text(ccText("Selected. Choose “Use name once” to confirm.",
+                                    "已选中。点「仅本次使用称呼」确认。")).foregroundStyle(DesktopSecondary())
                     }
                 } else if preview != nil {
                     Text(ccText("Not set. Add a preferred name in Settings → About me.",
@@ -67,34 +81,75 @@ struct PreferredNameSource: View {
                 } else if loading {
                     ProgressView().controlSize(.small)
                 } else {
-                    if failed { Text(NameDraftText.reselect).foregroundStyle(DesktopWarning()) }
-                    Button(ccText("Review preferred name", "查看我的称呼")) { fetch() }
+                    if failed {
+                        Text(ccText("Couldn’t check your name. Try again or choose another source.",
+                                    "未能核对称呼。请重试，或返回其他来源。")).foregroundStyle(DesktopWarning())
+                    }
+                    if selection.preferredName != nil {
+                        Text(ccText("Already selected for this message. You can check the name again.",
+                                    "本条消息已选择称呼，可再次核对。"))
+                    }
+                    Button(selection.preferredName == nil ? ccText("Review and select name…", "查看并选择称呼…")
+                           : ccText("Check name again…", "重新核对称呼…")) { fetch() }
                         .accessibilityIdentifier("name-review")
                 }
-                if selection.preferredName != nil {
-                    Button(ccText("Remove preferred name", "移除称呼")) {
+                if review == .unavailable {
+                    Button(ccText("Continue without selecting a name", "返回其他来源")) {
                         selection = target.initialSelection(options.revision)
+                        review = .idle
+                        failed = false
+                        preview = nil
+                    }
+                }
+                if selection.preferredName != nil {
+                    Button(ccText("Deselect name", "取消选用")) {
+                        selection = target.initialSelection(options.revision)
+                        review = workspace.nameDrafts.contains(chat.id) ? .removing : .idle
                         preview = nil
                     }
                 }
             }
         } header: { Text(ccText("Preferred name for a local draft", "用我的称呼在本地起草")) }
         .fixedSize(horizontal: false, vertical: true)
+        .onDisappear {
+            if loading { review = .unavailable }
+            preview = nil
+        }
     }
 
     private func fetch() {
         guard let id = target.workspaceID else { return }
-        loading = true
+        let key = UUID()
+        selection = target.initialSelection(options.revision)
+        preview = nil
+        review = .loading(key)
         failed = false
         let revision = workspace.state.revision
         Task {
-            defer { loading = false }
+            defer {
+                if review == .loading(key) {
+                    review = .unavailable
+                    failed = preview == nil
+                }
+            }
             do {
                 let result: PreferredNamePreview = try await workspace.authenticated().post(
                     ["about-me", "preferred-name"], body: PreferredNameRequest(
                         workspace: id, draft: OptionsRequest(chat), model: target.route))
-                guard revision == workspace.state.revision, ChatSession(workspace) == target.session,
+                guard review == .loading(key), revision == workspace.state.revision, ChatSession(workspace) == target.session,
                       id == workspace.currentWorkspaceID else { failed = true; return }
+                guard !selection.hasChoices || selection.preferredName != nil,
+                      workspace.canUseMessageOnly(in: chat.id, attached: attached) else { return }
+                if let use = result.use, let name = result.name, !name.trimmed.isEmpty {
+                    var next = target.initialSelection(options.revision)
+                    next.preferredName = use
+                    guard target.accepts(next, in: options) else { failed = true; return }
+                    selection = next
+                    review = .selected(use)
+                } else if result.use != nil || result.name != nil {
+                    failed = true
+                    return
+                }
                 preview = result
             } catch { failed = true }
         }
