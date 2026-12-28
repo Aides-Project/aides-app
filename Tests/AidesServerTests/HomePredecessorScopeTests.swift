@@ -2,6 +2,53 @@ import Testing
 @testable import AidesServer
 
 struct HomePredecessorScopeTests {
+    private let rows = (1...20).map { "\n\($0) | earlier | 上面 | 950" }.joined()
+    private let english = "What quantity did I give the copper basket?"
+    private let chinese = "我之前说的红铜提篮的数量是多少？"
+
+    @Test func anExplicitAssignmentOrStatusCanBindItsOwnSubject() {
+        for (question, facts) in [
+            (english, ["This copper basket has quantity 26.", "I have a copper basket and its quantity is 26.",
+                       "The quantity of this copper basket is not confirmed.",
+                       "My earlier count for the copper basket was 26.",
+                       "The copper basket quantity is 26. Those bottles cost 58."]),
+            (chinese, ["这个红铜提篮的数量是26。", "红铜提篮摆在左边，它的数量为26。",
+                       "这个红铜提篮的数量还没有确定。", "刚才给红铜提篮登记的数量是26。",
+                       "红铜提篮的数量为26。刚才的玻璃瓶花了58元。"])
+        ] {
+            for fact in facts {
+                for history in [fact, fact + rows] {
+                    #expect(HomeReplyHistory.required(question, users: [history]) == [0], "\(fact)")
+                }
+            }
+        }
+    }
+
+    @Test func rowsDoNotAuthorizeAReferenceOrEraseItsDependency() {
+        for (question, premise, changes) in [
+            (english, "The quantity is 26.", [
+                "Use that quantity for the copper basket.",
+                "The quantity of this copper basket is the same as before.",
+                "The copper basket quantity is 26 if they accept the earlier terms.",
+                "This copper basket has quantity 26. Withdraw that change.",
+                "The copper basket is here. Its quantity is 26. Adopt the previous count instead."]),
+            (chinese, "数量是26。", [
+                "红铜提篮采用那一个数量。", "这个红铜提篮的数量跟上面一样。",
+                "其他条件不变，红铜提篮的数量为26。", "这个红铜提篮的数量为26。撤回刚才的修改。",
+                "红铜提篮在左边，它的数量是26。改成上面的数量。"])
+        ] {
+            for change in changes {
+                for history in [change, change + rows] {
+                    let first = HomeReplyHistory.assess(question, users: [history])
+                    #expect(first.required == nil && first.missing == .missingPredecessor, "\(change)")
+                    let gap = HomeReplyHistory.assess(question, users: [premise, history], positions: [1, 3])
+                    #expect(gap.missing == .missingPredecessor && gap.position == 3)
+                    #expect(HomeReplyHistory.required(question, users: [premise, history]) == [0, 1])
+                }
+            }
+        }
+    }
+
     @Test func unrelatedDemonstrativeDoesNotMakeTheCorrectionRelative() {
         let rows = Array(repeating: "1 | 2 | 3", count: 10).joined(separator: "\n")
         for (question, fact, aside) in [
