@@ -3,6 +3,7 @@ import AidesCore
 import Foundation
 import Synchronization
 import Testing
+import struct Vapor.Abort
 @testable import AidesServer
 
 struct DocumentGrantTests {
@@ -10,7 +11,11 @@ struct DocumentGrantTests {
         try await exercise(.revoke)
     }
 
-    enum SecondResult { case revoke, empty, timeout }
+    @Test func lateTwinCannotFillAReorderedReplacementAfterCancellation() async throws {
+        try await exercise(.replace)
+    }
+
+    enum SecondResult { case revoke, empty, timeout, replace }
 
     @Test(arguments: [SecondResult.empty, .timeout])
     func reversedTwinsKeepOnlyTheVerifiedPointer(_ result: SecondResult) async throws {
@@ -54,21 +59,22 @@ struct DocumentGrantTests {
                 try state.editContext(state.contextRevision ?? 0, device: f.owner)
             }
         }
-        func submit() async throws -> ClaimedReply {
+        let correction = "Review the two schedules in reverse order."
+        @Sendable func submit(reversed: Bool = false, replacement: Bool = false) async throws {
             let options = try operations.options(.init(f.chat), device: f.peer, in: await store.snapshot())
             var selection = TurnSelection(revision: options.scope.revision)
             selection.modelID = model.id
             selection.documents = docs.map(\.id)
-            if result != .revoke { selection.documents.reverse() }
+            if reversed { selection.documents.reverse() }
             selection.approved = selection.documents
             selection.analysisDocuments = selection.documents
-            let input = NewMessage(text: "Compare the two office schedules.", modelID: model.id,
+            let input = NewMessage(text: replacement ? correction : "Compare the two office schedules.", modelID: model.id,
                 approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
                 toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selection)
             _ = try await service.message(in: f.chat.id, input: input, deviceID: f.peer)
-            return try #require(try await store.claimQueuedReply())
         }
-        let old = try await submit()
+        try await submit(reversed: result == .empty || result == .timeout)
+        let old = try #require(try await store.claimQueuedReply())
         let dispatches = Mutex(0)
         let parent = Mutex<[ContextBlock]>([])
         let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
@@ -85,7 +91,26 @@ struct DocumentGrantTests {
                 case .revoke: try await changeFirst(false)
                 case .empty: return ModelOutput(text: "[]", inputTokens: 10, outputTokens: 1)
                 case .timeout: throw LookupTimedOut()
+                case .replace:
+                    // A document grant cannot be redirected with Steer. Enqueue
+                    // a new approved selection before the old B lookup returns.
+                    let task = try #require(live.chatState(for: f.owner).tasks.first { $0.id == old.run.id })
+                    #expect(task.followUpModes == [])
+                    do {
+                        try await f.sendFollowUp(to: old, mode: .steer, correction, by: f.owner)
+                        Issue.record("An active document review accepted a change of scope.")
+                    } catch let error as Abort {
+                        #expect(error.status == .badRequest)
+                    }
+                    _ = try await service.cancelTask(old.run.id, deviceID: f.owner)
+                    try await submit(reversed: true, replacement: true)
                 }
+            }
+            if result == .replace && n >= 3 {
+                #expect(request.context.currentMessage.text == correction)
+                // New B reports no match. The late, valid line from old B
+                // would be indistinguishable by name, text or version.
+                if n == 3 { return ModelOutput(text: "[]", inputTokens: 10, outputTokens: 1) }
             }
             if !request.requiresCompleteOutput { parent.withLock { $0 = request.context.blocks } }
             return ModelOutput(text: request.requiresCompleteOutput ? line : "Both open at eight.",
@@ -98,27 +123,38 @@ struct DocumentGrantTests {
                                registry: registry, useLoop: true).run()
         }
         if result != .revoke {
-            try #require(await run(old) == .completed)
+            let active: ClaimedReply
+            if result == .replace {
+                try #require(await run(old) == .cancelled)
+                active = try #require(try await store.claimQueuedReply())
+                #expect(active.run.id != old.run.id && active.owner.attemptID != old.owner.attemptID)
+            } else {
+                active = old
+            }
+            try #require(await run(active) == .completed)
             let state = await store.snapshot()
-            let page = try await service.taskProgress(old.run.id, after: 0, deviceID: f.peer)
+            #expect(state.app.chats.first?.messages.filter { $0.role == .assistant }.count == 1)
+            let page = try await service.taskProgress(active.run.id, after: 0, deviceID: f.peer)
             let summary = try #require(page.summary)
             let second: AnalysisWorkerProgress.Stage = result == .timeout ? .timedOut : .completed
             #expect(summary.workers?.map(\.stage) == [.completed, second])
-            #expect(summary.missing == 1 && dispatches.withLock { $0 } == 3)
-            let trace = try operations.trace(old.run.id, device: f.peer, in: state)
+            #expect(summary.missing == 1 && dispatches.withLock { $0 } == (result == .replace ? 5 : 3))
+            let trace = try operations.trace(active.run.id, device: f.peer, in: state)
+            #expect(trace.calls == 3)
             let blocks = parent.withLock { $0 }
             let hint = blocks.filter { $0.kind == .progress }.map(\.text).joined()
             let refs = trace.sources.filter { $0.kind == .reference }
             try #require(refs.count == 2 && Set(refs.map(\.id)).count == 2)
-            // Identical bytes and filenames cannot identify the worker. Only
-            // the second stored document was located in this reversed order.
+            // In the replacement, B is first and unlocated. In the other
+            // reversed trials B is first and located.
+            let located = result == .replace ? docs[0].id : docs[1].id
             for doc in docs {
                 let source = try #require(refs.first { $0.location.id == doc.id })
-                let found = doc.id == docs[1].id
+                let found = doc.id == located
                 #expect(hint.contains(source.id + " line 1") == found)
                 #expect(hint.contains("No verified match for document starting at " + source.id) == !found)
                 #expect(blocks.contains { $0.kind == .reference && $0.citation == source.id && $0.text == line })
-                #expect(try operations.citation(old.run.id, key: source.id, device: f.peer, in: state) == line)
+                #expect(try operations.citation(active.run.id, key: source.id, device: f.peer, in: state) == line)
             }
             return
         }
@@ -135,7 +171,8 @@ struct DocumentGrantTests {
             try await service.resumeTask(old.run.id, after: progress.summary?.sequence, deviceID: f.peer)
         }
         _ = try await service.cancelTask(old.run.id, deviceID: f.peer)
-        let fresh = try await submit()
+        try await submit()
+        let fresh = try #require(try await store.claimQueuedReply())
         try #require(await run(fresh) == .completed)
         let state = await store.snapshot()
         let trace = try operations.trace(fresh.run.id, device: f.peer, in: state)
