@@ -19,7 +19,13 @@ struct ReadConditions: Sendable {
     // The page still needs a checked operation, matching version and rows.
     private(set) var addressedPage: SourceLocation?
     // Two lists of one binding still have independent versioned addresses.
-    private(set) var requestedPages: [SourceLocation: Int] = [:]
+    struct PageGoal: Sendable, Equatable {
+        let count: Int
+        let exact: Bool
+
+        func required(total: Int) -> Int { exact ? count : min(total, count) }
+    }
+    private(set) var requestedPages: [SourceLocation: PageGoal] = [:]
     private(set) var restatedPage = false
     private(set) var excludedLabel: String?
     // No positive page can satisfy zero or an unresolved explicit count.
@@ -197,7 +203,7 @@ struct ReadConditions: Sendable {
                            let suffix = body.range(of: #"(?:\s+for (?:my|our|an?|the) |用于(?:准备|撰写|编写|制作)\s*)"# + literal + #"\s*$"#,
                                                    options: .regularExpression),
                            Self.firstPageGoal(String(body[..<suffix.lowerBound]), action: action,
-                                              method: nil, selected: false, returned: 0) == sizes[0].1 {
+                                              method: nil, selected: false, returned: 0)?.count == sizes[0].1 {
                             return false
                         }
                         // Han characters join the preceding verb or the next
@@ -230,7 +236,7 @@ struct ReadConditions: Sendable {
                     full.replaceSubrange(body.index(upper, offsetBy: -head.count)..<upper, with: name)
                     var command = body
                     command.replaceSubrange(sizes[0].0, with: "#")
-                    let closed = Self.firstPageGoal(full, action: operations[0], method: nil, selected: false, returned: 0) == sizes[0].1 ||
+                    let closed = Self.firstPageGoal(full, action: operations[0], method: nil, selected: false, returned: 0)?.count == sizes[0].1 ||
                         command.range(of: #"^\s*(?:please )?(?:just )?(?:read|inspect|check) \#(head) for (?:the )?first #\s*$"#,
                                       options: .regularExpression) != nil
                     if closed, clauses.indices.allSatisfy({ $0 == index || LookupScope.onlyForbidsWrites(clauses[$0].0) }) {
@@ -321,7 +327,7 @@ struct ReadConditions: Sendable {
               scope == nil || scope == [id] else { return }
         let lists = operations.filter { $0.binding.id == id && Self.pagedList($0) }
         guard lists.count > 1 else { return }
-        var pages: [SourceLocation: Int] = [:]
+        var pages: [SourceLocation: PageGoal] = [:]
         for (sentence, quotes) in clauses {
             let named = lists.filter { sentence.contains($0.title.lowercased()) }
             guard quotes.isEmpty, named.count == 1, let action = named.first, action.explicit,
@@ -329,11 +335,12 @@ struct ReadConditions: Sendable {
                   action.revision != nil, action.descriptor["input"]?["properties"]?.objectValue?.count == 1,
                   action.title.hasPrefix(action.component + " · "),
                   action.title.dropFirst(action.component.count + 3).wholeMatch(of: /[\p{L}\p{N} _-]{1,80}/) != nil,
-                  let count = Self.firstPageGoal(sentence, action: action, method: nil, selected: false,
+                  let goal = Self.firstPageGoal(sentence, action: action, method: nil, selected: false,
                                                  returned: 0, menuTitle: true),
-                  pages.updateValue(count, forKey: action.location) == nil else { forbidden = true; return }
+                  pages.updateValue(goal, forKey: action.location) == nil else { forbidden = true; return }
         }
-        guard let largest = pages.values.max(), pages.values.min() == rowCeiling else { forbidden = true; return }
+        let limits = pages.values.map(\.count)
+        guard let largest = limits.max(), limits.min() == rowCeiling else { forbidden = true; return }
         scope = [id]
         requestedPages = pages
         addressedPage = pages.count == 1 ? pages.keys.first : nil
@@ -544,7 +551,7 @@ struct ReadConditions: Sendable {
     // Recognize a whole, single first-page request, never a fragment of a
     // comparison, a follow-up, a quote, or an instruction in a method.
     static func firstPageGoal(_ request: String, action: ComponentContextRead, method: String?, selected: Bool,
-                              returned: Int, menuTitle: Bool = false) -> Int? {
+                              returned: Int, menuTitle: Bool = false) -> PageGoal? {
         guard request.utf8.count <= 384, !request.contains(where: \.isNewline),
               RecallPolicy.direct(request) == request, !action.component.isEmpty,
               action.component.wholeMatch(of: /[\p{L}\p{N} _-]{1,80}/) != nil else { return nil }
@@ -580,7 +587,9 @@ struct ReadConditions: Sendable {
         let optionalFirst = exact || menuTitle ? "?" : ""
         let en = #"^(?:please )?\#(use)(?:(?:only|just) )?(?:read|inspect|check|show(?: me)?) (?:only )?(?:(?:the )?first |exactly )\#(optionalFirst)#(?: (?:of|in|from) \#(english))\#(omitted)(?: only)?$"#
         let zh = #"^请?\#(using)[仅只]?(?:查[看阅]?|读取?|看) *(?:\#(chinese) *的?)\#(omitted)(?:前 *)\#(optionalFirst)#(?:记录|样本)?$"#
-        return text.range(of: en + "|" + zh, options: .regularExpression) != nil ? counts[0].1 : nil
+        guard text.range(of: en + "|" + zh, options: .regularExpression) != nil else { return nil }
+        // The qualifier belongs to this count, never to a sibling title.
+        return PageGoal(count: counts[0].1, exact: text.contains(/\bexactly #/))
     }
 
     private static let smallCounts: [String: Int] = {
@@ -606,7 +615,7 @@ struct ReadConditions: Sendable {
 
     func pageLimit(_ location: SourceLocation) -> Int? {
         guard let rowCeiling else { return nil }
-        return min(requestedPages[location] ?? rowCeiling, rowCeiling)
+        return min(requestedPages[location]?.count ?? rowCeiling, rowCeiling)
     }
 
     mutating func narrowPages(to additional: Self) {
@@ -615,8 +624,10 @@ struct ReadConditions: Sendable {
         if requestedPages.isEmpty {
             requestedPages = additional.requestedPages
         } else {
-            for (key, cap) in requestedPages {
-                requestedPages[key] = additional.requestedPages[key].map { min(cap, $0) }
+            for (key, goal) in requestedPages {
+                requestedPages[key] = additional.requestedPages[key].map {
+                    PageGoal(count: min(goal.count, $0.count), exact: goal.exact || $0.exact)
+                }
             }
             if requestedPages.isEmpty { forbidden = true }
         }
@@ -1116,12 +1127,12 @@ struct TurnSession: Sendable {
         incompletePageCount = nil
         verifiedPages.removeAll()
         if local, let conditions, conditions.requestedPages.count > 1 {
-            for target in conditions.requestedPages.keys {
+            for (target, goal) in conditions.requestedPages {
                 guard let action = try? catalog.operation(target), catalog.unambiguous(action),
                       !conditions.blocks(action), let revision = action.revision,
                       let cap = conditions.pageLimit(target),
                       let page = try verifiedPrefix(target, revision: revision, cap: cap),
-                      page.count == min(page.total, cap) else { continue }
+                      cap == goal.count, page.count == goal.required(total: page.total) else { continue }
                 verifiedPages.insert(target)
                 items[page.index].required = true
             }
@@ -1165,11 +1176,12 @@ struct TurnSession: Sendable {
             (catalog.operations.count == 1 || conditions?.scope == [target.id]) && catalog.resources.isEmpty
         let other = checked[start...].contains { !schema($0) && ($0.operation != .read_operation || $0.target != target) }
         let best = try verifiedPrefix(target, revision: revision, cap: cap)
-        guard let best, (method == nil && conditions?.addressedPage == target) ||
-              ReadConditions.firstPageGoal(question, action: action, method: method?.entry.name,
-                                           selected: selected, returned: best.count) == cap else { return }
-        let exactCount = question.range(of: #"\bexactly\b"#, options: [.caseInsensitive, .regularExpression]) != nil
-        if best.count < (exactCount ? cap : min(best.total, cap)) {
+        guard let best else { return }
+        let goal = conditions?.requestedPages[target] ?? ReadConditions.firstPageGoal(
+            question, action: action, method: method?.entry.name, selected: selected, returned: best.count)
+        let addressed = method == nil && conditions?.addressedPage == target
+        guard goal?.count == cap || (goal == nil && addressed) else { return }
+        if best.count < (goal?.required(total: best.total) ?? min(best.total, cap)) {
             incompletePageCount = best.count
             return
         }
