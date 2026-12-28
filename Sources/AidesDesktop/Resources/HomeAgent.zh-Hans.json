@@ -126,5 +126,6 @@
   "Pausing hides suggestions and stops Home notifications. You can still ask questions.": "暂停后会隐藏建议、停止主页通知，仍可手动提问。",
   "The reply was interrupted when the service stopped": "回复因服务停止而中断",
   "Review the original task before deciding whether to continue.": "打开原任务核对后，再决定是否继续。",
-  "The service stopped before the reply finished. Opening the task won’t restart it.": "服务停止时，回复还没完成。打开任务不会自动重试。"
+  "The service stopped before the reply finished. Opening the task won’t restart it.": "服务停止时，回复还没完成。打开任务不会自动重试。",
+  "Unsent draft": "未发送的草稿"
 }

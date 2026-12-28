@@ -26,6 +26,7 @@ struct HomeAgentPage: View {
     private struct LayoutState: Equatable {
         var quiet = false
         var hasItems = false
+        var pending = 0
         var hasConversations = false
         var archived = false
     }
@@ -114,10 +115,12 @@ struct HomeAgentPage: View {
 
     private func page(_ snapshot: HomeAgentSnapshot) -> some View {
         let conversation = reading.conversation(in: snapshot)
+        let admitted = Set(order ?? snapshot.items.map(\.id))
+        let pending = snapshot.items.filter { !admitted.contains($0.id) }.count
         let shape = checking ? settled : LayoutState(
-            quiet: snapshot.items.isEmpty && snapshot.snoozed.isEmpty && !selected &&
+            quiet: (snapshot.items.isEmpty || admitted.isEmpty) && snapshot.snoozed.isEmpty && !selected &&
                 !reading.history && !reading.managing && snapshot.settings.pausedUntil == nil,
-            hasItems: !snapshot.items.isEmpty, hasConversations: !snapshot.conversations.isEmpty,
+            hasItems: !snapshot.items.isEmpty, pending: pending, hasConversations: !snapshot.conversations.isEmpty,
             archived: conversation?.archived == true)
         return VStack(spacing: 0) {
             header(shape).padding(.top, shortWindow ? 14 : 24)
@@ -169,7 +172,9 @@ struct HomeAgentPage: View {
         .onChange(of: shape, initial: true) { _, layout in settled = layout }
         .onChange(of: checking ? nil : snapshot.items.map(\.id), initial: true) { _, current in
             guard let ids = current else { return }
-            if order == nil || (!focus.isFocused && reading.expanded == nil && !selected && !readingBelowTop) { order = ids }
+            if order == nil || (!focus.isFocused && reading.draft.isEmpty && reading.expanded == nil && !selected && !readingBelowTop) {
+                order = ids
+            }
         }
         .confirmationDialog(L10n.text("Delete Home conversation?"), isPresented: Binding(
             get: { removing != nil }, set: { if !$0 { removing = nil } }
@@ -185,6 +190,15 @@ struct HomeAgentPage: View {
             if showBack {
                 Button { reading.overview() } label: { Label(L10n.text("Back to Home"), systemImage: "chevron.left") }
                     .desktopLink().accessibilityIdentifier("home-agent-back")
+            } else if shape.pending > 0 {
+                Button(shape.pending == 1 ? L10n.text("Show 1 update") : L10n.text("Show \(shape.pending) updates")) {
+                    guard !checking, let live = workspace.home.snapshot else { return }
+                    order = live.items.map(\.id)
+                    reading.scroll.wrappedValue.scrollTo(edge: .top)
+                }
+                .desktopLink()
+                .disabled(checking)
+                .accessibilityIdentifier("home-agent-reveal-updates")
             } else if shape.hasItems {
                 Text(L10n.text("Inbox")).desktopUIFont(.title3, weight: .semibold)
                     .accessibilityAddTraits(.isHeader)
@@ -244,11 +258,6 @@ struct HomeAgentPage: View {
         let ids = order ?? list.map(\.id)
         let current = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
         let visibleItems = ids.compactMap { current[$0] }
-        if list.count > visibleItems.count {
-            let count = list.count - visibleItems.count
-            Button(count == 1 ? L10n.text("Show 1 update") : L10n.text("Show \(count) updates")) { order = list.map(\.id) }
-                .desktopLink()
-        }
         ForEach(Array(visibleItems.prefix(reading.showAll ? visibleItems.count : 3))) { item in
             if item.id != visibleItems.first?.id { separator }
             row(item, in: snapshot, primary: item.id == visibleItems.first?.id)
@@ -452,12 +461,14 @@ struct HomeAgentPage: View {
 
     private func composer(_ snapshot: HomeAgentSnapshot) -> some View {
         let destination = reading.target
-        let allowed = !checking && reading.valid(in: snapshot) && !sending && !reading.draft.trimmed.isEmpty
+        let current = reading.valid(in: snapshot)
+        let allowed = !checking && current && !sending && !reading.draft.trimmed.isEmpty
         return ChatComposerCard(focused: focus.isFocused) {
             if selected {
                 HStack {
                     let object = reading.item(in: snapshot)?.source(in: workspace.state) ?? L10n.text("Home conversation")
-                    Text(L10n.text("Replying to \(object)")).fixedSize(horizontal: false, vertical: true)
+                    Text(current ? L10n.text("Replying to \(object)") : L10n.text("Unsent draft"))
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
                     Button(L10n.text("Exit reply")) { reading.overview() }.desktopLink()
                 }
@@ -466,7 +477,8 @@ struct HomeAgentPage: View {
             let hint = snapshot.modelAvailable ? L10n.text("Ask about this workspace…")
                 : L10n.text("Ask about task progress or pending approvals…")
             ChatComposerInput(text: reading.text(for: destination),
-                              placeholder: selected ? L10n.text("Ask a follow-up…") : hint,
+                              placeholder: !current ? L10n.text("Keep writing your draft…")
+                                 : selected ? L10n.text("Ask a follow-up…") : hint,
                               fontSize: type.contentSize, send: { submit(destination) }, focus: focus)
                 .id(destination)
                 .frame(maxHeight: reading.draft.isEmpty ? type.contentSize * 1.5 : nil)
