@@ -45,6 +45,7 @@ final class Workspace {
     }
 
     @ObservationIgnored var testingAppleRegistry: (() -> AppleServiceRegistry)?
+    @ObservationIgnored var testingHomeCenter: HomeAgentNotices.Center?
 
     /// Exercise the real subscription and device lifecycle with an isolated
     /// transport and synthetic Apple adapters. Never open a saved connection.
@@ -639,11 +640,16 @@ final class Workspace {
             return
         }
         var systemNotices = !isPreview && previewHost == nil
+        var notices = HomeAgentNotices.disabled
         #if DEBUG
         systemNotices = systemNotices && testingAppleRegistry == nil && ServerClient.testSession == nil
+        if testingAppleRegistry != nil, ServerClient.testSession != nil, let testingHomeCenter {
+            notices = .platform(testingHomeCenter)
+        }
         #endif
+        if systemNotices { notices = .system }
         home.connect(workspaceID: workspaceID, deviceID: deviceID, revision: state.revision,
-                     api: .server(client), notices: systemNotices ? .system : .disabled)
+                     api: .server(client), notices: notices)
         if systemNotices { RecordNotifications.shared.homeConnected(self) }
     }
 
