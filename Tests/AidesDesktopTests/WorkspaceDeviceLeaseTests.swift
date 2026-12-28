@@ -2,6 +2,7 @@
 import AidesCore
 import Foundation
 import Testing
+import UserNotifications
 @testable import AidesDesktop
 
 /// A URLProtocol scoped to a test URLSession. Keep the changes poll pending
@@ -90,6 +91,9 @@ private final class LeaseServer {
     var artworkIndex: ComponentJSON?
     var home: HomeAgentSnapshot?
     var homeReads = 0
+    var homeNotices = [HomeAgentAction.Action]()
+    var grantsHomeNotice = true
+    var onHomeClaim: (() -> Void)?
     var bootstrapReads = 0
     private var pending: SyncBootstrap?
 
@@ -141,9 +145,17 @@ private final class LeaseServer {
             #expect(connection.request.httpMethod == "GET")
             homeReads += 1
             try connection.respond(try #require(home))
+        case "/api/v1/home/claim":
+            let action = try AppJSON.decoder().decode(HomeAgentAction.self, from: connection.body())
+            try #require(action.action == .claim)
+            try homeNotice(action, connection)
         case "/api/v1/home/action":
             #expect(connection.request.httpMethod == "POST")
             let action = try AppJSON.decoder().decode(HomeAgentAction.self, from: connection.body())
+            if action.action == .delivered || action.action == .failed {
+                try homeNotice(action, connection)
+                return
+            }
             let current = try #require(home)
             try #require(action.workspaceID == workspace && action.action == .ask)
             try #require(action.itemID == current.items.first?.id && action.version == current.items.first?.version)
@@ -172,6 +184,29 @@ private final class LeaseServer {
             Issue.record("Unexpected route in isolated desktop session")
             throw ServerError.invalidAddress
         }
+    }
+
+    private func homeNotice(_ action: HomeAgentAction, _ connection: LeaseTransport) throws {
+        let current = try #require(home)
+        var item = try #require(current.items.first)
+        try #require(connection.request.httpMethod == "POST" && action.workspaceID == workspace)
+        try #require(action.itemID == item.id && action.version == item.version && !item.isRead)
+        if action.action == .claim {
+            try #require(item.eligible && homeNotices.isEmpty)
+            item.eligible = false
+            item.notificationClaimedHere = grantsHomeNotice
+            onHomeClaim?()
+        } else {
+            try #require(homeNotices == [.claim] && item.notificationClaimedHere)
+            item.notificationClaimedHere = action.action == .delivered
+        }
+        homeNotices.append(action.action)
+        var next = HomeAgentSnapshot(workspaceID: workspace, revision: current.revision + 1)
+        next.settings = current.settings
+        next.items = [item]
+        home = next
+        if action.action == .claim { try connection.respond(HomeAgentClaim(granted: grantsHomeNotice)) }
+        else { try connection.respond(next) }
     }
 
     private func reply(_ call: AppleBridgeCall) -> AppleBridgeReply {
@@ -207,6 +242,35 @@ private final class LeaseServer {
         }
         adapters.append(adapter)
         return AppleServiceRegistry([adapter], session: { .interactive }, permits: { _, _ in true })
+    }
+}
+
+/// Stand in only for the OS and its clock. The request itself comes from
+/// the production adapter and remains pending until explicitly confirmed.
+@MainActor
+private final class LeaseNotificationCenter {
+    var now = Date(timeIntervalSince1970: 2_000_000_000)
+    var authorization = UNAuthorizationStatus.authorized
+    var alerts = UNNotificationSetting.enabled
+    var prompts = 0
+    var fail = false
+    var requests = [UNNotificationRequest]()
+    var deliveries = Set(["record.keep", "home-agent.obsolete"])
+    var pending = Set(["record.keep", "home-agent.obsolete"])
+    var checks = 0
+
+    var adapter: HomeAgentNotices.Center {
+        .init(settings: { (self.authorization, self.alerts) },
+              authorize: { _ in self.prompts += 1 },
+              delivered: { self.checks += 1; return self.deliveries },
+              removePending: { self.pending.subtract($0) },
+              removeDelivered: { self.deliveries.subtract($0) },
+              add: { request in
+                  self.requests.append(request)
+                  if self.fail { throw ServerError.invalidResponse }
+                  self.pending.insert(request.identifier)
+              }, device: .init(application: NotificationCenter(), workspace: NotificationCenter(),
+                               interactive: { true }, now: { self.now }))
     }
 }
 
@@ -289,6 +353,108 @@ struct WorkspaceDeviceLeaseTests {
             try poll.respond(["reason": "revoked"], status: 401)
             try await waitFor { !workspace.isConnected }
             #expect(workspace.home.snapshot == nil && !workspace.home.supported)
+        }
+    }
+
+    enum HomeDelivery: CaseIterable { case denied, alertsOff, otherDevice, revokedDuringClaim, failed, confirmed }
+
+    @Test(arguments: HomeDelivery.allCases)
+    func pairedHomeNotificationChecksPermissionAndConfirmsOnlyTheDeliveredVersion(_ flow: HomeDelivery) async throws {
+        let preferences = try #require(UserDefaults(suiteName: "home-notice-\(UUID().uuidString)"))
+        let language = DesktopLocalization(preferences: preferences, notifications: NotificationCenter())
+        try await DesktopLocalization.$shared.withValue(language) { try await checkHomeDelivery(flow) }
+    }
+
+    private func checkHomeDelivery(_ flow: HomeDelivery) async throws {
+        let peer = LeaseServer(), center = LeaseNotificationCenter()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LeaseTransport.self]
+        let transport = URLSession(configuration: config)
+        LeaseTransport.peers[peer.device] = peer
+        let workspace = Workspace()
+        workspace.testingAppleRegistry = peer.registry
+        workspace.testingHomeCenter = center.adapter
+        defer {
+            workspace.stopTestPeer()
+            peer.delayed?.resume()
+            LeaseTransport.peers[peer.device] = nil
+            transport.invalidateAndCancel()
+        }
+        let expected: [HomeAgentAction.Action]
+        switch flow {
+        case .denied: center.authorization = .denied; expected = []
+        case .alertsOff: center.alerts = .disabled; expected = []
+        case .otherDevice: peer.grantsHomeNotice = false; expected = [.claim]
+        case .revokedDuringClaim:
+            peer.onHomeClaim = { center.authorization = .denied }
+            expected = [.claim, .failed]
+        case .failed: center.fail = true; expected = [.claim, .failed]
+        case .confirmed: expected = [.claim, .delivered]
+        }
+        var item = HomeAgentItem(id: "private-source", version: "private-version", kind: .meeting)
+        item.sourceNames = ["Private presentation"]
+        item.expiresAt = center.now.addingTimeInterval(900)
+        item.eventDate = center.now.addingTimeInterval(1200)
+        item.eligible = true
+        peer.home = HomeAgentSnapshot(workspaceID: peer.workspace, revision: 5)
+        peer.home?.settings.notifications = true
+        peer.home?.items = [item]
+
+        try await ServerClient.$testSession.withValue(transport) {
+            try workspace.activateTestPeer(peer.baseline(5), device: peer.device)
+            try await waitFor {
+                peer.changes != nil && peer.delayed != nil && workspace.home.notificationPermission != nil &&
+                !center.deliveries.contains("home-agent.obsolete")
+            }
+            if flow == .confirmed {
+                try await waitFor { center.requests.count == 1 && center.checks >= 2 }
+                let request = try #require(center.requests.first)
+                #expect(request.identifier == HomeAgentNotices.identifier(workspaceID: peer.workspace,
+                                                                        deviceID: peer.device, item: item))
+                #expect(request.trigger == nil && request.content.sound == nil && request.content.badge == nil)
+                #expect(request.content.userInfo.isEmpty && request.content.categoryIdentifier.isEmpty)
+                #expect(request.content.title == "Aides")
+                #expect(request.content.body == L10n.text("There’s a time-sensitive item to review in Home."))
+                #expect(peer.homeNotices == [.claim] && center.pending.contains(request.identifier))
+                // Confirm via the next subscription heartbeat, never a manual
+                // call to the client's refresh or receipt functions.
+                center.pending.remove(request.identifier)
+                center.deliveries.insert(request.identifier)
+                center.now.addTimeInterval(61)
+                try peer.advance(to: 6)
+            }
+            let revision = 5 + expected.count
+            try await waitFor {
+                workspace.home.snapshot?.revision == revision && peer.homeNotices == expected && peer.changes != nil
+            }
+            #expect(workspace.home.snapshot?.items.first?.isRead == false)
+            let reads = expected.isEmpty ? 1 : 2
+            #expect(peer.homeReads == reads)
+            if flow == .denied || flow == .alertsOff || flow == .revokedDuringClaim {
+                #expect(workspace.home.notificationPermission == "denied")
+            }
+            let submissions = flow == .confirmed || flow == .failed ? 1 : 0
+            #expect(center.requests.count == submissions && center.prompts == 0)
+            if flow == .confirmed {
+                let request = try #require(center.requests.first)
+                #expect(center.deliveries.contains(request.identifier))
+            }
+            // Catch the subscription up to the claim and receipt, then have
+            // another device retire the source through ordinary sync.
+            while workspace.state.revision < revision {
+                let next = workspace.state.revision + 1
+                try peer.advance(to: next)
+                try await waitFor { workspace.state.revision == next && peer.changes != nil }
+            }
+            peer.home = HomeAgentSnapshot(workspaceID: peer.workspace, revision: revision + 1)
+            peer.home?.settings.notifications = true
+            try peer.advance(to: revision + 1)
+            try await waitFor {
+                workspace.state.revision == revision + 1 && workspace.home.snapshot == peer.home &&
+                    !workspace.home.isRechecking && center.deliveries == ["record.keep"]
+            }
+            #expect(center.pending == ["record.keep"] && center.requests.count == submissions)
+            #expect(peer.homeNotices == expected && peer.homeReads == reads + 1 && peer.bootstrapReads == 0)
         }
     }
 
