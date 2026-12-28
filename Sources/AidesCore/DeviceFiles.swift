@@ -20,15 +20,29 @@ package enum FileAction: String, Codable, Sendable, CaseIterable {
         return nil
     }
 
-    /// Chinese can mark a completed save before the verb or after it.
-    /// Mask only those occurrences, then check for any remaining action.
+    /// For an unbound local turn only. A report is conversational text,
+    /// never evidence that a device wrote anything. Mask just the reported
+    /// occurrence so a second action anywhere still requires review.
     package static func onlyReportsCompletedSave(_ text: String) -> Bool {
-        guard text.contains("保存") else { return false }
-        let object = #"(?:[把将][^请，。！？；：\n,.!?;:]{1,40}?)?"#
-        let speaker = #"(?:^|[，。！？；\n,!?;])\s*我(?:们)?(?:刚刚?)?"#
-        let completed = #"(已(?:经)?\#(object)|\#(speaker)\#(object)(?=保存[好完]?[了过]))保存"#
-        let remaining = text.replacingOccurrences(of: completed, with: "$1 ", options: .regularExpression)
-        return remaining != text && intent(remaining) == nil
+        let part = #"[^请，。！？；：\n,.!?;:]"#
+        let object = #"(?:[把将]\#(part){1,40}?)?"#
+        let speaker = #"^\s*我(?:们)?(?:刚刚?)?(?:在\#(part){1,16}?)?"#
+        let aspect = #"(?=保存(?:[好完]?[了过]|[到在为成]\#(part){1,24}了))"#
+        let status = #"(?:^|[：:]|显示\#(part){0,16}?)\s*(?=保存(?:成功|完成)\s*$)"#
+        let completed = #"(已(?:经)?\#(object)|\#(speaker)\#(object)\#(aspect)|\#(status))保存"#
+        let noun = #"\b(the |a )save (?=(?:succeeded|was successful)\b)"#
+        var reported = false
+        for clause in text.split(whereSeparator: { "，。；\n,.;".contains($0) }) {
+            let phrase = String(clause)
+            guard let action = intent(phrase) else { continue }
+            guard action == .save, phrase.range(of: #"[？?吗]|是否|\b(?:whether|if)\b"#,
+                                                 options: .regularExpression) == nil else { return false }
+            let remaining = phrase.replacingOccurrences(of: completed, with: "$1 ", options: .regularExpression)
+                .replacingOccurrences(of: noun, with: "$1 ", options: .regularExpression)
+            guard remaining != phrase, intent(remaining) == nil else { return false }
+            reported = true
+        }
+        return reported
     }
 
     package static func leaf(_ name: String) -> Bool {
