@@ -18,6 +18,7 @@ struct AgentScaleTests {
         let declarations = (0..<count).map { i in
             let id = String(format: "%04d", n * count + i)
             let input = get ? #"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"# :
+                offset && paged ? #"{"type":"object","properties":{"limit":{"type":"integer"},"offset":{"type":"integer"},"ids":{"type":"array","items":{"type":"string"}}},"required":["limit"]}"# :
                 offset ? #"{"type":"object","properties":{"limit":{"type":"integer"},"offset":{"type":"integer"}},"required":["limit"]}"# :
                 paged ? #"{"type":"object","properties":{"limit":{"type":"integer"}},"required":["limit"]}"# : #"{"type":"object"}"#
             // Keep the timing fixture compatible with the preceding host.
@@ -843,13 +844,20 @@ extension AgentScaleTests {
         try await checkPage("Only inspect the first three rows of Catalog 0.", readCount, 1, false, readCount == 3, accounts: 1, expectedCount: 3)
     }
 
+    @Test(arguments: ["", #","offset":0"#, #","ids":["proof-1","proof-2"]"#])
+    func pageWithOptionalFields(_ extra: String) async throws {
+        try await checkPage("Read only the first two rows of Catalog 0.", 2, 1, false,
+                            !extra.contains("ids"), accounts: 1, arguments: extra)
+    }
+
     private func checkPage(_ question: String, _ size: Int, _ operations: Int,
-                           _ method: Bool, _ exhausted: Bool, accounts: Int, expectedCount: Int? = nil) async throws {
+                           _ method: Bool, _ exhausted: Bool, accounts: Int, expectedCount: Int? = nil,
+                           arguments: String? = nil) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         try await install(accounts, enabled: accounts, perPackage: operations, on: f,
                           guidance: method ? "Default to four rows. A smaller user limit always wins." : nil,
-                          paged: true)
+                          paged: true, offset: arguments != nil)
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
         let latest: @Sendable () async -> ServerState = { await store.snapshot() }
@@ -897,7 +905,7 @@ extension AgentScaleTests {
         }
         let handle = try #require(turn.offers.first { $0.op == "read_operation" }?.handle)
         func read(_ n: Int) -> String {
-            #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":\#(n)}}]}"#
+            #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":\#(n)\#(arguments ?? "")}}]}"#
         }
         if method {
             await #expect(throws: LookupFailure.self) { try await turn.evaluate(read(4), latest: latest) }

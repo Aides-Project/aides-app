@@ -33,10 +33,16 @@ extension AgentScaleTests {
         try await verifyBranch(guide, decision: nil, allowed: allowed)
     }
 
-    private func verifyBranch(_ guide: String, decision: String?, allowed: Int) async throws {
+    @Test(arguments: [false, true])
+    func choiceOnOptionalOffset(_ explicitZero: Bool) async throws {
+        try await verifyBranch("For the quiet shift use limit 4. For the live shift use limit 8.",
+                               decision: "Use the quiet shift.", allowed: 4, explicitZero: explicitZero)
+    }
+
+    private func verifyBranch(_ guide: String, decision: String?, allowed: Int, explicitZero: Bool? = nil) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        try await install(1, enabled: 1, perPackage: 1, on: f, guidance: guide, paged: true,
+        try await install(1, enabled: 1, perPackage: 1, on: f, guidance: guide, paged: true, offset: explicitZero != nil,
                           supplement: "Check the selected ledger.")
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
@@ -71,8 +77,9 @@ extension AgentScaleTests {
             let text = try plan.input.reviewableText()
             if let decision { #expect(text.contains(decision) && !text.contains("Actually the quiet")) }
             let op = try #require(turn.offers.first { $0.op == "read_operation" })
+            let offset = explicitZero == true ? #","offset":0"# : ""
             func read(_ n: Int) -> String {
-                #"{"requests":[{"op":"read_operation","handle":"\#(op.handle)","input":{"limit":\#(n)}}]}"#
+                #"{"requests":[{"op":"read_operation","handle":"\#(op.handle)","input":{"limit":\#(n)\#(offset)}}]}"#
             }
             var wrong = turn
             await #expect(throws: LookupFailure.self) { try await wrong.evaluate(read(allowed == 4 ? 8 : 4), latest: live) }

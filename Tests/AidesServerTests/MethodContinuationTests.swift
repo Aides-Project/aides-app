@@ -62,6 +62,7 @@ extension AgentScaleTests {
             }
             let proposal = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":\#(args)}]}"#
             let result = try await turn.evaluate(proposal, latest: latest)
+            if multiple && target == .page { #expect(result.methodHasOtherTargets == (i == 0)) }
             _ = loop.observe(result)
             #expect(result.verified == 1 && result.missing == 0)
         }
