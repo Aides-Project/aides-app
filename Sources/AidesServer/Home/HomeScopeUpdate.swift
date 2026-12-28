@@ -494,6 +494,12 @@ extension HomeTurnIntent {
         guard writing == .none, operation != .explanation else { return nil }
         if let edit = request.filterDirective { return releasedRole == nil ? edit : .unsupported }
         let language = request.language
+        // An unbound or compound postfix must not become a positive device
+        // selection. A quoted literal is never part of this operator.
+        if request.subject.body.contains("除外") {
+            guard let parts = subtraction else { return .unsupported }
+            return .predicate(parts.subject, parts.predicate, replacing: false)
+        }
         if let title = request.subject.label, !request.subject.ambiguous,
            let range = question.range(of: title, options: .literal) {
             let trim = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
@@ -551,7 +557,16 @@ extension HomeTurnIntent {
     /// the left must not silently become part of the negated predicate.
     var subtraction: (subject: String, predicate: String)? {
         guard writing == .none, !request.quoted, !request.subject.ambiguous else { return nil }
-        let body = request.subject.body.lowercased()
+        let trim = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+        let body = request.subject.body.lowercased().trimmingCharacters(in: trim)
+        if let suffix = body.range(of: "除外") {
+            guard suffix.upperBound == body.endIndex, !HomeWorkspaceLanguage(body).unsupportedFilter else { return nil }
+            let clause = body[..<suffix.lowerBound]
+            // A Chinese postfix governs only the final clause. Keep the
+            // positive task population separate from the negative operand.
+            let start = clause.lastIndex(where: { "，,；;。".contains($0) }).map { body.index(after: $0) } ?? body.startIndex
+            return (String(body[..<start]), clause[start...].trimmingCharacters(in: trim))
+        }
         guard let marker = HomeWorkspaceLanguage.exclusions.compactMap({ body.range(of: $0) })
             .min(by: { $0.lowerBound < $1.lowerBound }) else { return nil }
         let predicate = String(body[marker.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
