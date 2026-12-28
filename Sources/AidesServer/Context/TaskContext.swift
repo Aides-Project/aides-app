@@ -497,6 +497,33 @@ extension TaskContext {
             room -= user.text.utf8.count
             added += 1
         }
+        // Complete one already selected exchange, even if a prior pairing
+        // has already supplied the request or the unverified answer.
+        guard !Self.historical(question), !Self.hasChoice(question) else { return }
+        var replies = quotes.filter { $0.original.role == .assistant }.map { $0.original.id }
+        if let i = bestRecent?.index { replies.append(turns[i][1].id) }
+        for id in replies + ranked {
+            guard let request = history.original(forSelectedReply: id),
+                  let i = history.localPairs[id]?.slot, turns.indices.contains(i), turns.indices.contains(i + 1),
+                  !Self.startsScope(request.text), RecallPolicy.direct(request.text) == request.text else { continue }
+            let answer = turns[i][1], follow = turns[i + 1][0]
+            guard Self.adjacentResponse(answer, reply: follow),
+                  history.original(forSelectedReply: turns[i + 1][1].id)?.id == follow.id,
+                  RecallPolicy.direct(follow.text) == follow.text else { continue }
+            // A short answer or a direct reference can reject or qualify a
+            // proposal. Proximity alone says nothing about acceptance.
+            switch DecisionResponse(follow.text) {
+            case .adopt?, .reply?: break
+            case nil where follow.text.contains(/^(?:(?i:yes|no|ok(?:ay)?|(?:that|this) \p{L}+)[,.!]|(?:好[的啊]?|[这那]个)[，。！])/): break
+            default: continue
+            }
+            var asked = [String](), offered = [String]()
+            _ = subject.score(request.text, matches: &asked)
+            _ = subject.score(RecallPolicy.direct(answer.text), matches: &offered)
+            guard subject.strongTopic(in: Set(asked).intersection(offered)) else { continue }
+            retain([(request, nil), (answer, nil), (follow, nil)], in: history, recent: recent)
+            break
+        }
     }
 
     /// Even when the chat fits the byte cap, the actual template can be
