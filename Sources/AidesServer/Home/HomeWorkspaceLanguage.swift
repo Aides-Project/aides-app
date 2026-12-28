@@ -112,11 +112,25 @@ struct HomeWorkspaceLanguage {
     var exceptionsOnly: Bool {
         guard mentions("例外", "还没有的", "缺少的", "exception", "missing ones", "without one") else { return false }
         let rest = text.replacingOccurrences(
-            of: #"(?:例外项?|还没有的|缺少的|请|只|要|需|给我|列出|列|看|把|来|那些|这次|的|就好|即可|[，。！？、])"#,
+            of: #"(?:例外项?|还没有的|缺少的|其中|请|只|要|需|给我|列出|列|看|把|来|那些|这次|的|就好|即可|[，。！？、])"#,
             with: "", options: .regularExpression)
         let allowed: Set<String> = ["please", "just", "the", "exceptions", "exception", "which", "ones", "are",
-                                    "any", "show", "me", "only", "list", "missing", "those", "without", "one"]
+                                    "any", "show", "me", "only", "list", "missing", "those", "without", "one",
+                                    "give", "tell", "us", "display", "filter", "out", "them", "of", "if", "there", "were"]
         return rest.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).allSatisfy { allowed.contains(String($0)) }
+    }
+
+    /// A bare exception request may omit the subject. If a new subject
+    /// appears (for example, exceptions in a program), do not import the
+    /// workspace list. This grammar applies only after a coverage check.
+    var omittedReplySubject: Bool {
+        let residual = text.replacingOccurrences(
+            of: #"(?:请|只|需|给我|列出|列|说|看|要|的|把|例外|还没|没有|缺|遗漏|漏回|收到|有|没|那些|哪些|情况|单独|其他|其余|不必|不用|重复|已经|就行|即可|单)"#,
+            with: " ", options: .regularExpression)
+        let grammar = Self.scopeTokens.union(HomeOverviewQuery.grammar).union([
+            "there", "them", "filter", "where", "down", "which", "us", "that", "exceptions", "exception",
+            "outliers", "gaps", "lacking", "missing", "nothing", "back", "might", "be", "hasn", "haven", "if"])
+        return residual.split { !$0.isLetter && !$0.isNumber }.allSatisfy { grammar.contains(String($0)) }
     }
 
     var waitingForUser: Bool {
@@ -124,19 +138,36 @@ struct HomeWorkspaceLanguage {
                  "waiting for my", "awaiting my", "waiting for the user", "waiting for your input")
     }
 
+    /// The actor matters: a task waiting for a person is an inbox item.
+    /// Waiting for the assistant calls for a check of reply records.
+    var replyPredicate: Bool {
+        // An independent request for a definition or an answer to a
+        // new question does not ask about the generation of task replies.
+        if !workspace && !priorReplyGroup && !mentions("助手", "assistant") &&
+            (mentions("answer to ", "answers to ", "response to ", "responses to ") ||
+             (text.range(of: #"^what (?:is|are)\b.+\b(?:answer|response|reply)\s+\p{L}+"#, options: .regularExpression) != nil &&
+              words.isDisjoint(with: ["them", "they", "those", "these", "ones", "received", "missing", "without", "awaiting"]))) {
+            return false
+        }
+        if mentions("回复", "答复", "回应", "回答", "作答", "回音") ||
+            !words.isDisjoint(with: ["replied", "reply", "replies", "response", "responses", "answered",
+                                     "answer", "answers", "respond", "responded", "unanswered"]) { return true }
+        guard words.contains("assistant") || mentions("助手") else { return false }
+        return mentions("消息", "回信", "回了", "等", "message", "written back", "wrote back", "await", "waiting")
+    }
+
     var waitingForReply: Bool {
-        !waitingForUser && (mentions("等", "未", "没", "等待", "await", "waiting", "pending", "missing", "without") &&
-            mentions("回复", "答复", "回应", "回答", "reply", "replies", "response", "answer", "respond"))
+        !waitingForUser && replyPredicate &&
+            mentions("等", "未", "没", "等待", "await", "waiting", "pending", "missing", "without")
     }
 
     var checksReplies: Bool {
         if exceptionsOnly { return true }
-        guard !waitingForUser, mentions("回复", "答复", "回应", "回答", "replied", "reply", "replies", "response",
-                                       "answer", "respond") else { return false }
+        guard !waitingForUser, replyPredicate else { return false }
         return priorReplyGroup || waitingForReply ||
             !words.isDisjoint(with: ["all", "every", "each", "exceptions", "missing", "without", "unanswered"]) ||
             mentions("每个", "全部", "都", "一组", "例外", "还没", "哪些没", "未生成", "哪些未",
-                     "which ones", "no reply", "no response", "no replies")
+                     "which ones", "no reply", "no response", "no replies", "how many", "多少", "几项")
     }
 
     /// A number modifying "all tasks" is an assertion to verify. Never
@@ -146,11 +177,11 @@ struct HomeWorkspaceLanguage {
         // Discard only the reply predicate and exception-display clause.
         // Unknown qualifiers still have to pass normal scope resolution.
         for pattern in [
-            #"\b(?:(?:receive[ds]?|get|got|have|has|generated?|produced?|missing|without)\s+)?(?:a |an |their |no )?(?:repl(?:y|ies)|responses?|answered)\b"#,
+            #"\b(?:(?:receive[ds]?|get|got|have|has|generated?|produced?|missing|without)\s+)?(?:a |an |their |no |the )?(?:assistant(?:['’]s)?\s+)?(?:repl(?:y|ies)|responses?|answers?|answered|messages?)\b"#,
             #"\b(?:list|show|find|name)\s+(?:any |the )?exceptions?\b"#,
-            #"\b(?:still )?(?:waiting for|awaiting|pending)\s+(?:the |an? )?(?:assistant['’]?s?)?\b"#,
+            #"\b(?:still )?(?:waiting (?:on|for)|awaiting|pending)\s+(?:the |an? )?(?:assistant['’]?s?)?\b"#,
             #"(?:还在|正在|在)?(?:等待|等)(?:助手|你)"#,
-            #"(?:还没|没有|尚未|是否|已|已经|有|未|都|还|生成|了)*(?:回复|答复|回应)"#,
+            #"(?:还没|没有|尚未|是否|已|已经|有|未|都|还|生成|了|收到|得到)*(?:助手的?)?(?:回复|答复|回应|回答|作答|消息)"#,
             #"(?:列出|找出|有)?例外"#
         ] {
             subject = subject.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)

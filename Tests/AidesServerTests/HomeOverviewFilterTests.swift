@@ -93,6 +93,17 @@ struct HomeOverviewFilterTests {
         let local = try await ask("How many tasks did I start on this computer that are still in the queue?",
                                   on: f.service, as: f.owner, conversation: id)
         #expect(local.tasks?.map(\.chatID) == [a])
+        let thread = UUID()
+        _ = try await ask("List all tasks", on: f.service, as: f.owner, conversation: thread)
+        let subset = try await ask("Which of those from Tablet are waiting for an assistant reply?",
+                                   on: f.service, as: f.owner, conversation: thread)
+        #expect(subset.tasks?.map(\.chatID) == [b] && subset.answer.contains("have replies"))
+        let author = try await ask("Did each entry receive an answer from the assistant?",
+                                   on: f.service, as: f.owner, conversation: thread)
+        #expect(author.tasks?.map(\.chatID) == [b] && author.answer.contains("have replies"))
+        let other = try await ask("Have those from Tablet South received replies?",
+                                  on: f.service, as: f.owner, conversation: thread)
+        #expect(other.tasks?.isEmpty != false && !other.answer.contains("have replies"))
     }
 
     @Test func verifiedCalendarLinkHasBothInstantsAndElapsedTimeOnlyForItsAudience() async throws {

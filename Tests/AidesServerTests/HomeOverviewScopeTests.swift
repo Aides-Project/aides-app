@@ -197,6 +197,59 @@ struct HomeOverviewScopeTests {
         #expect(changed.tasks.isEmpty && !changed.supportsGeneration && changed.page.issue == .changed)
     }
 
+    @Test func groupCoverageSurvivesOneNamedDrillDownWithoutPromotingTheNamedItem() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(11, in: f)
+        var state = await f.service.store.snapshot()
+        let id = UUID()
+        for text in ["List all tasks", "Show task “Parcel 4”"] {
+            let query = try plan(text, in: state, by: f.owner, id: id)
+            try query.save(query.answer(interpretation: nil).text, in: &state, now: .now)
+        }
+        let current = try plan("Has that one started?", in: state, by: f.owner, id: id)
+        #expect(current.tasks.count == 1)
+        let group = try plan("Does the entire batch have an assistant message?", in: state, by: f.owner, id: id)
+        #expect(group.page.totalMatches == 11 && group.page.replyCount == 0 && !group.supportsGeneration)
+        try group.save(group.answer(interpretation: nil).text, in: &state, now: .now)
+        let follow = try plan("只看其中的例外。", in: state, by: f.owner, id: id)
+        #expect(follow.page.totalMatches == 11 && follow.tasks.count == 8 && !follow.supportsGeneration)
+        let peer = try plan("只看其中的例外。", in: state, by: f.peer, id: UUID())
+        #expect(peer.tasks.isEmpty && !peer.supportsGeneration)
+        let independent = try plan("New topic. What is a response variable in statistics?", in: state, by: f.owner, id: id)
+        #expect(independent.tasks.isEmpty && independent.supportsGeneration)
+    }
+
+    @Test func replyQuestionSeparatesPopulationFromResultAndExecution() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(4, in: f)
+        var state = await f.service.store.snapshot()
+        let id = UUID()
+        let list = try plan("List all tasks", in: state, by: f.owner, id: id)
+        try list.save(list.answer(interpretation: nil).text, in: &state, now: .now)
+        for text in ["Have all of the failed tasks in that list received an answer?", "其中已完成的任务都有回复吗？"] {
+            let none = try plan(text, in: state, by: f.owner, id: id)
+            #expect(none.page.totalMatches == 0 && none.tasks.isEmpty && !none.supportsGeneration, "\(text)")
+        }
+        for text in ["Have all of those tasks except queued jobs received replies?", "这组里项目 Alpha 的都有回复吗？"] {
+            let unknown = try plan(text, in: state, by: f.owner, id: id)
+            #expect(unknown.page.totalMatches == nil && unknown.tasks.isEmpty && !unknown.supportsGeneration, "\(text)")
+        }
+        let check = try plan("Has every entry received a reply? Was each delivery completed?", in: state, by: f.owner, id: id)
+        #expect(check.page.totalMatches == 4 && check.page.replyCount == 0 && !check.supportsGeneration)
+        try check.save(check.answer(interpretation: nil).text, in: &state, now: .now)
+        let proof = try plan("Has everything actually been delivered?", in: state, by: f.owner, id: id)
+        #expect(proof.page.receiptOnly && !proof.supportsGeneration)
+        for question in ["Which exceptions are part of the Python standard library?", "How does a thermometer actually work?",
+                         "What are all the HTTP response codes?"] {
+            let independent = try plan(question, in: state, by: f.owner, id: id)
+            #expect(independent.supportsGeneration && independent.tasks.isEmpty, "\(question)")
+        }
+        let inverted = try plan("Are tasks without an answer still running?", in: state, by: f.owner, id: id)
+        #expect(inverted.page.totalMatches == nil && !inverted.supportsGeneration)
+    }
+
     @Test func hiddenMatchChangesInvalidateTheCountAndEarlierOrdinals() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

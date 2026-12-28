@@ -43,6 +43,8 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         var totals: [String: HomeAggregate]? = [:]
         var overviewScope: HomeOverviewScope?
         var overviewCursor: HomeOverviewCursor?
+        // One group preceding a named drill-down. No task data or grants.
+        var previousList: HomeOverviewAnchor?
     }
 
     /// The workspace's ISO-8601 date format omits fractional seconds. Losing a

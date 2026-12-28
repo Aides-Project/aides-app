@@ -13,8 +13,11 @@ struct HomeListIntent {
         var raw = parsed.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         // The responder is not the task's originating device. Keep a
         // separate device qualifier if the sentence contains both.
-        if parsed.label == nil && HomeWorkspaceLanguage(raw).checksReplies {
-            raw = raw.replacingOccurrences(of: #"\bfrom (?:the |an? )?assistant\b"#, with: "", options: .regularExpression)
+        if parsed.label == nil && HomeWorkspaceLanguage(raw).replyPredicate {
+            let author = #"\bfrom (?:the |an? )?assistant\b"#
+            let remainder = raw.replacingOccurrences(of: author, with: " ", options: .regularExpression)
+            raw = HomeWorkspaceLanguage(remainder).replyPredicate ? remainder :
+                raw.replacingOccurrences(of: author, with: "assistant", options: .regularExpression)
         }
         endsInQuestion = parsed.body.trimmingCharacters(in: .whitespacesAndNewlines).last.map { "？?".contains($0) } ?? false
         let inventory = parsed.label == nil ? HomeWorkspaceLanguage(raw).outputInventory : nil
@@ -61,7 +64,7 @@ struct HomeListIntent {
         guard !quoted, !groupsByOrigin, !language.allDevices, !language.continuation else { return false }
         let cue = originVerb || has("from ", "这台") || localDevice
         guard cue else { return false }
-        let reference = language.refersToList || has("其中", "只看", "仅看", "只要", "我指", "是指", "我要的是", "那台",
+        let reference = language.priorReplyGroup || has("其中", "只看", "仅看", "只要", "我指", "是指", "我要的是", "那台",
             "i mean", "the one", "the ones", "those from", "of them", "of these", "within", "among", "of the two",
             "which one", "the entry", "that entry", "the item", "this list", "that list")
         if reference { return true }
@@ -156,7 +159,7 @@ extension ServerState {
         let intent = HomeListIntent(text)
         if intent.localDevice { source.participant = .caller }
         if source.resolveDevice(in: self, caller: device) == nil {
-            let phrase = HomeWorkspaceLanguage.subject(text).body.lowercased()
+            let phrase = intent.language.checksReplies ? intent.language.replyPopulation.text : HomeWorkspaceLanguage.subject(text).body.lowercased()
             let matches = app.devices.compactMap { row -> String? in
                 guard let name = homeOverviewDeviceName(row.id), !name.isEmpty,
                       let range = phrase.range(of: name.lowercased()) else { return nil }
@@ -165,7 +168,7 @@ extension ServerState {
                 let rest = phrase.replacingCharacters(in: range, with: " ")
                 let words = rest.split(whereSeparator: { !$0.isASCII || !$0.isLetter && !$0.isNumber })
                 let syntax = HomeWorkspaceLanguage.scopeTokens.union(HomeOverviewQuery.grammar).union([
-                    "mean", "meant", "m", "asking", "two", "within", "among", "them", "entry", "launch", "initiate",
+                    "mean", "meant", "m", "asking", "two", "within", "among", "them", "entry", "group", "launch", "initiate",
                     "raised", "requested", "originated", "start", "whose", "specifically", "subset", "filter",
                     "narrow", "create", "we", "entries", "originally", "belong", "submissions", "mac", "put", "enqueue"])
                 guard words.allSatisfy({ syntax.contains(String($0)) }) else { return nil }
@@ -179,14 +182,16 @@ extension ServerState {
         var result = prior
         // A device refinement can carry an independent state constraint.
         // Never report the full device count for the narrowed question.
-        if !intent.allStates && !intent.language.states.isEmpty {
-            guard let filtered = result.filtering(by: intent.language.states) else { return nil }
+        let states = source.replyCheck ? intent.replyStates : intent.language.states
+        if !intent.allStates && !states.isEmpty {
+            guard let filtered = result.filtering(by: states) else { return nil }
             result = filtered
         }
         result.recent = result.recent || source.recent
         result.deviceRole = .origin
         result.participant = source.participant
-        result.countOnly = source.countOnly
+        result.countOnly = source.countOnly && !source.replyCheck
+        result.replyCheck = source.replyCheck
         return result
     }
 
@@ -201,7 +206,7 @@ extension ServerState {
         }
         if let index = cursor.statusFilter {
             guard conversation.turns.indices.contains(index),
-                  let state = HomeListIntent(conversation.turns[index].question).statusFollowUp,
+                  let state = HomeListIntent(conversation.turns[index].question).savedStatus,
                   let selected = base.filtering(by: [state]) else { return nil }
             base = selected
         }
@@ -210,6 +215,24 @@ extension ServerState {
 }
 
 extension HomeListIntent {
+    /// Apply state constraints to the population, not to the answer
+    /// noun ("completed responses") or a separate question about delivery.
+    var replyStates: Set<WorkStatus> { replyClause.states }
+
+    var replyClause: HomeWorkspaceLanguage {
+        let clause = String(language.text.prefix { !"?!.;。！？；".contains($0) })
+        let predicate = clause.replacingOccurrences(
+            of: #"\b(?:completed|finished|done)\s+(?:responses?|repl(?:y|ies)|answers?|actions?)\b|(?:完成|结束)(?:了|的)?(?:回复|答复|回答)"#,
+            with: " ", options: .regularExpression)
+        return HomeWorkspaceLanguage(predicate)
+    }
+
+    var savedStatus: WorkStatus? {
+        guard language.checksReplies else { return statusFollowUp }
+        let states = replyStates
+        return states.count == 1 ? states.first : nil
+    }
+
     /// Only a closed, subject-free predicate can modify the saved list.
     /// A title, a different subject or a change of topic takes its own path.
     var statusFollowUp: WorkStatus? {
@@ -243,7 +266,8 @@ extension HomeListIntent {
         guard !quoted, !independentScenario, !HomeReplyHistory.freshTopic(language.text),
               HomeWriting(question: language.text) == .none else { return false }
         return has("还在", "仍在", "正在", "在执行", "还没", "刚才那", "执行过", "已经执行", "送达", "delivered", "actually run", "executed") ||
-            (!language.words.isDisjoint(with: ["count", "many", "which"]) && !language.words.isDisjoint(with: ["of", "ones", "list", "entries"]))
+            (!language.words.isDisjoint(with: ["count", "many", "which"]) &&
+             (!language.words.isDisjoint(with: ["ones", "list", "entries"]) || has("of these", "of those", "of them")))
     }
 }
 
@@ -255,5 +279,84 @@ extension HomeOverviewQuery {
         var selection = self
         selection.statuses = common
         return selection
+    }
+}
+
+/// Coverage is a question about an authorized population. A reply is
+/// evidence of generation only. A request for proof of execution cannot
+/// be satisfied by testing for a message or by asking the language model.
+enum HomeCoverageIntent {
+    case replies, exceptions, receipt, clarify
+
+    static func resolve(_ intent: HomeListIntent, query: HomeOverviewQuery,
+                        cursor: HomeOverviewCursor?) -> Self? {
+        let language = intent.language
+        let t = language.text
+        guard !intent.quoted, !HomeReplyHistory.freshTopic(t), !language.waitingForUser,
+              HomeWriting(question: t) == .none, !query.retryAdvice, query.focus != .change,
+              query.positions.isEmpty, query.absolutePosition == nil, !query.currentPage,
+              !language.continuation, !intent.groupsByOrigin else { return nil }
+        func contains(_ strings: String...) -> Bool { strings.contains { t.contains($0) } }
+        func any(_ tokens: String...) -> Bool { !language.words.isDisjoint(with: tokens) }
+        let priorInventory = any("list", "tasks", "jobs") &&
+            (any("whole", "entire", "previous", "earlier", "original", "above") ||
+             (any("we", "you", "i") && any("looked", "saw", "listed", "displayed", "showed")))
+        let group = language.priorReplyGroup || priorInventory || (cursor != nil && contains("the tasks ", "the jobs ")) ||
+            any("group", "set", "batch", "collection", "selection", "everyone", "everything", "entries") ||
+            contains("整批", "全部", "所有", "都", "每个", "每件", "每项", "每条", "清单", "列表", "各项", "那组", "这组")
+        let plural = group || any("each", "all", "every", "they", "them", "ones", "any") ||
+            contains("几项", "哪些", "还有", "有没有", "是否全")
+        let response = language.replyPredicate
+        let confirmation = any("actually", "really", "proof", "prove", "external", "outside", "confirm") ||
+            contains("实际", "真的", "证明", "确认", "外部")
+        let proof = contains("executed", "delivered", "办妥", "执行成功", "执行过", "送达", "办完", "办结", "外部操作") ||
+            confirmation && (any("done", "complete", "completed", "finished", "delivery", "execution", "run", "performed") ||
+                             contains("执行", "完成", "做完", "送出"))
+        let gap = language.exceptionsOnly || any("exception", "exceptions", "missing", "gaps", "outliers", "lacking", "without") ||
+            contains("例外", "缺", "遗漏", "漏回", "没有", "没收到", "没回", "还没", "未回", "未答", "n't", "n’t", "nothing back")
+        let request = any("just", "only", "list", "show", "give", "which", "where", "any", "who", "filter") ||
+            contains("只", "列", "哪", "有没", "给我", "单独")
+        let narrow = request && !response && gap &&
+            (language.priorReplyGroup || language.exceptionsOnly ||
+             ((cursor?.exceptions == true || any("exceptions", "outliers", "gaps") || contains("例外")) && language.omittedReplySubject))
+        guard language.exceptionsOnly || narrow || (response && (plural || language.waitingForReply)) ||
+            (proof && cursor != nil && (group || !language.workspace)) else { return nil }
+
+        // “Are unanswered tasks running?” asks for the inverse of
+        // response coverage within a status. Do not swap the predicates.
+        if response && !intent.replyStates.isEmpty &&
+            t.range(of: #"\b(?:without (?:an? )?(?:reply|answer|response)|unanswered|no (?:reply|answer|response))\b[^?.!]*\b(?:running|in progress|queued|failed|finished|completed)\b|(?:未|没有|没)(?:回复|答复|回答)[^，。？！]*(?:运行|进行中|排队|失败|完成)"#,
+                    options: .regularExpression) != nil { return .clarify }
+
+        // A new explicit search must go through normal status, source,
+        // title and time resolution. Do not erase qualifiers to reuse a list.
+        guard cursor != nil else {
+            if language.exceptionsOnly || narrow || language.priorReplyGroup || priorInventory { return .clarify }
+            return nil
+        }
+        if intent.singleReference && !group || query.distribution || query.relation != nil ||
+            query.deviceRole == .execution || query.deviceRole == .target || intent.localDevice ||
+            intent.originVerb { return nil }
+        if query.recent || intent.replyClause.negatesStatus ||
+            any("project", "area", "yesterday", "today", "since", "between", "except", "excluding", "named", "titled") ||
+            contains("项目", "领域", "昨天", "今天", "最近", "排除", "除了", "名为", "标题") { return .clarify }
+        if query.deviceRole == .origin || t.contains("from ") {
+            // “From” may qualify the answer's author or previous list.
+            // No other unidentified source is safe to drop.
+            let residual = t.replacingOccurrences(
+                of: #"\bfrom\s+(?:(?:the|this|that|last|original|earlier|prior|previous|your|our|an?)\s+)*(?:assistant|list|set|group|selection|batch)\b"#,
+                with: "", options: .regularExpression)
+            if residual.contains("from ") { return nil }
+        }
+        if language.exceptionsOnly || narrow {
+            return cursor?.exceptions == true ? .exceptions : .clarify
+        }
+        if proof && (!response || contains("count as", "does that mean", "是否等同", "是否就算")) { return .receipt }
+        // An explicit workspace or independent population replaces the
+        // earlier list. Without an object, a plural follow-up refers to
+        // the selected scope, never the last displayed row.
+        if language.workspace && (!group || any("workspace") || contains("工作区")) { return nil }
+        guard intent.replyStates.count <= 1 else { return .clarify }
+        return .replies
     }
 }

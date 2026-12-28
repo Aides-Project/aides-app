@@ -224,7 +224,10 @@ struct HomeOverviewQuery {
                             "intervene", "needs me", "need me", "my input", "priority", "prioriti",
                             "do next", "待办", "待处理", "等我", "等待我", "要我", "待我", "需要处理", "需处理", "等待中", "需要我", "介入", "审批", "阻塞", "我来处理", "我处理", "需要我来",
                             "卡住", "先做", "先看", "先处理", "优先", "该做什么")
-        recent = has("just ", "recent", "last 24 hours", "刚", "最近", "过去24小时", "过去 24 小时")
+        // “Just the exceptions” restricts the answer, not the time span.
+        recent = has("recent", "last 24 hours", "最近", "过去24小时", "过去 24 小时") ||
+            text.range(of: #"\bjust (?:been |got )?(?:started|completed|finished|done|queued|failed|cancelled|submitted|changed)\b|刚刚?(?:已|才)?(?:完成|结束|做完|启动|运行|提交|排队|失败|变化)"#,
+                       options: .regularExpression) != nil
         let progress = language.workspace || (exact && deviceRole != nil) || !statuses.isEmpty || has("task", "status", "progress", "device", "work from", "what changed",
             "working on", "how is", "how's", "how’s", "what about", "任务", "进度", "进展", "状态", "设备", "怎么样", "现状", "变化")
         if !initialPage && (progress || attention) && text.split(whereSeparator: { !$0.isLetter }).contains("first") {
@@ -377,6 +380,8 @@ struct HomeOverviewPage: Sendable {
     var origins: [String: Int]?
     var hasUnverifiedTerms = false
     var replyCount: Int?
+    var receiptOnly = false
+    var coverageCursor: HomeOverviewCursor?
     var retryAdvice = false
     var status: WorkStatus?
     var relation: HomeOverviewQuery.Relation?
@@ -430,14 +435,34 @@ extension ServerState {
         var baseSearch: Int?
         var addedFilter: Int?
         var statusFilter: Int?
-        let saved = homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }?.overviewCursor
-        if intent.language.exceptionsOnly && saved?.exceptions != true {
-            return .init(.choose)
+        let record = homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }
+        let saved = record?.overviewCursor
+        let coverage = HomeCoverageIntent.resolve(intent, query: query, cursor: saved)
+        if coverage == .clarify { return .init(.choose) }
+        if coverage == .receipt && !intent.language.priorReplyGroup {
+            var proof = HomeOverviewPage(.choose)
+            proof.receiptOnly = true
+            return proof
+        }
+        let groupCursor = record?.previousList?.cursor ?? saved
+        if coverage != nil {
+            // An exact lookup is a single object, even when the caller
+            // subsequently uses a plural. It cannot stand in for a group.
+            guard let cursor = groupCursor, conversation.turns.indices.contains(cursor.search),
+                  HomeWorkspaceLanguage.subject(conversation.turns[cursor.search].question).label == nil else {
+                return .init(.choose)
+            }
+            query.focus = .detail
+            query.replyCheck = coverage != .receipt
+            query.requiresList = true
+            query.countOnly = false
+            query.compare = false
+            query.deviceRole = nil
         }
         let explicitRole = query.deviceRole == .execution || query.deviceRole == .target
-        let useOrigin = !explicitRole && (intent.amendsOrigin || referringToHomeOrigin(intent, query: query))
+        let useOrigin = coverage == nil && !explicitRole && (intent.amendsOrigin || referringToHomeOrigin(intent, query: query))
         if useOrigin && query.focus != .more && query.focus != .change && !query.retryAdvice && query.positions.isEmpty && query.absolutePosition == nil {
-            guard let cursor = saved,
+            guard let cursor = (query.replyCheck ? record?.previousList?.cursor : nil) ?? saved,
                   let source = originalHomeSearch(cursor, in: conversation, device: device),
                   let amended = narrowingHomeSearch(source, by: question, device: device) else {
                 return .init(.choose)
@@ -446,7 +471,16 @@ extension ServerState {
             baseSearch = cursor.search
             addedFilter = conversation.turns.count
             statusFilter = cursor.statusFilter
-        } else if !explicitRole && query.deviceRole == nil && query.positions.isEmpty && query.absolutePosition == nil,
+        } else if coverage == .replies, let status = intent.replyStates.first {
+            guard let cursor = groupCursor, let source = originalHomeSearch(cursor, in: conversation, device: device),
+                  let filtered = source.filtering(by: [status]) else { return .init(.choose) }
+            query = filtered
+            query.replyCheck = true
+            query.countOnly = false
+            baseSearch = cursor.search
+            addedFilter = cursor.originFilter
+            statusFilter = conversation.turns.count
+        } else if coverage == nil && !explicitRole && query.deviceRole == nil && query.positions.isEmpty && query.absolutePosition == nil,
                   !query.replyCheck && !query.retryAdvice && !query.currentPage && !query.compare,
                   query.focus == .general || query.focus == .detail || query.focus == .progress,
                   let cursor = saved, let status = intent.statusFollowUp {
@@ -490,9 +524,9 @@ extension ServerState {
         let comparing = query.compare
         let retry = query.retryAdvice
         var exceptions = query.replyCheck
-        let groupCheck = exceptions && intent.language.priorReplyGroup
+        let groupCheck = coverage != nil || (exceptions && intent.language.priorReplyGroup)
         let whole = !query.currentPage && (groupCheck || !intent.singleReference) &&
-            query.focus == .detail && query.positions.isEmpty && absolute == nil && (fromList || exceptions || query.countOnly)
+            query.focus == .detail && query.positions.isEmpty && absolute == nil && (fromList || exceptions || query.countOnly || groupCheck)
         if query.focus == .detail && absolute == nil && !whole {
             guard !conversation.turns.isEmpty else {
                 if !query.requiresList, !query.countOnly, query.positions.isEmpty, items.count == 1 { return .init(.detail, rows: [row(items[0])]) }
@@ -515,8 +549,8 @@ extension ServerState {
         var offset = 0
         var refreshedSearch: Int? = baseSearch
         if rechecking || refresh {
-            guard let prior = homeAgent?.conversations.first(where: { $0.owner == device && $0.value.id == conversation.id }),
-                  let cursor = prior.overviewCursor, let scope = prior.overviewScope,
+            let group = coverage == nil ? nil : record?.previousList
+            guard let cursor = group?.cursor ?? saved, let scope = group?.scope ?? record?.overviewScope,
                   conversation.turns.indices.contains(cursor.search), cursor.shown >= 0 else { return .init(.choose) }
             guard let search = originalHomeSearch(cursor, in: conversation, device: device) else { return .init(.choose) }
             if whole && requestedCount {
@@ -535,6 +569,10 @@ extension ServerState {
         }
 
         var page = HomeOverviewPage(absolute != nil || whole ? .detail : query.focus)
+        if coverage != nil {
+            page.coverageCursor = groupCursor
+            page.receiptOnly = coverage == .receipt
+        }
         page.continuation = continuation
         page.refreshedSearch = refreshedSearch
         page.originFilter = addedFilter
@@ -552,7 +590,7 @@ extension ServerState {
         // any unrecognized filler. A requested device still needs a match.
         page.hasUnverifiedTerms = !query.exact && !query.terms.isEmpty && !(query.focus == .review && items.isEmpty)
         page.wantsPriority = query.wantsPriority && absolute == nil && !whole
-        page.countOnly = absolute == nil && (whole ? requestedCount : query.countOnly)
+        page.countOnly = !exceptions && absolute == nil && (whole ? requestedCount : query.countOnly)
         var scan = HomeOverviewScan(absolute: absolute, start: offset)
         page.relation = query.relation
         page.deviceRole = query.deviceRole

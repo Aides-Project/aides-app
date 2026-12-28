@@ -116,7 +116,7 @@ extension HomeOverviewPage {
     enum ScopeIssue: Sendable, Equatable { case changed, ambiguous, narrow, unavailable, uncertainFilter }
 
     var completeForModel: Bool {
-        guard issue == nil, replyCount == nil, !retryAdvice, !hasMore, !continuation, !unresolvedDevice,
+        guard issue == nil, !receiptOnly, replyCount == nil, !retryAdvice, !hasMore, !continuation, !unresolvedDevice,
               !countOnly, !wantsPriority, relation == nil,
               !rows.contains(where: { $0.connectionMatch != nil }) else { return false }
         return focus == .general || ((focus == .detail || focus == .review || focus == .progress) && !rows.isEmpty)
@@ -218,6 +218,11 @@ extension HomeAgentItem {
 /// Indexes into the device's own committed turns. This cannot authorize a
 /// read. The host reconstructs the exact search and verifies the complete
 /// ordered scope before treating an offset as a continuation.
+struct HomeOverviewAnchor: Codable, Equatable, Sendable {
+    let scope: HomeOverviewScope
+    let cursor: HomeOverviewCursor
+}
+
 struct HomeOverviewCursor: Codable, Equatable, Sendable {
     let search: Int
     var page: Int
@@ -231,6 +236,15 @@ extension HomeAgentLedger.Conversation {
     mutating func remember(_ page: HomeOverviewPage, question: String) {
         let index = value.turns.count
         let subject = HomeWorkspaceLanguage.subject(question)
+        let single = subject.label != nil && !subject.ambiguous && page.totalMatches == 1 && page.issue == nil
+        if HomeReplyHistory.freshTopic(question) || subject.ambiguous || (subject.label != nil && !single) {
+            previousList = nil
+        } else if !page.continuation && single, let scope = overviewScope, let cursor = overviewCursor,
+                  cursor.shown > 1 || scope.partial {
+            previousList = HomeOverviewAnchor(scope: scope, cursor: cursor)
+        } else if !page.continuation && !single && (page.focus == .progress || page.focus == .review) {
+            previousList = nil
+        }
         if HomeReplyHistory.freshTopic(question) || (!page.continuation && (subject.ambiguous || subject.label != nil)) {
             // Explicitly switching subjects ends the old selection, even
             // when a missing or ambiguous name cannot start a new search.
@@ -248,7 +262,9 @@ extension HomeAgentLedger.Conversation {
             overviewCursor = page.scope.map { _ in
                 HomeOverviewCursor(search: original, page: index, shown: page.rows.count, exceptions: page.replyCount != nil, originFilter: page.originFilter, statusFilter: page.statusFilter)
             }
-        } else if page.replyCount != nil, page.issue == nil, let saved = overviewCursor {
+        } else if page.replyCount != nil, page.issue == nil, let saved = page.coverageCursor ?? overviewCursor {
+            overviewScope = page.scope
+            previousList = nil
             overviewCursor = HomeOverviewCursor(search: saved.search, page: index, shown: page.rows.count, exceptions: true, originFilter: saved.originFilter, statusFilter: saved.statusFilter)
         }
     }

@@ -49,6 +49,10 @@ extension HomeOverviewPage {
             return [zh ? "上次列表的范围或内容有变化。请重新查询，再选择要看的事项。" :
                 "The earlier list changed or can no longer be verified. Run the search again before choosing an item."]
         }
+        if receiptOnly {
+            return [zh ? "生成回复不能证明操作已经执行或送达。请到原任务核对操作回执。" :
+                "A reply does not prove execution or delivery. Check the action receipts in the original tasks."]
+        }
         if issue == .uncertainFilter {
             return [zh ? "我无法确认筛选范围。请用引号标出任务名，或只指定状态和设备。" :
                 "I can’t verify the filter. Quote a task title or specify just the status and device."]
@@ -70,6 +74,10 @@ extension HomeOverviewPage {
                 : "Choose an item or tell me its task name. To confirm or change anything, open the original task or approval."]
         }
         var lines: [String] = []
+        if replyCount != nil && totalMatches == 0 {
+            return [zh ? "本次可核实的范围内没有任务，无法确认回复或执行情况。" :
+                "There are no tasks in the verified scope. I can’t confirm replies or actions."]
+        }
         if let replyCount, let total = totalMatches, total > 0 {
             let missing = total - replyCount
             if missing == 0 {
