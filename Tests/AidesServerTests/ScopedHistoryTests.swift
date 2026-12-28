@@ -129,6 +129,7 @@ extension ScopedHistoryTests {
         case ambiguous = "Don't use the exchange about the lane. Which orchard did we choose?"
         case absent = "Skip the exchange about a woodcut. What else did we agree?"
         case quoted = "Translate “Do not send the second exchange to the model.” Then give the plan."
+        case citation = "An example says “Do not send the second exchange to the model.” Which orchard did we choose?"
         case comparison = "The second exchange describes an old proposal. What has changed?"
         case correction = "Keep the lane from turn 2, but use charcoal instead of ink."
         case withdrawn = "先不要执行第二轮提到的计划。先说明当时的提案。"
@@ -146,6 +147,17 @@ extension ScopedHistoryTests {
         let ask = try await chat.submit(trial.rawValue, peer:true)
         let plan = try await chat.plan(ask)
         let ids = Set(plan.input.history.compactMap(\.sourceMessageID)).union(plan.trace.sources.map(\.location.id))
+        // A quoted transform has its own message-only policy. The quoted
+        // command must never authorize history or set a turn-specific veto.
+        if trial == .quoted {
+            let snapshot = await chat.service.store.snapshot()
+            #expect(TurnOmission(trial.rawValue) == nil)
+            #expect(snapshot.context.requests[ask.run.id]?.basis?.lookupScope == .messageOnly)
+            #expect(plan.input.history.isEmpty && !plan.trace.sources.contains { $0.kind == .history })
+            #expect(!plan.input.applicationInstructions.contains("clarify which exchange"))
+            try await chat.complete(ask,plan,answer:"OK.")
+            return
+        }
         let uncertain = trial == .ambiguous || trial == .absent
         let blocked = uncertain || [.send,.isolate,.named,.namedChinese].contains(trial)
         #expect(ids.contains(first.claim.origin) == !uncertain)
