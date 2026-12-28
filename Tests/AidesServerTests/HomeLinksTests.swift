@@ -244,6 +244,53 @@ struct HomeLinksTests {
         #expect(f.projected(in: state, for: f.owner)?.kind == .approval)
     }
 
+    @Test(arguments: [false, true])
+    func clearRetiresSharedLinksAndTheirAnswersButNotUnrelatedPeerHistory(whileDisabled: Bool) async throws {
+        let f = try await Fixture()
+        defer { f.approval.base.cleanup() }
+        _ = try await f.service.linkHomeEvent(.init(target: f.target, change: .link(f.selected.source)), device: f.owner)
+        try await f.move("pinned", time: "15:00")
+        let original = await f.service.store.snapshot()
+        let view = try await f.service.homeSnapshot(f.peer)
+        let item = try #require(view.items.first { $0.kind == .meeting })
+        let workspace = view.workspaceID
+        let keep = UUID()
+        for device in [f.owner, f.peer] {
+            var ask = HomeAgentAction(workspaceID: workspace, action: .ask)
+            ask.conversationID = device == f.peer ? keep : UUID()
+            ask.question = "Write a birthday greeting."
+            _ = try await f.service.homeAction(ask, device: device)
+            var bound = HomeAgentAction(workspaceID: workspace, action: .ask, item: item)
+            bound.conversationID = UUID()
+            bound.question = "How much earlier?"
+            let both = try await f.service.homeAction(bound, device: device)
+            try #require(both.conversations.count == 2)
+        }
+        var settings = HomeAgentAction(workspaceID: workspace, action: .settings)
+        if whileDisabled {
+            settings.settings = view.settings
+            settings.settings?.enabled = false
+            _ = try await f.service.homeAction(settings, device: f.owner)
+        }
+        let cleared = try await f.service.homeAction(.init(workspaceID: workspace, action: .clear), device: f.owner)
+        let service = try await AidesService(host: f.service.host)
+        if whileDisabled {
+            settings.settings = cleared.settings
+            settings.settings?.enabled = true
+            _ = try await service.homeAction(settings, device: f.owner)
+        }
+        let owner = try await service.homeSnapshot(f.owner)
+        let peer = try await service.homeSnapshot(f.peer)
+        #expect(owner.conversations.isEmpty)
+        #expect(peer.conversations.map(\.id) == [keep])
+        #expect(peer.items.count == 1 && peer.items.first?.kind == .approval && peer.items.first?.isRead == false)
+        let state = await service.store.snapshot()
+        #expect(state.homeEventLinks == nil)
+        #expect(state.components.receipts[f.target.receipt]?["status"] == .string("waiting"))
+        #expect(try TaskBasis.fingerprint(state.app.chats) == TaskBasis.fingerprint(original.app.chats))
+        #expect(state.runs.count == original.runs.count)
+    }
+
     @Test(arguments: ["moved", "revoked", "replaced", "resolved", "clear"])
     func disabledHomeFreezesTheUserLinkUntilFreshReview(_ change: String) async throws {
         let f = try await Fixture()
