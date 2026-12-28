@@ -4,18 +4,29 @@ import Foundation
 import Vapor
 
 private extension HomeListIntent {
-    // The user can ask what a pasted receipt says without asking Home to
-    // authenticate it. Require both a supplied statement and that explicit
-    // reading scope. A mention of a receipt alone is insufficient.
-    var readsSuppliedReceipt: Bool {
-        guard !subject.ambiguous, !quoted, !language.workspace else { return false }
-        let line = language.text
-        guard let split = line.firstIndex(where: { ".。;；\n".contains($0) }),
-              let cue = line[..<split].firstMatch(of: /\breceipt\s+(?:says|reads|shows)\b|回执上?(?:写着|显示|注明)/),
-              line[cue.range.upperBound..<split].contains(where: { $0.isLetter || $0.isNumber }) else { return false }
-        let request = line[split...]
-        return request.contains(/\b(?:according to|based on|from) (?:this|the) receipt\b|(?:按|根据|依据)这份?回执/) &&
-            !request.contains(/\b(?:verify|confirm|actually)\b|核实|确认|实际/)
+    // nil leaves ordinary routing intact. Only answer one literal time
+    // question about one supplied record. A different subject, another
+    // action or an extra clause needs evidence of its own.
+    func suppliedReceiptCoversQuestion(_ question: String) -> Bool? {
+        guard !subject.ambiguous, !quoted, checksDeliveryEvidence else { return nil }
+        let parts = question.lowercased().split { ".。;；\n?!？！".contains($0) }
+        let scope = /\b(?:according to|based on|from) (?:this|the) receipt\b|(?:按|根据|依据)这份?回执/
+        guard parts.dropFirst().contains(where: { $0.contains(scope) }),
+              let cue = parts[0].firstMatch(of: /^(?:(?:the |this |my )?receipt\s+(?:says|reads|shows)\b|(?:我(?:手里)?的)?回执上?(?:写着|显示|注明))/)
+        else { return nil }
+        let record = String(parts[0][cue.range.upperBound...])
+        let clock = /[0-9]{1,2}:[0-9]{2}/
+        guard parts.count == 2, !language.workspace, record.matches(of: clock).count == 1 else { return false }
+        let query = String(parts[1]).replacing(scope, with: "")
+        let time = /\b(?:when|what time)(?: did| was| is)?\b|几点|什么时间/
+        guard query.matches(of: time).count == 1 else { return false }
+        func terms(_ text: String) -> [Substring] {
+            text.replacing(/\b(?:delivered|arrived?)\b/, with: "delivery")
+                .replacing(/\b(?:the|was|is|at)\b|已(?:经)?/, with: " ")
+                .split { !$0.isLetter && !$0.isNumber }
+        }
+        let required = terms(query.replacing(time, with: " "))
+        return required.count >= 2 && required == terms(record.replacing(clock, with: " "))
     }
 }
 
@@ -84,8 +95,9 @@ struct HomeReplyPlan: Sendable {
             .resolvingFollowUp(in: conversation, question: question, prior: prior)
         let intent = turn.request
         requested = turn
-        suppliedReceipt = action.itemID == nil && turn.writing == .none && intent.readsSuppliedReceipt
-        var candidate = suppliedReceipt ? HomeOverviewPage(.general) :
+        let coverage = action.itemID == nil && turn.writing == .none ? intent.suppliedReceiptCoversQuestion(question) : nil
+        suppliedReceipt = coverage == true
+        var candidate = coverage != nil ? (suppliedReceipt ? HomeOverviewPage(.general) : .receiptGuidance()) :
             state.homeOverviewPage(question: question, snapshot: snapshot, conversation: conversation,
                                    device: device, now: now, parsed: turn)
         let verification = !suppliedReceipt && turn.needsOutcomeEvidence(for: candidate)
