@@ -27,7 +27,7 @@ struct LookupIntent {
         guard original.utf8.count <= 8192 else { return }
         let marker = "\u{FFFC}"
         let markQuotes = !original.contains(marker)
-        let direct = RecallPolicy.direct(original, preservingNames:true, quoteMarker:markQuotes ? marker : " ")
+        let direct = RecallPolicy.direct(original, preservingNames:markQuotes, quoteMarker:marker)
         let quoted = direct != original
         func has(_ text:String, _ pattern:String) -> Bool {
             text.range(of:pattern,options:.regularExpression) != nil
@@ -47,12 +47,18 @@ struct LookupIntent {
         var listing = false, excluded = Set<String>()
         var replacing = false
         for value in clauses.split(whereSeparator:{ "。！？,，;；!?\n".contains($0) }) {
-            var clause = String(value).trimmingCharacters(in:.whitespaces)
-            let bounded = markQuotes && quoted && clause.hasSuffix(marker)
+            let marked = String(value).trimmingCharacters(in:.whitespaces)
+            let bounded = markQuotes && quoted && marked.hasSuffix(marker)
+            // “打开X.md” can be a literal title. Mask the whole quotation
+            // for verb, method and restriction detection. Only a separate
+            // instruction can use the literal spelling for address lookup.
+            let literal = markQuotes ? marked.replacingOccurrences(of:marker,with:" ") : marked
+            var clause = marked
             if quoted {
-                // A discarded quotation can precede a separate imperative.
-                clause = clause.replacingOccurrences(of:marker,with:" ")
-                    .replacingOccurrences(of:#"^(?:please )?(?:ignore|disregard)\s+and\s+"#,
+                if markQuotes {
+                    clause = marked.replacingOccurrences(of:"\(marker)[^\(marker)]*\(marker)",with:" ",options:.regularExpression)
+                }
+                clause = clause.replacingOccurrences(of:#"^(?:please )?(?:ignore|disregard)\s+and\s+"#,
                                                        with:"",options:.regularExpression)
             }
             // A revision replaces the active list. An incomplete revision
@@ -61,16 +67,16 @@ struct LookupIntent {
             if revision { filenames.removeAll(); replacing = true }
             // A colon delineates material supplied to a text operation.
             let head = revision ? clause : String(clause.prefix { !":：".contains($0) })
+            let addresses = revision ? literal : String(literal.prefix { !":：".contains($0) })
             let comparing = has(head,start + examine)
             let reading = has(head,start + read)
-            let tail = head == clause ? "" : clause.dropFirst(head.count + 1).trimmingCharacters(in:.whitespaces)
             let fileList = head != clause && (reading || comparing) &&
                 has(head,#"(?:文件|文档|\b(?:files?|documents?))\s*$"#)
             if !fileList, head != clause, has(head,#"翻译|译成|改写|润色|提取|这[一句段行]|以下|\b(?:rewrite|translate|proofread|edit|following|below|this (?:sentence|line|phrase))\b"#) {
                 supplied = true
                 // Only a closed quotation can end supplied material here.
                 // Unquoted text following a colon stays data across lines.
-                if bounded && (tail.isEmpty || tail.wholeMatch(of:/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+/) != nil) { continue }
+                if bounded && clause.dropFirst(head.count + 1).allSatisfy(\.isWhitespace) { continue }
                 break
             }
             let scoped = has(head,start + source + #"[^，。!?]{0,36}"# + origin)
@@ -82,11 +88,12 @@ struct LookupIntent {
             if fileList {
                 // A file-list header only licenses a literal list. Text in
                 // the body cannot become an additional command.
+                let tail = literal.dropFirst(addresses.count + 1).trimmingCharacters(in:.whitespaces)
                 mentions = Self.addresses(in:tail.last == "." ? String(tail.dropLast()) : tail,
                                           directive:false,listing:true,command:nil)
                 if mentions.requested.isEmpty { supplied = true; break }
             } else {
-                mentions = head.contains(".") ? Self.addresses(in:head, directive:directed, listing:listing && joined,
+                mentions = addresses.contains(".") ? Self.addresses(in:addresses, outer:head, directive:directed, listing:listing && joined,
                     command:start + "(?:\(examine)|\(read)|\(source))") : Addresses()
             }
             let target = has(head,origin) || !mentions.requested.isEmpty
@@ -136,12 +143,15 @@ struct LookupIntent {
 
     /// Keep literal addresses separate from the title search. A later clause
     /// can extend an explicit list only if it consists of names and joiners.
-    private static func addresses(in clause:String, directive:Bool, listing:Bool, command:String?) -> Addresses {
+    private static func addresses(in clause:String, outer:String? = nil, directive:Bool, listing:Bool, command:String?) -> Addresses {
         let name = /[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-z][a-z0-9]{0,9}(?![a-z0-9_-])/
+        let prohibition = #"(?:不(?:要|得|能|许|可|准|需要|属于)|禁止|[不禁](?=使?用)|请?勿|(?<!分)别)"#
+        let negative = prohibition + #"|\b(?:never|without|not|don['’]t|nothing from|except|exclude|leave)\b"#
+        let denied = (outer ?? clause).range(of:negative,options:.regularExpression) != nil
+        guard directive || listing || denied else { return Addresses() }
         // Strip only the same leading command we recognized above. In
         // unspaced text, a conjunction between suffixes is not a title.
         let raw = command.map { clause.replacingOccurrences(of:$0,with:"",options:.regularExpression) } ?? clause
-        let prohibition = #"(?:不(?:要|得|能|许|可|准|需要|属于)|禁止|[不禁](?=使?用)|请?勿|(?<!分)别)"#
         let object = raw.replacingOccurrences(of:#"^\s*(?:一下|一遍)"#,with:"",options:.regularExpression)
         let qualifiers = #"^\s*(?:[这那该此][一两二三0-9]?[个份篇](?:文件|文档|资料)?|(?:当前|本)?项目[内中里]?的|(?:文件|文档)?名为)"#
         let body = object.replacingOccurrences(of:qualifiers,with:"",options:.regularExpression)
@@ -150,8 +160,7 @@ struct LookupIntent {
             .replacingOccurrences(of:#"(\.[a-z][a-z0-9]{0,9})(和|与|以?及|对比|而非|而不是)(?=[\p{L}\p{N}_-]+\.)"#,
                                   with:"$1 $2 ",options:.regularExpression)
         let list = listing && body.replacing(name,with:"").wholeMatch(of:/[\s、]*(?:(?:and|与|和|及)[\s、]*)?/) != nil
-        let veto = body.range(of:prohibition + #"|\b(?:never|without|not|don['’]t|nothing from|except|exclude|leave)\b"#,
-                              options:.regularExpression)
+        let veto = denied ? body.range(of:negative,options:.regularExpression) : nil
         var result = Addresses(), previous: String.Index?
         if raw != body {
             result.unsplit = Set([raw,object].flatMap { $0.matches(of:name).map { String($0.output) } })
@@ -209,7 +218,7 @@ enum RecallPolicy: String, Codable, Sendable {
                                            with:"；",options:.regularExpression)
     }
 
-    static func direct(_ text: String, preservingNames: Bool = false, quoteMarker: String = " ") -> String {
+    static func direct(_ text: String, preservingNames: Bool = false, quoteMarker: String? = nil) -> String {
         let quotes = #"(?m)^\s*>[^\n]*|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|(?<![A-Za-z])'(?:[^']|(?<=[A-Za-z])'(?=[A-Za-z]))*'|\x60[^\x60]*\x60"#
         guard preservingNames, text.contains(".") else {
             return text.replacingOccurrences(of:quotes,with:" ",options:.regularExpression)
@@ -223,8 +232,11 @@ enum RecallPolicy: String, Codable, Sendable {
             let value = quote.dropFirst().dropLast()
             let name = !quote.trimmingCharacters(in:.whitespaces).hasPrefix(">") &&
                 value.wholeMatch(of:/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-zA-Z][a-zA-Z0-9]{0,9}/) != nil
-            let title = " " + String(value) + (quoteMarker == " " ? " " : " " + quoteMarker)
-            result.replaceCharacters(in:match.range,with:name ? title : quoteMarker)
+            if let quoteMarker {
+                result.replaceCharacters(in:match.range,with:quoteMarker + (name ? String(value) : "") + quoteMarker)
+            } else {
+                result.replaceCharacters(in:match.range,with:name ? " " + String(value) + " " : " ")
+            }
         }
         return result as String
     }
