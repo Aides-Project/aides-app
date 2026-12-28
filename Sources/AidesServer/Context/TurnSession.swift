@@ -2483,7 +2483,9 @@ struct TurnSession: Sendable {
         guard readBarrier == .ready, conditions?.scope == nil else { return }
         guard mailSources.isEmpty, calls > 0, now() < deadline, LookupLimits.permitsRead(after: reads) else { return }
         let current = try beforeLookup(await latest(), verifyFiles: true).catalog
-        if let method = current.skills.first(where: { !$0.binding.manual && !loaded.contains($0.binding.id) && rank($0.entry.searchable) > 0 }) {
+        // A failed proposal is no reason to add a second procedure.
+        // Further choices must go through the ordinary checked proposal path.
+        if loaded.isEmpty, let method = current.skills.first(where: { !$0.binding.manual && rank($0.entry.searchable) > 0 }) {
             try await loadOptionalMethod(method, latest:latest)
         }
         let query = HistoryQuery(RecallPolicy.direct(question))
