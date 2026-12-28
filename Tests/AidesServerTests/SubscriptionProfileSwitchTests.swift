@@ -182,7 +182,9 @@ extension SubscriptionProfileSwitchTests {
         selection.connectionID = id
         selection.credentialRevision = route.credentialRevision
         selection.lookup = true
-        let text = "Edit notes.md to replace Monday with " + String(repeating: "蓝", count: 3000) + "."
+        // Keep the named directive inside the 8 KiB source scan. The edit
+        // protocol plus replacement still exceeds the 8K model's input budget.
+        let text = "Edit notes.md to replace Monday with " + String(repeating: "蓝", count: 2700) + "."
         try await ChatProjection.$projectEditEnabled.withValue(true) {
             try await send(text, service, f, route, selection: selection)
         }
