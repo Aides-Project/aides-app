@@ -89,8 +89,8 @@ struct HomeTurnIntent {
     func resolvingFollowUp(in conversation: HomeAgentConversation, question: String) -> Self {
         let last = conversation.turns.last
         let count = max(last?.tasks?.count ?? 0, last?.itemVersions?.count ?? 0)
-        guard conversation.itemVersion != nil || count == 1,
-              writing == .none, !request.asksWithoutSources, !request.isDefinition else { return self }
+        guard conversation.itemVersion != nil || count == 1, writing == .none else { return self }
+        if operation == .explanation, request.asksWithoutSources || request.isDefinition { return self }
         var turn = self
         if HomeReplyHistory.freshTopic(question) {
             if query.focus == .general {
@@ -115,6 +115,14 @@ struct HomeTurnIntent {
             turn.operation = .receipt
         } else if request.checksSelectedReply {
             turn.operation = .replies
+        } else if query.focus == .general, language.replyPredicate,
+                  language.words.contains("assistant") || language.text.contains("助手") {
+            // A qualifier the reply grammar cannot account for might name
+            // someone else's task. Do not turn it into an ordinary prompt.
+            turn.operation = .replies
+            turn.target = .unresolved
+            turn.query.focus = .choose
+            return turn
         } else { return self }
         turn.target = .single
         turn.update = .keep
@@ -129,12 +137,9 @@ extension HomeListIntent {
     /// about the selected case. A time adverb alone is insufficient.
     fileprivate var asksAboutCurrentTiming: Bool {
         let line = language.text
-        guard line.contains(/为什么|\bwhy\b/) else { return false }
-        if line.contains(/为什么(?:偏偏|是|要|非得)*现在|^why (?:is )?(?:right )?now\b/) {
-            return line.hasSuffix("现在") || line.contains(/\bnow\b|提醒|处理|确认|决定|介入|紧急|需要我/)
-        }
-        return line.contains(/\b(?:now|timing|urgent)\b|现在|此时|时机|紧急/) &&
-            (singleReference || line.contains(/\b(?:it|this|my|me|attention|reminder)\b|提醒我|我(?:要|得)|需要我/))
+        guard line.contains(/为什么|\bwhy\b/), line.contains(/\b(?:now|timing|urgent)\b|现在|此时|此刻|时机|紧急/) else { return false }
+        return singleReference || line.contains(/^why (?:is )?(?:right )?now\b|为什么(?:偏偏|是|要|非得)*(?:现在|此时|此刻)$/) ||
+            line.contains(/\b(?:it|this|attention|reminder|i (?:need|have) to)\b|提醒|处理|确认|决定|介入|需要我/)
     }
 
     fileprivate var checksDeliveryEvidence: Bool {
@@ -162,8 +167,11 @@ extension HomeListIntent {
     /// an existing notification binding. Neither use needs prior evidence.
     var asksWithoutSources: Bool {
         let line = language.text
-        if quoted && !subject.ambiguous &&
-            line.wholeMatch(of: /(?:please\s+)?translate(?:\s+(?:this|the following|this sentence))?(?:\s+(?:to|into)\s+[\p{L}-]+)?|(?:请|帮我|请帮我)?翻译(?:一下|下)?(?:成\p{Han}{1,6})?/) != nil { return true }
+        if !subject.ambiguous, line.contains(/翻译|\btranslate\b/) {
+            let parts = line.split(maxSplits: 1, whereSeparator: { ":：".contains($0) })
+            if let head = parts.first, quoted || parts.count == 2,
+               head.trimmingCharacters(in: .whitespaces).wholeMatch(of: /(?:please\s+)?translate(?:\s+(?:this|the following|this sentence))?(?:\s+(?:to|into)\s+[\p{L}-]+)?|(?:请|帮我|请帮我)?(?:把(?:这句话)?\s*)?翻译(?:一下|下)?(?:成\p{Han}{1,6})?/) != nil { return true }
+        }
         // A complete, exclusive request can remain after a topic boundary
         // has removed the preceding "leave those tasks aside" clause.
         // Do not consume a qualifier such as "for this particular task".

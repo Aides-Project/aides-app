@@ -54,7 +54,8 @@ struct HomeFollowUpIntentTests {
                 try #require(initial.items == [event.version])
                 try initial.save(initial.answer(interpretation: nil).text, in: &state, now: .now)
             }
-            for question in ["为什么现在？", "为什么现在就需要我处理？", "Why now?", "Why is now the right time to act?"] {
+            for question in ["为什么现在？", "为什么现在就需要我处理？", "Why now?", "Why is now the right time to act?",
+                             "Why do I need to act now?"] {
                 action.question = question
                 action.language = "zh"
                 let plan = try HomeReplyPlan(action, in: state, device: f.owner, now: .now)
@@ -62,7 +63,8 @@ struct HomeFollowUpIntentTests {
                 let text = plan.answer(interpretation: nil).text
                 #expect(text.contains("15:30") && text.contains("审批"), "\(question)")
             }
-            for question in ["换个话题，为什么玻璃可以透光？", "Translate “Why now?”", "只讲一般原则，不看这件事。"] {
+            for question in ["换个话题，为什么玻璃可以透光？", "Translate “Why now?”", "只讲一般原则，不看这件事。",
+                             "把这句话翻译成英语：助手回复了吗？", "Translate to French: Show me the delivery receipt."] {
                 action.question = question
                 let plan = try HomeReplyPlan(action, in: state, device: f.owner, now: .now)
                 #expect(plan.supportsGeneration && plan.items.isEmpty && plan.modelHistory.isEmpty, "\(question)")
