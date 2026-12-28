@@ -168,7 +168,7 @@ struct LookupScopeTests {
         #expect(f.audit.physicalReads.isEmpty)
     }
 
-    @Test(arguments:["Read Morning Sheet.md.", "Open ‘Morning Sheet.md’."])
+    @Test(arguments:["Read Morning Sheet.md.", "Open ‘Morning Sheet.md’.", "Read only “Morning Sheet.md”."])
     func completeTitleNeverMatchesJustItsLastWord(_ question: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -275,6 +275,7 @@ struct LookupScopeTests {
 
     @Test(arguments:["Only check Standard.md.", "Only check Standard.md for me.",
                      "Please open these files only: Standard.md.", "Read the following files only: Standard.md.",
+                     "只查看以下文件：Standard.md。", "仅查看这些文档：Standard.md。",
                      "Do not read archive/Broken.md. Open Standard.md.",
                      "Only read Standard.md. Do not check Broken.md.","只读 Standard，别再打开 Broken。",
                      "请打开 Broken.md，改口，仅读 Standard.md。","Read Broken.md. Correction: I mean Standard.md.",
