@@ -25,7 +25,7 @@ enum HomeWriting: Sendable {
 
 extension HomeReplyPlan {
     var supportsGeneration: Bool {
-        guard page.focus != .change && page.focus != .choose && !missingPrior else { return false }
+        guard page.completeForModel && !missingPrior else { return false }
         switch writing {
         case .none: return page.canAskModel(for: question)
         case .compose: return true
@@ -53,12 +53,18 @@ extension HomeReplyPlan {
             HomeReplyHistory.needsWholeThread(question))
     }
 
-    func answer(interpretation: String?) -> (text: String, isDraft: Bool) {
+    func answer(interpretation: String?, capacityExceeded: Bool = false) -> (text: String, isDraft: Bool) {
         if missingPrior {
             return (chinese ? "我没法核实你指的前文。请把需要沿用的条件或原句贴到本轮。" :
                 "I can’t verify the earlier context you mean. Please include the relevant condition or wording here.", false)
         }
-        guard writing != .none, page.focus != .change, page.focus != .choose else {
+        if capacityExceeded {
+            let facts = page.rows.isEmpty ? "" : page.answer(chinese: chinese) + "\n\n"
+            let reason = chinese ? "本地模型无法完整容纳所需资料。请缩小范围或选定一项后重试。" :
+                "The local model can’t fit all required facts. Please narrow the request or select one item."
+            return (facts + reason, false)
+        }
+        guard writing != .none, page.completeForModel else {
             return (page.answer(chinese: chinese, interpretation: interpretation), false)
         }
         if writing == .revise && draft == nil {

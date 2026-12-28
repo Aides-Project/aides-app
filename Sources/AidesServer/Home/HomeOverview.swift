@@ -56,13 +56,15 @@ extension ServerState {
     /// Resolve the accepted input and the initiating device again even when a
     /// previous turn already named the task. Never use chat proximity or the
     /// text of an error to infer a receipt, a decision, or a device action.
-    func homeOverviewTask(at offset: Int, device: UUID, now: Date) -> HomeOverviewTask? {
+    func homeOverviewTask(at offset: Int, device: UUID, now: Date, chatIndex: Int? = nil) -> HomeOverviewTask? {
         let run = runs[offset]
         guard let workspaceID, (try? requirePairedDevice(device)) != nil,
               let request = context.requests[run.id], request.handoffDigest == nil,
               context.traces[run.id]?.restricted != true,
-              let chat = app.chats.first(where: { $0.id == run.chatID }),
-              let (scope, inputIndex) = homeFactScope(run, in: chat) else { return nil }
+              let index = chatIndex ?? app.chats.firstIndex(where: { $0.id == run.chatID }),
+              app.chats.indices.contains(index), app.chats[index].id == run.chatID else { return nil }
+        let chat = app.chats[index]
+        guard let (scope, inputIndex) = homeFactScope(run, in: chat) else { return nil }
 
         // Pending approvals inherit the original per-device review proof and
         // deadline. Callers also pin the corresponding visible Home item.

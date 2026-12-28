@@ -35,6 +35,8 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         // Server-only authorization fingerprints keyed by the version shown
         // when the answer was saved. No historical source bodies are copied.
         var taskAccess: [String: String]?
+        // Only the latest whole-query digest and coverage, never undisplayed rows.
+        var overviewScope: HomeOverviewScope?
     }
 
     /// The workspace's ISO-8601 date format omits fractional seconds. Losing a

@@ -5,7 +5,7 @@ extension HomeOverviewPage {
     /// Status lookups are complete without generation. Use inference only
     /// for a user-requested interpretation, draft, or free-form conversation.
     func canAskModel(for question: String) -> Bool {
-        guard relation == nil, !unresolvedDevice else { return false }
+        guard completeForModel else { return false }
         switch focus {
         case .choose, .change, .more: return false
         case .general: return true
@@ -26,7 +26,7 @@ extension HomeOverviewPage {
     /// omits or reorders an item. The model has no authority to change a pin.
     func answer(chinese zh: Bool, interpretation: String? = nil) -> String {
         let facts = lines(chinese: zh, forModel: false).joined(separator: "\n")
-        guard let extra = interpretation?.trimmingCharacters(in: .whitespacesAndNewlines),
+        guard completeForModel, let extra = interpretation?.trimmingCharacters(in: .whitespacesAndNewlines),
               !extra.isEmpty else { return facts }
         if focus == .general { return extra }
         guard !rows.isEmpty, focus != .change, extra != facts, facts.utf8.count + extra.utf8.count < 16_320
@@ -36,6 +36,19 @@ extension HomeOverviewPage {
     }
 
     func lines(chinese zh: Bool, forModel: Bool) -> [String] {
+        if forModel && !completeForModel { return [] }
+        if issue == .changed {
+            return [zh ? "上次列表的范围或内容有变化。请重新查询，再选择要看的事项。" :
+                "The earlier list changed or can no longer be verified. Run the search again before choosing an item."]
+        }
+        if issue == .narrow {
+            return [zh ? "上次列表分多页展示，单页不足以比较或起草。请指定任务名称或设备，或问“还有哪些？”" :
+                "The earlier list spans multiple pages. Narrow it by task name or device before comparing or drafting, or ask “What else?”"]
+        }
+        if issue == .unavailable {
+            return [zh ? "当前列表里找不到这一项。请核对序号或指定任务名称。" :
+                "That position is outside the verified list. Check the number or name the task."]
+        }
         if focus == .general {
             return forModel ? [] : [zh ? "本地模型当前不可用。我仍可以查找任务进度、最近的回复和待你处理的事项。"
                 : "The local model is unavailable. I can still check task progress, recent replies and decisions waiting for you."]
@@ -85,6 +98,15 @@ extension HomeOverviewPage {
         }
 
         var lines: [String] = []
+        if !forModel, let total = totalMatches, countOnly || hasMore || continuation || issue != nil {
+            if hasMore || continuation {
+                lines.append(zh ? "当前可核实的匹配项共 \(total) 项，本页显示 \(rows.count) 项。" :
+                    "I can verify \(total) matches. This page shows \(rows.count).")
+            } else {
+                lines.append(zh ? "当前可核实的匹配项共 \(total) 项。" :
+                    "I can verify \(total) matches in the current scope.")
+            }
+        }
         if focus == .change {
             lines.append(zh ? "我没有执行或批准任何操作。请在原任务中核对。" :
                 "I haven’t changed or approved anything. Review the original task first.")
@@ -97,7 +119,7 @@ extension HomeOverviewPage {
         } else if deviceRole == .execution {
             lines.append(zh ? "按任务记录的执行设备筛选。实际结果请查看原任务回执。" :
                 "Filtered by the assigned execution device. Check the original receipt for the actual result.")
-        } else if focus == .review {
+        } else if !continuation && !countOnly && (focus == .review || wantsPriority) {
             lines.append(priority(chinese: zh))
         } else if recent {
             lines.append(zh ? "过去 24 小时内的任务更新" : "Task updates in the last 24 hours")
@@ -111,26 +133,41 @@ extension HomeOverviewPage {
                 prefix += zh ? "上一份列表第 \(priorPositions[index] + 1) 项 · " : "Earlier item \(priorPositions[index] + 1) · "
             }
             var text = row.task?.label(chinese: zh) ?? ""
+            if !forModel, let match = row.connectionMatch, let name = match.name, match.count > 0 {
+                if match.count == 1 { text = zh ? "匹配到“\(name)”" : "Matched “\(name)”" }
+                else {
+                    text = zh ? "名称匹配 \(match.count) 项，包括“\(name)”" :
+                        "\(match.count) automation names match, including “\(name)”"
+                }
+            }
             let details = row.item.map { explanation($0, zone: row.eventZone, chinese: zh, forModel: forModel) }
                 ?? row.task?.statusText(chinese: zh) ?? ""
             if !text.isEmpty { text += " · " }
             let heading = index == 0 ? context.map { $0 + "\n" } ?? "" : ""
             lines.append(heading + prefix + text + details)
         }
-        if hasMore && !forModel {
-            lines.append(zh ? "还有其他匹配项，可以问“还有哪些？”" : "For more matches, ask “What else?”")
+        if issue == .ambiguous {
+            lines.append(zh ? "名称对应多项，无法唯一确定。请指定设备或选定一项。" :
+                "More than one item matches the name. Specify a device or choose one item.")
+        }
+        if hasMore || continuation {
+            lines.append(zh ? "本页不能代表全部结果。要比较或起草，请按名称或设备缩小范围。" :
+                "This page covers only part of the list. Narrow by name or device before comparing or drafting.")
+            if hasMore { lines.append(zh ? "可以问“还有哪些？”" : "For more matches, ask “What else?”") }
         }
         return lines
     }
 
     private func priority(chinese zh: Bool) -> String {
+        if firstDeadline {
+            return zh ? "首项的可核实截止时间最早，请先打开原审批确认。" :
+                "The first item has the earliest verified deadline. Open its approval to check it."
+        }
+        if wantsPriority || hasMore {
+            return zh ? "目前没有充分依据判断哪一项最紧急。" :
+                "I can’t verify that one item is more urgent than the others."
+        }
         guard let top = rows.first?.item else { return "" }
-        if top.kind == .meeting {
-            return zh ? "先看提前的日程，留给决策的时间变少了。" : "Check the earlier event first. You have less time to decide."
-        }
-        if top.expiresAt != nil && top.kind == .approval {
-            return zh ? "先核对即将到期的审批。" : "Start with the approval that expires first."
-        }
         if top.followUntil != nil {
             return zh ? "先看你正在关注的这项。" : "Start with the item you’re following."
         }

@@ -61,8 +61,8 @@ struct HomeReplyPlan: Sendable {
            last.updatedTaskIDs?.isEmpty != false {
             // Do not carry a draft over to a different task or a changed fact.
             if action.itemID == nil && (last.itemVersions != nil || last.tasks != nil) {
-                source = state.homeOverviewDetail(HomeOverviewQuery(question), conversation: conversation,
-                                                  items: snapshot.items, device: device, now: now)
+                source = state.homeOverviewPage(question: "Compare them", snapshot: snapshot,
+                                                conversation: conversation, device: device, now: now)
             }
             let pins = source.rows.compactMap { $0.task?.reference }
             let versions = source.rows.compactMap { $0.item?.version }
@@ -77,7 +77,7 @@ struct HomeReplyPlan: Sendable {
                 used.append(contentsOf: hold.related)
             }
         }
-        sourceEpochs = state.homeSourceEpochs(used)
+        sourceEpochs = state.homeSourceEpochs(used).merging(source.scopeEpochs) { _, latest in latest }
         page = source
         draft = material
     }
@@ -91,6 +91,8 @@ struct HomeReplyPlan: Sendable {
               current.draft == draft, current.generalTail == generalTail, current.conversation == conversation,
               current.model?.id == model?.id, current.model?.model == model?.model,
               current.page.focus == page.focus, current.page.hasMore == page.hasMore,
+              current.page.scope == page.scope, current.page.issue == page.issue,
+              current.page.totalMatches == page.totalMatches, current.page.firstDeadline == page.firstDeadline,
               current.page.rows.map({ $0.task?.authorization }) == page.rows.map({ $0.task?.authorization }),
               current.items == items, current.tasks == tasks else {
             throw Abort(.conflict, reason: "The workspace changed. Check Home before continuing.")
@@ -101,7 +103,8 @@ struct HomeReplyPlan: Sendable {
     /// validation covers a write before registration, and save() covers the
     /// race between the last generated token and the actual workspace commit.
     func generate(using inference: HomeInference, model: ModelProfile, store: StateStore<ServerState>) async throws -> HomeInference.Answer {
-        try await store.observingWrites { writes in
+        guard supportsGeneration else { throw HomeInferenceError.insufficientEvidence }
+        return try await store.observingWrites { writes in
             try await withThrowingTaskGroup(of: HomeInference.Answer.self) { group in
                 group.addTask {
                     for await _ in writes {
@@ -128,6 +131,7 @@ struct HomeReplyPlan: Sendable {
 
     func save(_ answer: String, in state: inout ServerState, now: Date, isDraft: Bool = false,
               generated: HomeInference.Answer? = nil) throws {
+        guard !isDraft || supportsGeneration else { throw Abort(.conflict) }
         try check(state, now: now)
         var ledger = try state.homeLedger(action, device: device)
         var record = HomeAgentLedger.Conversation(owner: device, value: conversation)
@@ -150,6 +154,9 @@ struct HomeReplyPlan: Sendable {
             turn.itemVersions = items
             record.sources.formUnion(versions)
         }
+        if !page.continuation && (page.focus == .review || page.focus == .progress) {
+            record.overviewScope = page.scope
+        }
         record.lastWasDraft = isDraft ? true : nil
         record.generalTail = nil
         if page.focus == .general, writing == .none, let generated, generated.text.trimmingCharacters(in: .whitespacesAndNewlines) == answer {
@@ -168,6 +175,7 @@ extension AidesService {
     func homeReply(_ action: HomeAgentAction, device: UUID, now: Date) async throws -> HomeAgentSnapshot {
         let plan = try await HomeReplyPlan(action, in: store.snapshot(), device: device, now: now)
         var interpretation: HomeInference.Answer?
+        var capacityExceeded = false
         if let model = plan.model, plan.supportsGeneration {
             await homeCoordinator.interrupt()
             do {
@@ -178,6 +186,8 @@ extension AidesService {
                 throw Abort(.tooManyRequests)
             } catch HomeInferenceError.timeout {
                 throw Abort(.gatewayTimeout)
+            } catch MLXRuntimeError.contextExceeded, ModelExecutionError.inputLimit, HomeInferenceError.insufficientEvidence {
+                capacityExceeded = true
             } catch is HomeInferenceError {
                 // The authoritative status is still available without weights.
             } catch is ModelExecutionError {
@@ -185,7 +195,7 @@ extension AidesService {
             } catch is MLXRuntimeError {}
         }
         try Task.checkCancellation()
-        let result = plan.answer(interpretation: interpretation?.text)
+        let result = plan.answer(interpretation: interpretation?.text, capacityExceeded: capacityExceeded)
         try await store.commitHomeReply(plan, text: result.text, isDraft: result.isDraft, generated: interpretation, now: now)
         return try await homeSnapshot(device, now: max(now, .now))
     }

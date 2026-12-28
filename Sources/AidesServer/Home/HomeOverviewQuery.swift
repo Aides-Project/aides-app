@@ -16,6 +16,9 @@ struct HomeOverviewQuery {
     var terms: [String] = []
     var positions: [Int] = []
     var compare = false
+    var absolutePosition: Int?
+    var countOnly = false
+    var wantsPriority = false
     var recent = false
     fileprivate var exact = false
     var relation: Relation?
@@ -36,8 +39,13 @@ struct HomeOverviewQuery {
         }
         let text = body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         func has(_ phrases: String...) -> Bool { phrases.contains { text.contains($0) } }
-        let draftFollowUp = has("about it", "about them", "for this one", "针对这", "关于这")
-        if !draftFollowUp && ["write ", "translate ", "draft ", "rewrite ", "compose ", "写一", "翻译", "帮我写", "起草", "改写"]
+        let writing = HomeWriting(question: text) == .compose
+        let draftFollowUp = has("about it", "about them", "for this one", "针对这", "关于这") ||
+            (writing && has("these", "those", "them", "the list", "above", "这些", "这几", "它们", "上述", "以上", "这份列表"))
+        let workspaceDraft = writing && has("task", "approval", "pending decision", "任务", "待办", "审批")
+        countOnly = has("how many", "total number", "count ", "多少", "几个", "几项", "总数", "数量")
+        wantsPriority = has("first", "priority", "urgent", "earliest", "prioriti", "先做", "先看", "先处理", "优先", "最急", "紧急", "最早")
+        if !draftFollowUp && !workspaceDraft && ["write ", "translate ", "draft ", "rewrite ", "compose ", "写一", "翻译", "帮我写", "起草", "改写"]
             .contains(where: { text.hasPrefix($0) }) {
             focus = .general
             return
@@ -83,9 +91,12 @@ struct HomeOverviewQuery {
         compare = has("compare", "these two", "both of", "between them", "difference", "which of them",
                       "比较", "两项", "这两个", "它们", "区别", "这几项", "这些", "哪项更")
         let words = Set(text.split { !$0.isLetter }.map(String.init))
-        let numeric = text.components(separatedBy: "第").dropFirst().compactMap { Int($0.prefix(while: \.isNumber)) }
+        let numeric = Self.ordinals(in: text)
         if numeric.contains(where: { $0 < 1 || $0 > ordinals.count }) {
-            focus = .choose
+            guard numeric.count == 1, let rank = numeric.first, rank > ordinals.count,
+                  !compare, !exact else { focus = .choose; return }
+            absolutePosition = rank - 1
+            focus = .detail
             return
         }
         for index in ordinals.indices {
@@ -97,7 +108,7 @@ struct HomeOverviewQuery {
                 positions.append(index)
             }
         }
-        if !positions.isEmpty || draftFollowUp {
+        if !positions.isEmpty || (draftFollowUp && !exact) {
             focus = .detail
             return
         }
@@ -109,18 +120,18 @@ struct HomeOverviewQuery {
         if has("scheduled", "已安排", "已计划") { statuses.insert(.scheduled) }
         if has("failed", "failure", "失败", "出错") { statuses.insert(.failed) }
         if has("canceled", "cancelled", "取消了", "已取消") { statuses.insert(.cancelled) }
-        let attention = has("attention", "waiting", "pending", "approval", "blocked",
+        let attention = has("automation", "connection", "自动化", "连接", "attention", "waiting", "pending", "approval", "blocked",
                             "intervene", "needs me", "need me", "my input", "first", "priority", "prioriti",
                             "do next", "待办", "待处理", "等我", "等待我", "要我", "待我", "需要处理", "需处理", "等待中", "需要我", "介入", "审批", "阻塞",
                             "卡住", "先做", "先看", "先处理", "优先", "该做什么")
-        if attention, !statuses.isEmpty { statuses.insert(.waiting) }
+        if has("waiting", "pending", "approval", "待办", "审批", "等待中"), !statuses.isEmpty { statuses.insert(.waiting) }
         recent = has("just ", "recent", "last 24 hours", "刚", "最近", "过去24小时", "过去 24 小时")
         let progress = !statuses.isEmpty || has("task", "status", "progress", "device", "work from", "what changed",
             "working on", "how is", "how's", "how’s", "what about", "任务", "进度", "进展", "状态", "设备", "怎么样", "变化")
         if !statuses.isEmpty { focus = .progress }
         else if compare && !exact { focus = .detail; return }
-        else if attention { focus = .review }
-        else if progress { focus = .progress }
+        else if attention || wantsPriority { focus = .review }
+        else if progress || countOnly { focus = .progress }
         else if has("why", "next step", "that one", "what now", "tell me more", "为什么", "原因", "怎么办", "这项", "那个", "接下来", "下一步") {
             focus = .detail
             return
@@ -130,11 +141,18 @@ struct HomeOverviewQuery {
         }
         if exact && deviceRole == nil { return }
         var rest = text
+        if writing {
+            for phrase in ["帮我写", "写一份", "一份", "起草", "简报", "摘要", "汇总", "报告", "草稿", "关于", "所有", "全部"] {
+                rest = rest.replacingOccurrences(of: phrase, with: " ")
+            }
+        }
         if text.hasPrefix("check ") { rest.removeFirst(6) }
         if here { rest = rest.replacingOccurrences(of: "this mac", with: " ") }
         if host { rest = rest.replacingOccurrences(of: "host", with: " ") }
         for phrase in Self.chineseGrammar { rest = rest.replacingOccurrences(of: phrase, with: " ") }
-        let wordsLeft = rest.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { !Self.grammar.contains($0) }
+        let wordsLeft = rest.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter {
+            !Self.grammar.contains($0) && !(writing && ["draft", "write", "compose", "summary", "report", "update", "on", "help"].contains($0))
+        }
         if deviceRole != nil && participant == nil {
             participant = .named(wordsLeft.joined(separator: " "))
         } else if !exact {
@@ -150,9 +168,11 @@ struct HomeOverviewQuery {
         replies reply review requires require running s scheduled should show so started status still task tasks tell the their there
         these they this to underway up was waiting were what which why work working workspace wrapped you approval
         approvals 24 called computer executed submitted target targeting targeted at explain impact recommend step
+        many count total number earliest deadline most urgent prioritize automation automations connection connections
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 
     private static let chineseGrammar = [
+        "自动化", "连接", "一共", "共有", "总共", "多少项", "多少", "几项", "几个", "数量", "总数", "最紧急", "紧急", "最急", "最早", "所有", "全部",
         "要我", "等待", "需要处理", "需处理", "哪些事", "处理过", "任何", "过去 24 小时", "过去24小时", "有哪些", "有哪", "有没有", "哪些", "哪个",
         "解释一下", "解释", "说明", "原因", "影响", "建议", "哪一个", "什么", "怎么", "为什么", "怎么样", "下一步", "等我", "等待我", "等待中", "需要我", "该做什么",
         "先处理", "先做", "先看", "优先", "介入", "处理", "待办", "待我", "待", "审批", "确认", "阻塞", "卡住",
@@ -212,6 +232,7 @@ struct HomeOverviewRow: Sendable {
     let task: HomeOverviewTask?
     var eventZone: TimeZone?
     var calendarArea: UUID?
+    var connectionMatch: HomeConnectionMatch?
 }
 
 struct HomeOverviewPage: Sendable {
@@ -220,6 +241,13 @@ struct HomeOverviewPage: Sendable {
     let focus: Focus
     var rows: [HomeOverviewRow] = []
     var hasMore = false
+    var totalMatches: Int?
+    var scope: HomeOverviewScope?
+    var scopeEpochs: [ContextScope: UUID] = [:]
+    var issue: ScopeIssue?
+    var countOnly = false
+    var firstDeadline = false
+    var wantsPriority = false
     var recent = false
     var continuation = false
     var status: WorkStatus?
@@ -242,8 +270,8 @@ extension ServerState {
         guard snapshot.workspaceID == workspaceID, (try? requirePairedDevice(device)) != nil else { return .init(.choose) }
         var query = HomeOverviewQuery(question)
         let items = snapshot.items
-        func row(_ item: HomeAgentItem) -> HomeOverviewRow {
-            let task = item.taskID.flatMap { homeRunOffset($0) }.flatMap {
+        func row(_ item: HomeAgentItem, resolved: HomeOverviewTask? = nil) -> HomeOverviewRow {
+            let task = resolved ?? item.taskID.flatMap { homeRunOffset($0) }.flatMap {
                 homeOverviewTask(at: $0, device: device, now: now)
             }
             var row = HomeOverviewRow(item: item, task: task)
@@ -272,7 +300,12 @@ extension ServerState {
             return items.count == 1 ? .init(.change, rows: [row(items[0])]) : .init(.choose)
         }
 
-        if query.focus == .detail {
+        let absolute = query.absolutePosition
+        let continuation = query.focus == .more
+        let priorFocus = conversation.turns.last.map { HomeOverviewQuery($0.question).focus }
+        let fromList = priorFocus == .progress || priorFocus == .review || priorFocus == .more
+        let whole = query.focus == .detail && query.positions.isEmpty && absolute == nil && fromList
+        if query.focus == .detail && absolute == nil && !whole {
             guard !conversation.turns.isEmpty else {
                 if query.positions.isEmpty, items.count == 1 { return .init(.detail, rows: [row(items[0])]) }
                 return .init(.choose)
@@ -284,24 +317,33 @@ extension ServerState {
             return detail
         }
 
-        let continuation = query.focus == .more
+        let rechecking = continuation || whole || absolute != nil
+        let previous = rechecking ? homeAgent?.conversations.first {
+            $0.owner == device && $0.value.id == conversation.id
+        }?.overviewScope : nil
         var seenItems = Set<String>()
         var seenTasks = Set<UUID>()
-        if continuation {
+        if rechecking {
             for turn in conversation.turns.reversed() {
-                seenItems.formUnion(turn.itemVersions ?? [])
-                seenTasks.formUnion((turn.tasks ?? []).map(\.taskID))
                 let earlier = HomeOverviewQuery(turn.question)
+                if continuation && (earlier.focus == .more || earlier.focus == .review || earlier.focus == .progress) {
+                    seenItems.formUnion(turn.itemVersions ?? [])
+                    seenTasks.formUnion((turn.tasks ?? []).map(\.taskID))
+                }
                 if earlier.focus == .review || earlier.focus == .progress {
                     query = earlier
                     break
                 }
                 if earlier.focus == .general { break }
             }
-            guard query.focus != .more else { return .init(.choose) }
+            guard query.focus == .review || query.focus == .progress else { return .init(.choose) }
         }
 
-        var page = HomeOverviewPage(query.focus)
+        var page = HomeOverviewPage(absolute != nil || whole ? .detail : query.focus)
+        page.continuation = continuation
+        page.wantsPriority = query.wantsPriority && absolute == nil && !whole
+        page.countOnly = query.countOnly && absolute == nil && !whole
+        var scan = HomeOverviewScan(absolute: absolute)
         page.relation = query.relation
         page.deviceRole = query.deviceRole
         let selected = query.resolveDevice(in: self, caller: device)
@@ -311,41 +353,50 @@ extension ServerState {
         }
         if query.statuses.count == 1 { page.status = query.statuses.first }
         page.recent = query.recent
-        page.continuation = continuation
-        func include(_ candidate: HomeOverviewRow) -> Bool {
-            if let bound, candidate.item?.version != bound { return true }
+        func include(_ candidate: HomeOverviewRow) {
+            if let bound, candidate.item?.version != bound { return }
             if selected != nil {
                 guard let task = candidate.task,
-                      query.accepts(context.requests[task.reference.taskID], selected: selected) else { return true }
+                      query.accepts(context.requests[task.reference.taskID], selected: selected) else { return }
             }
             let task = candidate.task
             let topic = [task?.title, task?.project, task?.area].compactMap { $0 }
-            let names = (query.exact || selected != nil ? topic : task?.names ?? []) + (candidate.item?.sourceNames ?? [])
-            guard query.matches(names, origin: candidate.task?.origin) else { return true }
-            guard page.rows.count < HomeOverviewPage.limit else { page.hasMore = true; return false }
-            page.rows.append(candidate)
-            return true
+            if let match = candidate.connectionMatch {
+                guard query.terms.isEmpty || match.count > 0 else { return }
+            } else {
+                let names = (query.exact || selected != nil ? topic : task?.names ?? []) + (candidate.item?.sourceNames ?? [])
+                guard query.matches(names, origin: task?.origin) else { return }
+            }
+            let seen = candidate.item.map { seenItems.contains($0.version) } == true ||
+                task.map { seenTasks.contains($0.reference.taskID) } == true
+            scan.add(candidate, seen: seen, to: &page, in: self)
         }
         if query.focus == .review || bound != nil {
-            // Only the existing group builder verifies that the same live
-            // connection blocks automations in more than one Area.
-            var crossAreaConnections = Set<UUID>()
-            if query.relation == .crossArea && items.contains(where: { $0.kind == .connection }) {
-                for fact in homeAutomationFacts(now: now) where fact.kind == .connection && !fact.evidence.isEmpty {
-                    if let connection = fact.connectionID { crossAreaConnections.insert(connection) }
+            var matches: [String: HomeConnectionMatch] = [:]
+            if (query.relation == .crossArea || !query.terms.isEmpty) && items.contains(where: { $0.kind == .connection }) {
+                matches = homeConnectionMatches(items, for: device, now: now) {
+                    !query.terms.isEmpty && query.matches([$0], origin: nil)
                 }
             }
             let prior = conversation.turns.last?.itemVersions
-            for item in items where !seenItems.contains(item.version) {
+            let ordered = query.wantsPriority ? items.sorted {
+                ($0.homeDecisionDeadline ?? .distantFuture) < ($1.homeDecisionDeadline ?? .distantFuture)
+            } : items
+            for item in ordered {
                 if let bound, item.version != bound { continue }
-                let candidate = row(item)
+                var candidate = row(item)
+                if item.kind == .connection {
+                    candidate.connectionMatch = matches[item.version]
+                    if !query.terms.isEmpty && candidate.connectionMatch == nil { continue }
+                }
                 if let relation = query.relation {
                     if relation == .advancedEvent, bound == nil, !continuation,
                        let prior, !prior.contains(item.version) { continue }
-                    guard candidate.proves(relation, shared: crossAreaConnections) else { continue }
+                    guard candidate.proves(relation) else { continue }
                 }
-                if !include(candidate) { break }
+                include(candidate)
             }
+            scan.finish(&page, previous: previous, rechecking: rechecking, exact: query.exact)
             return page
         }
 
@@ -353,16 +404,15 @@ extension ServerState {
         // message. A run waiting for input must also have a visible Home
         // source, never resurrect muted, dismissed, or snoozed reviews.
         let earliest = now.addingTimeInterval(-86_400)
-        let matches = query.terms.isEmpty ? nil : HomeOverviewNames(in: self)
+        let index = HomeOverviewNames(in: self)
         let visible = Set(items.compactMap(\.taskID))
         let offsets = runs.indices.filter { offset in
             let run = runs[offset]
             return (query.statuses.isEmpty || query.statuses.contains(run.status))
                 && (!query.recent || (earliest...now).contains(run.updatedAt))
-                && !seenTasks.contains(run.id)
                 && query.accepts(context.requests[run.id], selected: selected)
                 && (run.status != .waiting || visible.contains(run.id))
-                && (matches?.mayMatch(query, run: run, in: self) ?? true)
+                && (query.terms.isEmpty || index.mayMatch(query, run: run, in: self))
         }.sorted { a, b in
             runs[a].updatedAt == runs[b].updatedAt ? a > b : runs[a].updatedAt > runs[b].updatedAt
         }
@@ -370,16 +420,17 @@ extension ServerState {
             let run = runs[offset]
             let item = run.status == .waiting ? items.first(where: { $0.taskID == run.id }) : nil
             guard (run.status != .waiting || item != nil),
-                  let task = homeOverviewTask(at: offset, device: device, now: now) else { continue }
-            let candidate = item.map(row) ?? .init(item: nil, task: task)
-            if !include(candidate) { break }
+                  let chat = index.chats[run.chatID],
+                  let task = homeOverviewTask(at: offset, device: device, now: now, chatIndex: chat) else { continue }
+            include(item.map { row($0, resolved: task) } ?? .init(item: nil, task: task))
         }
+        scan.finish(&page, previous: previous, rechecking: rechecking, exact: query.exact)
         return page
     }
 }
 
 private extension HomeOverviewRow {
-    func proves(_ relation: HomeOverviewQuery.Relation, shared: Set<UUID>) -> Bool {
+    func proves(_ relation: HomeOverviewQuery.Relation) -> Bool {
         guard let item else { return false }
         if relation == .advancedEvent { return item.kind == .meeting && calendarArea != nil }
         switch item.kind {
@@ -391,8 +442,8 @@ private extension HomeOverviewRow {
             guard let calendarArea else { return false }
             return relation == .any || (item.areaID != nil && item.areaID != calendarArea)
         case .connection:
-            guard item.count > 1, let id = item.connectionID else { return false }
-            return relation == .any || shared.contains(id)
+            guard item.count > 1, item.connectionID != nil else { return false }
+            return relation == .any || connectionMatch?.crossArea == true
         case .approval, .waiting: return relation == .any && item.blockedCount > 0
         case .automation: return false
         }
@@ -402,7 +453,7 @@ private extension HomeOverviewRow {
 /// Use cheap names only to rule out unrelated runs before checking input
 /// digests. Every remaining result must pass the full task and label checks.
 private struct HomeOverviewNames {
-    private var chats: [UUID: Int] = [:]
+    private(set) var chats: [UUID: Int] = [:]
     private var devices: [UUID: String] = [:]
 
     init(in state: ServerState) {
