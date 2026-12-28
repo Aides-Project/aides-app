@@ -95,3 +95,37 @@ extension AgentScaleTests {
         #expect((await store.snapshot()).agentReceipts(claim.run.id).count == (allowed > 0 ? 1 : 0))
     }
 }
+
+extension AgentScaleTests {
+    @Test(arguments: [1, 2])
+    func presentationNumbersOnAnotherAction(_ packages: Int) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let guide = "Display up to eight rows of matches. For handoff, select one entry."
+        try await install(packages, enabled: packages, perPackage: 1, on: f, guidance: guide,
+                          paged: true, supplement: "Verify the identifier.", firstIsGet: true)
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        let initial = await store.snapshot()
+        var selected = TurnSelection(revision: initial.contextRevision ?? 0)
+        selected.modelID = f.model.id
+        selected.skill = try #require(initial.bindings?.first { $0.kind == .skill }?.id)
+        let claim = try await chat.submit("Use the Reading guide. Check sample from Catalog 0.", peer: true, selection: selected)
+        let state = await store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        let live: @Sendable () async -> ServerState = { await store.snapshot() }
+        var turn = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        guard case .request = try turn.prepareLookup(model: f.model) else { Issue.record("Blocked guide"); return }
+        let ref = try #require(turn.offers.first { $0.op == "read_resource" })
+        _ = try await turn.evaluate(#"{"requests":[{"op":"read_resource","handle":"\#(ref.handle)"}]}"#, latest: live)
+        guard case .request = try turn.prepareLookup(model: f.model) else { Issue.record("Blocked record"); return }
+        let op = try #require(turn.offers.first { $0.name.contains("Item 0000") })
+        let result = try await turn.evaluate(#"{"requests":[{"op":"read_operation","handle":"\#(op.handle)","input":{"id":"sample"}}]}"#, latest: live)
+        #expect(result.verified == 1 && result.missing == 0)
+        let receipts = (await live()).agentReceipts(claim.run.id)
+        #expect(receipts.count == 1)
+        #expect(receipts.first?.1["preview"]?.text?.contains("Display up to eight") == true)
+    }
+}

@@ -46,14 +46,14 @@ struct AgentScaleTests {
 
     func install(_ count: Int, enabled: Int, perPackage: Int, on f: OperationFixture,
                  guidance: String? = nil, paged: Bool = false, get: Bool = false, offset: Bool = false,
-                 supplement: String? = nil) async throws {
+                 supplement: String? = nil, firstIsGet: Bool = false) async throws {
         let registry = ComponentRegistry(workspace:f.service.host.directory)
         let area = try #require(f.chat.areaID)
         try await f.service.store.update { state in
             state.contextRevision = 0
             for i in 0..<count {
                 try registry.install(package(i,count:perPackage,guidance:i == 0 ? guidance : nil,
-                                             supplement:supplement,paged:paged,get:get,offset:offset),state:&state)
+                                             supplement:supplement,paged:paged,get:get || (firstIsGet && i == 0),offset:offset),state:&state)
                 guard i < enabled else { continue }
                 let item = try #require(state.installed?.values.first { $0.manifest.id == "synthetic\(i)" })
                 state.components.areaMembers?[area,default:[]].append(item.storageKey)
