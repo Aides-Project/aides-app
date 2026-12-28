@@ -7,6 +7,7 @@ struct RecordRestriction: Equatable, Sendable {
     private enum Kind: String { case title, identifier, order }
     private var kind = Kind.title
     private let value: String
+    private var qualifier: [String: String] = [:]
     var singleID: Bool { kind == .identifier && resolved }
     var ordered: Bool { kind == .order && resolved }
     private(set) var exactRecordCommand = false
@@ -22,6 +23,30 @@ struct RecordRestriction: Equatable, Sendable {
         // a complete output clause, never a second constraint in that clause.
         let identifier = /\b(?:record|entry|item|with|matching|(?:find|check|read|show)(?: only)?(?: the)?) id(?=\s|[:：=#])|\bid\s*[:：=#]|编号(?=\s*(?:为|是|[:：=#]|[A-Za-z0-9_-]))/.ignoresCase()
         let columns = /(?:include|return|show|list) (?:the )?(?:(?:record|entry|item) )?id(?: (?:and|with) (?:the )?title| for each(?: (?:record|entry|item))?|, (?:then )?(?:the )?title)?/.ignoresCase()
+        // A request for the title *of* a specific alphanumeric key
+        // cannot be satisfied by a title search or by the first page.
+        if let key = direct.firstMatch(of: /\btitle of ([A-Za-z0-9_-]{2,120}) (?:in|from) ([\p{L}\p{N} _-]{1,120})[.!?]?$/.ignoresCase()),
+           key.1.contains(where: \.isLetter), key.1.contains(where: \.isNumber) {
+            kind = .identifier
+            value = String(key.1)
+            guard raw == direct, raw.utf8.count <= 2048,
+                  direct[..<key.range.lowerBound].wholeMatch(of: /(?:please )?(?:read|show|give|find|check)(?: me)? (?:the )?/.ignoresCase()) != nil
+            else { return }
+            let source = key.2.trimmingCharacters(in: .whitespaces)
+            let locations = lists.filter { op in
+                if op.hasListName(source) { return true }
+                guard let split = source.range(of: " in ", options: [.backwards, .caseInsensitive]),
+                      op.choiceTitle.components(separatedBy: " · ").last?.caseInsensitiveCompare(
+                        String(source[split.upperBound...])) == .orderedSame else { return false }
+                return op.hasListName(String(source[..<split.lowerBound]))
+            }
+            if locations.count == 1, let op = locations.first, op.effects == "read", !op.mutatingAction,
+               op.descriptor["input"]?["properties"]?["ids"]?["type"] == .string("array") {
+                target = op.location
+                exactRecordCommand = true
+            }
+            return
+        }
         if direct.contains(identifier), direct.split(whereSeparator: { ".。!！?？;\n".contains($0) }).contains(where: {
             $0.contains(identifier) && $0.trimmingCharacters(in: .whitespaces).wholeMatch(of: columns) == nil
         }) {
@@ -50,7 +75,7 @@ struct RecordRestriction: Equatable, Sendable {
             }
             return
         }
-        let header = /\b(?:(?:entry|record|item) titled|(?:with|matching) (?:the )?title|whose title is)\b\s*|\btitle\s*[:=]\s*|标题(?:为|是|[:：=])\s*/.ignoresCase()
+        let header = /\b(?:(?:entry|item|record) (?:titled|called|named)|\p{L}+ (?:titled|called|named)(?=\s+[^.!?\n]+\s+(?:in|from)\s+)|\p{L}+ titled(?=\s+[^.!?\n]+\s+with\s+)|(?:with|matching) (?:the )?title|whose title is)\b\s*|\btitle\s*[:=]\s*|标题(?:为|是|[:：=])\s*/.ignoresCase()
         let order = /\bby (ascending|descending) ID\b/.ignoresCase()
         // Recognizing a requested order is separate from proving its
         // applicability. Do not drop a second predicate or a negated sort.
@@ -85,6 +110,23 @@ struct RecordRestriction: Equatable, Sendable {
         var tail = raw[marker.range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
         if let last = tail.last, ".。!?！？".contains(last) { tail.removeLast() }
         var lead = raw[..<marker.range.lowerBound]
+        var field: (String, String)?
+        if let clause = tail.firstMatch(of: /\s+with\s+(?:the\s+)?([\p{L}\p{N}_-]+)\s+([\p{L}_]+)(?=$|[?!.]|\s+(?:in|from)\s)/.ignoresCase()) {
+            guard raw == direct, raw.utf8.count <= 2048 else { value = ""; return }
+            field = (String(clause.2).lowercased(), String(clause.1))
+            let rest = tail[clause.range.upperBound...]
+            // A second sentence can name the list, but cannot be part
+            // of a literal or supply an additional lookup.
+            if let first = rest.first, "?!.".contains(first) {
+                guard let address = rest.firstMatch(of: /\b(?:in|from)\s+([\p{L}\p{N} _-]+?)(?=\s+and\b|$)/.ignoresCase()),
+                      !rest.contains(/\b(?:or|except|without|not|another|instead)\b/.ignoresCase()),
+                      rest.matches(of: /\b(?:in|from)\s+/.ignoresCase()).count == 1 else { value = ""; return }
+                lists.removeAll { !$0.hasListName(String(address.1)) }
+                tail.removeSubrange(clause.range.lowerBound...)
+            } else {
+                tail.removeSubrange(clause.range)
+            }
+        }
         var addressed = false
         func names(_ op: ComponentContextRead, _ label: String) -> Bool {
             if op.hasListName(label) { return true }
@@ -132,6 +174,15 @@ struct RecordRestriction: Equatable, Sendable {
         }
         guard tail.wholeMatch(of: /[\p{L}\p{N} _-]{1,120}/) != nil, lists.count == 1,
               let action = lists.first else { value = ""; return }
+        if let (name, literal) = field {
+            let keys = action.listStringFields.filter {
+                $0.lowercased() == name || $0.lowercased() == name + "s"
+            }
+            guard keys.count == 1, let key = keys.first, key != "title", key != "id", key != "version",
+                  action.listStringFields.contains("title"), literal.utf8.count <= 120
+            else { value = ""; return }
+            qualifier[key] = literal
+        }
         value = tail
         target = action.location
         // A validated literal occupies just the title slot. A command
@@ -154,12 +205,20 @@ struct RecordRestriction: Equatable, Sendable {
                 selection["sort"] == .string("id") &&
                 (selection["descending"] ?? .bool(false)) == .bool(value == "descending")
         }
-        if selection == ["filter": .object(["title": .string(value)])] { return true }
-        let predicate: CJ = .object(["field": .string("title"), "op": .string("eq"), "value": .string(value)])
-        return selection == ["where": .array([predicate])]
+        var fields = qualifier.mapValues(CJ.string)
+        fields["title"] = .string(value)
+        if selection == ["filter": .object(fields)] { return true }
+        guard selection.count == 1, let tests = selection["where"]?.list,
+              tests.count == fields.count else { return false }
+        return fields.allSatisfy { field, literal in
+            tests.contains(.object(["field": .string(field), "op": .string("eq"), "value": literal]))
+        }
     }
 
     func proof(for key: String) throws -> String {
-        try TaskBasis.fingerprint(kind == .title ? [key, value] : [key, kind.rawValue, value])
+        if let keyValue = qualifier.first {
+            return try TaskBasis.fingerprint([key, kind.rawValue, value, keyValue.key, keyValue.value])
+        }
+        return try TaskBasis.fingerprint(kind == .title ? [key, value] : [key, kind.rawValue, value])
     }
 }
