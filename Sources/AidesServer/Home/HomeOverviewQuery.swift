@@ -650,6 +650,13 @@ extension ServerState {
         }
 
         if turn.operation == .explanation { return .init(.general) }
+        if let retained = turn.preservedRole {
+            guard let prior = record?.overviewCursor?.restrictions, prior.role == .origin,
+                  prior.device != nil, prior.assignedTarget != nil,
+                  let changed = turn.releasedRole ?? intent.changedDevice, changed != retained,
+                  turn.operation == .progress, record?.pendingOrigin == nil, record?.pendingLookup == nil
+            else { return .unverifiedDevice() }
+        }
         let edit = turn.filterEdit(in: question, previous: record?.overviewCursor?.restrictions?.exclusion)
         if conversation.turns.isEmpty, bound == nil, turn.releasedRole == nil,
            case let .predicate(subject, predicate, false) = edit,

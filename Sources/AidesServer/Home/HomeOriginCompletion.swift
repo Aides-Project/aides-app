@@ -53,8 +53,12 @@ extension HomeListIntent {
     /// A short role answer carries neither a new name nor a new status.
     var suppliedRole: HomeOverviewQuery.DeviceRole? {
         guard !quoted, !subject.ambiguous else { return nil }
-        switch language.text {
-        case "发起", "发起端", "发起设备", "提交端", "来源", "origin", "originating device", "source", "submitted from":
+        return Self.roleName(language.text)
+    }
+
+    static func roleName(_ name: String) -> HomeOverviewQuery.DeviceRole? {
+        switch name {
+        case "发起", "发起端", "发起设备", "提交端", "来源", "origin", "origin device", "originating device", "source", "submitted from":
             return .origin
         case "目标", "目标设备", "目标端", "target", "target device", "assigned device":
             return .target
@@ -79,12 +83,32 @@ extension HomeOverviewQuery {
 }
 
 extension HomeTurnIntent {
+    /// A role the user explicitly keeps is a precondition, never an
+    /// additional device alias. Consume only a complete separate clause.
+    static func preservedClause(_ text: String) -> (role: HomeOverviewQuery.DeviceRole, rest: String)? {
+        let clauses = text.split { ",，;；。".contains($0) }
+        guard clauses.count == 2 else { return nil }
+        let trim = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+        for index in clauses.indices {
+            let clause = clauses[index].lowercased().trimmingCharacters(in: trim)
+            let noun = clause.replacing(/^(?:(?:please )?keep (?:the )?|请?(?:保留|保持))/, with: "")
+                .replacing(/(?: unchanged|不变|照原样)$/, with: "")
+            guard noun != clause, let role = HomeListIntent.roleName(noun.replacing(/(?:的?条件| filter)$/, with: "")) else { continue }
+            let rest = clauses[1 - index].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard rest.contains(/(?i)\b(?:origin|target)\b|目标|发起/) else { return nil }
+            let subject = HomeWorkspaceLanguage.subject(text)
+            guard !subject.ambiguous, subject.label == nil else { return nil }
+            return (role, rest)
+        }
+        return nil
+    }
+
     /// Only a complete directive can release a constraint. Parse the
     /// remaining query normally, without treating a filter as a name.
     static func releaseClause(_ text: String) -> (role: HomeOverviewQuery.DeviceRole?, rest: String)? {
         let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let words = raw.replacing(/(?i)^(?:(?:do not|don['’]t|never)\s+|不要|别|无需|不必)/, with: "")
-        guard let part = words.prefixMatch(of: /(?i)^(?:(?:(?:now|please|can you)\s+)?(?:(?:drop|remove|ignore|clear)\s+(?:the\s+)?(?:target|origin)(?:\s+(?:device|filter|restriction))?|leave\s+(?:the\s+)?(?:target|origin)\s+open)|(?:先|这次|请)?(?:不限|取消|解除)(?:目标|发起)(?:设备|端)?(?:限制)?)(?:\s*[,，。.!?？！;；]\s*|$)/) else { return nil }
+        guard let part = words.prefixMatch(of: /(?i)^(?:(?:(?:now|please|can you)\s+)?(?:(?:drop|remove|ignore|clear)\s+(?:the\s+)?(?:target|origin)(?:\s+(?:device|filter|restriction))?|leave\s+(?:the\s+)?(?:target|origin)\s+open)|(?:先|这次|请)?(?:不再?限[定制]?|取消|解除)(?:目标|发起)(?:设备|端)?(?:限制)?)(?:\s*[,，。.!?？！;；]\s*|$)/) else { return nil }
         if raw != words { return (nil, text) }
         let origin = part.output.lowercased().contains("origin") || part.output.contains("发起")
         return (origin ? .origin : .target, String(words[part.range.upperBound...]))

@@ -28,6 +28,12 @@ struct HomeListIntent {
         var raw = parsed.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         if !parsed.ambiguous, parsed.label == nil, let request = Self.returnedRequest(raw) { raw = request }
         if !parsed.ambiguous { raw = Self.scopedBody(raw) }
+        // The object of "from" can be a prior result set. Bind that
+        // reference before trying to resolve either device name.
+        if !parsed.ambiguous, parsed.label == nil, !devices.isEmpty, raw.contains(HomeOriginClause.targetPrefix) {
+            raw = raw.replacing(/^(?:from|in|within) (?:the )?(?:previous|earlier) (?:results|list)\b/, with: "of those")
+                .replacing(/^(?:从|在)(?:刚才|上次|之前)(?:列出)?的?(?:结果|清单|列表)[里中](?:筛[选出])?/, with: "这批")
+        }
         let change = /(?:please )?(?:set|change|switch) (?:the )?(?:target|origin)(?: device)?(?: filter)? to\s+|请?(?:把|将)?(?:目标|发起)(?:设备|端)?(?:改为|改成|换成)\s*/
         if !parsed.ambiguous, parsed.label == nil, let prefix = raw.prefixMatch(of: change) {
             let origin = prefix.output.contains("origin") || prefix.output.contains("发起")
