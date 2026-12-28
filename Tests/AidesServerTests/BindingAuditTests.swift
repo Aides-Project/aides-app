@@ -7,7 +7,7 @@ struct BindingAuditTests {
     private func prepare(_ f: OperationFixture, _ question: String, siblings: Bool = false,
                          reversed: Bool = false, granting only: String? = nil,
                          identical: Bool = false, manual: Bool = false, picked: Bool = false,
-                         secondGuide: Bool = false, titles: Bool = false, sharedName: Bool = false,
+                         secondGuide: Bool = false, titles: Bool = false, sharedName: Bool = false, selectors: Bool = false,
                          guideRule: String = "Read details.md first.",
                          appendix: String = "Reference K-51. Respect the user's limit.") async throws -> (TurnSession, ClaimedReply) {
         let chat = ContinuityConversation(fixture: f)
@@ -23,7 +23,10 @@ struct BindingAuditTests {
              "skills":[{"id":"desk-audit","name":"Batch guide","description":"Check the sample.","entry":"skills/desk-audit/SKILL.md"}\(extra)]}
             """
             let fields = titles ? #","properties":{"title":{"type":"string"}}"# : ""
-            let query = titles ? #","filter":{"type":"object"},"where":{"type":"array","items":{"type":"object"}}"# : ""
+            var query = titles ? #","filter":{"type":"object"},"where":{"type":"array","items":{"type":"object"}}"# : ""
+            if selectors {
+                query += #","ids":{"type":"array","items":{"type":"string"}},"sort":{"type":"string"},"descending":{"type":"boolean"}"#
+            }
             let collections = keys.map { #"{"id":"\#($0)","schema":{"type":"object"\#(fields)}}"# }
             let ops = keys.map { key in
                 """
@@ -742,5 +745,57 @@ extension BindingAuditTests {
         if case .request = stage {
             #expect(expected && turn.offers.contains { $0.op == "read_operation" })
         } else { #expect(!expected) }
+    }
+}
+
+extension BindingAuditTests {
+    @Test(arguments: [
+        ("在 Cedar desk 里只查编号 record-loans-3，不要读别的。", false),
+        ("在 Cedar desk 里查一下编号 record-loans-3。", false),
+        ("Check record ID record-loans-3 in Cedar desk.", false),
+        ("Show the first two records in Cedar desk by descending ID.", true),
+        ("Check Cedar desk. Sort by descending ID and show the first two records.", true)
+    ])
+    func constrainedRecordRead(_ question: String, _ descending: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, claim) = try await prepare(f, question, selectors: true)
+        let store = f.service.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        var turn = seed
+        _ = try turn.prepareLookup(model: f.model)
+        let list = try #require(turn.offers.first { $0.op == "read_operation" })
+        func read(_ args: String) -> String {
+            #"{"requests":[{"op":"read_operation","handle":"\#(list.handle)","input":{"limit":2\#(args)}}]}"#
+        }
+        let right = descending ? #","sort":"id","descending":true"# : #","ids":["record-loans-3"]"#
+        let wrong = descending ? [#","sort":"id""#, #","sort":"id","descending":false"#] :
+            [#","ids":["record-loans-1"]"#, #","ids":["record-loans-3","record-loans-4"]"#]
+        for args in [""] + wrong {
+            var check = turn
+            await #expect(throws: LookupFailure.self) { try await check.evaluate(read(args), latest: latest) }
+        }
+        try #require((await latest()).agentReceipts(claim.run.id).isEmpty)
+        _ = try await turn.evaluate(read(right), latest: latest)
+        let evidence = try turn.evidence()
+        var recovered = seed
+        try await recovered.restore(evidence, latest: latest)
+        for var result in [turn, recovered] {
+            let visible = try result.plan(.reply, model: f.model).input.reviewableText()
+            #expect(!visible.contains("record-loans-1"))
+            if descending {
+                let a = try #require(visible.range(of: "record-loans-5"))
+                let b = try #require(visible.range(of: "record-loans-4"))
+                #expect(a.lowerBound < b.lowerBound)
+            } else {
+                #expect(visible.components(separatedBy: "record-loans-3").count >= 3)
+                #expect(!visible.contains("record-loans-4"))
+            }
+        }
+        let fitted = try turn.plan(.reply, model: f.model)
+        try await f.sendFollowUp(to: claim, mode: .steer, "Check record ID record-loans-1 in Cedar desk.")
+        let update = try turn.syncSteering(in: await latest())
+        #expect(throws: ApprovalExpired.self) { try fitted.fittedReads?.validate(update) }
+        #expect((await latest()).agentReceipts(claim.run.id).count == 1)
     }
 }
