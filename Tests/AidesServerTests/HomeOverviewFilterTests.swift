@@ -73,6 +73,28 @@ struct HomeOverviewFilterTests {
         #expect(byID.tasks?.map(\.chatID) == [mine])
     }
 
+    @Test func identicalTargetsCannotProveThatTheInitiatingDevicesMatch() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await f.service.store.update { state in
+            var board = state.devices ?? DeviceBoard()
+            board.host = f.owner
+            board.aliases = [DeviceAlias(f.owner, value: "Tower"), DeviceAlias(f.peer, value: "Tablet")]
+            state.devices = board
+            state.revise()
+        }
+        let a = try await submit("Draw", in: f, by: f.owner, target: f.peer)
+        let b = try await submit("Print", in: f, by: f.peer, target: f.peer)
+        let id = UUID()
+        let first = try await ask("Which queued tasks are targeted at Tablet?", on: f.service, as: f.owner, conversation: id)
+        #expect(Set(first.tasks?.map(\.chatID) ?? []) == [a, b])
+        let next = try await ask("Which tasks did I launch on Tablet that are still queued?", on: f.service, as: f.owner, conversation: id)
+        #expect(next.tasks?.map(\.chatID) == [b])
+        let local = try await ask("How many tasks did I start on this computer that are still in the queue?",
+                                  on: f.service, as: f.owner, conversation: id)
+        #expect(local.tasks?.map(\.chatID) == [a])
+    }
+
     @Test func verifiedCalendarLinkHasBothInstantsAndElapsedTimeOnlyForItsAudience() async throws {
         let f = try await HomeLinksTests.Fixture(localOnly: true)
         defer { f.approval.base.cleanup() }

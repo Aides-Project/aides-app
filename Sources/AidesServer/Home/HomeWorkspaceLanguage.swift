@@ -102,12 +102,39 @@ struct HomeWorkspaceLanguage {
 
     var priorReplyGroup: Bool {
         refersToList || mentions("这组", "那组", "整组", "其中", "这份", "刚才列", "前面列", "这一批",
-                                 "in the list", "on the list", "of the list", "the whole set", "the entire group", "previous list")
+                                 "列表里", "清单里", "那一组", "这一批", "前面列", "这份", "每一条", "每一项",
+                                 "the list", "the group", "the set", "the whole set", "the entire group", "previous list",
+                                 "this group", "that group", "those entries", "this set", "that set", "the entire list")
+    }
+
+    /// "Only the exceptions" can continue a verified coverage check.
+    /// Arbitrary exceptions (e.g. a programming question) cannot do so.
+    var exceptionsOnly: Bool {
+        guard mentions("例外", "还没有的", "缺少的", "exception", "missing ones", "without one") else { return false }
+        let rest = text.replacingOccurrences(
+            of: #"(?:例外项?|还没有的|缺少的|请|只|要|需|给我|列出|列|看|把|来|那些|这次|的|就好|即可|[，。！？、])"#,
+            with: "", options: .regularExpression)
+        let allowed: Set<String> = ["please", "just", "the", "exceptions", "exception", "which", "ones", "are",
+                                    "any", "show", "me", "only", "list", "missing", "those", "without", "one"]
+        return rest.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).allSatisfy { allowed.contains(String($0)) }
+    }
+
+    var waitingForUser: Bool {
+        mentions("等我", "等用户", "等待我", "等待用户", "waiting for me", "waiting on me",
+                 "waiting for my", "awaiting my", "waiting for the user", "waiting for your input")
+    }
+
+    var waitingForReply: Bool {
+        !waitingForUser && (mentions("等", "未", "没", "等待", "await", "waiting", "pending", "missing", "without") &&
+            mentions("回复", "答复", "回应", "回答", "reply", "replies", "response", "answer", "respond"))
     }
 
     var checksReplies: Bool {
-        guard mentions("回复", "答复", "回应", "replied", "reply", "replies", "response", "answered") else { return false }
-        return priorReplyGroup || !words.isDisjoint(with: ["all", "every", "each", "exceptions", "missing", "without", "unanswered"]) ||
+        if exceptionsOnly { return true }
+        guard !waitingForUser, mentions("回复", "答复", "回应", "回答", "replied", "reply", "replies", "response",
+                                       "answer", "respond") else { return false }
+        return priorReplyGroup || waitingForReply ||
+            !words.isDisjoint(with: ["all", "every", "each", "exceptions", "missing", "without", "unanswered"]) ||
             mentions("每个", "全部", "都", "一组", "例外", "还没", "哪些没", "未生成", "哪些未",
                      "which ones", "no reply", "no response", "no replies")
     }
@@ -121,6 +148,8 @@ struct HomeWorkspaceLanguage {
         for pattern in [
             #"\b(?:(?:receive[ds]?|get|got|have|has|generated?|produced?|missing|without)\s+)?(?:a |an |their |no )?(?:repl(?:y|ies)|responses?|answered)\b"#,
             #"\b(?:list|show|find|name)\s+(?:any |the )?exceptions?\b"#,
+            #"\b(?:still )?(?:waiting for|awaiting|pending)\s+(?:the |an? )?(?:assistant['’]?s?)?\b"#,
+            #"(?:还在|正在|在)?(?:等待|等)(?:助手|你)"#,
             #"(?:还没|没有|尚未|是否|已|已经|有|未|都|还|生成|了)*(?:回复|答复|回应)"#,
             #"(?:列出|找出|有)?例外"#
         ] {

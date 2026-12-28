@@ -230,7 +230,8 @@ struct HomeOverviewQuery {
         if !initialPage && (progress || attention) && text.split(whereSeparator: { !$0.isLetter }).contains("first") {
             wantsPriority = true
         }
-        if inclusive || !statuses.isEmpty || (intent.genericList && !attention) { focus = .progress }
+        if replyCheck && language.workspace { focus = .progress }
+        else if inclusive || !statuses.isEmpty || (intent.genericList && !attention) { focus = .progress }
         else if compare && !exact && !language.workspace { focus = .detail; return }
         else if attention || wantsPriority { focus = .review }
         else if progress || exact { focus = .progress }
@@ -430,6 +431,9 @@ extension ServerState {
         var addedFilter: Int?
         var statusFilter: Int?
         let saved = homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }?.overviewCursor
+        if intent.language.exceptionsOnly && saved?.exceptions != true {
+            return .init(.choose)
+        }
         let explicitRole = query.deviceRole == .execution || query.deviceRole == .target
         let useOrigin = !explicitRole && (intent.amendsOrigin || referringToHomeOrigin(intent, query: query))
         if useOrigin && query.focus != .more && query.focus != .change && !query.retryAdvice && query.positions.isEmpty && query.absolutePosition == nil {

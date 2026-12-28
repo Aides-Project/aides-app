@@ -10,7 +10,12 @@ struct HomeListIntent {
 
     init(_ question: String) {
         let parsed = HomeWorkspaceLanguage.subject(question)
-        let raw = parsed.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        var raw = parsed.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        // The responder is not the task's originating device. Keep a
+        // separate device qualifier if the sentence contains both.
+        if parsed.label == nil && HomeWorkspaceLanguage(raw).checksReplies {
+            raw = raw.replacingOccurrences(of: #"\bfrom (?:the |an? )?assistant\b"#, with: "", options: .regularExpression)
+        }
         endsInQuestion = parsed.body.trimmingCharacters(in: .whitespacesAndNewlines).last.map { "？?".contains($0) } ?? false
         let inventory = parsed.label == nil ? HomeWorkspaceLanguage(raw).outputInventory : nil
         language = HomeWorkspaceLanguage(parsed.label == nil ? HomeWorkspaceLanguage.selection(inventory ?? raw) : raw)

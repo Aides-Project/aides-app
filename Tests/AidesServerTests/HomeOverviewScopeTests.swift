@@ -172,6 +172,31 @@ struct HomeOverviewScopeTests {
         }
     }
 
+    @Test func exceptionsRequireAnAuthorizedCoverageCheckAndAStableList() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chats = try await queue(10, in: f)
+        let id = UUID()
+        var state = await f.service.store.snapshot()
+        let initial = try plan("List all tasks", in: state, by: f.owner, id: id)
+        try initial.save(initial.answer(interpretation: nil).text, in: &state, now: .now)
+        let missing = try plan("Only the exceptions", in: state, by: f.owner, id: id)
+        #expect(missing.tasks.isEmpty && !missing.supportsGeneration)
+        let assistant = try plan("Which are still waiting for an assistant response?", in: state, by: f.owner, id: id)
+        #expect(assistant.page.totalMatches == 10 && assistant.page.replyCount == 0)
+        try assistant.save(assistant.answer(interpretation: nil).text, in: &state, now: .now)
+        for text in ["只列例外。", "Show me only the exceptions."] {
+            let answer = try plan(text, in: state, by: f.owner, id: id)
+            #expect(answer.page.totalMatches == 10 && answer.page.replyCount == 0 && !answer.supportsGeneration)
+        }
+        let mine = HomeOverviewQuery("Which tasks are waiting for my reply?")
+        #expect(!mine.replyCheck && mine.focus == .review)
+        try state.editMemory(.init(state.contextRevision ?? 0, .automatic(.chat(chats[0]), false)), device: f.peer)
+        state.reconcileHome(now: .now, force: true)
+        let changed = try plan("Only the exceptions", in: state, by: f.owner, id: id)
+        #expect(changed.tasks.isEmpty && !changed.supportsGeneration && changed.page.issue == .changed)
+    }
+
     @Test func hiddenMatchChangesInvalidateTheCountAndEarlierOrdinals() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
