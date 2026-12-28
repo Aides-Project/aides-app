@@ -970,29 +970,20 @@ struct ComponentRuleEditor: View {
     }
 
     private func save() {
-        guard canSave else { return }
+        guard canSave, let timing = draftClock.ruleFields(trigger: trigger, recordTime: time,
+                                                          schedule: scheduleDraft, weekday: weekday) else { return }
         let pin = approvedScope
         let notification = trigger == "record"
         var body: ComponentClient.Payload = ["binding": .string(bindingID), "name": .string(name.trimmed),
-            "trigger": .string(trigger), "operation": .string(operation), "input": input, "budget": .number(Double(budget)),
-            "timeZone": .string(draftClock.zone.identifier)]
+            "trigger": .string(trigger), "operation": .string(operation), "input": input, "budget": .number(Double(budget))]
+        body.merge(timing) { _, value in value }
         body["workspaceID"] = client.catalog?["workspaceID"]
         if let host = workspace.files.board.host { body["expectedHost"] = .string(host.uuidString) }
-        if trigger == "schedule" {
-            guard scheduleDraft.ready, let zone = scheduleDraft.zoneID else { return }
-            body["timeZone"] = .string(zone)
-            body["schedule"] = .string(scheduleDraft.hhmm)
-            if let revision = scheduleDraft.sourceRevision {
-                body["scheduleZoneRevision"] = .number(Double(revision))
-            }
-            if weekday > 0 { body["weekday"] = .number(Double(weekday)) }
-        }
         if refresh { body["network"] = .bool(network) }
         else if trigger == "record" {
             guard let target = receivingDevice else { return }
             body["input"] = .object([:])
             body["notice"] = .string(notice)
-            body["time"] = .string(draftClock.wallTime(time))
             body["target"] = .string(target.uuidString)
             body["preview"] = .bool(showPreview)
         } else if !model.isEmpty { body["model"] = .string(model) }
