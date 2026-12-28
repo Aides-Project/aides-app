@@ -93,7 +93,8 @@ extension AgentScaleTests {
                 if i == 0 {
                     await #expect(throws: LookupFailure.self) { try await turn.evaluate(shifted, latest: latest) }
                 } else {
-                    let changed = proposal.replacingOccurrences(of: #""limit":1"#, with: #""limit":2"#)
+                    let overspend = available == nil ? 2 : 3
+                    let changed = proposal.replacingOccurrences(of: #""limit":1"#, with: #""limit":\#(overspend)"#)
                     await #expect(throws: LookupFailure.self) { try await turn.evaluate(changed, latest: latest) }
                 }
             }
