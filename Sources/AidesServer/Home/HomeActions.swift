@@ -138,19 +138,23 @@ extension AidesService {
         return try await homeSnapshot(device, now: now)
     }
 
-    func homeClaim(_ action: HomeAgentAction, device: UUID, now: Date = .now) async throws -> HomeAgentClaim {
+    func homeClaim(_ action: HomeAgentAction, device: UUID, now instant: Date? = nil) async throws -> HomeAgentClaim {
         guard action.action == .claim else { throw Abort(.badRequest) }
         let before = await store.snapshot()
+        let now = instant ?? .now
         let settings = try before.homeLedger(action, device: device)
         let target = try before.homeSource(action, device: device, now: now)
         guard settings.eligible(target, for: device, now: now) else { return .init(granted: false) }
         return try await store.update { state in
             var ledger = try state.homeLedger(action, device: device)
-            let source = try state.homeSource(action, device: device, now: now)
-            guard ledger.eligible(source, for: device, now: now) else { return .init(granted: false) }
+            // The host can sleep or queue behind another transaction between
+            // preflight and admission. Sample the clock at the actual grant.
+            let source = try state.homeSource(action, device: device, now: instant ?? .now)
+            let admitted = instant ?? Date.now
+            guard ledger.eligible(source, for: device, now: admitted) else { return .init(granted: false) }
             ledger.entries[source.version]?.deliveredTo = device
             ledger.entries[source.version]?.delivery = .claimed
-            ledger.claims.append(now)
+            ledger.claims.append(admitted)
             state.homeAgent = ledger
             state.revise()
             return .init(granted: true)

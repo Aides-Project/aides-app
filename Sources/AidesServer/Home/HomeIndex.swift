@@ -26,13 +26,37 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         var taskAccess: [String: String]?
     }
 
+    /// The workspace's ISO-8601 date format omits fractional seconds. Losing a
+    /// fraction on restart would reopen both rolling windows early. Keep native
+    /// reference seconds for this private field and accept existing date arrays.
+    @propertyWrapper
+    struct ClaimTimes: Codable, Equatable, Sendable {
+        var wrappedValue: [Date]
+
+        init(wrappedValue: [Date]) { self.wrappedValue = wrappedValue }
+
+        init(from decoder: Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            if let times = try? value.decode([TimeInterval].self) {
+                wrappedValue = times.map { Date(timeIntervalSinceReferenceDate: $0) }
+            } else {
+                wrappedValue = try value.decode([Date].self)
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var value = encoder.singleValueContainer()
+            try value.encode(wrappedValue.map(\.timeIntervalSinceReferenceDate))
+        }
+    }
+
     let workspace: UUID
     var settings = HomeAgentSettings()
     var devices: Set<UUID> = []
     // The version includes workspace, source, instance and visibility epoch.
     var entries: [String: Entry] = [:]
     var following: [String: Date] = [:]
-    var claims: [Date] = []
+    @ClaimTimes var claims: [Date] = []
     var conversations: [Conversation] = []
     var nextCheck: Date?
 
@@ -50,6 +74,16 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         return entry?.dismissed != true && (entry?.snoozedUntil ?? .distantPast) <= now
     }
 
+    /// A new claim must clear both limits. The earlier boundary alone
+    /// cannot make an item eligible, even if a device has just reconnected.
+    var nextDelivery: Date? {
+        let recent = claims.sorted().suffix(3)
+        guard let latest = recent.last else { return nil }
+        let spacing = latest.addingTimeInterval(1800)
+        guard recent.count == 3, let oldest = recent.first else { return spacing }
+        return max(spacing, oldest.addingTimeInterval(86_400))
+    }
+
     // Ordinary approvals retain their existing notification policy. Only a
     // newly advanced, linked deadline can justify an additional interruption.
     func eligible(_ item: HomeCandidate, for device: UUID, now: Date) -> Bool {
@@ -58,8 +92,7 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
               date > now, date.timeIntervalSince(now) <= 3600,
               (item.expiresAt ?? .distantFuture) > now,
               let entry = entries[item.version], !entry.read, entry.delivery == nil else { return false }
-        return !claims.contains { now.timeIntervalSince($0) < 1800 } &&
-            claims.filter { now.timeIntervalSince($0) < 86400 }.count < 3
+        return (nextDelivery ?? .distantPast) <= now
     }
 }
 
@@ -144,8 +177,7 @@ extension ServerState {
                         consider(event)
                         consider(event.addingTimeInterval(-3600))
                         if entry.delivery == nil && !ledger.devices.isEmpty {
-                            consider(ledger.claims.last?.addingTimeInterval(1800))
-                            if ledger.claims.count >= 3 { consider(ledger.claims.first?.addingTimeInterval(86400)) }
+                            consider(ledger.nextDelivery)
                         }
                     }
                 }
