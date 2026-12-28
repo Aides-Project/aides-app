@@ -766,7 +766,7 @@ struct WorkspaceView: View {
     }
 
     private var homeUnread: Int {
-        workspace.home.snapshot?.items.filter { !$0.isRead }.count ?? 0
+        workspace.home.snapshot?.inboxUnreadCount ?? 0
     }
 
     private var homeSidebar: HomeAgentSidebar? {
@@ -969,7 +969,7 @@ struct WorkspaceView: View {
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-            .accessibilityValue(homeUnread > 0 ? L10n.text("Unread") : "")
+            .accessibilityValue(homeUnread > 0 ? L10n.text("\(homeUnread) unread") : "")
             .accessibilityAddTraits(navigation.location == .home ? .isSelected : [])
             .accessibilityIdentifier("workspace-home")
 

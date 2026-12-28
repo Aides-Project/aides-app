@@ -383,8 +383,9 @@ struct HomeAgentPage: View {
             if !snapshot.conversations.isEmpty {
                 DesktopSectionHeader(L10n.text("Home conversations"))
             }
-            Button(L10n.text("New local conversation")) { reading.overview() }
+            Button(L10n.text("New Home conversation")) { reading.overview() }
                 .desktopLink()
+                .accessibilityIdentifier("home-agent-new-conversation")
             ForEach(snapshot.conversations) { conversation in
                 HStack {
                     Button {
@@ -554,7 +555,7 @@ struct HomeAgentPage: View {
         if !snapshot.modelAvailable {
             return shortWindow ? L10n.text("Ask about task progress…") : L10n.text("Ask about task progress or pending approvals…")
         }
-        return shortWindow ? L10n.text("Ask locally…") : L10n.text("Ask about this workspace…")
+        return L10n.text("Ask about this workspace…")
     }
 
     @ViewBuilder private func sendControl(_ destination: HomeAgentReading.Target, allowed: Bool) -> some View {
@@ -563,8 +564,8 @@ struct HomeAgentPage: View {
             Image(systemName: "paperplane.fill").desktopUIFont(.title3, weight: .semibold)
         }
         .buttonStyle(ChatSendButtonStyle())
-        .accessibilityLabel(L10n.text("Ask locally"))
-        .help(L10n.text("Ask locally"))
+        .accessibilityLabel(L10n.text("Ask Home Agent"))
+        .help(L10n.text("Ask Home Agent"))
         .accessibilityIdentifier("home-agent-send")
         .keyboardShortcut(.return, modifiers: .command)
         .disabled(!allowed)
