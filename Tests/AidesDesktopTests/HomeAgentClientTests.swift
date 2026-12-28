@@ -24,6 +24,7 @@ private final class HomePeer {
     var onClaim: (() -> Void)?
     var onPost: (() -> Void)?
     var delayed: CheckedContinuation<HomeAgentSnapshot, Never>?
+    var delayedAnswer: CheckedContinuation<HomeAgentSnapshot, Never>?
     var hold = false
     var actions = [HomeAgentAction.Action]()
     var requests = [HomeAgentAction]()
@@ -46,6 +47,9 @@ private final class HomePeer {
         }, action: { request in
             self.actions.append(request.action)
             self.requests.append(request)
+            if request.action == .ask {
+                return await withCheckedContinuation { self.delayedAnswer = $0 }
+            }
             if let settings = request.settings { self.state.settings = settings }
             if request.action == .open { self.state.items[0].isRead = true }
             self.advance()
@@ -655,5 +659,101 @@ extension HomeAgentClientTests {
         await home.resumeSelection()
         #expect(home.pendingSelection == nil && peer.actions == [.delivered])
         #expect(home.snapshot?.items.first?.isRead == false && peer.prompts == 0)
+    }
+}
+
+extension HomeAgentClientTests {
+    /// Commit the turn but withhold the HTTP result while the paired
+    /// subscription advances. A follow-up deliberately repeats an old question.
+    private func delayedQuestion(_ home: HomeAgentClient, _ peer: HomePeer, followUp: Bool = false)
+        async throws -> Task<HomeAgentSnapshot, Error> {
+        peer.state.settings.notifications = false
+        let item = followUp ? peer.state.items.first : nil
+        let question = "What changed?"
+        var thread = HomeAgentConversation()
+        thread.itemID = item?.id
+        thread.itemVersion = item?.version
+        if followUp {
+            thread.turns.append(.init(question: question, answer: "Previous answer"))
+            peer.state.conversations = [thread]
+        }
+        peer.attach(home)
+        try await waitFor { home.snapshot == peer.state }
+        var ask = HomeAgentAction(workspaceID: peer.state.workspaceID, action: .ask, item: item)
+        ask.conversationID = thread.id
+        ask.question = question
+        let pending = Task { try await home.perform(ask) }
+        try await waitFor { peer.delayedAnswer != nil }
+        thread.turns.append(.init(question: question, answer: "Saved answer"))
+        peer.state.conversations = [thread]
+        peer.advance()
+        return pending
+    }
+
+    @Test(arguments: [false, true])
+    func savedQuestionUsesTheNewerVerifiedProjectionWithoutAnotherRead(followUp: Bool) async throws {
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
+        defer { home.disconnect() }
+        let pending = try await delayedQuestion(home, peer, followUp: followUp)
+        let response = peer.state
+        peer.state.items[0].isRead = true
+        peer.advance()
+        home.observe(peer.state.revision)
+        try await waitFor { home.snapshot == peer.state }
+        peer.delayedAnswer?.resume(returning: response)
+        let result = try await pending.value
+        #expect(result == peer.state && home.snapshot == peer.state)
+        #expect(result.conversations.first?.turns.last?.answer == "Saved answer")
+        #expect(peer.actions == [.ask] && peer.reads == 2)
+    }
+
+    @Test func delayedQuestionSharesTheSubscriptionReaderDuringARevisionBurst() async throws {
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
+        defer { home.disconnect() }
+        let pending = try await delayedQuestion(home, peer)
+        let response = peer.state
+        peer.advance()
+        let inFlight = peer.state
+        peer.hold = true
+        home.observe(inFlight.revision)
+        try await waitFor { peer.delayed != nil }
+        for _ in 0..<100 {
+            peer.advance()
+            home.observe(peer.state.revision)
+        }
+        peer.hold = false
+        peer.delayedAnswer?.resume(returning: response)
+        await Task.yield()
+        #expect(home.isRechecking && home.snapshot?.conversations.isEmpty == true)
+        peer.delayed?.resume(returning: inFlight)
+        let result = try await pending.value
+        #expect(result == peer.state && !home.isRechecking)
+        #expect(peer.actions == [.ask] && peer.reads == 3)
+    }
+
+    @Test(arguments: ["delete", "revoked", "archive", "samePriorQuestion", "anotherQuestion", "wrongSource"])
+    func delayedQuestionCannotRevealOrAcknowledgeAMissingTurn(change: String) async throws {
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
+        defer { home.disconnect() }
+        let pending = try await delayedQuestion(home, peer, followUp: true)
+        let response = peer.state
+        switch change {
+        case "delete": peer.state.conversations = []
+        case "revoked": peer.state.items = []
+        case "archive": peer.state.conversations[0].archived = true
+        case "samePriorQuestion": peer.state.conversations[0].turns.removeLast()
+        case "anotherQuestion": peer.state.conversations[0].turns[1] = .init(question: "Different?", answer: "Other")
+        default:
+            peer.state.conversations[0].itemID = nil
+            peer.state.conversations[0].itemVersion = nil
+        }
+        peer.advance()
+        home.observe(peer.state.revision)
+        try await waitFor { home.snapshot?.revision == peer.state.revision && !home.isRechecking }
+        let verified = home.snapshot
+        peer.delayedAnswer?.resume(returning: response)
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        #expect(home.snapshot == verified && peer.actions == [.ask] && peer.reads == 2)
+        if change == "revoked" || change == "delete" { #expect(home.snapshot?.conversations.isEmpty == true) }
     }
 }
