@@ -241,12 +241,14 @@ struct HomeSearchRestrictions: Codable, Equatable, Sendable {
     let recent: Bool
     let role: HomeOverviewQuery.DeviceRole?
     let device: UUID?
+    let assignedTarget: UUID?
 
     init(query: HomeOverviewQuery, selected: UUID?) {
         states = query.statuses.sorted { $0.rawValue < $1.rawValue }
         recent = query.recent
         role = query.deviceRole
         device = selected
+        assignedTarget = query.assignedTarget
     }
 }
 

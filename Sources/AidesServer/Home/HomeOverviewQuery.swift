@@ -36,6 +36,7 @@ struct HomeOverviewQuery {
     var deviceRole: DeviceRole?
     var participant: Participant?
     var conflictingDeviceRoles = false
+    var assignedTarget: UUID?
 
     init(_ question: String, initial: Bool = false, parsed: HomeListIntent? = nil) {
         let intent = parsed ?? HomeListIntent(question)
@@ -80,14 +81,14 @@ struct HomeOverviewQuery {
             focus = .general
             return
         }
-        // The current selector represents exactly one device role. Do
-        // not drop a second qualifier, even on an exact title or a bound
-        // approval. A target assignment does not prove actual execution.
+        // A verified assignment has already been separated from the origin.
+        // Reject unbound additional roles. Assignment cannot prove execution.
         let allSources = language.allDevices || has("from this workspace", "from the workspace", "from my workspace", "从这个工作区")
         let origin = !allSources && (has("from ") || intent.originVerb || intent.sourceArgument != nil)
         let target = has("目标设备", "指定设备", "target device", "targeting", "targeted at", "send to ", "sent to ", "assigned to run on") ||
             (has("指定") && has("执行", "运行"))
         let execution = has("executed by", "running on ", "run on ", "executed on ", "assigned to ", "上执行", "上运行", "负责执行")
+        assignedTarget = intent.assignedTarget
         if origin && (target || execution) {
             conflictingDeviceRoles = true
             focus = .choose
@@ -208,7 +209,8 @@ struct HomeOverviewQuery {
         else if here { deviceRole = .origin }
         if here && host { focus = .choose; return }
         if deviceRole != nil {
-            if here { participant = .caller }
+            if assignedTarget != nil, let name = intent.originClause.name { participant = .named(name) }
+            else if here { participant = .caller }
             else if host { participant = .host }
             else if deviceRole == .origin, let argument = intent.sourceArgument, exact {
                 participant = .named(argument)
@@ -419,6 +421,7 @@ struct HomeOverviewQuery {
     func accepts(_ request: ContextRequest?, selected: UUID?) -> Bool {
         guard let deviceRole else { return true }
         guard let selected, let request else { return false }
+        if let assignedTarget, request.deviceTurn?.target != assignedTarget { return false }
         switch deviceRole {
         case .origin: return request.deviceID == selected
         case .target: return request.deviceTurn?.target == selected
@@ -523,7 +526,8 @@ extension ServerState {
             return row
         }
         if turn.operation == .explanation { return .init(.general) }
-        if query.conflictingDeviceRoles { return .init(.choose) }
+        if intent.originClause.blocked || query.conflictingDeviceRoles ||
+            (intent.assignedTarget != nil && query.deviceRole != .origin) { return .init(.choose) }
         let bound = conversation.itemVersion
         if let bound {
             guard let source = items.first(where: { $0.version == bound }), !intent.subject.ambiguous else { return .init(.choose) }

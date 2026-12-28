@@ -12,12 +12,16 @@ struct HomeListIntent {
 
     let originClause: HomeOriginClause
 
-    init(_ question: String, aliases: [String] = []) {
+    let assignedTarget: UUID?
+
+    init(_ question: String, devices: [(id: UUID, name: String)] = []) {
         let parsed = HomeWorkspaceLanguage.subject(HomeReplyHistory.afterTopicBoundary(question) ?? question)
         subject = parsed
         var raw = parsed.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         if !parsed.ambiguous { raw = Self.scopedBody(raw) }
-        originClause = HomeOriginClause(raw, aliases: aliases)
+        let joint = !devices.isEmpty && parsed.label != nil ? HomeOriginClause.joint(raw, devices: devices) : nil
+        originClause = joint?.0 ?? HomeOriginClause(raw, aliases: devices.map(\.name))
+        assignedTarget = joint?.1
         raw = originClause.predicate
         // The responder is not the task's originating device. Keep a
         // separate device qualifier if the sentence contains both.
@@ -346,7 +350,7 @@ extension ServerState {
 
     func narrowingHomeSearch(_ prior: HomeOverviewQuery, by text: String, device: UUID,
                              answer: HomeOverviewQuery.Participant? = nil, parsed: HomeTurnIntent? = nil) -> HomeOverviewQuery? {
-        guard prior.focus == .progress, prior.deviceRole == nil || prior.deviceRole == .origin else { return nil }
+        guard prior.focus == .progress, prior.assignedTarget == nil, prior.deviceRole == nil || prior.deviceRole == .origin else { return nil }
         let turn = parsed ?? homeTurn(text, initial: false)
         var source = turn.query
         let intent = turn.request
@@ -449,6 +453,8 @@ extension ServerState {
             guard base.deviceRole == .origin, !base.exact else { return nil }
             base.statuses = [replacement]
         }
+        guard base.assignedTarget == restrictions.assignedTarget else { return nil }
+        if let assigned = base.assignedTarget, (try? requirePairedDevice(assigned)) == nil { return nil }
         let states = Set(restrictions.states)
         guard base.statuses.isEmpty || !states.isEmpty && states.isSubset(of: base.statuses),
               !base.recent || restrictions.recent, base.deviceRole == restrictions.role else { return nil }

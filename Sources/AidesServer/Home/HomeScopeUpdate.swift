@@ -42,8 +42,8 @@ struct HomeTurnIntent {
     let operation: Operation
     let writing: HomeWriting
 
-    init(_ text: String, initial: Bool, aliases: [String] = []) {
-        let intent = HomeListIntent(text, aliases: aliases)
+    init(_ text: String, initial: Bool, devices: [(id: UUID, name: String)] = []) {
+        let intent = HomeListIntent(text, devices: devices)
         request = intent
         let selection = HomeOverviewQuery(text, initial: initial, parsed: intent)
         query = selection

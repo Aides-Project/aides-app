@@ -80,15 +80,43 @@ struct HomeOriginClause {
     }
 }
 
+extension HomeOriginClause {
+    /// Parse an explicit assignment independently of the sender. Only
+    /// remove the target phrase if both complete aliases are present, and
+    /// every other qualifier is still accounted for by the original query.
+    static func joint(_ text: String, devices: [(id: UUID, name: String)]) -> (Self, UUID)? {
+        let markers = text.matches(of: /\b(?:targeted at|assigned to run on|targeting|target device(?: is| was)?)\s+|(?:目标设备|指定设备)\s*(?:为|是)?\s*/)
+        guard markers.count == 1, let marker = markers.first else { return nil }
+        let tail = text[marker.range.upperBound...]
+        let hits = devices.filter { device in
+            let name = device.name.lowercased()
+            guard !name.isEmpty, tail.hasPrefix(name) else { return false }
+            let rest = tail.dropFirst(name.count).trimmingCharacters(in: .whitespaces)
+            return rest.isEmpty || rest.contains(/^(?:[,;，、；的]|(?:from|submitted|started|created|launched)\b)/)
+        }
+        guard hits.count == 1, let target = hits.first else { return nil }
+        let end = tail.index(tail.startIndex, offsetBy: target.name.lowercased().count)
+        let remainder = text.replacingCharacters(in: marker.range.lowerBound..<end, with: " ")
+        let source = Self(remainder, aliases: devices.map(\.name))
+        guard let name = source.name, !source.blocked else { return nil }
+        let origins = devices.filter { HomeOverviewQuery.key($0.name) == name }
+        guard origins.count == 1, let sender = origins.first else { return nil }
+        let residual = remainder.replacingOccurrences(of: sender.name.lowercased(), with: " ")
+            .replacing(/^(?:check\s+|核对|查一下)/, with: " ")
+        guard HomeListIntent.containsOnlyPredicates(residual) else { return nil }
+        return (source, target.id)
+    }
+}
+
 extension ServerState {
     func homeTurn(_ text: String, initial: Bool) -> HomeTurnIntent {
         guard text.lowercased().contains(/\b(?:from|start(?:ed)?|launch(?:ed)?|submit(?:ted)?|initiate(?:d)?|created|sent|originating)\b|来自|发起|提交|发出|创建/) else {
             return HomeTurnIntent(text, initial: initial)
         }
-        let names = app.devices.compactMap { row -> String? in
-            guard (try? requirePairedDevice(row.id)) != nil else { return nil }
-            return homeOverviewDeviceName(row.id)
+        let paired = app.devices.compactMap { row -> (id: UUID, name: String)? in
+            guard (try? requirePairedDevice(row.id)) != nil, let name = homeOverviewDeviceName(row.id) else { return nil }
+            return (row.id, name)
         }
-        return HomeTurnIntent(text, initial: initial, aliases: names)
+        return HomeTurnIntent(text, initial: initial, devices: paired)
     }
 }

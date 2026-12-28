@@ -6,7 +6,7 @@ extension HomeTurnIntent {
     /// turn index is sufficient to replay it on restart. Never store a
     /// proposed alias as a grant or reuse the earlier list of results.
     func replacingOrigin(with device: HomeOverviewQuery.Participant) -> HomeOverviewQuery? {
-        guard operation != .receipt, writing == .none,
+        guard operation != .receipt, writing == .none, query.assignedTarget == nil,
               query.focus == .progress, query.deviceRole == .origin,
               case .named = query.participant, !request.earlierPopulation,
               !request.groupsByOrigin, !request.language.refersToList,
@@ -61,7 +61,7 @@ extension HomeListIntent {
         return Self.containsOnlyPredicates(rest) ? language.states.first : nil
     }
 
-    private static func containsOnlyPredicates(_ raw: String) -> Bool {
+    static func containsOnlyPredicates(_ raw: String) -> Bool {
         var text = raw
         if text.contains(where: { !$0.isASCII }) {
             for token in ["只查", "只看", "任务中", "哪几项", "提交", "发出"] + HomeOverviewQuery.chineseGrammar {

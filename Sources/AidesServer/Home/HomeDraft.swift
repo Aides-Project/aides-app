@@ -147,8 +147,8 @@ extension HomeReplyPlan {
         let query = requested.query
         let language = intent.language
         if query.conflictingDeviceRoles {
-            return chinese ? "当前一次只能核对一个设备条件。请在问题中只保留发起设备或目标设备。" :
-                "I can check one device filter at a time. Ask about just the originating device or just the assigned device."
+            return chinese ? "无法同时核实这两个设备条件。请注明任务名、发起设备和目标设备的完整名称。" :
+                "I can’t verify both filters. Include the task title and the full names of the originating device and the assigned device."
         }
         if conversation.itemVersion != nil && (intent.quoted || intent.subject.ambiguous) {
             return chinese ? "这段追问关联原事项，无法核实你点名的任务。请回到主页打开相应任务再问。" :

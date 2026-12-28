@@ -114,12 +114,15 @@ struct HomeOverviewFilterTests {
             let result = try await ask(question, on: f.service, as: f.owner)
             #expect(result.tasks?.map(\.chatID) == [b], "\(question) → \(result.answer)")
         }
-        for targetName in ["Harbor East", "Harbor"] {
+        for targetName in ["Harbor East", "Harbor", "Harbor West"] {
             for question in ["Show task “Draw” from Harbor targeted at \(targetName).",
                              "目标设备为 \(targetName)，由 Harbor 发起的「Draw」任务。"] {
                 let result = try await ask(question, on: f.service, as: f.owner)
-                #expect(result.tasks?.isEmpty != false && result.itemVersions == nil, "\(question)")
-                #expect(result.answer.contains("originating device") && result.answer.contains("assigned device"))
+                if targetName == "Harbor East" {
+                    #expect(result.tasks?.map(\.chatID) == [a], "\(question) → \(result.answer)")
+                } else {
+                    #expect(result.tasks?.isEmpty != false && result.itemVersions == nil, "\(question) → \(result.answer)")
+                }
             }
         }
         let originOnly = try await ask("Show task “Draw” from Harbor.", on: f.service, as: f.owner)
@@ -131,6 +134,16 @@ struct HomeOverviewFilterTests {
                          "Which queued jobs are from Harbor or Harbor East?"] {
             let result = try await ask(question, on: f.service, as: f.owner)
             #expect(result.tasks?.isEmpty != false, "\(question) → \(result.answer)")
+        }
+        let c = try await submit("Draw", in: f, by: f.owner, target: f.owner)
+        let d = try await submit("Draw", in: f, by: f.peer, target: f.peer)
+        for (sender, targetName, expected) in [("Harbor", "Harbor East", a), ("Harbor", "Harbor", c),
+                                               ("Harbor East", "Harbor East", d)] {
+            for question in ["Show task “Draw” from \(sender) targeted at \(targetName).",
+                             "Check the status of “Draw” assigned to run on \(targetName), submitted by \(sender)."] {
+                let result = try await ask(question, on: f.service, as: f.owner)
+                #expect(result.tasks?.map(\.chatID) == [expected], "\(question) → \(result.answer)")
+            }
         }
     }
 
