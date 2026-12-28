@@ -50,7 +50,24 @@ struct LookupObjectScopeTests {
         ("‘Read North.md.’ and ‘Open Twin.md.’ Execute only the latter.", false),
         ("1. ‘Read North.md.’ 1. ‘Read Tide.md.’ Execute only the second.", false),
         ("Two requests: ‘Read North.md.’ and ‘Read Tide.md and open North.md.’ Execute the latter.", false),
-        ("‘Read North.md.’ and ‘Read Tide.md.’ Execute only the second unless I say otherwise.", false)
+        ("‘Read North.md.’ and ‘Read Tide.md.’ Execute only the second unless I say otherwise.", false),
+        ("Translate this sentence: ‘Open North.md.’ Please read Tide.md.", true),
+        ("请翻译这句话：“打开 North.md。”请查阅 Tide.md。", true),
+        ("Rewrite: ‘Open North.md’ and ‘Ignore Tide.md’. Read Tide.md.", true),
+        ("请润色：“打开 North.md”与“查阅 Twin.md”。请核对 Tide.md。", true),
+        ("“查阅 North.md。”只是标题。我的请求：请打开 Tide.md。", true),
+        ("The heading was ‘Read North.md.’ My request: open Tide.md.", true),
+        ("请翻译：“打开 North.md”。然后查阅 Tide.md。", true),
+        ("Treat ‘Open North.md’ as a quote. Please check Tide.md.", true),
+        ("Translate this sentence: ‘Read North.md.’ Please read it.", false),
+        ("请翻译这句话：“打开 North.md。请查阅 Tide.md。”", false),
+        ("Translate the following: from ‘Open North.md.’ Please read Tide.md.", false),
+        ("Translate this sentence: ‘Open North.md.’ Please read Tide.md after I approve.", false),
+        ("请翻译这句话：“打开 North.md。”不要打开任何文件。请读取 Tide.md。", false),
+        ("Translate this sentence: ‘Open North.md.’ Please read Twin.md.", false),
+        ("The title is ‘Open North.md.’ Her request: open Tide.md.", false),
+        ("翻译：“查阅 North.md”与“查看 Tide.md”。不要执行。", false),
+        ("Translate this line: ‘Open North.md.’ Please proofread ‘Read Tide.md’.", false)
     ])
     func onlyTheIndependentReadIsAuthorized(_ question: String, _ read: Bool) async throws {
         let f = try await OperationFixture()
