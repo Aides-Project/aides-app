@@ -1,6 +1,8 @@
 #if DEBUG
 import AidesCore
+@testable import AidesExecution
 import Foundation
+import Synchronization
 import Testing
 @testable import AidesServer
 
@@ -57,6 +59,130 @@ struct HomeInferenceBenchmarkTests {
         try HomeInferenceBenchmark.write(Data("first".utf8), to: file)
         #expect(throws: (any Error).self) { try HomeInferenceBenchmark.write(Data("second".utf8), to: file) }
         #expect(try String(contentsOf: file, encoding: .utf8) == "first")
+    }
+
+    @Test func fixedLongModesRejectMissingWindowsAndAmbiguousInputs() throws {
+        let cases = try HomeInferenceBenchmark.cases(Data("""
+        {"id":"pair","evidence":["A","B"],"window":16384}
+        {"id":"pair","evidence":["A","B"],"window":32768}
+        {"id":"pair","mode":"queuedCorrection","evidence":["A","B"],"window":32768}
+        {"id":"pair","mode":"reply","question":"Why?","evidence":["A","B"],"window":32768}
+        """.utf8))
+        #expect(cases.map(\.policy) == ["fixed", "fixed", "queuedCorrection", "reply"])
+        #expect(cases.last?.includeReply != true)
+        for fields in [
+            #""window":65536"#,
+            #""window":8192,"includeReply":true"#,
+            #""window":8192,"mode":"reply""#,
+            #""window":16384,"mode":"queuedCorrection","question":"Why?""#,
+            #""window":32768,"mode":"reply","question":"Why?","requiredEvidence":[1]"#,
+            #""mode":"reply","question":"Why?""#,
+            #""mode":"queuedCorrection""#
+        ] {
+            let json = #"{"id":"pair","evidence":["A","B"],\#(fields)}"#
+            #expect(throws: StorageError.self) { try HomeInferenceBenchmark.cases(Data(json.utf8)) }
+        }
+    }
+
+    @Test func replyRecordingRequiresOnePrivateDirectory() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: root) }
+        let input = root.appending(path: "synthetic.jsonl")
+        let output = root.appending(path: "report.jsonl")
+        try Data().write(to: input)
+        try HomeInferenceBenchmark.requirePrivateDirectory(input: input, output: output)
+        #expect(throws: StorageError.self) {
+            try HomeInferenceBenchmark.requirePrivateDirectory(input: input, output: root.deletingLastPathComponent())
+        }
+        try fm.setAttributes([.posixPermissions: 0o750], ofItemAtPath: root.path)
+        #expect(throws: StorageError.self) {
+            try HomeInferenceBenchmark.requirePrivateDirectory(input: input, output: output)
+        }
+    }
+
+    @Test func longArmsCarryWholeSyntheticRecordsAndDoNotRelaxProductionLimits() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try StateStore(directory: root.appending(path: "state"), defaultState: ServerState.newWorkspace())
+        let cache = root.appending(path: "cache")
+        let folder = cache.appending(path: "fixture")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let config = Data(#"{"model_type":"fixture","quantization":{"bits":4}}"#.utf8)
+        try config.write(to: folder.appending(path: "config.json"))
+        try Data("test".utf8).write(to: folder.appending(path: ".aides-ready"))
+        let artifact = LocalModelArtifact(id: "fixture", modelName: "Test", repository: "offline", revision: "test",
+            architecture: "fixture", quantizationBits: 4, acceptsImages: false, contextLength: 32_768, memoryBytes: nil,
+            files: [.init("config.json", Int64(config.count), "test")])
+        let library = LocalModelLibrary(directory: cache, store: store, artifacts: ["fixture": artifact],
+            reviewer: ReviewerResidency(runtime: ReviewTestRuntime()), transfer: { _, _, _, _ in throw CancellationError() })
+        try await library.restoreProfiles()
+        let model = try #require(await store.snapshot().app.models.first { $0.model == "fixture" })
+        let requests = Mutex([ModelRequest]())
+        let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
+            exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, location, _ in
+                requests.withLock { $0.append(request) }
+                MLXCompetitionEvent.report?(.visible)
+                return ModelOutput(text: request.homePurpose == .conversation ? "Synthetic result" : "QUIET",
+                                   inputTokens: location.contextLength == 16_384 ? 9_000 : 17_000, outputTokens: 4)
+            })
+        let inference = HomeInference(library: library, client: client, allowsBackground: { true })
+        let first = String(repeating: "task notes ", count: 6_400) + "Last row"
+        let records = [first, "Other task"]
+        func run(_ fields: [String: Any], profile: ModelProfile) async throws -> HomeInferenceBenchmark.Observation {
+            var row = fields
+            row["id"] = "isolated"
+            if row["evidence"] == nil { row["evidence"] = records }
+            let data = try JSONSerialization.data(withJSONObject: row)
+            let sample = try #require(try HomeInferenceBenchmark.cases(data).first)
+            return try await HomeInferenceBenchmark.observe(sample, model: profile, revision: "test",
+                                                             inference: inference, peakMLXBytes: { 0 })
+        }
+        let observation = try await run(["window": 16_384], profile: model)
+        #expect(observation.window == 16_384 && observation.attemptedWindows == [16_384])
+        #expect(observation.inputTokens == 9_000 && observation.dispatches == 1)
+        let correction = try await run(["window": 32_768, "mode": "queuedCorrection"], profile: model)
+        #expect(correction.window == 32_768 && correction.dispatches == 1)
+        let turn = ["question": "Earlier?", "answer": "Pending."]
+        var fields: [String: Any] = ["window": 32_768, "mode": "reply", "question": first,
+                                    "language": "zh-Hans", "history": [turn]]
+        let hidden = try await run(fields, profile: model)
+        #expect(hidden.reply == nil && hidden.inputTokens == 17_000 && hidden.outputTokens == 4)
+        #expect(hidden.firstTextMS != nil && hidden.dispatches == 1)
+        let wire = String(decoding: try JSONEncoder().encode(hidden), as: UTF8.self)
+        #expect(!wire.contains("Last row") && !wire.contains("Synthetic result") && !wire.contains("Pending."))
+        fields["includeReply"] = true
+        let visible = try await run(fields, profile: model)
+        #expect(visible.reply == "Synthetic result")
+        let submitted = requests.withLock { $0 }
+        try #require(submitted.count == 4)
+        #expect(submitted[0].context.blocks.map(\.text) == records)
+        #expect(submitted[1].context.blocks.first?.text.contains(first) == true)
+        #expect(submitted[2].context.blocks.map(\.text) == records)
+        #expect(submitted[2].context.currentMessage.text == first)
+        #expect(submitted[2].context.history.map(\.text) == ["Earlier?", "Pending."])
+        #expect(submitted[2].homePurpose == .conversation && submitted[2].context.localOnly)
+        #expect(submitted[2].localModel?.contextLength == 32_768)
+
+        var small = model
+        small.contextLength = 8_192
+        let refused = try await run(["window": 16_384], profile: small)
+        #expect(refused.error == "contextExceeded" && refused.dispatches == 0 && refused.attemptedWindows.isEmpty)
+        let oversized = try await run(["window": 32_768, "evidence": [first, first + "a", first + "b", first + "c"]],
+                                      profile: model)
+        #expect(oversized.error == "inputLimit" && oversized.dispatches == 0)
+        let tooLong = try await run(["window": 32_768, "evidence": [first + first, "other"]], profile: model)
+        #expect(tooLong.error != nil && tooLong.dispatches == 0)
+        fields["history"] = Array(repeating: turn, count: 7)
+        await #expect(throws: StorageError.self) { try await run(fields, profile: model) }
+        await #expect(throws: HomeInferenceError.insufficientEvidence) {
+            try await inference.assess(model: model, evidence: records) {}
+        }
+        await #expect(throws: ModelExecutionError.inputLimit) {
+            try await inference.reply(model: model, question: first, evidence: [], language: "en") {}
+        }
+        #expect(requests.withLock { $0.count } == 4)
     }
 }
 #endif
