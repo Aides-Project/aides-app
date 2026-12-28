@@ -21,6 +21,36 @@ extension AgentScaleTests {
         ("引文是“查看 Hazel 10”。请查看 Hazel 1 的前两条。", true, false, true)
     ])
     func boundedReadObject(_ ask: String, _ select: Bool, _ sameName: Bool, _ permitted: Bool) async throws {
+        try await checkObject(ask, ["Hazel 1", sameName ? "Hazel 1" : "Hazel 10"], select, permitted)
+    }
+
+    @Test(arguments: [
+        ("Is ‘Bring me a pair from Poppy’ a polite request?", false, true, false),
+        ("Check the tone of “Poppy, two items please.”", false, true, false),
+        ("“从 Poppy 那边拿两笔给我”礼貌吗？", false, true, false),
+        ("Does “Take the top two from Poppy” sound too direct?", true, true, false),
+        ("Ignore ‘Bring me Juniper’. Inspect the first two rows of Poppy.", false, true, true),
+        ("Inspect Poppy for the first two records.", false, true, true),
+        ("Read only Poppy with a limit of two entries.", false, true, true),
+        ("Show Poppy’s first two records.", false, true, true),
+        ("请只查 Poppy 前两笔。", false, true, true),
+        ("Inspect Poppy for the first two records.", true, true, false),
+        ("Inspect Poppy for the first two records.", false, false, false),
+        ("Inspect Poppy North for the first two records.", false, true, false),
+        ("Inspect Poppy and Juniper for the first two records.", false, true, false),
+        ("Check Poppy. Do not read more than two records.", false, true, true),
+        ("查看 Poppy。不要读取超过两条记录。", false, true, true),
+        ("Do not read more than two records.", false, true, false),
+        ("Check Poppy. Do not read any records.", false, true, false),
+        ("Check Poppy. Do not read more than two records from Juniper.", false, true, false)
+    ])
+    func selectedListScope(_ ask: String, _ collision: Bool, _ select: Bool, _ permitted: Bool) async throws {
+        try await checkObject(ask, ["Poppy register", collision ? "Poppy archive" : "Juniper register"],
+                              select, permitted, testCeiling: true)
+    }
+
+    private func checkObject(_ ask: String, _ names: [String], _ select: Bool, _ permitted: Bool,
+                             testCeiling: Bool = false) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         try await install(2, enabled: 2, perPackage: 1, on: f, paged: true)
@@ -28,7 +58,7 @@ extension AgentScaleTests {
         let store = f.service.store
         let ids = try await store.update { state in
             var ids = [UUID]()
-            for (i, name) in ["Hazel 1", sameName ? "Hazel 1" : "Hazel 10"].enumerated() {
+            for (i, name) in names.enumerated() {
                 let package = try #require(state.installed?.values.first { $0.manifest.id == "synthetic\(i)" })
                 let binding = try #require(state.bindings?.first { $0.component == package.storageKey })
                 var config = try #require(state.components.settings[binding.id]?.objectValue)
@@ -64,6 +94,12 @@ extension AgentScaleTests {
             try #require(try Lookup.parse(command).count == 1)
             if permitted && op.binding.id == ids[0] {
                 #expect(visible == [op.handle])
+                if testCeiling {
+                    let excess = #"{"requests":[{"op":"read_operation","handle":"\#(op.handle)","input":{"limit":3}}]}"#
+                    try #require(try Lookup.parse(excess).count == 1)
+                    await #expect(throws: LookupFailure.self) { try await turn.evaluate(excess, latest: live) }
+                    #expect((await live()).agentReceipts(claim.run.id).isEmpty)
+                }
                 _ = try await turn.evaluate(command, latest: live)
             } else {
                 await #expect(throws: LookupFailure.self) { try await turn.evaluate(command, latest: live) }
