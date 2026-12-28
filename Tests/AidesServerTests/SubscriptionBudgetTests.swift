@@ -1,0 +1,132 @@
+import AidesCore
+@testable import AidesExecution
+@testable import AidesServer
+import Foundation
+import Synchronization
+import Testing
+
+struct SubscriptionBudgetTests {
+    private static func catalog(_ fields: String) throws -> [ChatGPTPlan.CatalogModel] {
+        let line = #"{"slug":"gpt-example","display_name":"Shared model","visibility":"list"\#(fields)}"#
+        return try JSONDecoder().decode([ChatGPTPlan.CatalogModel].self, from: Data("[\(line)]".utf8))
+    }
+
+    // No socket, credential service or remote catalog. The same model label
+    // appears on the two independent billing routes.
+    @Test func publishingEnablingRefreshingAndSwitchingRecheckTheWindow() async throws {
+        let fields = Mutex(#","context_window":65536"#)
+        let provider = ChatGPTConnection.Provider(
+            exchange: { _, _, _, _ in
+                try JSONDecoder().decode(ChatGPTPlan.Tokens.self, from: Data(
+                    #"{"access_token":"demo-plan","refresh_token":"demo-refresh","expires_in":3600,"scope":"test","token_type":"Bearer"}"#.utf8))
+            },
+            identity: { _, _, _ in
+                try JSONDecoder().decode(ChatGPTPlan.Identity.self, from: Data(
+                    #"{"sub":"synthetic","iss":"test","aud":"test","exp":4102411234,"nonce":"test"}"#.utf8))
+            },
+            models: { _ in try Self.catalog(fields.withLock { $0 }) },
+            refresh: { _, _ in throw ModelExecutionError.unavailable },
+            revoke: { _, _ in })
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = try Host(environment: ["AIDES_DATA_DIR": root.path,
+                                          "AIDES_MODEL_CACHE_DIR": root.appending(path: "cache").path])
+        let service = try await AidesService(host: host, chatGPTProvider: provider, cloudCatalog: { _, _ in
+            [.init(id: "gpt-example", name: "Shared model")]
+        })
+        let device = try await service.pair(code: host.createInvite(), name: "Fixture").deviceID
+        let flow = try await service.chatGPT.begin(deviceID: device, port: 51113, replace: false)
+        let state = try #require(URLComponents(url: flow.url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value)
+        let saved = try await service.chatGPT.finish(flow.id, deviceID: device, response:
+            .init(state: state, code: "fixture", clientID: "client", issuer: nil, denied: false))
+        let plan = try #require(saved.models.first { $0.kind == .chatGPT })
+        let id = try #require(plan.connectionID)
+        #expect(plan.contextLength == 65536)
+        fields.withLock { $0 = #","context_window":8192"# }
+        let active = try await service.enableCloudConnection(id, deviceID: device)
+        let small = try #require(active.chatModels.first { $0.id == plan.id })
+        #expect(small.contextLength == 8192)
+        let chat = try #require(try await service.createChat(
+            .init(title: "Budget", role: .task, projectID: nil, areaID: nil, id: nil), deviceID: device).chats.first)
+        let input = NewMessage(text: "A short reply", modelID: plan.id, approveCloud: true,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil)
+        _ = try await service.message(in: chat.id, input: input, deviceID: device)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let variants: [(String, Int?)] = [
+            (#","context_window":32768"#, 32768),
+            (#","context_window":65536,"effective_context_window_percent":75"#, 49152),
+            (#","context_window":65536,"max_context_window":16384"#, 16384),
+            (#","context_window":1048576"#, 131072),
+            (#","max_context_window":131072"#, nil),
+            (#","context_window":"65536""#, nil),
+            (#","context_window":true"#, nil),
+            (#","context_window":-1"#, nil),
+            ("", nil)
+        ]
+        for (metadata, expected) in variants {
+            fields.withLock { $0 = metadata }
+            let refreshed = try await service.chatGPT.refreshCatalog(deviceID: device)
+            let model = try #require(refreshed.chatModels.first { $0.id == plan.id })
+            #expect(model.contextLength == expected)
+            let snapshot = await service.store.snapshot()
+            #expect(throws: StorageError.self) { try claim.validate(in: snapshot, model: model) }
+        }
+        let key = try await service.saveCloudKey(.init(apiKey: "demo-key", replace: false),
+                                                  method: .openAIKey, deviceID: device)
+        let api = try #require(key.cloudConnections?.first { $0.method == .openAIKey })
+        let switched = try await service.enableCloudConnection(api.id, deviceID: device)
+        let counterpart = try #require(switched.chatModels.first { $0.kind == .openAI })
+        #expect(counterpart.model == plan.model && counterpart.id != plan.id && counterpart.contextLength == nil)
+        #expect(!switched.canUse(plan, interactively: true))
+    }
+
+    @Test(arguments: [8192, 32768, 65536, 131072])
+    func grantedHistoryStaysPairedAndExcessFailsOnce(_ window: Int) async throws {
+        let pairs = (0..<6).flatMap { n in [
+            ModelMessage(role: .user, text: "Question\(n) " + String(repeating: "batch ", count: 1900)),
+            ModelMessage(role: .assistant, text: "Receipt\(n)")
+        ] }
+        let input = ModelContext(applicationInstructions: "Answer directly.", history: pairs,
+                                 currentMessage: .init(role: .user, text: "Keep this question."))
+        let mandatory = ContextBlock(.reference, citation: "R1", label: "Approved", text: "Keep the evidence.")
+        for method in [CloudConnectionMethod.chatGPTSubscription, .openAIKey] {
+            let plan = method == .chatGPTSubscription
+            let model = ModelProfile(name: "Shared model", kind: method.kind, endpoint: ChatGPTPlan.resource,
+                model: "gpt-example", hasCredential: true, connectionID: UUID(), contextLength: window)
+            let budget = ContextBudget(model: model, purpose: .reply)
+            let large = plan && window > 32768
+            #expect((budget.limit > 30208) == large)
+            #expect(budget.limit <= window - 2048)
+            let fitted = try budget.fit(input, blocks: [mandatory], scores: [:])
+            #expect(fitted.history.count.isMultiple(of: 2))
+            #expect((fitted.history.count == pairs.count) == large)
+            #expect(fitted.blocks == [mandatory])
+            let sent = Mutex<[Data]>([])
+            let failure = #"{"status":"failed","error":{"code":"context_length_exceeded"}}"#
+            let client = ModelClient(exchange: { outbound in
+                #expect(!plan)
+                let bytes = try #require(outbound.httpBody)
+                sent.withLock { $0.append(bytes) }
+                return HTTPPayload(statusCode: 200, body: Data(failure.utf8))
+            }, exchangeLines: { outbound, receive in
+                #expect(plan)
+                let bytes = try #require(outbound.httpBody)
+                sent.withLock { $0.append(bytes) }
+                try await receive(Data("data: {\"type\":\"response.failed\",\"response\":\(failure)}".utf8))
+                return 0
+            })
+            let request = ModelRequest(provider: method.executionProvider, endpoint: URL(string: model.endpoint)!,
+                model: model.model, apiKey: "synthetic", context: fitted, cloudMethod: method)
+            await #expect(throws: ModelExecutionError.inputLimit) { try await client.generate(request) }
+            let records = sent.withLock { $0 }
+            #expect(records.count == 1)
+            let wire = String(decoding: try #require(records.first), as: UTF8.self)
+            #expect(wire.contains("Keep this question.") && wire.contains("Keep the evidence."))
+            for n in 0..<6 {
+                let kept = n >= 6 - fitted.history.count / 2
+                #expect(wire.contains("Question\(n)") == kept && wire.contains("Receipt\(n)") == kept)
+            }
+        }
+    }
+}
