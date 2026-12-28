@@ -543,6 +543,8 @@ extension BindingAuditTests {
         ("Read details.md first.", true),
         ("The prerequisite for this lookup is [the checklist](references/details.md).", true),
         ("本轮取样的前置条件见[规则](references/details.md)。", true),
+        ("Required input\n[Daily rules](references/details.md)", true),
+        ("Optional background: [examples](references/details.md)", false),
         ("Return the requested records in their original order.", false)
     ])
     func manualGuideWithAnotherAccount(_ rule: String, _ prerequisite: Bool) async throws {
