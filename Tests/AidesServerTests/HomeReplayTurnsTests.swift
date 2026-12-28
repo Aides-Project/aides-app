@@ -288,7 +288,13 @@ extension HomeReplayTests {
           {"op":"ask","conversation":"n","text":"Draft an update about “Session 7”.","inspectPlan":true},
           {"op":"ask","conversation":"n","text":"“All tasks”","inspectPlan":true},
           {"op":"ask","conversation":"range","device":"peer","text":"Show only those from Studio.","inspectPlan":true},
-          {"op":"ask","conversation":"range","text":"More","inspectPlan":true}
+          {"op":"ask","conversation":"range","text":"More","inspectPlan":true},
+          {"op":"pauseTaskSource","device":"peer","task":"t16"},{"op":"restart"},
+          {"op":"ask","conversation":"range","text":"How many in total?","inspectPlan":true},
+          {"op":"pauseTaskSource","task":"t16","value":false},
+          {"op":"ask","conversation":"range","text":"总共几项？","inspectPlan":true},
+          {"op":"excludeTask","task":"t16","device":"peer"},{"op":"excludeTask","task":"t16","value":false},{"op":"restart"},
+          {"op":"ask","conversation":"range","text":"按发起设备分别有几项？","inspectPlan":true}
         ]}
         """#
         let steps = try await HomeReplay.run(Data(story.utf8)).steps
@@ -312,6 +318,10 @@ extension HomeReplayTests {
         #expect(steps[12].plan?.shown == 1)
         #expect(steps[13].status == 409 && steps[13].snapshot == nil)
         #expect(steps[14].plan?.shown == 0 && steps[14].plan?.totalMatches == 5)
+        #expect(steps[17].status == 409 && steps[17].plan == nil && steps[17].snapshot == nil)
+        #expect(steps[19].plan?.totalMatches == 5 && steps[19].plan?.permitsGeneration == false)
+        #expect(steps[23].plan?.totalMatches == nil && steps[23].plan?.permitsGeneration == false)
+        #expect(try turn(23).tasks == nil)
     }
 }
 #endif

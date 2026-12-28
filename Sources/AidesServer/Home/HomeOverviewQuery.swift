@@ -85,7 +85,14 @@ struct HomeOverviewQuery {
             countOnly = true
             distribution = true
             requiresList = true
-            focus = language.refersToList || !language.workspace ? .detail : .progress
+            if language.refersToList || !language.workspace {
+                // An extra predicate needs its own search. Never report the
+                // original total as a count of the requested subset.
+                focus = language.states.isEmpty ? .detail : .choose
+            } else {
+                statuses = language.inclusiveScope ? [] : language.states
+                focus = .progress
+            }
             return
         }
         if !exact && (intent.pageOnly || intent.lastOnPage) {
@@ -98,11 +105,6 @@ struct HomeOverviewQuery {
                   raw.allSatisfy({ $0 <= HomeOverviewPage.limit }) else { focus = .choose; return }
             positions = raw.map { $0 - 1 }
             positionPage = number
-            focus = .detail
-            return
-        }
-        if !exact && intent.asksAboutStart && !language.workspace && !has("第", "first", "second", "third") {
-            requiresList = true
             focus = .detail
             return
         }
@@ -188,7 +190,16 @@ struct HomeOverviewQuery {
             return
         }
         positions = ranks.map { $0 - 1 }
-        if !exact && (retryAdvice || (intent.singleReference && !intent.wholeWorkspace) || (replyCheck && !language.workspace)) {
+        // Only after resolving explicit sources and positions can a
+        // self-contained situation ask what to do first. A quantity in
+        // such a statement is not a request to compare two Home items.
+        if !retryAdvice && !replyCheck && deviceRole == nil && positions.isEmpty && intent.independentScenario {
+            focus = .general
+            return
+        }
+        let oneReference = intent.singleReference && !intent.wholeWorkspace &&
+            (!intent.asksAboutStart || !language.workspace || language.refersToObject)
+        if !exact && (retryAdvice || oneReference || (replyCheck && !language.workspace)) {
             focus = .detail
             return
         }
@@ -205,14 +216,14 @@ struct HomeOverviewQuery {
         recent = has("just ", "recent", "last 24 hours", "刚", "最近", "过去24小时", "过去 24 小时")
         let progress = language.workspace || (exact && deviceRole != nil) || !statuses.isEmpty || has("task", "status", "progress", "device", "work from", "what changed",
             "working on", "how is", "how's", "how’s", "what about", "任务", "进度", "进展", "状态", "设备", "怎么样", "现状", "变化")
-        if (progress || attention) && text.split(whereSeparator: { !$0.isLetter }).contains("first") {
+        if !initialPage && (progress || attention) && text.split(whereSeparator: { !$0.isLetter }).contains("first") {
             wantsPriority = true
         }
         if inclusive || !statuses.isEmpty || (intent.genericList && !attention) { focus = .progress }
         else if compare && !exact && !language.workspace { focus = .detail; return }
         else if attention || wantsPriority { focus = .review }
         else if progress || (exact && (countOnly || writing || text.isEmpty || has("呢", "现在", "what about", "how about"))) { focus = .progress }
-        else if intent.independentScenario || HomeReplyHistory.freshTopic(question) { focus = .general; return }
+        else if HomeReplyHistory.freshTopic(question) { focus = .general; return }
         else if has("why", "next step", "that one", "what now", "tell me more", "为什么", "原因", "怎么办", "这项", "那个", "接下来", "下一步") {
             focus = .detail
             return

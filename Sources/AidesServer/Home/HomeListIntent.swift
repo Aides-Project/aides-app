@@ -65,8 +65,11 @@ struct HomeListIntent {
     }
 
     var independentScenario: Bool {
-        !quoted && !language.workspace && !language.refersToList && !language.refersToObject &&
-            has("。", ". ", "\n") && has("？", "?") && !has("刚才", "之前的", "previous", "above", "先前")
+        guard !quoted, !language.workspace, !language.refersToList, !singleReference,
+              !has("刚才", "之前的", "previous", "above", "先前", "上次", "上页", "审批", "发起", "设备", "device", "order by"),
+              let question = language.text.firstIndex(where: { $0 == "?" || $0 == "？" }) else { return false }
+        let statement = language.text[..<question]
+        return statement.contains("。") || statement.contains(". ") || statement.contains("\n")
     }
 }
 
@@ -80,7 +83,15 @@ extension ServerState {
             let phrase = HomeWorkspaceLanguage.subject(text).body.lowercased()
             let matches = app.devices.compactMap { row -> String? in
                 guard let name = homeOverviewDeviceName(row.id), !name.isEmpty,
-                      phrase.contains(name.lowercased()) else { return nil }
+                      let range = phrase.range(of: name.lowercased()) else { return nil }
+                // A known short alias cannot stand in for a longer
+                // unknown alias, e.g. "Studio" inside "Studio West".
+                let rest = phrase.replacingCharacters(in: range, with: " ")
+                let words = rest.split(whereSeparator: { !$0.isASCII || !$0.isLetter && !$0.isNumber })
+                let syntax = Set(["only", "i", "mean", "meant", "the", "one", "ones", "those", "that", "these",
+                    "of", "by", "from", "submitted", "initiated", "created", "show", "me", "please", "within",
+                    "among", "them", "tasks", "task", "device", "my", "on", "originating", "just", "list"])
+                guard words.allSatisfy({ syntax.contains(String($0)) }) else { return nil }
                 return name
             }
             guard matches.count == 1, let label = matches.first else { return nil }

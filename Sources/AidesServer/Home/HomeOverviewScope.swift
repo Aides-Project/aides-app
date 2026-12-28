@@ -63,6 +63,25 @@ extension HomeOverviewQuery {
                      "ninth", "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth",
                      "fifteenth", "sixteenth", "seventeenth", "eighteenth", "nineteenth", "twentieth"]
         let words = line.split { !$0.isLetter && !$0.isNumber }
+        // Cardinal pairs are positions only when explicitly attached
+        // to a row noun. Never compare an entire page on a failed parse.
+        if comparing, result.isEmpty,
+           let i = words.firstIndex(where: { ["items", "entries", "rows", "positions", "results"].contains($0) }),
+           i + 3 < words.count, ["and", "versus", "vs"].contains(words[i + 2]) {
+            let a = words[i + 1], b = words[i + 3]
+            if !names.contains(String(a)), !names.contains(String(b)) {
+                let number = NumberFormatter()
+                number.locale = Locale(identifier: "en_US")
+                number.numberStyle = .spellOut
+                func position(_ token: Substring) -> Int? {
+                    (1...HomeOverviewPage.limit).first { String($0) == token || number.string(from: NSNumber(value: $0)) == String(token) }
+                }
+                guard let left = position(a), let right = position(b), left != right,
+                      !words.dropFirst(i + 4).contains(where: { position($0) != nil || names.contains(String($0)) })
+                else { return nil }
+                return [left, right]
+            }
+        }
         for (index, word) in words.enumerated() {
             let digits = word.prefix(while: \.isNumber)
             if !digits.isEmpty, ["st", "nd", "rd", "th"].contains(word.dropFirst(digits.count)) {
@@ -82,7 +101,7 @@ extension HomeOverviewQuery {
             // A compound ordinal must not become its final component. Ask
             // for digits rather than guessing the value of a longer phrase.
             let preceding = words[..<index].suffix(2)
-            if preceding.contains(where: { $0.hasSuffix("ty") || $0 == "hundred" || $0 == "thousand" }) { return nil }
+            if preceding.contains(where: { ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "thousand"].contains($0) }) { return nil }
             if rank >= HomeOverviewPage.limit || comparing || words.count == 1 ||
                 (index + 1 < words.count && ["one", "item", "task", "entry", "result", "job", "row"].contains(words[index + 1])) ||
                 (index == 1 && words.count == 2 && words.first == "the") {

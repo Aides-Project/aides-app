@@ -53,7 +53,7 @@ extension ServerState {
                 }
             }
             var page = HomeOverviewPage(.detail, rows: rows)
-            page.priorPositions = query.positions
+            page.priorPositions = query.lastOnPage ? positions : query.positions
             return page
         }
         return .init(.choose)
