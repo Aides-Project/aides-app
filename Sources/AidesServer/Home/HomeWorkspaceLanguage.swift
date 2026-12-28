@@ -190,6 +190,11 @@ struct HomeWorkspaceLanguage {
     var checksReplies: Bool {
         if exceptionsOnly { return true }
         guard !waitingForUser, replyPredicate else { return false }
+        // A plural definite subject in a yes/no question asks whether
+        // the group has replies, even without an explicit quantifier.
+        if workspace && text.contains(/^(?:have|did|were|are|do)\s+(?:the|my|our|your)\s+(?:tasks|jobs|entries|items)\b/) {
+            return true
+        }
         return priorReplyGroup || waitingForReply || !words.isDisjoint(with: ["these", "those", "they"]) ||
             (words.contains("assistant") && !words.isDisjoint(with: ["which", "who", "entries", "items", "ones"])) ||
             !words.isDisjoint(with: ["all", "every", "each", "exceptions", "missing", "without", "unanswered"]) ||

@@ -81,9 +81,9 @@ enum HomeAttentionQuery: Equatable, Sendable {
                 rest = rest.replacingOccurrences(of: token, with: " ")
             }
         }
-        let objects = #"工作区[里中]?|任务|事(?:情|项)?|\b(?:workspace|tasks?|jobs?|anything|items?)\b"#
+        let objects = #"工作区[里中]?|任务|事(?:情|项)?|审批|批准|\b(?:workspace|tasks?|jobs?|anything|items?|approvals?)\b"#
         let question = #"请问?|有没有|是否|有|什么|哪(?:些|几|个|项)?|几[个项]|多少[个项]?|列出|查看|\b(?:what|which|how many|count|list|show(?: me)?|any|there)\b"#
-        let grammar = #"目前|当前|现在|还在|还|在|了|的|吗|\b(?:please|do|does|did|have|has|been|get|got|was|were|is|are|that|of|in|my|the|this|all|still|currently|(?:right )?now)\b"#
+        let grammar = #"目前|当前|现在|仍在|还在|还|仍|在|了|的|吗|\b(?:please|do|does|did|have|has|been|get|got|was|were|is|are|that|of|in|my|the|this|all|still|currently|(?:right )?now)\b"#
         let list = #"\b(?:can|could|would|you|give|me|a|an|full|entire|every|only)\b|正在|把|都"#
         for pattern in [objects, question, grammar, list] {
             rest = rest.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)

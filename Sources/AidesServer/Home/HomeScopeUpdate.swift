@@ -94,8 +94,8 @@ extension HomeListIntent {
     /// restriction attached to a source or a project. Preserve punctuation
     /// within the body and the user's original question.
     static func scopedBody(_ input: String) -> String {
-        guard input.contains(where: { ",，。;；".contains($0) }) else { return input }
-        let clauses = input.split { ",，。;；".contains($0) }
+        guard input.contains(where: { ",，。;；?？!！—、".contains($0) }) else { return input }
+        let clauses = input.split { ",，。;；?？!！—、".contains($0) }
         guard clauses.count > 1 else { return input }
         let remaining = clauses.filter { part in
             let clause = part.trimmingCharacters(in: .whitespaces)
@@ -113,12 +113,16 @@ extension HomeListIntent {
         if let match = text.wholeMatch(of: /(?:only )?from (.+?) instead/) {
             return HomeOverviewQuery.key(String(match.1))
         }
-        if let match = text.firstMatch(of: /\b(?:i\s+)?(?:started|start|submitted|launched|created|initiated)\s+(?:on|from)\s+(?:my\s+)?([^,;.!?]+)(?=[,;.!?]|$)/) {
-            return HomeOverviewQuery.key(String(match.1))
-        }
-        if !text.contains(/\bfrom\s+(?:(?:the|this|that|my|your|our|last|previous|earlier)\s+)*(?:tasks?|jobs?|set|group|batch|list|assistant|workspace|chat|conversation)\b/),
-           let match = text.firstMatch(of: /\bfrom\s+(?:my\s+)?([^,;.?!]+?)(?=[,;.?!]|$)/) {
-            return HomeOverviewQuery.key(String(match.1))
+        // End the noun phrase at the governing predicate, not the end of
+        // the sentence. Unparsed restrictions outside it still need to be
+        // accounted for by the complete query, even for quoted titles.
+        let source = text.firstMatch(of: /\b(?:i\s+)?(?:started|start|submitted|launched|created|initiated)\s+(?:on|from)\s+(?:my\s+)?/) ??
+            text.firstMatch(of: /\bfrom\s+(?!(?:(?:the|this|that|my|your|our|last|previous|earlier)\s+)*(?:tasks?|jobs?|set|group|batch|list|assistant|workspace|chat|conversation)\b)(?:my\s+)?/)
+        if let source {
+            let tail = text[source.range.upperBound...]
+            let boundary = tail.firstMatch(of: /\s+(?:am|is|are|was|were|have|has|had|do|does|did|received?|get|got|been|progressing|answered|which|that|who)\b|[,;.!?]/)
+            let name = HomeOverviewQuery.key(String(tail[..<(boundary?.range.lowerBound ?? tail.endIndex)]))
+            if !name.isEmpty { return name }
         }
         if let match = text.firstMatch(of: /(?:从|来自|由)\s*([^，,。、]+?)\s*上?\s*(?:发起|提交|创建)(?:的|[，,、]|$)/) {
             return HomeOverviewQuery.key(String(match.1))

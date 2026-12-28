@@ -253,6 +253,9 @@ struct HomeOverviewScopeTests {
             try selection.save("selected", in: &state, now: .now)
         }
         for text in ["Has every job from Birch received a reply? Only the exceptions, please.",
+                     "Please check, have the tasks I submitted on Birch received replies?",
+                     "Have all tasks from Birch had replies? — thanks",
+                     "请问，来自 Birch 的任务都收到答复了吗？谢谢",
                      "Have all three tasks submitted by Birch been answered by the assistant?",
                      "由 Birch 提交的三项任务，助手都回答了吗？还有哪些例外？"] {
             let result = try plan(text, in: state, by: f.owner, id: id)
