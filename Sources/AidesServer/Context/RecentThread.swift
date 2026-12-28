@@ -152,6 +152,17 @@ extension TaskContext {
                 let echo = theme.intersection(terms(RecallPolicy.direct(pair[1].text)))
                 let linked = direct || (!shared.isEmpty && (overlap.count >= 2 || answers)) ||
                     (echo.count >= 3 && selected.contains(pair[0].id))
+                if !keys.isEmpty, !linked || reversal {
+                    let named = HistoryQuery(user).identifiers
+                    // A different identifier before the edit verb points
+                    // at a separate object even when its fields match.
+                    let field = shared.subtracting(keys).intersection(subjectTerms)
+                    if !named.isEmpty && named.isDisjoint(with: keys) {
+                        guard reversal, i == root + 1, !field.isEmpty, named.count == 1,
+                              let change = user.firstMatch(of: /改[为成]|换成|(?i:\b(?:to|with)\b)/),
+                              !HistoryQuery(String(user[..<change.range.lowerBound])).hasIdentifier else { break }
+                    }
+                }
                 if terse, i == root + 2, weakJoin {
                     // Two terse, explicit changes may omit the subject.
                     // One reply on its own cannot establish that relation.
@@ -169,17 +180,6 @@ extension TaskContext {
                     let sideDetail = overlap.contains { term in
                         !theme.contains(term) && (term.count >= 4 ||
                             term.unicodeScalars.first?.properties.isIdeographic == true)
-                    }
-                    if !keys.isEmpty {
-                        let named = HistoryQuery(user).identifiers
-                        // A replacement value can have a different code. It
-                        // needs a shared field and its own adjacent retraction.
-                        let field = shared.subtracting(keys).intersection(subjectTerms)
-                        if !named.isEmpty && named.isDisjoint(with: keys) {
-                            guard reversal, i == root + 1, !field.isEmpty, named.count == 1,
-                                  let change = user.firstMatch(of: /改[为成]|换成|(?i:\b(?:to|with)\b)/),
-                                  !HistoryQuery(String(user[..<change.range.lowerBound])).hasIdentifier else { break }
-                        }
                     }
                     let fields = matches.subtracting(theme)
                     if terse, !detail {
