@@ -87,8 +87,21 @@ extension AgentScaleTests {
             var restored = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
                 registry: chat.registry, base: base, recovering: true, componentStore: store, componentHost: f.service.host)
             _ = try await turn.evaluate(read(allowed), latest: live)
+            if explicitZero == nil {
+                // The chosen branch permits exactly one request in this
+                // limit-only catalog. No model call may be spent repeating it.
+                #expect(!turn.needsLookup)
+                #expect(turn.completedPageCount == 1)
+                #expect(turn.missingCount == 0)
+                await #expect(throws: LookupFailure.self) {
+                    try await turn.evaluate(#"{"action":"answer","text":"untrusted stop"}"#, latest: live)
+                }
+                let final = try turn.plan(.reply, model: f.model)
+                #expect(try !final.input.reviewableText().contains("untrusted stop"))
+            }
             let saved = try turn.evidence()
             try await restored.restore(saved, latest: { await store.snapshot() })
+            if explicitZero == nil { #expect(!restored.needsLookup && restored.completedPageCount == 1) }
             #expect(try restored.evidence().checked(for: pin).operations.map(\.fingerprint) ==
                     saved.checked(for: pin).operations.map(\.fingerprint))
         }
