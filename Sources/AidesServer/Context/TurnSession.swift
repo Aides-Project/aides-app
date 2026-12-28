@@ -926,7 +926,13 @@ struct TurnSession: Sendable {
         }
         guard let lastUser = pairs.last?.first, question.utf8.count <= 1024,
               conditions?.prior != true || ReadConditions.decision(lastUser.text) else { return [] }
-        let selectionNow = TaskContext.hasChoice(question)
+        // An ordinal in a later clause can indicate sequence rather than a
+        // menu choice. Never substitute the assistant's menu for a required
+        // user decision. A simultaneous new choice needs clarification.
+        let selectionNow = TaskContext.hasChoice(question) &&
+            question.split(whereSeparator: { ".!?,;。！？，；".contains($0) || $0.isNewline })
+                .contains { TaskContext.hasChoice(String($0)) }
+        guard !selectionNow || conditions?.prior != true else { return [] }
         let refers = selectionNow || conditions?.prior == true || TaskContext.continues(question) ||
             question.range(of: #"上次|之前|刚才|选定|原先|更正|刚选|\b(chosen|selected|updated|previous|same|that|those)\b"#,
                            options: [.regularExpression, .caseInsensitive]) != nil
