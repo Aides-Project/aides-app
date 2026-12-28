@@ -158,18 +158,25 @@ extension HomeReplyPlan {
             return chinese ? "你想查从这台设备发起的任务，还是安排在这台设备执行的任务？" :
                 "Do you mean tasks submitted from that device or tasks assigned to run on it?"
         }
+        if intent.originClause.blocked {
+            return chinese ? "请指定一台要查的发起设备。" : "Specify one originating device to check."
+        }
+        if intent.quoted {
+            return chinese ? "这次无法核实该任务。请修改条件，或到原对话核对。" :
+                "I couldn’t verify that task. Try different filters or check the original chat."
+        }
+        if requested.target == .single, query.positions.isEmpty, query.absolutePosition == nil,
+           !language.exceptionsOnly && !language.refersToList {
+            return page.answer(chinese: chinese)
+        }
         if query.deviceRole != nil || intent.amendsOrigin {
-            return chinese ? "要按哪台设备查？请说明它是发起设备，还是安排执行的设备。" :
-                "Which device do you mean? Say whether it started the task or was assigned to run it."
+            return chinese ? "要查哪组任务？请补充任务状态或任务名。" :
+                "Which tasks should I check? Specify a status or a task title."
         }
         if query.focus == .more || query.requiresList || !query.positions.isEmpty || query.absolutePosition != nil ||
             language.refersToList || language.exceptionsOnly || requested.target == .population {
             return chinese ? "我还不能确定你指哪批任务。可以问“列出全部任务”，或按发起设备和状态限定范围。" :
                 "Which tasks should I check? Ask for all tasks, or specify an originating device and status."
-        }
-        if intent.quoted {
-            return chinese ? "这次无法核实该任务。请修改条件，或到原对话核对。" :
-                "I couldn’t verify that task. Try different filters or check the original chat."
         }
         return page.answer(chinese: chinese)
     }

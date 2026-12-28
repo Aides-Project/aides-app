@@ -10,11 +10,15 @@ struct HomeListIntent {
     let independentInventory: Bool
     private let endsInQuestion: Bool
 
-    init(_ question: String) {
+    let originClause: HomeOriginClause
+
+    init(_ question: String, aliases: [String] = []) {
         let parsed = HomeWorkspaceLanguage.subject(HomeReplyHistory.afterTopicBoundary(question) ?? question)
         subject = parsed
         var raw = parsed.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         if !parsed.ambiguous { raw = Self.scopedBody(raw) }
+        originClause = HomeOriginClause(raw, aliases: aliases)
+        raw = originClause.predicate
         // The responder is not the task's originating device. Keep a
         // separate device qualifier if the sentence contains both.
         // Normalize a negative resultative verb as a failure predicate.
@@ -118,6 +122,7 @@ struct HomeListIntent {
     }
 
     var devicePopulation: Bool {
+        if originClause.blocked || language.text.contains(/\b(?:these|those|them)\b|其中|刚才|上次|上一|原清单/) { return false }
         if language.checksReplies && !language.waitingForUser && explicitOriginGroup { return true }
         if independentInventory && language.checksReplies && !singleReference { return true }
         guard !quoted, !singleReference, language.checksReplies, !language.waitingForUser,
@@ -342,9 +347,10 @@ extension ServerState {
     func narrowingHomeSearch(_ prior: HomeOverviewQuery, by text: String, device: UUID,
                              answer: HomeOverviewQuery.Participant? = nil, parsed: HomeTurnIntent? = nil) -> HomeOverviewQuery? {
         guard prior.focus == .progress, prior.deviceRole == nil || prior.deviceRole == .origin else { return nil }
-        let turn = parsed ?? HomeTurnIntent(text, initial: false)
+        let turn = parsed ?? homeTurn(text, initial: false)
         var source = turn.query
         let intent = turn.request
+        guard !intent.originClause.blocked else { return nil }
         let update = answer != nil && intent.deviceAnswerOnly ? HomeScopeUpdate.replaceOrigin : turn.update
         if update == .removeOrigin {
             guard intent.language.states.count <= 1, source.terms.isEmpty, !intent.language.unsupportedFilter,
@@ -413,7 +419,7 @@ extension ServerState {
 
     func originalHomeSearch(_ cursor: HomeOverviewCursor, in conversation: HomeAgentConversation, device: UUID) -> HomeOverviewQuery? {
         guard conversation.turns.indices.contains(cursor.search) else { return nil }
-        var base = HomeOverviewQuery(conversation.turns[cursor.search].question, initial: cursor.search == 0)
+        var base = homeTurn(conversation.turns[cursor.search].question, initial: cursor.search == 0).query
         guard base.focus == .review || base.focus == .progress else { return nil }
         guard let restrictions = cursor.restrictions else {
             // A legacy cursor with successive amendments might have lost
@@ -424,7 +430,7 @@ extension ServerState {
         if let index = cursor.originFilter {
             guard conversation.turns.indices.contains(index) else { return nil }
             let amendment = conversation.turns[index].question
-            let turn = HomeTurnIntent(amendment, initial: false)
+            let turn = homeTurn(amendment, initial: false)
             let answer = homeDeviceAnswer(turn.request, caller: device)
             if let supplied = answer,
                let amended = HomeOverviewQuery.completing(conversation.turns[cursor.search].question,
@@ -482,6 +488,7 @@ extension HomeListIntent {
         let check = text.contains(/^(?:please\s+)?(?:did|was|were|have|has|is|are|check|verify|confirm|(?:can|could|would) you (?:check|confirm|verify))\b/) ||
             text.contains(/是否|有没|确认|核实|办[好妥]|了[吗没么]|了没有|没有$/)
         guard !language.replyPredicate, !explainsProcess, !independentReason,
+              !(singleReference && language.text.contains(/(?:开始|着手|正在|还在|已经在)(?:做|处理|工作|运行)|(?:做|处理|运行)完了/) && !asksForExternalProof),
               !text.contains(/^(?:how|why|what is|what are)\b|怎么|为什么|如何|是什么/),
               !text.contains(/(?:正在|还在|仍在|在)执行(?:中|着)?$/) else { return false }
         // A verification can refer to an entire prior list. The referent
@@ -494,7 +501,8 @@ extension HomeListIntent {
         if outcome && !language.workspace { return true }
         return asksForExternalProof ||
             text.contains(/\b(?:sent|send|submit|submitted|deliver|book|booked|paid|pay|applied|published|shipped|go through|went through)\b/) ||
-            text.contains(/发送|发出|发了|订[上好]|送到|寄出|提交|发布|付款|支付|到账|收到|预订|下单/)
+            text.contains(/发送|发出|发了|订[上好]|送到|寄出|提交|发布|付款|支付|到账|收到|预订|下单/) ||
+            text.contains(/(?:发|送|递|交|寄|转)(?:给|到|至)[^，。？！]{1,28}(?:了|没|了吗|没有|了么)$/)
     }
 
     var asksForExternalProof: Bool {

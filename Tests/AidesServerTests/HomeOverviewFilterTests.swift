@@ -97,6 +97,33 @@ struct HomeOverviewFilterTests {
         #expect(byID.tasks?.map(\.chatID) == [mine])
     }
 
+    @Test func aDeviceNameEndsBeforeThePredicateAndNeverInsideAnotherName() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await f.service.store.update { state in
+            var board = state.devices ?? DeviceBoard()
+            board.host = f.owner
+            board.aliases = [DeviceAlias(f.owner, value: "Harbor"), DeviceAlias(f.peer, value: "Harbor East")]
+            state.devices = board
+            state.revise()
+        }
+        let a = try await submit("Draw", in: f, by: f.owner, target: f.peer)
+        let b = try await submit("Print", in: f, by: f.peer, target: f.owner)
+        for question in ["Which tasks from Harbor East are still queued?", "从 Harbor East 提交的任务中哪些还在排队？",
+                         "How many queued tasks were submitted by Harbor East?"] {
+            let result = try await ask(question, on: f.service, as: f.owner)
+            #expect(result.tasks?.map(\.chatID) == [b], "\(question) → \(result.answer)")
+        }
+        let target = try await ask("Which queued tasks are targeted at Harbor East?", on: f.service, as: f.owner)
+        #expect(target.tasks?.map(\.chatID) == [a])
+        for question in ["Which tasks from Harbor West are queued?", "Which tasks from Harbor-East-2 are queued?",
+                         "来自 Harbor 西门的排队任务", "Which jobs were not submitted by Harbor?",
+                         "Which queued jobs are from Harbor or Harbor East?"] {
+            let result = try await ask(question, on: f.service, as: f.owner)
+            #expect(result.tasks?.isEmpty != false, "\(question) → \(result.answer)")
+        }
+    }
+
     @Test func identicalTargetsCannotProveThatTheInitiatingDevicesMatch() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

@@ -204,6 +204,31 @@ extension HomeScopeUpdateTests {
         }
     }
 
+    @Test func progressOnASelectedTaskIsDistinctFromAnExternalReceipt() async throws {
+        let story = """
+        {"id":"progress","fixture":"tasks","tasks":[
+          {"id":"a","title":"Fern","status":"queued"},{"id":"b","title":"Cedar","status":"completed"}],"events":[
+          {"op":"ask","conversation":"a","text":"核对「Fern」任务的进度","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"a","text":"刚才提到的那个已经开始做了吗？","language":"zh","inspectPlan":true},
+          {"op":"restart"},
+          {"op":"ask","conversation":"a","text":"先前那件做完了吗？","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"a","text":"已经发给对方了吗？","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"b","text":"刚才那项现在怎么样？","language":"zh","inspectPlan":true}
+        ]}
+        """
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        for index in [0, 1, 3] {
+            let plan = try #require(steps[index].plan)
+            #expect(!plan.permitsGeneration && !plan.receiptOnly && plan.shown == 1)
+            let answer = try #require(steps[index].snapshot?.conversations.first?.turns.last?.answer)
+            #expect(answer.contains("Fern") && !answer.contains("Cedar"))
+        }
+        let delivery = try #require(steps[4].plan)
+        #expect(!delivery.permitsGeneration && delivery.receiptOnly)
+        let missing = try #require(steps[5].snapshot?.conversations.first?.turns.last?.answer)
+        #expect(missing.contains("哪项任务") && !missing.contains("哪批"))
+    }
+
     @Test func aShortOriginCanRefineOnlyAnEstablishedSelection() async throws {
         let story = """
         {"id":"origin","fixture":"tasks","tasks":[

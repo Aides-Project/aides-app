@@ -62,7 +62,7 @@ struct HomeReplyPlan: Sendable {
                 throw Abort(.conflict)
             }
         }
-        let turn = HomeTurnIntent(question, initial: conversation.turns.isEmpty)
+        let turn = state.homeTurn(question, initial: conversation.turns.isEmpty)
         let intent = turn.request
         requested = turn
         promptBody = intent.subject.body

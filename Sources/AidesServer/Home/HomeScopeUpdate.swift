@@ -42,8 +42,8 @@ struct HomeTurnIntent {
     let operation: Operation
     let writing: HomeWriting
 
-    init(_ text: String, initial: Bool) {
-        let intent = HomeListIntent(text)
+    init(_ text: String, initial: Bool, aliases: [String] = []) {
+        let intent = HomeListIntent(text, aliases: aliases)
         request = intent
         let selection = HomeOverviewQuery(text, initial: initial, parsed: intent)
         query = selection
@@ -114,9 +114,11 @@ extension HomeListIntent {
     /// Parse the governed noun, never an arbitrary substring of the user's
     /// question. "on" without an origin verb is not an originating device.
     var sourceArgument: String? {
+        guard !originClause.blocked else { return nil }
         let text = language.text
         guard !language.unsupportedFilter, !groupsByOrigin, !language.allDevices, !language.negatesStatus,
               !text.contains(/\b(?:project|area|since|between|before|after|yesterday|tomorrow)\b|项目|领域|昨天|明天|以来/) else { return nil }
+        if let name = originClause.name { return name }
         if let match = text.wholeMatch(of: /(?:only )?from (.+?) instead/) {
             return HomeOverviewQuery.key(String(match.1))
         }
