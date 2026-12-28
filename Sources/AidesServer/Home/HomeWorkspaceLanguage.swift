@@ -85,8 +85,10 @@ struct HomeWorkspaceLanguage {
                 .replacingOccurrences(of: "几条", with: "几项")
                 .replacingOccurrences(of: "这里", with: "")
         }
+        let inventory = !words.isDisjoint(with: ["list", "show", "which", "what", "many", "count", "display"])
         guard !words.isDisjoint(with: ["reply", "replies", "response", "responses", "answer", "answers"]),
-              !words.isDisjoint(with: ["list", "show", "which", "what", "many", "count", "every", "all", "each", "display"]) else { return nil }
+              inventory || (!words.isDisjoint(with: ["every", "all", "each"]) &&
+                  words.isDisjoint(with: ["are", "is", "were", "was", "do", "did", "does", "have", "has"])) else { return nil }
         let noun = #"(?:repl(?:y|ies)|responses?|answers?)"#
         let status = #"(?:completed?|finished|ready|generated|done)"#
         let pattern = #"\b(?:"# + status + #"\s+"# + noun + "|" + noun +
@@ -227,7 +229,7 @@ struct HomeWorkspaceLanguage {
         "更多", "哪些", "什么", "任务", "结果", "事项", "一页", "再", "列", "请", "的", "吗", "呢", "看", "有", "项"
     ] + scopeWords).sorted { $0.count > $1.count }
     private static let pageTokens = Set("""
-        from there did i those after that this list of next above prior previous finish showing listing go carry further remaining more else page batch another any others rest continue remaining left results items tasks what which
+        from there did i those after that this list of next above prior previous finish showing listing go carry further remaining more else page batch another any anything others rest continue remaining left results items tasks what which
         keep going show please the and are there me a of in can do we us is it on
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 

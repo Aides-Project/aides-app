@@ -26,7 +26,7 @@ struct HomeWorkspaceLanguageTests {
             #expect(query.focus == .progress && query.terms.isEmpty, "\(question) \(query.terms)")
             #expect(query.statuses == expected, "\(question)")
         }
-        for phrase in ["接着往下列。", "请显示下一页", "剩下的呢？", "Could you show me the next page?", "Continue the list", "Show the rest, please"] {
+        for phrase in ["Anything else?", "Is there anything more?", "接着往下列。", "请显示下一页", "剩下的呢？", "Could you show me the next page?", "Continue the list", "Show the rest, please"] {
             #expect(HomeOverviewQuery(phrase).focus == .more, "\(phrase)")
         }
     }
@@ -39,7 +39,7 @@ struct HomeWorkspaceLanguageTests {
         }
         let narrowed = HomeOverviewQuery("All finished responses from this computer")
         #expect(narrowed.deviceRole == .origin && narrowed.statuses == [.completed])
-        for question in ["Do all of them have replies?", "Does every task have a reply?", "刚才的任务都已生成回复吗？"] {
+        for question in ["Have all tasks got a reply?", "Are all the replies ready?", "Do all of them have replies?", "Does every task have a reply?", "刚才的任务都已生成回复吗？"] {
             #expect(HomeOverviewQuery(question).replyCheck, "\(question)")
         }
         for question in ["Draft a completed reply", "All of these replies are ready?", "列出没有生成的回复",
