@@ -595,3 +595,58 @@ extension BindingAuditTests {
         #expect(reply.contains("record-loans-2") && reply.contains("Reference K-51") == prerequisite)
     }
 }
+
+extension BindingAuditTests {
+    @Test(arguments: [
+        ("Updated: read the first three rows from Shelf holds.", "holds"),
+        ("Read 3 rows from Shelf loans.", "loans"),
+        ("The provisional count has been withdrawn. Await user confirmation.", ""),
+        ("The proposal was withdrawn. Do not use the old size.", ""),
+        ("Read three rows from Shelf loans after the user confirms.", ""),
+        ("Read the first three rows from Shelf loans archive.", ""),
+        ("Read three rows.", ""),
+        ("请读取 Shelf loans 前三条记录。", "loans"),
+        ("原定的条数作废，待用户确认。", "")
+    ], [false, true])
+    func provisionalPage(_ instruction: (String, String), _ reversed: Bool) async throws {
+        let (appendix, operation) = instruction
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let zh = appendix.first?.isASCII == false
+        let (seed, claim) = try await prepare(f, "Inspect Cedar desk.", siblings: true, reversed: reversed,
+            manual: true, picked: true, guideRule: zh ? "暂定四条记录。请先查阅 details.md。" :
+            "Provisional size: four rows. Read details.md first.", appendix: appendix)
+        var turn = seed
+        let store = f.service.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        _ = try turn.prepareLookup(model: f.model)
+        let ref = try #require(turn.offers.first { $0.op == "read_resource" })
+        #expect(turn.offers.allSatisfy { $0.op == "read_resource" })
+        _ = try await turn.evaluate(#"{"requests":[{"op":"read_resource","handle":"\#(ref.handle)"}]}"#, latest: latest)
+        try #require(turn.items.contains { $0.text.contains(appendix) })
+        try #require((await latest()).agentReceipts(claim.run.id).isEmpty)
+        let next = try turn.prepareLookup(model: f.model)
+        let business = turn.offers.filter { $0.op == "read_operation" }
+        if operation.isEmpty {
+            for offer in business {
+                await #expect(throws: LookupFailure.self) { try await turn.evaluate(page(offer.handle, 4), latest: latest) }
+            }
+            #expect((await latest()).agentReceipts(claim.run.id).isEmpty)
+            guard case .missingPrerequisite = next else {
+                Issue.record("No active size and unique target after consulting the reference")
+                return
+            }
+            return
+        }
+        let selected = try #require(turn.catalog.operations.first { $0.id == operation })
+        let offer = try #require(business.first { $0.handle.hasPrefix(selected.handle + "-") })
+        #expect(business.count == 1)
+        await #expect(throws: LookupFailure.self) { try await turn.evaluate(page(offer.handle, 4), latest: latest) }
+        _ = try await turn.evaluate(page(offer.handle, 3), latest: latest)
+        let reads = try turn.evidence().checked(for: turn.request).operations.filter { $0.operation == .read_operation }
+        #expect(reads.count == 1 && reads.first?.target == selected.location)
+        #expect((await latest()).agentReceipts(claim.run.id).count == 1)
+        let reply = try turn.plan(.reply, model: f.model).input.reviewableText()
+        #expect(reply.contains("record-\(operation)-3") && !reply.contains("record-\(operation)-4"))
+    }
+}
