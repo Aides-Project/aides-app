@@ -5,10 +5,24 @@ import Foundation
 /// Decide what can be sacrificed before dispatch. A reference to earlier
 /// context is conservative. It cannot make a workspace source optional.
 enum HomeReplyHistory {
+    /// A user may explicitly set an old subject aside in a separate
+    /// clause. Exclude that clause from the next subject, not from the
+    /// recorded user question. An instruction to skip one filter inside
+    /// a search does not constitute a topic change.
+    static func afterTopicBoundary(_ question: String) -> String? {
+        let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let split = text.firstIndex(where: { "，,。.;；:：\n".contains($0) }) else { return nil }
+        let first = text[..<split].lowercased()
+        guard first.wholeMatch(of: /(?:先)?(?:不用|不看|不接着|不讨论|不提|放下|撇开)(?:刚才|上面|之前|前面|原来|上次)的?(?:任务|清单|话题|问题|内容|对话)|(?:set aside|leave aside|forget) (?:the )?(?:last|previous|earlier) (?:topic|question|tasks?|list)/) != nil else { return nil }
+        let next = text[text.index(after: split)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return next.isEmpty ? nil : next
+    }
+
     static func freshTopic(_ question: String) -> Bool {
         let line = question.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return ["new topic", "new question", "unrelated question", "change of subject",
-                "换个话题", "另一个问题", "新问题", "不接着上面", "换个问题"].contains(where: line.hasPrefix)
+                "换个话题", "另一个问题", "新问题", "不接着上面", "换个问题"].contains(where: line.hasPrefix) ||
+            afterTopicBoundary(question) != nil
     }
 
     static func needsWholeThread(_ question: String) -> Bool {

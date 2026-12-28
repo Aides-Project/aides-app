@@ -27,7 +27,7 @@ extension HomeReplyPlan {
     var supportsGeneration: Bool {
         guard page.completeForModel && !missingPrior else { return false }
         switch writing {
-        case .none: return page.canAskModel(for: question)
+        case .none: return page.canAskModel(for: promptBody)
         case .compose: return true
         case .revise: return draft != nil
         }
@@ -39,7 +39,7 @@ extension HomeReplyPlan {
         for index in generalIndices.reversed() {
             let turn = conversation.turns[index]
             guard turn.tasks == nil, turn.itemVersions == nil,
-                  HomeWriting(question: turn.question) == .none,
+                  HomeWriting(question: HomeListIntent(turn.question).subject.body) == .none,
                   HomeOverviewQuery(turn.question).focus == .general else { break }
             history.insert(index, at: 0)
         }

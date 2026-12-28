@@ -15,6 +15,7 @@ struct HomeReplyPlan: Sendable {
     let sourceEpochs: [ContextScope: UUID]
     let model: ModelProfile?
     let chinese: Bool
+    let promptBody: String
     let writing: HomeWriting
     let draft: HomeAgentConversation.Turn?
     let generalIndices: [Int]
@@ -59,15 +60,18 @@ struct HomeReplyPlan: Sendable {
                 throw Abort(.conflict)
             }
         }
+        let intent = HomeListIntent(question)
+        promptBody = intent.subject.body
         let candidate = state.homeOverviewPage(question: question, snapshot: snapshot, conversation: conversation,
-                                               device: device, now: now)
-        writing = candidate.focus == .change ? .none : HomeWriting(question: question)
+                                               device: device, now: now, parsed: intent)
+        writing = candidate.focus == .change || intent.subject.ambiguous ? .none : HomeWriting(question: promptBody)
         var source = candidate
         var material: HomeAgentConversation.Turn?
-        if writing == .revise, prior?.lastWasDraft == true, let last = conversation.turns.last,
+        if writing == .revise, !HomeReplyHistory.freshTopic(question), prior?.lastWasDraft == true, let last = conversation.turns.last,
            last.updatedTaskIDs?.isEmpty != false {
             // Do not carry a draft over to a different task or a changed fact.
-            if action.itemID == nil && (last.itemVersions != nil || last.tasks != nil) {
+            if action.itemID == nil, !intent.quoted, candidate.focus == .general,
+               last.itemVersions != nil || last.tasks != nil {
                 let selection = max(last.itemVersions?.count ?? 0, last.tasks?.count ?? 0) > 1 ? "Compare them" : "That one"
                 source = state.homeOverviewPage(question: selection, snapshot: snapshot,
                                                 conversation: conversation, device: device, now: now)

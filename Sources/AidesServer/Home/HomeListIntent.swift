@@ -5,11 +5,13 @@ import Foundation
 /// title search. An explicit quote, in contrast, is always a literal label.
 struct HomeListIntent {
     let language: HomeWorkspaceLanguage
+    let subject: (body: String, label: String?, ambiguous: Bool)
     let quoted: Bool
     private let endsInQuestion: Bool
 
     init(_ question: String) {
-        let parsed = HomeWorkspaceLanguage.subject(question)
+        let parsed = HomeWorkspaceLanguage.subject(HomeReplyHistory.afterTopicBoundary(question) ?? question)
+        subject = parsed
         var raw = parsed.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         // The responder is not the task's originating device. Keep a
         // separate device qualifier if the sentence contains both.
@@ -87,6 +89,17 @@ struct HomeListIntent {
             has("组", "批", "全部", "每项", "都")
     }
 
+    /// In a clarification the title is already bound. Read the entire
+    /// subject of the origin verb; a longer device label, negation or
+    /// conjunction must not collapse into a known shorter device name.
+    var clarifyingDevice: String? {
+        guard !quoted, originVerb, language.states.isEmpty, !language.checksReplies else { return nil }
+        let line = language.text
+        let clause = /^(?:我?(?:指|说|要|问)(?:的)?(?:是)?\s*)?(?:由|从|在)?\s*(.+?)\s*(?:发起|提交|创建|发出)(?:的)?(?:[那这]?一?[个项条件份]?)?(?:任务)?$/
+        guard let match = line.wholeMatch(of: clause) else { return nil }
+        return HomeOverviewQuery.key(String(match.1))
+    }
+
     var amendsOrigin: Bool {
         guard !quoted, !groupsByOrigin, !language.allDevices, !language.continuation else { return false }
         let cue = originVerb || has("from ", "这台") || localDevice
@@ -156,7 +169,7 @@ struct HomeListIntent {
               !HomeReplyHistory.dependsOnEarlierTurns(line), !unresolvedProgress,
               !has("它", "这", "那", "该", "刚", "原", "我", "问你", "审批", "设备", "执行", "消息", "结果", "设置", "操作", "没有", "没能", "未能"),
               language.words.isDisjoint(with: ["they", "he", "she", "this", "my", "our", "device", "message", "result", "action"]) else { return false }
-        if let why = line.range(of: "为什么会") {
+        if let why = line.range(of: "为什么") {
             return line[..<why.lowerBound].filter(\.isLetter).count >= 2 && !line[why.upperBound...].isEmpty
         }
         return line.range(of: #"^why (?:do|does|are|is) (?:an? |the )?\p{L}+ \p{L}+"#, options: .regularExpression) != nil
@@ -202,6 +215,10 @@ extension ServerState {
         var source = HomeOverviewQuery(text)
         let intent = HomeListIntent(text)
         if intent.localDevice { source.participant = .caller }
+        else if prior.exact, let label = intent.clarifyingDevice {
+            source.participant = .named(label)
+            guard source.resolveDevice(in: self, caller: device) != nil else { return nil }
+        }
         if source.resolveDevice(in: self, caller: device) == nil {
             let phrase = intent.language.checksReplies ? intent.language.replyPopulation.text : HomeWorkspaceLanguage.subject(text).body.lowercased()
             let matches = app.devices.compactMap { row -> String? in
@@ -286,6 +303,21 @@ extension HomeListIntent {
             of: #"\b(?:completed|finished|done)\s+(?:responses?|repl(?:y|ies)|answers?|actions?)\b|(?:完成|结束)(?:了|的)?(?:回复|答复|回答)"#,
             with: " ", options: .regularExpression)
         return HomeWorkspaceLanguage(predicate)
+    }
+
+    /// Reusing an earlier group is permitted only if this clause can
+    /// be accounted for in full. Never lose a project or a name while
+    /// converting the state predicate to a filter on a saved search.
+    var closedStateClause: Bool {
+        var rest = language.text
+        if rest.contains(where: { !$0.isASCII }) {
+            for token in ["刚才", "上述", "其中", "这批", "那批", "这组", "那组", "这些", "那些", "它们", "上一份", "上面", "清单", "列表", "里面", "里", "中"] + HomeOverviewQuery.chineseGrammar {
+                rest = rest.replacingOccurrences(of: token, with: " ")
+            }
+        }
+        let syntax = HomeWorkspaceLanguage.scopeTokens.union(HomeOverviewQuery.grammar).union(
+            ["them", "those", "that", "these", "above", "previous", "group", "set", "among", "only", "earlier"])
+        return rest.split { !$0.isLetter && !$0.isNumber }.allSatisfy { syntax.contains(String($0)) }
     }
 
     /// Only a closed, subject-free predicate can modify the saved list.

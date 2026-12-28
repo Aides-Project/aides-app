@@ -4,11 +4,11 @@ import Testing
 @testable import AidesServer
 
 struct HomeOverviewScopeTests {
-    private func queue(_ count: Int, in f: OperationFixture) async throws -> [UUID] {
+    private func queue(_ count: Int, in f: OperationFixture, titles: [String] = []) async throws -> [UUID] {
         var ids = [UUID]()
         for index in 0..<count {
             let id = UUID()
-            _ = try await f.service.createChat(.init(title: "Parcel \(index)", role: .task, projectID: nil,
+            _ = try await f.service.createChat(.init(title: titles.indices.contains(index) ? titles[index] : "Parcel \(index)", role: .task, projectID: nil,
                                                       areaID: nil, id: id), deviceID: f.owner)
             let input = NewMessage(text: "Private body F507", modelID: f.model.id, approveCloud: false,
                                    cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
@@ -26,6 +26,59 @@ struct HomeOverviewScopeTests {
         action.question = text
         action.conversationID = id
         return try HomeReplyPlan(action, in: state, device: device, now: .now)
+    }
+
+    @Test func aTitleCannotSelectTheOperationOrRecoverAnUnrelatedDraft() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let labels = ["Shipping", "起草周报", "再短一点", "Explain why", "Make it shorter", "Draft plans"]
+        let chats = try await queue(labels.count, in: f, titles: labels)
+        var state = await f.service.store.snapshot()
+        let id = UUID()
+        let first = try plan("Draft an update about “Shipping”", in: state, by: f.owner, id: id)
+        #expect(first.supportsGeneration && first.tasks.map(\.chatID) == [chats[0]])
+        try first.save("private draft", in: &state, now: .now, isDraft: true)
+        for (index, title) in labels.enumerated().dropFirst() {
+            let text = title.first?.isASCII == true ? "Status of “\(title)”?" : "“\(title)”的状态？"
+            let asked = try plan(text, in: state, by: f.owner, id: id)
+            #expect(asked.tasks.map(\.chatID) == [chats[index]])
+            #expect(asked.writing == .none && !asked.supportsGeneration)
+            #expect(asked.modelHistory.isEmpty && asked.draft == nil)
+            #expect(!asked.answer(interpretation: nil).text.contains("unavailable"))
+        }
+        let changed = try plan("Make “Draft plans” shorter", in: state, by: f.owner, id: id)
+        #expect(changed.tasks.map(\.chatID) == [chats.last!])
+        #expect(changed.draft == nil && changed.modelHistory.isEmpty)
+    }
+
+    @Test func refiningAPreviousScopeDoesNotRefreshItOrDiscardNewRestrictions() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(9, in: f)
+        var state = await f.service.store.snapshot()
+        let id = UUID()
+        let list = try plan("List all tasks", in: state, by: f.owner, id: id)
+        #expect(list.page.totalMatches == 9)
+        try list.save("list", in: &state, now: .now)
+        for question in ["这批里雨林项目有哪些在排队？", "Which of those in project Cloud are queued?"] {
+            let narrowed = try plan(question, in: state, by: f.owner, id: id)
+            #expect(narrowed.page.focus == .choose && narrowed.tasks.isEmpty)
+        }
+        let filters = ["这批里有哪些在排队？", "Which of those are queued?"]
+        for text in filters {
+            let stable = try plan(text, in: state, by: f.owner, id: id)
+            #expect(stable.page.totalMatches == 9)
+        }
+        _ = try await queue(1, in: f)
+        var changed = await f.service.store.snapshot()
+        changed.homeAgent = state.homeAgent
+        for text in filters {
+            let stale = try plan(text, in: changed, by: f.owner, id: id)
+            #expect(stale.page.issue == .changed && stale.tasks.isEmpty)
+            #expect(stale.page.totalMatches == nil && !stale.supportsGeneration)
+        }
+        let refreshed = try plan("Refresh the list", in: changed, by: f.owner, id: id)
+        #expect(refreshed.page.totalMatches == 10)
     }
 
     @Test func firstMiddleAndLastPagesAreDisplayOnlyEvenWhenAskedToDraft() async throws {
