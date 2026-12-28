@@ -99,6 +99,7 @@ struct ReadConditions: Sendable {
             // Its contents never enter the command or quantity parser.
             guard quotations.allSatisfy({ labels[$0] != nil }) else { forbidden = true; return }
             var partial = !quotations.isEmpty
+            var aliases = Set<Substring>()
             let named = labels.filter { name, sources in
                 guard !name.isEmpty else { return false }
                 let token = quotations.contains(name) ? "\u{fffc}" : name
@@ -110,12 +111,23 @@ struct ReadConditions: Sendable {
                 // A short form can only narrow an explicit choice or exclude a source.
                 guard let head = name.split(separator: " ").first, head.count >= 3,
                       head.allSatisfy({ $0.isASCII && $0.isLetter }),
-                      body.range(of: #"(?<![\w-])"# + String(head) + #"(?![\w-])"#, options: .regularExpression) != nil
+                      let word = body.range(of: start + String(head) + #"(?:(?![\w-])|(?=的?前))"#, options: .regularExpression)
                 else { return false }
                 partial = true
-                return heads[head]?.count == 1 && (excluded || sources.contains(where: \.explicit)) &&
-                    body.range(of: #"(?<![\w-])"# + String(head) + #"\s*(?:only|的.*)?$"#, options: .regularExpression) != nil
+                aliases.insert(head)
+                guard heads[head]?.count == 1 else { return false }
+                let tail = body[word.upperBound...]
+                // Identify conflicting names too. The selected-ID check
+                // below always vetoes an unselected match, even on its own.
+                let pinned = selectedList && selectedIDs.count == 1 && sources.count == 1
+                if tail.wholeMatch(of: /\s*(?:only|的.*)?/) != nil {
+                    return excluded || pinned || sources.contains(where: \.explicit)
+                }
+                guard pinned, !excluded else { return false }
+                return tail.contains(/^(?:['’]s\s+|\s+(?:for|with|using|according to)\s+)/) ||
+                    (count && tail.contains(/^\s*前/))
             }
+            if selectedList && aliases.count > 1 { forbidden = true; return }
             if !instruction {
                 // A separate qualifier can conflict with the selected list,
                 // but it cannot supply a positive read instruction.
