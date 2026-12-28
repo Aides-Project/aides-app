@@ -596,11 +596,38 @@ enum LookupScope: String, Codable, Sendable {
         return String(subject.prefix(128)).components(separatedBy:". ")[0].trimmingCharacters(in:.whitespaces)
     }
 
+    private static let veto = #"(?:禁[止用]|不(?:允许|要|可|准|得|使用|用|调用|必|希望|需要|是让)|没有让|请勿|(?<!分)别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
+    private static let supplied = #"(?:当前|这|本|下|以[下上])(?:一?段|一?条|一?句|一?行)?(?:文字|文本|段落|内容|消息|话|记录)|本段|\b(?:this|these|current|following|below) (?:message|information|facts?|passage|text|line)|\b(?:text|passage|line) (?:below|above|i (?:am )?past)"#
+    private static let transform = #"润色|译|解释|改写|原文|\b(?:rewrite|summarize|edit|translate|rephrase|quote)\b"#
+
+    /// A quoted title can identify an earlier passage. Require that source
+    /// in the directive itself, never in a quotation or a pasted payload.
+    static func priorTextClause(in original: String) -> String? {
+        guard original.utf8.count <= 2048 else { return nil }
+        let direct = RecallPolicy.direct(original)
+        guard direct != original, !direct.contains(where:{ ":：".contains($0) }) else { return nil }
+        let prior = #"上(?:一?[轮段句]|一?条(?:消息|回复))|(?:刚才|前面|之前|上次|先前|最初)的?(?:那?一?[段条句轮]|对话|消息|回复)"# +
+            #"|\b(?:last|previous|earlier|prior|first) (?:message|turn|reply|paragraph|passage|line)\b"#
+        let clauses = RecallPolicy.lookupClauses(direct.lowercased())
+        for part in clauses.split(whereSeparator:{ "。！？,，;；!?\n".contains($0) }) {
+            let clause = String(part)
+            guard clause.range(of:prior,options:.regularExpression) != nil,
+                  clause.range(of:transform,options:.regularExpression) != nil,
+                  clause.range(of:veto,options:.regularExpression) == nil else { continue }
+            // “This passage” can belong to the previous turn. Keep any
+            // independent reference to the current input restrictive.
+            let source = clause.replacingOccurrences(of:#"的这(?:一?[段句行])(?:文字|文本|内容|话)"#,
+                with:"",options:.regularExpression)
+            if source.range(of:supplied,options:.regularExpression) == nil { return clause }
+        }
+        return nil
+    }
+
     init(_ original: String, limitedToNames: Bool = false, selectedMethod: Bool = false, selectedOnly: Bool = false,
          timeLimitedMaterial: Bool = false, hasMaterial: Bool = false, attachmentsOnly: Bool = false) {
         let direct = RecallPolicy.direct(original)
         let text = direct.lowercased()
-        let veto = #"(?:禁[止用]|不(?:允许|要|可|准|得|使用|用|调用|必|希望|需要|是让)|没有让|请勿|(?<!分)别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
+        let veto = Self.veto
         // The user can put the source before or after its restriction.
         // Keep the two close: asking for "only a number" is an output format.
         let current = #"(?:this|(?:the|my) (?:current|present)) (?:message|prompt|turn|request|question)\b(?!['’]s\b)"#
@@ -621,11 +648,12 @@ enum LookupScope: String, Codable, Sendable {
         }
         // Separate what the user supplies from positive instructions to
         // consult another source. A question mark in quoted input is inert.
-        let supplied = #"(?:当前|这|本|下|以[下上])(?:一?段|一?条|一?句|一?行)?(?:文字|文本|段落|内容|消息|话|记录)|本段|\b(?:this|these|current|following|below) (?:message|information|facts?|passage|text|line)|\b(?:text|passage|line) (?:below|above|i (?:am )?past)"#
         let limited = #"(?:只|仅|按本|根据本|\b(?:only|solely|strictly|\#(RecallPolicy.limitAnswer)|nothing else)\b)"#
         // A request to reason from names alone restricts the whole reply.
         // Merely describing one other name as an example does not.
         let namesOnly = #"(?:只|仅)(?:按|看|用|凭|依据|根据|以|使用)(?:这些|现有的?)?(?:文件|文档)名|\b(?:(?:use|using|from|on) (?:only |solely )?(?:the |these )?file ?names?|file ?names? only)\b"#
+        let quotedTask = !limitedToNames && direct != original && has(text,Self.transform)
+        let past = quotedTask && !hasMaterial ? Self.priorTextClause(in:original) : nil
         var read = false, files = false, methods = false, toolsOff = false
         var vetoedSource = false, excludesOtherDocuments = false
         var clauses = RecallPolicy.lookupClauses(text)
@@ -661,7 +689,7 @@ enum LookupScope: String, Codable, Sendable {
             // In “use only the attachment to explain this sentence”, the
             // sentence is the object of the question, not its only source.
             if has(clause, exclusive) || (has(clause,limited) &&
-                (has(clause,namesOnly) || (has(clause,supplied) && RecallPolicy(clause) != .selectedOnly))),
+                (has(clause,namesOnly) || (clause != past && has(clause,Self.supplied) && RecallPolicy(clause) != .selectedOnly))),
                !has(clause,rejectsLimit) {
                 self = .messageOnly
                 return
@@ -722,7 +750,9 @@ enum LookupScope: String, Codable, Sendable {
             }
         }
         let asksEarlier = has(text,#"(?:这次|本次|这个|本)(?:对话|聊天)|\b(?:in|from) (?:this|our) (?:conversation|chat)\b"#)
-        if toolsOff && methods { self = .noToolsOrMethods }
+        // Do not turn a conflict with “only this passage” into discovery.
+        if read, let past, has(past,limited), has(past,Self.supplied) { self = .messageOnly }
+        else if toolsOff && methods { self = .noToolsOrMethods }
         else if toolsOff { self = .noTools }
         else if excludesOtherDocuments && !files {
             // Preserve the explicit selection but never allow a lookup
@@ -742,8 +772,9 @@ enum LookupScope: String, Codable, Sendable {
         else if !read && (vetoedSource || has(text,#"^\s*(?:假设|假如|想象|imagine\b|suppose\b)|\bas plain text\b"#)) {
             self = .messageOnly
         }
-        else if !read, !limitedToNames, direct != original, has(text,#"润色|译|解释|改写|原文|\b(?:rewrite|summarize|edit|translate|rephrase|quote)\b"#) {
-            self = hasMaterial && has(text,RecallPolicy.picked) ? .noDiscovery : .messageOnly
+        else if !read, quotedTask {
+            if hasMaterial && has(text,RecallPolicy.picked) { self = .noDiscovery }
+            else { self = past != nil ? .noToolsOrMethods : .messageOnly }
         }
         else if files { self = .noDocuments }
         else if methods { self = .noMethods }

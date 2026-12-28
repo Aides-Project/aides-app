@@ -362,7 +362,9 @@ extension ContextRequest {
         var documents = [String: String]()
         var grants = [String: String]()
         var selected = [UUID]()
-        for note in state.context.notes.values where scope.path.contains(note.scope) &&
+        // Recover the passage without turning its title into a note query.
+        let priorText = lookup == .noToolsOrMethods && LookupScope.priorTextClause(in: instruction) != nil
+        for note in state.context.notes.values where !priorText && scope.path.contains(note.scope) &&
             (!recall.excludesHistory || (!exclusive && !messageOnly && note.type == .instruction)) &&
             note.availableForRead(through: cutoff) &&
             (local || (note.eligible && approved.contains(note.id))) {
