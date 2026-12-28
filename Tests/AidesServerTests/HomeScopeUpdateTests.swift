@@ -5,6 +5,61 @@ import Testing
 @testable import AidesServer
 
 struct HomeScopeUpdateTests {
+    @Test func subtractingOneVerifiedConditionNeverSelectsItsComplement() async throws {
+        for (start, reduction, expected) in [
+            ("List all tasks", "Of those tasks, exclude the failed ones", ["Flora", "Ferry"]),
+            ("列出所有任务", "这批任务排除失败的", ["Flora", "Ferry"]),
+            ("List all tasks", "Exclude tasks submitted from MacBook", ["Ferry", "Lilac"]),
+            ("列出所有任务", "从这批任务里去掉由 MacBook 发起的", ["Ferry", "Lilac"]),
+            ("List failed tasks", "Of those, exclude tasks from Studio", ["Stone"]),
+            ("List failed tasks", "Exclude failed tasks", [])
+        ] {
+            let input = """
+            {"id":"subtract","fixture":"tasks","tasks":[
+              {"id":"a","title":"Stone","status":"failed","device":"peer","target":"owner"},
+              {"id":"b","title":"Lilac","status":"failed","device":"owner","target":"peer"},
+              {"id":"c","title":"Flora","status":"queued","device":"peer","target":"owner"},
+              {"id":"d","title":"Ferry","status":"queued","device":"owner","target":"peer"}],"events":[
+              {"op":"ask","conversation":"p","text":"\(start)","inspectPlan":true},
+              {"op":"ask","conversation":"p","text":"\(reduction)","inspectPlan":true},
+              {"op":"restart"},
+              {"op":"ask","conversation":"p","text":"How many in total?","inspectPlan":true},
+              {"op":"ask","conversation":"p","text":"New topic. What does excluding mean?","inspectPlan":true}
+            ]}
+            """
+            let steps = try await HomeReplay.run(Data(input.utf8)).steps
+            let answer = try #require(steps[1].snapshot?.conversations.first?.turns.last?.answer)
+            for index in [1,3] {
+                let plan = try #require(steps[index].plan)
+                #expect(!plan.permitsGeneration && plan.totalMatches == expected.count, "\(reduction) \(index) \(answer)")
+            }
+            for name in ["Stone", "Lilac", "Flora", "Ferry"] {
+                #expect(answer.contains(name) == expected.contains(name), "\(reduction) \(name)")
+            }
+            #expect(steps[4].plan?.shown == 0 && steps[4].plan?.permitsGeneration == true)
+        }
+    }
+
+    @Test func ambiguousExclusionsDoNotReuseASourceOrRunAnUnfilteredCount() async throws {
+        for reduction in ["Exclude tasks from an unknown notebook", "Exclude failed tasks from Studio",
+                          "排除已完成和失败的任务", "Exclude tasks not from MacBook"] {
+            let input = """
+            {"id":"refuse-subtraction","fixture":"tasks","tasks":[
+              {"id":"a","title":"A","status":"failed","device":"peer"},
+              {"id":"b","title":"B","status":"queued","device":"owner"}],"events":[
+              {"op":"ask","conversation":"p","text":"List all tasks","inspectPlan":true},
+              {"op":"ask","conversation":"p","text":"\(reduction)","inspectPlan":true},
+              {"op":"ask","conversation":"p","text":"How many in total?","inspectPlan":true}
+            ]}
+            """
+            let steps = try await HomeReplay.run(Data(input.utf8)).steps
+            for index in [1,2] {
+                let plan = try #require(steps[index].plan)
+                #expect(plan.shown == 0 && plan.totalMatches == nil && !plan.permitsGeneration, "\(reduction) \(index)")
+            }
+        }
+    }
+
     @Test func completingADeviceForThoseTasksRetainsBothConditionsAndRechecksMembership() async throws {
         for (start, subset, name) in [
             ("List failed tasks from MacBook", "Which of those tasks were assigned to a specific device?", "Studio"),
