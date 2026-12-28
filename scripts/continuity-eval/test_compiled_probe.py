@@ -84,6 +84,8 @@ class SplitProbeTests(unittest.TestCase):
         def probe(args, repo, directory, name, src, mlx):
             self.assertIn("private struct TurnTrace:", src)
             self.assertNotIn("__TURN_TRACE__", src)
+            self.assertNotIn("__COMPARE_REFIT__", src)
+            self.assertIn("#if " + str(args.compare_refit).lower() + "\n        refit = try Self.compare", src)
             with patch("subprocess.run") as launch:
                 run._run_probe(args, repo, directory, name, src, mlx)
             argv = launch.call_args.args[0]
@@ -94,6 +96,10 @@ class SplitProbeTests(unittest.TestCase):
         with patch.object(sys, "argv", self.argv + options), patch.object(run, "run_probe", probe):
             run.main()
         self.assertEqual(run.load(self.out), {"fittedHistory": False, "turnTrace": [{"turns": [], "trims": []}]})
+        self.out.unlink()
+        options[0] = "--compare-refit"
+        with patch.object(sys, "argv", self.argv + options), patch.object(run, "run_probe", probe):
+            run.main()
         self.assertFalse(list(self.tests.iterdir()))
 
     def test_stale_source_selector_and_binary(self):
