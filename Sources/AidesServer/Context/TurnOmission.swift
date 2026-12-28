@@ -8,6 +8,8 @@ struct TurnOmission {
     private var ordinals = Set<Int>()
     private var last = false
     private var ambiguous = false
+    private var topic: String?
+    var needsTopic: Bool { topic != nil && !ambiguous }
 
     init?(_ text: String) {
         guard text.contains("轮") || text.contains("回合") || text.contains("条消息") ||
@@ -21,12 +23,23 @@ struct TurnOmission {
             with: "\n", options: .regularExpression)
         let address = #"(?:第\s*[0-9一二两三四五六七八九十百零〇、和及至到第\s-]+|上一?|前一)(?:轮|回合|条消息)|\b(?:turns?|exchanges?|messages?)\s*(?:number\s*)?#?\s*\d+|\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|previous|\d+(?:st|nd|rd|th))\s+(?:turn|exchange|message)\b"#
         let names = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]
-        let veto = #"(?:忽略|跳过|排除|略过|撇开|不(?:用|采纳|计入|考虑|参考|引用|看|算|使用)|(?:请勿|不要|禁止|别)(?:再)?(?:用|看|读(?:取)?|引用|参考|采纳|考虑|使用|依据|根据|计入|包含)|\b(?:ignore|exclude|omit|skip|disregard|without|leave out|(?:do not|don['’]t|never) (?:use|read|include|rely on|refer to|consider|count|cite|look at))\b)"#
+        let forwarding = #"(?:转发|转给|发给|发送|传给|传入|传至|传递|上传|外发|传(?!播))"#
+        let veto = #"(?:忽略|跳过|排除|略过|撇开|不(?:用|采纳|计入|考虑|参考|引用|看|算|使用|\#(forwarding))"# +
+            #"|(?:请勿|不要|禁止|别)(?:再)?(?:用|看|读(?:取)?|引用|参考|采纳|考虑|使用|依据|根据|计入|包含|\#(forwarding)|把(?=.{1,64}\#(forwarding)))"# +
+            #"|\b(?:ignore|exclude|omit|skip|disregard|without|leave out|(?:do not|don['’]t|never) (?:use|read|include|send|forward|share|pass along|rely on|refer to|consider|count|cite|look at))\b)"#
         for piece in clauses.split(whereSeparator: { "。.!！?？;；\n".contains($0) }) {
             let clause = String(piece)
             let targets: String
             if let denial = clause.range(of: veto, options: .regularExpression) {
                 let object = String(clause[denial.upperBound...])
+                // Only a literal topic modifying the exchange is an address.
+                // A topic is never an instruction to search other sources.
+                if let match = object.wholeMatch(of: /\s*(?:(?:the |that |an? )?(?:turn|exchange|message) (?:about|containing|on) (?:the |an? )?(.+)|关于(.+?)的(?:那|这)?一?(?:轮|条消息|回合))\s*/) {
+                    let literal = String(match.1 ?? match.2 ?? "").trimmingCharacters(in:.whitespaces)
+                    if topic != nil || literal.count < 2 || literal.utf8.count > 160 { ambiguous = true }
+                    else { topic = literal }
+                    continue
+                }
                 if object.contains(/(?:那|某)一?(?:轮|回合|条消息)|\b(?:that|some|an earlier) (?:turn|exchange|message)\b/) {
                     ambiguous = true
                     continue
@@ -63,7 +76,7 @@ struct TurnOmission {
                 ambiguous = true
             }
         }
-        if !last && ordinals.isEmpty && !ambiguous { return nil }
+        if !last && ordinals.isEmpty && !ambiguous && topic == nil { return nil }
     }
 
     private static func ordinal(_ raw: Substring) -> Int? {
@@ -82,9 +95,25 @@ struct TurnOmission {
 
     /// nil means an unresolved restriction. A missing or interrupted pair
     /// must not renumber the following turns.
-    func resolve(_ messages: ArraySlice<Message>) -> Set<UUID>? {
+    func resolve(_ messages: ArraySlice<Message>, allowed history: ChatHistory? = nil) -> Set<UUID>? {
         guard !ambiguous else { return nil }
         var omitted = Set<UUID>()
+        if let topic {
+            guard let history else { return nil }
+            let pattern = NSRegularExpression.escapedPattern(for: topic)
+            let match = topic.contains(/\p{Han}/) ? pattern : #"\b"# + pattern + #"\b"#
+            guard let expression = try? NSRegularExpression(pattern: match, options: .caseInsensitive) else { return nil }
+            // Require a unique, replayable user original. No matches or
+            // multiple matches need a narrower instruction, not a guess.
+            for item in messages where item.role == .user && history.order[item.id] != nil &&
+                !history.restrictedIDs.contains(item.id) && history.localPairs[item.id]?.updatedUserText == nil {
+                let range = NSRange(item.text.startIndex..., in: item.text)
+                guard expression.firstMatch(in:item.text, range:range) != nil else { continue }
+                guard omitted.isEmpty else { return nil }
+                omitted.insert(item.id)
+            }
+            guard !omitted.isEmpty else { return nil }
+        }
         if last {
             guard messages.count >= 2, messages.last?.role == .assistant,
                   messages[messages.endIndex - 2].role == .user else { return nil }
