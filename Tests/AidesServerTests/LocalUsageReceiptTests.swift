@@ -9,7 +9,7 @@ import Testing
 /// Only the token producer is synthetic. The claim, dispatch reservation,
 /// projected reply, pairing and durable model ledger are real.
 struct LocalUsageReceiptTests {
-    enum End: CaseIterable, Sendable { case missing, empty, truncated, partial, interrupted, cancelled, unclosed, revoked }
+    enum End: CaseIterable, Sendable { case finished, missing, empty, truncated, partial, interrupted, cancelled, unclosed, revoked }
 
     @Test(arguments: End.allCases)
     func settledOnlyForAnActualLocalCompletion(_ end: End) async throws {
@@ -44,7 +44,7 @@ struct LocalUsageReceiptTests {
                     events.continuation.yield(.info(.init(promptTokenCount: 53, generationTokenCount: 9,
                         promptTime: 0, generationTime: 0, stopReason: (end == .cancelled || end == .interrupted) ? .cancelled :
                             (end == .truncated || end == .partial ? .length : .stop))))
-                    if end == .partial {
+                    if end == .partial || end == .finished {
                         // No second envelope may alter settled usage or content.
                         events.continuation.yield(.chunk("Late text"))
                         events.continuation.yield(.info(.init(promptTokenCount: 53, generationTokenCount: 29,
@@ -73,9 +73,11 @@ struct LocalUsageReceiptTests {
         let (id, call) = try #require(calls.first)
         #expect(call.dispatchedAt != nil)
         let answer = state.app.chats.first?.messages.first { $0.id == claim.run.id }
-        #expect(answer?.text == (end == .partial ? "Hello!" : nil))
+        // A partial response may have been previewed, but a later stop
+        // cannot turn its first length receipt into a completed reply.
+        #expect(answer?.text == (end == .finished ? "Hello!" : nil))
         let stopped = end == .cancelled || end == .unclosed || end == .revoked
-        #expect(status == (stopped ? .cancelled : end == .partial ? .completed : .failed))
+        #expect(status == (stopped ? .cancelled : end == .finished ? .completed : .failed))
         if end == .missing || end == .unclosed {
             #expect(call.receivedAt == nil && call.inputTokens == nil && call.outputTokens == nil)
             #expect(state.app.metrics.requests == 0)
