@@ -3,10 +3,10 @@ import Foundation
 import Vapor
 
 private extension TurnSelection {
-    var documentMethodOnly: Bool {
-        guard let skill, selectedOnly != true, compatibleWithSelectedOnly,
+    var libraryChoice: Bool {
+        guard skill != nil || !documents.isEmpty, selectedOnly != true, compatibleWithSelectedOnly,
               workspaceSources?.isEmpty != false else { return false }
-        return Set(approved).isSubset(of:Set(documents).union([skill]))
+        return approved.allSatisfy { $0 == skill || documents.contains($0) }
     }
 }
 
@@ -170,11 +170,15 @@ extension ContextRequest {
         let supplied = selection?.hasSelectedMaterial(attachments:attached) ?? attached
         let temporary = RecallPolicy.limitedMaterial(message.text, supplied:supplied)
         let instruction = temporary ?? message.text
-        var intent = LookupIntent(instruction)
         let approved = Set(selection?.approved ?? [])
-        let selectedMethodRead = local && !work.approvedCloud && selection?.documentMethodOnly == true &&
-            (intent.conflictingNames || !intent.filenames.isEmpty)
-        let fileLookup = (selection == nil || selectedMethodRead || ((local || selection?.lookup == true) && selection?.documents.isEmpty == true &&
+        let copies = Set(selection?.documents ?? [])
+        var intent = LookupIntent(instruction, hasPickedCopies:!copies.isEmpty)
+        // A local pick does not erase a narrower list of named titles.
+        // An open comparison still follows the ordinary lookup path.
+        let selectedRead = local && !work.approvedCloud && selection?.libraryChoice == true &&
+            (intent.conflictingNames || (!intent.filenames.isEmpty && intent.comparison != .otherMaterials))
+        let selectedMethodRead = selectedRead && selection?.skill != nil
+        let fileLookup = (selection == nil || selectedRead || ((local || selection?.lookup == true) && selection?.documents.isEmpty == true &&
             selection?.selectedOnly != true && selection?.skill == nil && selection?.workspaceSources?.isEmpty != false)) &&
             projectWork == nil && editIntent == nil && work.handoffID == nil && sensitiveReply == nil &&
             state.pendingChatAttachments?[taskID] == nil
@@ -221,10 +225,11 @@ extension ContextRequest {
             // Resolve each positive name against the same area and project before
             // forming any menu. No guessing from the eligible subset, negative
             // clauses, method or a later planner search. Ambiguity fails closed.
-            lookup = intent.filenames.count > 1 || selectedMethodRead ? .namedList : .namedDocument
+            let includePick = selectedRead && intent.comparison == .selected
+            lookup = intent.filenames.count > 1 || selectedMethodRead || includePick ? .namedList : .namedDocument
             // A picked connector isn't a Library copy. Do not substitute a
             // same-named copy when a folder is unavailable or was revoked.
-            let picked = !selectedMethodRead && !approved.isEmpty && !approved.isSubset(of: Set((state.documents ?? []).map(\.id)))
+            let picked = !selectedRead && !approved.isEmpty && !approved.isSubset(of: Set((state.documents ?? []).map(\.id)))
             if picked {
                 if local, !work.approvedCloud, !intent.conflictingNames, intent.unsplitNames.isEmpty, intent.namedMethod == nil,
                    intent.filenames.count == 1, let name = intent.filenames.first {
@@ -249,6 +254,7 @@ extension ContextRequest {
                    Set(matches.map { $0.name.lowercased() }) == intent.filenames,
                    local || matches.allSatisfy({ selection?.approved.contains($0.id) == true }) {
                     namedIDs = Set(matches.map(\.id))
+                    if includePick { namedIDs.formUnion(copies) }
                 }
             }
         } else if lookup == .standard, selection == nil, let label = LookupScope.fileSubject(message.text) {
@@ -274,9 +280,9 @@ extension ContextRequest {
         let report = selection?.analysisConnector != nil || selection?.reportCanvas != nil
         let exclusive = recall == .selectedOnly
         let sources = selection?.workspaceSources ?? []
-        let copies = Set(selection?.documents ?? [])
-        let resolvedSelection = selectedMethodRead && lookup.named && !namedIDs.isEmpty && copies.isSubset(of:namedIDs)
-        if selectedMethodRead, literal, !resolvedSelection {
+        let resolvedSelection = selectedRead && lookup.named && !namedIDs.isEmpty &&
+            namedIDs.count <= LookupLimits.prefetchReads && copies.isSubset(of:namedIDs)
+        if selectedRead, literal, !resolvedSelection {
             throw Abort(.badRequest, reason:"Remove conflicting sources or clarify which materials to use.")
         }
         let allowDocuments = intent.documents || lookup.named || selection?.lookup == true
@@ -462,14 +468,14 @@ extension ContextRequest {
                       basis.lookupScope == .namedDocument, basis.operationGrants == nil, basis.bindings.isEmpty,
                       basis.documents.isEmpty, location.onlyNamedFile else { throw StorageError("Invalid file locator.") }
             }
-            let selectedMethodRead = selection.map { choice in
-                guard choice.documentMethodOnly, let id = choice.skill else { return false }
-                return basis.target.provider.isLocal && !basis.approvedCloud && basis.lookupScope == .namedList &&
-                    basis.bindings[id.uuidString] != nil && !basis.documents.isEmpty &&
+            let selectedRead = selection.map { choice in
+                guard choice.libraryChoice else { return false }
+                if let id = choice.skill, basis.lookupScope != .namedList || basis.bindings[id.uuidString] == nil { return false }
+                return basis.target.provider.isLocal && !basis.approvedCloud && !basis.documents.isEmpty &&
                     Set(choice.documents.map(\.uuidString)).isSubset(of:Set(basis.documents.keys))
             } ?? false
             guard basis.recall == .excluded, basis.notes.isEmpty, basis.reference == nil,
-                  selection == nil || selectedMethodRead || ((basis.target.provider.isLocal || selection?.lookup == true) && selection?.documents.isEmpty == true &&
+                  selection == nil || selectedRead || ((basis.target.provider.isLocal || selection?.lookup == true) && selection?.documents.isEmpty == true &&
                         selection?.selectedOnly != true && selection?.skill == nil && selection?.workspaceSources?.isEmpty != false),
                   basis.documents.count <= (basis.lookupScope == .namedList ? LookupLimits.prefetchReads :
                     basis.lookupScope == .namedPair ? 2 : 1)

@@ -14,10 +14,14 @@ struct LookupIntent {
     var suspended = false
     var namedMethod: String?
     var methodLeadsRead = false
+    enum Comparison { case named, selected, otherMaterials }
+    var comparison: Comparison = .named
 
     fileprivate static let lead = #"\s*(?:请|帮[我忙]|麻烦|实际|你|现在|[这本]次|直接|仔细|另[外]?|可以|但|再|然后|接着|先|逐项|分别|我(?:需要|[想只]?让)你|[只仅](?:能|准|许|可)?|(?:please|actually|now|then|also|just|can you|could you|i (?:only )?(?:want|need) you to|only)\s+)*"#
     fileprivate static let examine = #"(?:核[实对查]|审查|检[查验]|对[照比]|比较|\b(?:check|compare|review|verify|audit)\b)"#
     fileprivate static let read = #"(?:看一看|读一读|查一查|查[询找阅看]?|搜[索查]?|检索|翻一下|翻阅|阅读|打开|读取?|参考|\b(?:read|consult|open|find|search|look|inspect|pull)\b)"#
+    private static let prohibition = #"(?:不(?:要|得|能|许|可|准|需要|属于)|禁止|[不禁](?=使?用)|请?勿|(?<!分)别)"#
+    private static let negative = prohibition + #"|\b(?:never|without|not|don['’]t|nothing from|except|exclude|leave)\b"#
     // A literal list can follow this header. Do not match an attachment,
     // upload or selected copy, even when a filename follows the colon.
     fileprivate static let listHeader = "^" + lead + "(?:\(read)|\(examine))" +
@@ -31,7 +35,7 @@ struct LookupIntent {
         return String(id.output.1)
     }
 
-    init(_ original: String) {
+    init(_ original: String, hasPickedCopies: Bool = false) {
         guard original.utf8.count <= 8192 else { return }
         let marker = "\u{FFFC}"
         let markQuotes = !original.contains(marker)
@@ -78,6 +82,13 @@ struct LookupIntent {
             let addresses = revision ? literal : String(literal.prefix { !":：".contains($0) })
             let comparing = has(head,start + examine)
             let reading = has(head,start + read)
+            if hasPickedCopies, comparing || has(head,examine) {
+                if comparing, has(head,#"(?:(?:其他|其它)\p{Han}{0,6}|\bother (?:library )?)"# + origin) {
+                    comparison = .otherMaterials
+                } else if comparison == .named, has(head,#"(?:所选|已选)(?:文件|文档|资料)|\bselected (?:documents?|files?)\b"#) {
+                    comparison = .selected
+                }
+            }
             let fileList = head != clause && (reading || comparing) &&
                 (has(head,#"(?:文件|文档|\b(?:files?|documents?))\s*$"#) || has(head,Self.listHeader + "$"))
             if !fileList, head != clause, has(head,#"翻译|译成|改写|润色|提取|这[一句段行]|以下|\b(?:rewrite|translate|proofread|edit|following|below|this (?:sentence|line|phrase))\b"#) {
@@ -136,6 +147,7 @@ struct LookupIntent {
             }
         }
         suspended = suspended || replacing
+        if comparison != .named, suspended || !excluded.isEmpty || has(clauses,Self.negative) { comparison = .named }
         // A demonstrative can still be fused to an excluded title. Treat
         // an overlapping denial as uncertainty, never as a positive match.
         conflictingNames = filenames.count > LookupLimits.prefetchReads || filenames.contains { name in
@@ -198,8 +210,6 @@ struct LookupIntent {
     /// can extend an explicit list only if it consists of names and joiners.
     private static func addresses(in clause:String, outer:String? = nil, directive:Bool, listing:Bool, command:String?) -> Addresses {
         let name = /[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-z][a-z0-9]{0,9}(?![a-z0-9_-])/
-        let prohibition = #"(?:不(?:要|得|能|许|可|准|需要|属于)|禁止|[不禁](?=使?用)|请?勿|(?<!分)别)"#
-        let negative = prohibition + #"|\b(?:never|without|not|don['’]t|nothing from|except|exclude|leave)\b"#
         let denied = (outer ?? clause).range(of:negative,options:.regularExpression) != nil
         guard directive || listing || denied else { return Addresses() }
         // Strip only the same leading command we recognized above. In
