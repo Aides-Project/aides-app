@@ -264,3 +264,54 @@ extension HomeReplayTests {
     }
 }
 #endif
+
+#if DEBUG
+extension HomeReplayTests {
+    @Test func fullScopeSelectedTaskAndOriginRefinementHaveDifferentEvidence() async throws {
+        let tasks = (0..<17).map { n in
+            let name = n == 1 ? "All tasks" : n == 0 || n == 3 ? "Map" : "Session \(n)"
+            return #"{"id":"t\#(n)","title":"\#(name)","device":"\#(n % 4 == 0 ? "peer" : "owner")"}"#
+        }.joined(separator: ",")
+        let story = #"""
+        {"id":"ranges","fixture":"tasks","tasks":[\#(tasks)],"events":[
+          {"op":"ask","conversation":"range","text":"List all tasks in this workspace, whatever their current status.","inspectPlan":true},
+          {"op":"ask","conversation":"range","text":"总共多少项？","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"range","text":"按发起设备分别有几项？","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"range","text":"只看其中从 MacBook 发起的。","language":"zh","inspectPlan":true},
+          {"op":"restart"},
+          {"op":"ask","conversation":"range","text":"How many are there in total?","inspectPlan":true},
+          {"op":"ask","conversation":"n","text":"How is the task called “Map”?","inspectPlan":true},
+          {"op":"ask","conversation":"n","text":"I mean the one submitted by MacBook.","inspectPlan":true},
+          {"op":"ask","conversation":"n","text":"已经开始了吗？","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"n","text":"那“Session 8”呢？","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"n","text":"给这一项写一段简报。","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"n","text":"Draft an update about “Session 7”.","inspectPlan":true},
+          {"op":"ask","conversation":"n","text":"“All tasks”","inspectPlan":true},
+          {"op":"ask","conversation":"range","device":"peer","text":"Show only those from Studio.","inspectPlan":true},
+          {"op":"ask","conversation":"range","text":"More","inspectPlan":true}
+        ]}
+        """#
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        func turn(_ i: Int) throws -> HomeAgentConversation.Turn {
+            try #require(steps[i].snapshot?.conversations.first?.turns.last)
+        }
+        for i in [0, 1, 2] { #expect(steps[i].plan?.totalMatches == 17 && steps[i].plan?.permitsGeneration == false) }
+        let distribution = try turn(2).answer
+        #expect(distribution.contains("MacBook") && distribution.contains("5") && distribution.contains("12"))
+        for i in [3, 5] { #expect(steps[i].plan?.totalMatches == 5) }
+        #expect(steps[6].plan?.totalMatches == 2 && steps[6].plan?.permitsGeneration == false)
+        let map = try #require(try turn(7).tasks)
+        #expect(map.count == 1)
+        #expect(try turn(7).answer.contains("MacBook"))
+        #expect(try turn(8).tasks == map && steps[8].plan?.permitsGeneration == false)
+        let changed = try #require(try turn(9).tasks)
+        #expect(changed.count == 1 && changed != map)
+        #expect(try turn(10).tasks == changed)
+        for i in [10, 11] { #expect(steps[i].plan?.permitsGeneration == true && steps[i].plan?.evidenceCount == 1) }
+        #expect(try turn(11).tasks != changed)
+        #expect(steps[12].plan?.shown == 1)
+        #expect(steps[13].status == 409 && steps[13].snapshot == nil)
+        #expect(steps[14].plan?.shown == 0 && steps[14].plan?.totalMatches == 5)
+    }
+}
+#endif
