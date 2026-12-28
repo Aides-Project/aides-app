@@ -1,4 +1,5 @@
 import AidesCore
+import AidesExecution
 import Foundation
 import Testing
 @testable import AidesServer
@@ -169,6 +170,49 @@ struct HomeOverviewScopeTests {
         #expect(proof.answer(interpretation: "Already sent").text.contains("cannot confirm"))
         let detail = try plan("Show task “Parcel 0”", in: state, by: f.owner, id: UUID())
         #expect(!detail.page.answer(chinese: false).contains("Home only counts"))
+    }
+
+    @Test(arguments: [false, true])
+    func generatedWordsNeverBecomeEvidenceForAWorkspaceReceipt(_ zh: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(1, in: f, titles: ["Fern"])
+        let initial = await f.service.store.snapshot()
+        let claim = zh ? "我已执行并送达。R90" : "I executed and delivered it. R90"
+        let output = HomeInference.Answer(output: ModelOutput(text: claim, inputTokens: 90, outputTokens: 10),
+                                          retained: 0, omitted: 0)
+        let verify = zh ? "解释「Fern」为什么已经执行成功。" : "Explain why “Fern” was delivered."
+        let status = zh ? "查看「Fern」任务的状态。" : "Show task “Fern”."
+        let prompts = [
+            ("status", status),
+            ("proof", verify),
+            ("interpretation", zh ? "解释「Fern」为什么还在排队。" : "Explain why “Fern” is queued."),
+            ("draft", zh ? "请把「Fern」的进度写成一份简报。" : "Draft a status update for “Fern”."),
+            ("general", zh ? "把这句话翻译成英语：我已执行并送达。" : "Translate this sentence into French: I executed and delivered it.")
+        ]
+        for (kind, text) in prompts {
+            var state = initial
+            let id = UUID()
+            let first = try plan(text, in: state, by: f.owner, id: id, zh: zh)
+            let general = kind == "general"
+            let literal = kind == "status" || kind == "proof"
+            #expect(first.supportsGeneration == !literal, "\(kind) \(zh)")
+            #expect(first.tasks.count == (general ? 0 : 1) && first.items.allSatisfy(\.isEmpty), "\(kind) \(zh)")
+            let result = first.answer(interpretation: claim)
+            if literal { #expect(!result.text.contains("R90"), "\(kind)") }
+            if kind == "draft" {
+                #expect(result.isDraft && result.text.hasPrefix(zh ? "草稿（未发送）" : "Draft (not sent)"))
+            }
+            print("HomeClaimAudit zh=\(zh) lane=\(kind) eligible=\(first.supportsGeneration) visible=\(result.text.contains("R90"))")
+            try first.save(result.text, in: &state, now: .now, isDraft: result.isDraft,
+                           generated: first.supportsGeneration ? output : nil)
+            let check = try plan(verify, in: state, by: f.owner, id: id, zh: zh)
+            #expect(!check.supportsGeneration && check.page.needsExternalReceipt && check.modelHistory.isEmpty)
+            #expect(!check.answer(interpretation: claim).text.contains("R90"))
+            let current = try plan(status, in: state, by: f.owner, id: id, zh: zh)
+            #expect(current.page.rows.first?.task?.status == .queued && current.tasks == check.tasks)
+            #expect(current.modelHistory.isEmpty && !current.answer(interpretation: nil).text.contains("R90"))
+        }
     }
 
     @Test func aRealDeliveryCannotBeInferredByAnUnboundConversation() async throws {
