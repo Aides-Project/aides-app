@@ -535,10 +535,16 @@ extension TaskContext {
                 if index < key.range.lowerBound { break }
             }
             if history.keyed == nil, !history.inCurrentSegment(i) { break }
-            guard user.text.utf8.count <= 512, !user.text.contains(/[?？]/),
+            guard user.text.utf8.count <= 512,
                   let pair = history.localPairs[user.id], !pair.usesMemory,
                   pair.updatedUserText == nil, pair.updatedAssistantText == nil,
                   !history.restrictedIDs.contains(user.id) || pair.parents?.isEmpty == false else { continue }
+            if user.text.contains(/[?？]/) {
+                // A question may establish the subject of a proposal, not
+                // a decision. It qualifies only with direct user adoption.
+                guard turns.indices.contains(i + 1),
+                      case .adopt? = DecisionResponse(turns[i + 1][0].text) else { continue }
+            }
             bytes += user.text.utf8.count
             guard bytes <= Self.nearbyUserBytes else { return }
             var overlap = [String]()
@@ -563,7 +569,9 @@ extension TaskContext {
             guard recent.contains(reply.id), recent.contains(next.id), recent.contains(turns[i+1][1].id),
                   Self.adjacentResponse(reply, reply: next),
                   let before = history.order[reply.id], history.order[next.id] == before + 1,
-                  history.localPairs[next.id]?.updatedUserText == nil else { return }
+                  let decision = history.localPairs[next.id], !decision.derived,
+                  !history.restrictedIDs.contains(next.id),
+                  decision.updatedUserText == nil, decision.updatedAssistantText == nil else { return }
             anchors.append(i+1)
         }
         var group = Set<UUID>()
