@@ -24,7 +24,8 @@ struct HomeHistoryTurn {
         keys = ids.count <= 3 ? ids : []
         let edit = line.contains(/\b(?:correction|actually|instead|replace|changed?|wrong|withdraw\w*|cancel\w*|revoke\w*|not|no longer)\b|更正|改为|改成|换成|不是|不对|不要|撤[回销]|作废|有误|说错/)
         let decision = line.contains(/\b(?:accept|decline|approv|reject|adopt|choos|chos|confirm|agree)\w*\b|\b(?:keep|retain|unless|only if)\b|^(?:yes|no)\b|同意|拒绝|接受|采纳|选定|决定|确认|保留|继续沿用|不变|条件/)
-        let binding = line.contains(/\b(?:it|its|those|these|them|same|above|former|latter|previous|earlier)\b|它|[这那]一?[个条项组串]|上述|前面|刚才|上面|上一|沿用|其余|其他条件/) ||
+        let binding = line.contains(/\b(?:make|replace|change|set)\s+(?:that|this)\b/) ||
+            line.contains(/\b(?:it|its|those|these|them|same|above|former|latter|previous|earlier)\b|它|[这那]一?[个条项组串]|上述|前面|刚才|上面|上一|沿用|其余|其他条件/) ||
             line.contains(/\b(?:that|this)\b(?!\s+(?:is|was|the|my|our|a|an)\b)/)
         let assignment = HomeHistoryEvidence.assignsField(line)
         let literal = line.contains(/[0-9=“「]/) || line.contains("\"") || assignment
@@ -120,6 +121,7 @@ struct HomeHistoryEvidence {
     private let requestedFields: Set<String>
     private let subjects: [Set<String>]
     private let fieldMatches: [Int]
+    private let namedAntecedents: [Int: Int]
 
     init(_ question: String, users: [String], order: [Int], incomplete: Bool) {
         self.users = users.map(HomeHistoryTurn.init)
@@ -142,7 +144,24 @@ struct HomeHistoryEvidence {
             return Set(matches)
         }
         let anchors = names.union(query.identifiers)
-        subjects = hits.map { $0.intersection(anchors) }
+        let subjects = hits.map { $0.intersection(anchors) }
+        self.subjects = subjects
+        // A change qualified by a fronted subject can refer back to the
+        // same named record across unrelated turns. A trailing field or
+        // a bare "make that ..." cannot bridge a gap this way.
+        var owners: [Int: Int] = [:]
+        for index in users.indices where self.users[index].relative && index > 0 {
+            let line = users[index].lowercased()
+            guard let pivot = line.firstIndex(where: { ",，:：".contains($0) }) else { continue }
+            let clause = String(line[..<pivot])
+            guard clause.hasPrefix("for ") || clause.hasPrefix("regarding ") ||
+                  line[pivot] == "：" || line[pivot] == ":" else { continue }
+            let topic = subjects[index].intersection(HistoryQuery(clause).searchTerms)
+            guard topic.count >= 2 || (!topic.isEmpty && topic == qualification) else { continue }
+            let matches = (0..<index).filter { topic.isSubset(of: subjects[$0]) }
+            if let exact = matches.last { owners[index] = exact }
+        }
+        namedAntecedents = owners
         fieldMatches = hits.indices.filter { !hits[$0].isDisjoint(with: fields) }
 
         let earlier = HomeReplyHistory.dependsOnEarlierTurns(text)
@@ -248,6 +267,10 @@ struct HomeHistoryEvidence {
                     !users[$0].keys.isDisjoint(with: turn.keys)
                 }
                 if repeats { continue }
+                if let original = namedAntecedents[index] {
+                    if group.contains(original) || group.contains(index) { group.formUnion([original, index]) }
+                    continue
+                }
                 let follows = subjects[index].isEmpty && turn.continues && order[index] > 0
                 if follows && group.contains(index - 1) { group.insert(index) }
                 let pointsBack = turn.relative && (order[index] > 0 || turn.keys.isEmpty)

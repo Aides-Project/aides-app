@@ -5,6 +5,17 @@ import Testing
 @testable import AidesServer
 
 struct HomeReplyHistoryTests {
+    @Test func aFrontedSubjectResolvesTheOriginalButAnUnboundRevisionNeedsItsImmediateSource() {
+        let originals = ["There are 6 seats in the oak lounge.", "Prepare a catalogue.",
+                         "For the oak lounge, make that 8 seats instead."]
+        let question = "How many seats did we decide on for the oak lounge?"
+        #expect(HomeReplyHistory.required(question, users: originals) == [0, 2])
+        #expect(HomeReplyHistory.required(question, users: [originals[0], originals[2]], positions: [0, 2]) == [0, 1])
+        let loose = ["Use the upper gallery in the museum.", "Correction: make that the lower gallery instead."]
+        #expect(HomeReplyHistory.required("Which gallery did we agree on for the museum?",
+                                           users: loose, positions: [0, 2]) == nil)
+    }
+
     @Test func onlyTheFirstAmountChangesWhenLaterTurnsApplyAndConstrainIt() throws {
         for value in ["38", "67"] {
             let english = ["The spending cap is \(value) euros.", "That limit applies to our bakery.",
