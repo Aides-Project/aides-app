@@ -59,10 +59,15 @@ extension ServerState {
     /// about just one row does not renumber the earlier list. A different search
     /// or a free-form turn ends that reference scope.
     func homeOverviewDetail(_ query: HomeOverviewQuery, conversation: HomeAgentConversation,
-                            items: [HomeAgentItem], device: UUID, now: Date) -> HomeOverviewPage {
+                            items: [HomeAgentItem], device: UUID, now: Date,
+                            replySelection: Int? = nil) -> HomeOverviewPage {
         let cursor = homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }?.overviewCursor
         var turns = conversation.turns[...]
-        if (!query.positions.isEmpty || query.currentPage), let cursor {
+        if let replySelection {
+            guard turns.indices.contains(replySelection), query.positions.isEmpty, !query.compare, !query.currentPage,
+                  turns[replySelection].tasks?.count == 1 else { return .init(.choose) }
+            turns = turns[replySelection...replySelection]
+        } else if (!query.positions.isEmpty || query.currentPage), let cursor {
             guard turns.indices.contains(cursor.page), cursor.shown > 0,
                   query.positionPage == nil || query.positionPage == (cursor.shown - 1) / HomeOverviewPage.limit + 1
             else { return .init(.choose) }

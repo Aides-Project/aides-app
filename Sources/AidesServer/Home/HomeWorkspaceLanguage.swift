@@ -52,12 +52,15 @@ struct HomeWorkspaceLanguage {
         // search still has to verify the complete title.
         if start == nil, label == nil {
             let text = body.lowercased()
-            if let phrase = text.firstMatch(of: /\bthe\s+([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+){0,5}?)\s+(?:task|job)\b/),
+            if let phrase = text.firstMatch(of: /\bthe\s+((?!the\b)[\p{L}\p{N}-]+(?:\s+(?!the\b)[\p{L}\p{N}-]+){0,5}?)\s+(?:task|job)\b/),
                text[phrase.range.upperBound...].contains(/^\s*(?:$|[,.?!;]|(?:for|from|on|to|with|itself|assigned|targeted|submitted|is|has|was|still)\b)/),
                !text.contains(/\b(?:means?|translate|define|explain the (?:term|word))\b/) {
                 let noun = String(phrase.1)
                 let language = Self(noun)
-                if !language.workspace, language.states.isEmpty, !language.replyPredicate, !language.refersToList,
+                // Nested determiners can attach to different nouns. Leave
+                // those requests to the ordinary term search rather than
+                // treating the entire outer phrase as a nonexistent title.
+                if !language.words.contains("the"), !language.workspace, language.states.isEmpty, !language.replyPredicate, !language.refersToList,
                    !language.negatesStatus, !language.unsupportedFilter,
                    language.words.isDisjoint(with: ["another", "next", "previous", "current", "latter", "former", "other", "same", "assigned", "original"]),
                    !HomeListIntent.containsOnlyPredicates(noun),
@@ -78,10 +81,16 @@ struct HomeWorkspaceLanguage {
             mentions("工作区", "任务", "审批", "待办", "待我", "事项", "队列", "排队", "工作进度", "工作清单")
     }
 
-    var refersToList: Bool {
-        mentions("these tasks", "those tasks", "of those", "of these", "of them", "this list", "that list", "the list above",
-                 "these items", "those items", "above tasks", "above items", "these results", "those results",
-                 "这个清单", "整个清单", "原清单", "刚才那份", "这批", "这些", "那些", "刚才的清单", "上一份", "那一批", "这一组", "它们", "前面那些", "这份清单", "这个列表", "上述", "上面的", "刚列出", "刚才列")
+    private static let listReferences = [
+        "these tasks", "those tasks", "of those", "of these", "of them", "this list", "that list", "the list above",
+        "these items", "those items", "above tasks", "above items", "these results", "those results",
+        "这个清单", "整个清单", "原清单", "刚才那份", "这批", "这些", "那些", "刚才的清单", "上一份", "那一批", "这一组", "它们", "前面那些", "这份清单", "这个列表", "上述", "上面的", "刚列出", "刚才列"
+    ].sorted { $0.count > $1.count }
+
+    var refersToList: Bool { Self.listReferences.contains { text.contains($0) } }
+
+    var withoutListReferences: String {
+        Self.listReferences.reduce(text) { $0.replacingOccurrences(of: $1, with: " ") }
     }
 
     /// An inventory of finished outputs has a positive, independently
@@ -284,9 +293,13 @@ struct HomeWorkspaceLanguage {
         mentions("所有设备", "全部设备", "各台设备", "各设备", "跨设备", "不同设备", "all devices", "every device", "both devices")
     }
 
+    static let exclusions = [
+        "排除", "不包括", "不包含", "不含", "除去", "不算", "除了", "不想看", "不要列", "别列", "不显示",
+        "except ", "excluding ", "exclude ", "other than", "without ", "omit ", "not including", "去掉", "移除"
+    ]
+
     var unsupportedFilter: Bool {
-        mentions("排除", "不包括", "不包含", "不含", "除去", "不算", "除了", "不想看", "不要列", "别列", "不显示",
-                 "except ", "excluding ", "exclude ", "other than", "without ", "omit ", "not including")
+        Self.exclusions.contains { text.contains($0) }
     }
 
     /// “All tasks including failures” has no restrictive status predicate.
@@ -363,7 +376,7 @@ struct HomeWorkspaceLanguage {
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 
     private static let pageWords = ([
-        "后面", "往后", "接上", "接下去", "接着来", "没列完", "下去", "下一个", "后面的", "继续列", "上回", "接续", "上一个", "过的", "有没有", "没有", "是否", "了", "都", "接下来", "最后", "一批", "再看", "刚才", "上次", "前面", "清单", "先前", "刚刚", "延续", "未列", "补全", "完", "完了", "完毕", "请给", "看看", "后续", "下面", "没", "翻", "下一页", "下页", "下一批", "下批", "剩下", "剩余", "余下", "其余", "其他", "别的", "继续", "接着", "往下", "还有",
+        "后面", "往后", "接上", "接下去", "接着来", "没列完", "下去", "下一个", "后面的", "继续列", "上回", "接续", "上一个", "过的", "有没有", "没有", "是否", "了", "都", "接下来", "最后", "一批", "再看", "刚才", "上次", "前面", "清单", "先前", "刚刚", "延续", "未列", "这页", "补全", "完", "完了", "完毕", "请给", "看看", "后续", "下面", "没", "翻", "下一页", "下页", "下一批", "下批", "剩下", "剩余", "余下", "其余", "其他", "别的", "继续", "接着", "往下", "还有",
         "更多", "哪些", "什么", "任务", "结果", "事项", "一页", "再", "列", "请", "的", "吗", "呢", "看", "有", "项"
     ] + scopeWords).sorted { $0.count > $1.count }
     private static let pageTokens = Set("""

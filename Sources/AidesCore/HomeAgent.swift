@@ -91,6 +91,50 @@ package struct HomeAgentConversation: Codable, Equatable, Sendable, Identifiable
     package init(id: UUID = UUID()) { self.id = id }
 }
 
+/// Ephemeral, revalidated choices for the last unresolved question.
+/// No task evidence, permission or model input travels in this payload.
+package struct HomeScopeCorrection: Codable, Equatable, Sendable {
+    package enum Choice: Codable, Equatable, Hashable, Sendable {
+        case pending, unrestricted, device(UUID)
+    }
+
+    package struct Device: Codable, Equatable, Sendable, Identifiable {
+        package let id: UUID
+        package let name: String
+        package init(id: UUID, name: String) {
+            self.id = id
+            self.name = name
+        }
+    }
+
+    package struct Edit: Codable, Equatable, Sendable {
+        package let revision: Int
+        package let turn: Int
+        // Device aliases have their own revision. Echo this host-provided
+        // version of the visible choices even if the workspace is unchanged.
+        package var devicesVersion: String?
+        package var origin: Choice
+        package var target: Choice
+        package init(revision: Int, turn: Int, origin: Choice, target: Choice) {
+            self.revision = revision
+            self.turn = turn
+            self.origin = origin
+            self.target = target
+        }
+    }
+
+    package let title: String?
+    package let statuses: [WorkStatus]
+    package let devices: [Device]
+    package let initial: Edit
+    package init(title: String?, statuses: [WorkStatus], devices: [Device], initial: Edit) {
+        self.title = title
+        self.statuses = statuses
+        self.devices = devices
+        self.initial = initial
+    }
+}
+
 package struct HomeAgentSnapshot: Codable, Equatable, Sendable {
     package let workspaceID: UUID
     package let revision: Int
@@ -99,6 +143,7 @@ package struct HomeAgentSnapshot: Codable, Equatable, Sendable {
     package var snoozed: [HomeAgentItem] = []
     package var conversations: [HomeAgentConversation] = []
     package var modelAvailable = false
+    package var scopeCorrections: [UUID: HomeScopeCorrection]?
     package init(workspaceID: UUID, revision: Int) {
         self.workspaceID = workspaceID
         self.revision = revision
@@ -119,6 +164,7 @@ package struct HomeAgentAction: Codable, Sendable {
     package var task: HomeAgentTaskReference?
     package var question: String?
     package var language: String?
+    package var scopeEdit: HomeScopeCorrection.Edit?
     package init(workspaceID: UUID, action: Action, item: HomeAgentItem? = nil) {
         self.workspaceID = workspaceID
         self.action = action

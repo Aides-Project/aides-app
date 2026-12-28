@@ -54,30 +54,7 @@ extension HomeOverviewPage {
             return forModel ? [] : [zh ? "本地模型当前不可用。我仍可以查找任务进度、最近的回复和待你处理的事项。"
                 : "The local model is unavailable. I can still check task progress, recent replies and decisions waiting for you."]
         }
-        if unresolvedDevice {
-            if pendingOrigin?.awaitingRole != nil {
-                return [zh ? "你指发起端还是目标设备？只需回复“发起端”或“目标设备”。" :
-                    "Did you submit the tasks from that device or assign them to it? Reply “origin” or “target”."]
-            }
-            if pendingLookup != nil && status == .queued {
-                return [zh ? "这些排队任务从哪台设备发起？只需回复完整设备名。" :
-                    "Which device did you submit the queued tasks from? Just reply with its full name."]
-            }
-            if pendingLookup != nil {
-                return [zh ? "从哪台设备发起？只需回复完整设备名，我会按刚才的条件重新查找。" :
-                    "Which device started the work? Reply with its full name to check the same filters again."]
-            }
-            if pendingOrigin != nil {
-                return [zh ? "要核对原清单中的哪台发起设备？请回复完整设备名。" :
-                    "Which device started the tasks in that list? Reply with its full name."]
-            }
-            if deviceRole == .execution || deviceRole == .target {
-                return [zh ? "要查哪台设备上安排执行的任务？请说明完整设备名。" :
-                    "Which device was assigned the work? Include its full name in the question."]
-            }
-            return [zh ? "无法确定发起设备。请在问题中注明发起设备的完整名称。" :
-                "I can’t identify the originating device. Include its full name in the question."]
-        }
+        if let devicePrompt { return [devicePrompt.message(chinese: zh)] }
         if focus == .choose {
             return [zh ? "你想核对哪项任务？请用引号标出任务名。"
                 : "Which task do you mean? Put its title in quotes."]
@@ -107,7 +84,7 @@ extension HomeOverviewPage {
                     "The previous search had no verified matches. Check the task name or try a different filter."]
             }
             if continuation { return lines + [zh ? "没有更多可核实的匹配项。" : "There are no more verified matches."] }
-            if namedLookup && totalMatches == 0 {
+            if namedLookup && !countOnly && totalMatches == 0 {
                 return [zh ? "主页这次查不到符合条件的同名任务。可修改条件，或到原对话核对。" :
                     "I couldn’t verify a task with that title and these filters. Try different filters or check the original chat."]
             }
@@ -238,8 +215,8 @@ extension HomeOverviewPage {
                 lines.append(zh ? "你指哪台设备发起的任务，\(names[0]) 还是 \(names[1])？" :
                     "Which device started the task, \(names[0]) or \(names[1])?")
             } else {
-                lines.append(zh ? "名称对应多项，无法唯一确定。请指定设备或选定一项。" :
-                    "More than one item matches the name. Specify a device or choose one item.")
+                lines.append(zh ? "有多项同名任务。请指定发起设备、目标设备，或选定一项。" :
+                    "More than one item matches the name. Specify the origin or target device, or choose one item.")
             }
         }
         if hasMore || continuation {

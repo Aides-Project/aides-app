@@ -21,7 +21,8 @@ extension HomeAgentDesktopTests {
         if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
             NSApplication.shared.finishLaunching()
         }
-        checkOrdinarySelection()
+        let correctionsOnly = ProcessInfo.processInfo.environment["AIDES_HOME_SCOPE_WINDOWS"] == "1"
+        if !correctionsOnly { checkOrdinarySelection() }
         let suite = "home-preview-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -34,7 +35,7 @@ extension HomeAgentDesktopTests {
         try await DesktopLocalization.$shared.withValue(localization) {
             for sample in Sample.allCases {
                 let replay = ProcessInfo.processInfo.environment["AIDES_HOME_WINDOW_REPLAY"] != nil
-                guard replay == sample.usesReplay else { continue }
+                guard replay == sample.usesReplay, !correctionsOnly || sample.correction else { continue }
                 let language: AppLanguage = sample.english ? .english : .simplifiedChinese
                 var domain = old
                 domain["aides.language"] = language.rawValue
@@ -46,7 +47,7 @@ extension HomeAgentDesktopTests {
                 defaults.set(sample.compact ? 28 : 16, forKey: DesktopTypography.contentKey)
                 try await capture(sample, in: directory, defaults: defaults)
             }
-            try await checkChatRoundTrip(defaults)
+            if !correctionsOnly { try await checkChatRoundTrip(defaults) }
         }
     }
 
@@ -183,11 +184,13 @@ extension HomeAgentDesktopTests {
         case compactKeyboard, queuedMessage, compactQueuedMessage
         case updatedTask, compactTrimmed, trimmed
         case scopeChinese, scopeEnglish, deviceChinese, deviceEnglish
+        case correctionChinese, correctionEnglish
+        var correction: Bool { self == .correctionChinese || self == .correctionEnglish }
         var usesReplay: Bool { [.scopeChinese, .scopeEnglish, .deviceChinese, .deviceEnglish].contains(self) }
         var settingsPane: Bool { self == .settings || self == .settingsEnglish }
-        var english: Bool { compact && self != .compact && self != .scopeChinese && self != .deviceChinese || [.englishDark, .noModel, .off, .later, .editing, .history, .dependency, .settingsEnglish].contains(self) }
-        var dark: Bool { [.scopeEnglish, .deviceEnglish, .englishDark, .compactEnglish, .quiet, .details, .later, .withdrawn, .history, .queue, .settingsEnglish, .compactWithdrawn, .compactKeyboard].contains(self) }
-        var compact: Bool { usesReplay || [.compact, .compactEnglish, .compactInterrupted, .compactWithdrawn, .compactUpdatedTask, .compactKeyboard, .compactQueuedMessage, .compactTrimmed].contains(self) }
+        var english: Bool { compact && ![.compact, .scopeChinese, .deviceChinese, .correctionChinese].contains(self) || [.englishDark, .noModel, .off, .later, .editing, .history, .dependency, .settingsEnglish].contains(self) }
+        var dark: Bool { [.correctionEnglish, .scopeEnglish, .deviceEnglish, .englishDark, .compactEnglish, .quiet, .details, .later, .withdrawn, .history, .queue, .settingsEnglish, .compactWithdrawn, .compactKeyboard].contains(self) }
+        var compact: Bool { correction || usesReplay || [.compact, .compactEnglish, .compactInterrupted, .compactWithdrawn, .compactUpdatedTask, .compactKeyboard, .compactQueuedMessage, .compactTrimmed].contains(self) }
         var sourceWithdrawn: Bool { self == .withdrawn || self == .compactWithdrawn }
         var theme: DesktopTheme {
             switch self {
@@ -205,7 +208,7 @@ extension HomeAgentDesktopTests {
         let model = ModelProfile(name: "Workspace MLX", kind: .mlx, endpoint: "", model: "test", downloadAvailable: true)
         let reading = HomeAgentReading()
         var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 8)
-        if sample.settingsPane || sample.usesReplay {
+        if sample.settingsPane || sample.usesReplay || sample.correction {
             let studio = PairedDevice(name: "Studio")
             let laptop = PairedDevice(name: "MacBook")
             workspace.previewConnection(.init(mode: .remote("https://home.example.invalid")))
@@ -241,6 +244,25 @@ extension HomeAgentDesktopTests {
         waiting.isRead = true
         snapshot.items = [linked, grouped, waiting]
         switch sample {
+        case .correctionChinese, .correctionEnglish:
+            var thread = HomeAgentConversation()
+            let question = sample.english ? "Which “Export” tasks from my laptop are queued?" : "从笔记本发起的「导出」任务，哪些还在排队？"
+            let answer = sample.english ? "I couldn’t identify the origin device. Reply with its full name to keep the other filters."
+                : "还没确认发起设备。请回复完整设备名，我会保留其余条件。"
+            thread.turns = [
+                .init(question: question, answer: sample.english ? "Which device did you submit the queued tasks from? Just reply with its full name." : "这些排队任务从哪台设备发起？只需回复完整设备名。"),
+                .init(question: question, answer: answer)
+            ]
+            snapshot.conversations = [thread]
+            snapshot.items = []
+            snapshot.scopeCorrections = [thread.id: .init(
+                title: sample.english ? "Export" : "导出", statuses: [.queued],
+                devices: workspace.state.devices.map { .init(id: $0.id, name: $0.name) },
+                initial: .init(revision: snapshot.revision, turn: 1, origin: .pending, target: .unrestricted)
+            )]
+            reading.select(thread)
+            reading.draft = sample.english ? "And tomorrow?" : "明天呢？"
+            reading.scroll.wrappedValue.scrollTo(edge: .bottom)
         case .scopeChinese, .scopeEnglish, .deviceChinese, .deviceEnglish:
             // Keep the synthetic host's turn verbatim. Translate its one
             // citation to the isolated preview's existing source identity.
@@ -428,6 +450,56 @@ extension HomeAgentDesktopTests {
             try data.write(to: directory.appending(path: name + ".png"), options: .atomic)
         }
         try save(sample.rawValue)
+        if sample.correction {
+            let scope = try #require(reading.scopeCorrection(in: snapshot))
+            let thread = try #require(reading.target.conversation)
+            let editor = try #require(composer(in: host))
+            try #require(window.makeFirstResponder(editor))
+            let text = reading.draft
+            let range = NSRange(location: 0, length: 2)
+            editor.setSelectedRange(range)
+            #expect(reading.scopeEdit == nil)
+            #expect(hasControl("home-agent-adjust-scope", in: host))
+            #expect(!hasControl("home-agent-scope-origin", in: host))
+            for adjusted in [false, true] {
+                var edit = scope.initial
+                if adjusted {
+                    let studio = try #require(scope.devices.first)
+                    edit.origin = .unrestricted
+                    edit.target = .device(studio.id)
+                }
+                reading.scopeEdit = edit
+                try await Task.sleep(for: .milliseconds(165))
+                host.layoutSubtreeIfNeeded()
+                #expect(workspace.home.canRequery(edit, conversationID: thread, workspaceID: snapshot.workspaceID) == adjusted)
+                #expect(hasControl("home-agent-scope-origin", in: host))
+                #expect(hasControl("home-agent-scope-target", in: host))
+                #expect(hasControl("home-agent-requery", in: host))
+                #expect(editor === composer(in: host) && window.firstResponder === editor)
+                #expect(reading.draft == text && editor.string == text && editor.selectedRange() == range)
+                try save(sample.rawValue + (adjusted ? "Adjusted" : "Expanded"))
+            }
+            // A renamed alias can invalidate this form without changing the
+            // workspace revision or removing the current correction offer.
+            var renamed = scope.initial
+            renamed.devicesVersion = "renamed"
+            snapshot.scopeCorrections = [thread: .init(title: scope.title, statuses: scope.statuses,
+                                                       devices: scope.devices, initial: renamed)]
+            workspace.home.preview(snapshot)
+            try await Task.sleep(for: .milliseconds(135))
+            host.layoutSubtreeIfNeeded()
+            #expect(hasControl("home-agent-adjust-scope", in: host))
+            #expect(!hasControl("home-agent-scope-origin", in: host))
+            #expect(reading.scopeEdit == nil && reading.draft == text)
+            snapshot.scopeCorrections = nil
+            workspace.home.preview(snapshot)
+            try await Task.sleep(for: .milliseconds(135))
+            host.layoutSubtreeIfNeeded()
+            #expect(!hasControl("home-agent-adjust-scope", in: host))
+            #expect(reading.scopeEdit == nil && reading.draft == text)
+            snapshot.scopeCorrections = [thread: scope]
+            try await checkScopeKeys(snapshot, draft: text, defaults: defaults)
+        }
         if sample == .queuedMessage || sample == .compactQueuedMessage {
             #expect(hasControl("home-agent-queued", in: host))
             reading.expanded = nil
@@ -471,6 +543,118 @@ extension HomeAgentDesktopTests {
             if showsTask { #expect(hasControl("home-agent-task-source", in: host)) }
             try save(sample.rawValue + "Lower")
         }
+    }
+
+    /// Keep the shipping picker's nonactivating child invisible and unable
+    /// to intercept pointer events. The parent is never brought on screen.
+    private final class ScopeKeyPanel: NSPanel {
+        weak var optionsPanel: NSWindow?
+
+        override func addChildWindow(_ child: NSWindow, ordered place: NSWindow.OrderingMode) {
+            // AppKit orders a parent in with a presented child, even when
+            // both have zero alpha. Keep the real picker panel detached.
+            child.alphaValue = 0
+            child.ignoresMouseEvents = true
+            optionsPanel = child
+        }
+    }
+
+    @MainActor private func checkScopeKeys(_ snapshot: HomeAgentSnapshot, draft: String,
+                                            defaults: UserDefaults) async throws {
+        let workspace = Workspace(preview: true)
+        let thread = try #require(snapshot.conversations.first)
+        let scope = try #require(snapshot.activeCorrection(thread.id))
+        let firstDevice = try #require(scope.devices.first)
+        var requests = [HomeAgentAction]()
+        // A failed retry lets the same real form handle Escape. Record every
+        // request, including any accidental send from the ordinary input.
+        let api = HomeAgentAPI(fetch: { snapshot }, action: { request in
+            requests.append(request)
+            throw ServerError.invalidResponse
+        }, claim: { _ in throw CancellationError() })
+        workspace.home.connect(workspaceID: snapshot.workspaceID, deviceID: UUID(), revision: snapshot.revision,
+                               api: api, notices: .disabled)
+        defer { workspace.home.disconnect() }
+        await workspace.home.refresh()
+        let reading = HomeAgentReading()
+        reading.select(thread)
+        reading.draft = draft
+        reading.scopeEdit = scope.initial
+        reading.scroll.wrappedValue.scrollTo(edge: .bottom)
+        let page = HomeAgentPage(workspace: workspace, reading: reading, covered: false,
+                                 settings: {}, open: { _, _ in })
+            .frame(width: 540, height: 522).desktopWindowStyle().defaultAppStorage(defaults)
+        let host = NSHostingView(rootView: page)
+        let panel = ScopeKeyPanel(contentRect: .init(x: 0, y: 0, width: 540, height: 522),
+                                  styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.alphaValue = 0
+        panel.ignoresMouseEvents = true
+        panel.contentView = host
+        defer {
+            panel.optionsPanel?.orderOut(nil)
+            panel.makeFirstResponder(nil)
+            panel.close()
+        }
+        func settle() async throws {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(110))
+            host.layoutSubtreeIfNeeded()
+        }
+        func picker(_ id: String, in view: NSView) -> DesktopPickerTrigger? {
+            if let trigger = view as? DesktopPickerTrigger, trigger.accessibilityIdentifier() == id { return trigger }
+            for child in view.subviews {
+                if let trigger = picker(id, in: child) { return trigger }
+            }
+            return nil
+        }
+        try await settle()
+        let origin = try #require(picker("home-agent-scope-origin", in: host))
+        let target = try #require(picker("home-agent-scope-target", in: host))
+        let editor = try #require(composer(in: host))
+        func key(_ code: UInt16, _ text: String, at site: Testing.SourceLocation = #_sourceLocation) throws {
+            try #require(!panel.isVisible && panel.alphaValue == 0 && panel.ignoresMouseEvents, sourceLocation: site)
+            try #require(panel.firstResponder !== editor, sourceLocation: site)
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+                characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+            panel.sendEvent(event)
+            if let options = panel.optionsPanel {
+                options.orderOut(nil)
+                try #require(!options.isVisible && options.alphaValue == 0 && options.ignoresMouseEvents, sourceLocation: site)
+            }
+            try #require(!panel.isVisible, sourceLocation: site)
+        }
+        panel.recalculateKeyViewLoop()
+        try #require(panel.makeFirstResponder(origin))
+        #expect(origin.accessibilityValue() as? String == L10n.text("Choose…"))
+        try key(36, "\r")
+        try #require(origin.isAccessibilityExpanded())
+        try key(53, "\u{1B}")
+        #expect(!origin.isAccessibilityExpanded() && reading.scopeEdit == scope.initial)
+        try key(36, "\r")
+        try key(36, "\r")
+        try await settle()
+        var edit = scope.initial
+        edit.origin = .device(firstDevice.id)
+        try #require(reading.scopeEdit == edit)
+        #expect(requests.isEmpty && editor.string == draft)
+        try key(48, "\t")
+        try #require(panel.firstResponder === target)
+        try key(48, "\t")
+        try await settle()
+        try key(36, "\r")
+        try await settle()
+        try #require(requests.count == 1)
+        let request = try #require(requests.first)
+        #expect(request.action == .ask && request.scopeEdit == edit && request.question == nil)
+        #expect(request.conversationID == thread.id && reading.failure != nil)
+        #expect(reading.scopeEdit == edit && reading.draft == draft)
+        try #require(panel.makeFirstResponder(origin))
+        try key(53, "\u{1B}")
+        try await settle()
+        #expect(reading.scopeEdit == nil && reading.target.conversation == thread.id)
+        #expect(editor.string == draft && reading.draft == draft && requests.count == 1)
     }
 
     /// The queued input is deliberately absent from the timeline. Verify

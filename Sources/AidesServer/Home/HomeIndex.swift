@@ -51,6 +51,12 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         // A first search has no verified population yet. Its only
         // recoverable context is the user's own turn on this device.
         var pendingLookup: Int?
+        // A refinement needs the original membership proof. Keep this
+        // separate from a live paging cursor while a device is missing.
+        var pendingSubset: HomeOverviewAnchor?
+        // A known participant in a two-device request must retain its
+        // identity when the missing role is completed after a restart.
+        var pendingRestrictions: HomeSearchRestrictions?
     }
 
     /// The workspace's ISO-8601 date format omits fractional seconds. Losing a
@@ -333,6 +339,8 @@ extension ServerState {
         let visible = Set(result.items.map(\.version))
         let visibleTasks = Set(result.items.compactMap(\.taskID))
         var cache: [UUID: HomeOverviewTask] = [:]
+        var choices: HomeCorrectionDevices?
+        var corrections: [UUID: HomeScopeCorrection] = [:]
         result.conversations = ledger.conversations.compactMap { record in
             guard record.owner == device, conversationID == nil || record.value.id == conversationID,
                   record.sources.isSubset(of: visible),
@@ -340,8 +348,13 @@ extension ServerState {
             guard let current = homeOverviewHistory(record, now: now, cache: &cache),
                   current.values.allSatisfy({ $0.status != .waiting || visibleTasks.contains($0.reference.taskID) })
             else { return nil }
+            if record.pendingLookup != nil,
+               let edit = homeScopeCorrection(record, caller: device, choices: &choices) {
+                corrections[record.value.id] = edit
+            }
             return record.projecting(current)
         }
+        result.scopeCorrections = corrections.isEmpty ? nil : corrections
         return result
     }
 }

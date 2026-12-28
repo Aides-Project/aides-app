@@ -9,6 +9,7 @@ struct HomeReplyPlan: Sendable {
     let action: HomeAgentAction
     let device: UUID
     let question: String
+    let modelQuestion: String
     let conversation: HomeAgentConversation
     let page: HomeOverviewPage
     let settingsVersion: Int
@@ -63,11 +64,26 @@ struct HomeReplyPlan: Sendable {
             }
         }
         let turn = state.homeTurn(question, initial: conversation.turns.isEmpty)
+            .resolvingFollowUp(in: conversation, question: question, prior: prior)
         let intent = turn.request
         requested = turn
         let candidate = state.homeOverviewPage(question: question, snapshot: snapshot, conversation: conversation,
                                                device: device, now: now, parsed: turn)
-        writing = candidate.focus == .change || intent.subject.ambiguous || turn.operation == .explanation ? .none : turn.writing
+        // A short device answer completes the original request, but it
+        // cannot revive an earlier draft or initiate a different action.
+        // Only the now uniquely confirmed task may supply the evidence.
+        if let index = prior?.pendingLookup, conversation.turns.indices.contains(index),
+           candidate.refreshedSearch == index, candidate.originFilter == conversation.turns.count,
+           candidate.totalMatches == 1, candidate.completeForModel, candidate.rows.count == 1,
+           turn.writing == .none {
+            let source = conversation.turns[index].question
+            let original = state.homeTurn(source, initial: index == 0)
+            writing = original.writing == .compose ? .compose : .none
+            modelQuestion = writing == .compose ? source : question
+        } else {
+            writing = candidate.focus == .change || intent.subject.ambiguous || turn.operation == .explanation ? .none : turn.writing
+            modelQuestion = question
+        }
         var source = candidate
         var material: HomeAgentConversation.Turn?
         if writing == .revise, !HomeReplyHistory.freshTopic(question), prior?.lastWasDraft == true, let last = conversation.turns.last,
@@ -112,12 +128,13 @@ struct HomeReplyPlan: Sendable {
         let current = try Self(action, in: state, device: device, now: now)
         guard current.settingsVersion == settingsVersion, current.sourceEpochs == sourceEpochs,
               current.draft == draft, current.generalIndices == generalIndices, current.conversation == conversation,
+              current.writing == writing, current.modelQuestion == modelQuestion,
               current.model?.id == model?.id, current.model?.model == model?.model,
               current.page.focus == page.focus, current.page.hasMore == page.hasMore,
               current.page.scope == page.scope, current.page.issue == page.issue,
-              current.page.pendingOrigin == page.pendingOrigin, current.page.pendingLookup == page.pendingLookup,
+              current.page.devicePrompt == page.devicePrompt,
               current.page.verifiedOrigin == page.verifiedOrigin,
-              current.page.unresolvedDevice == page.unresolvedDevice, current.page.attentionQuery == page.attentionQuery,
+              current.page.attentionQuery == page.attentionQuery,
               current.page.restrictions == page.restrictions, current.page.needsExternalReceipt == page.needsExternalReceipt,
               current.page.totalMatches == page.totalMatches, current.page.firstDeadline == page.firstDeadline,
               current.page.rows.map({ $0.task?.authorization }) == page.rows.map({ $0.task?.authorization }),
@@ -141,10 +158,11 @@ struct HomeReplyPlan: Sendable {
                     throw CancellationError()
                 }
                 group.addTask {
-                    let response = try await inference.reply(model: model, question: question,
+                    let response = try await inference.reply(model: model, question: modelQuestion,
                         evidence: page.lines(chinese: chinese, forModel: true), history: modelHistory,
                         historyIndices: writing == .none ? modelHistoryIndices : nil, inspection: inspection,
-                        language: action.language ?? "en", drafting: writing != .none) {
+                        language: action.language ?? "en", drafting: writing != .none,
+                        excludingSources: standaloneExplanation && requested.request.asksWithoutSources) {
                         try await check(store.snapshot(), now: .now)
                     }
                     return response
@@ -183,7 +201,7 @@ struct HomeReplyPlan: Sendable {
             record.sources.formUnion(versions)
         }
         record.rememberAggregate(page, chinese: chinese, offsets: &state.context.homeRunOffsets)
-        record.remember(page, question: question)
+        record.remember(page, question: question, independentText: standaloneExplanation)
         record.lastWasDraft = isDraft ? true : nil
         record.generalTail = nil
         record.generalIndices = nil

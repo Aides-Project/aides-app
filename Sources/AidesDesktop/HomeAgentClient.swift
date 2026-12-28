@@ -15,6 +15,19 @@ struct HomeAgentAPI {
     }
 }
 
+extension HomeAgentSnapshot {
+    /// The offer belongs only to the current answer in an unbound thread.
+    func activeCorrection(_ conversationID: UUID) -> HomeScopeCorrection? {
+        guard settings.enabled, let offer = scopeCorrections?[conversationID],
+              offer.initial.revision == revision,
+              let thread = conversations.first(where: { $0.id == conversationID }),
+              !thread.archived, thread.itemID == nil, thread.itemVersion == nil,
+              thread.turns.indices.last == offer.initial.turn,
+              thread.turns.last?.updatedTaskIDs?.isEmpty != false else { return nil }
+        return offer
+    }
+}
+
 /// One Home projection per paired desktop, independent of every chat, scene,
 /// and open page. The bearer lease still owns every network request.
 @MainActor
@@ -27,6 +40,7 @@ final class HomeAgentClient {
     private(set) var isRechecking = false
     private(set) var notificationPermission: String?
     private(set) var pendingSelection: String?
+    private var requerying = Set<UUID>()
     private let events: NotificationCenter
 
     init(events: NotificationCenter = .default) { self.events = events }
@@ -114,6 +128,7 @@ final class HomeAgentClient {
             withdrawAll(session)
         }
         session = nil
+        requerying.removeAll()
         snapshot = nil
         notificationPermission = nil
         pendingSelection = nil
@@ -231,9 +246,79 @@ final class HomeAgentClient {
         }
     }
 
+    func canRequery(_ edit: HomeScopeCorrection.Edit, conversationID: UUID, workspaceID: UUID) -> Bool {
+        guard !isRechecking, !requerying.contains(conversationID),
+              let snapshot, snapshot.workspaceID == workspaceID,
+              let offer = snapshot.activeCorrection(conversationID) else { return false }
+        // The shared formatter rejects pending choices and missing or
+        // ambiguous device IDs. The generated text is never the POST body.
+        return offer.question(for: edit, chinese: false) != nil
+    }
+
+    /// An explicit re-query is separate from the composer. Only the host's
+    /// pinned edit crosses the wire. A later reply must match the next turn.
+    @discardableResult
+    func requery(_ edit: HomeScopeCorrection.Edit, conversationID: UUID, workspaceID: UUID,
+                 language: String) async throws -> HomeAgentSnapshot {
+        guard let session, available(session), !Task.isCancelled, session.workspaceID == workspaceID,
+              language == "zh" || language == "en", !isRechecking, !requerying.contains(conversationID),
+              let offer = snapshot?.activeCorrection(conversationID),
+              let expected = offer.question(for: edit, chinese: language == "zh") else { throw CancellationError() }
+        requerying.insert(conversationID)
+        defer { if self.session === session { requerying.remove(conversationID) } }
+        let generation = session.generation
+        var request = HomeAgentAction(workspaceID: workspaceID, action: .ask)
+        request.scopeEdit = edit
+        request.conversationID = conversationID
+        request.language = language
+
+        func receipt() -> HomeAgentSnapshot? {
+            guard available(session), !Task.isCancelled, !isRechecking, let current = snapshot,
+                  current.revision > edit.revision, current.revision >= session.minimumRevision,
+                  current.settings.enabled, let thread = current.conversations.first(where: { $0.id == conversationID }),
+                  !thread.archived, thread.itemID == nil, thread.itemVersion == nil,
+                  thread.turns.indices.contains(edit.turn + 1),
+                  thread.turns[edit.turn + 1].question == expected else { return nil }
+            return current
+        }
+
+        let response: HomeAgentSnapshot
+        do {
+            response = try await session.api.action(request)
+        } catch {
+            guard available(session), !Task.isCancelled else { throw CancellationError() }
+            // A lost reply can follow a committed edit. Join an active
+            // subscription read or recheck once, never submit a second POST.
+            if isRechecking {
+                await session.reading?.value
+            } else if snapshot?.revision == edit.revision {
+                switch error {
+                case is URLError, ServerError.response(409, _), ServerError.response(504, _): await refresh()
+                default: break
+                }
+            }
+            if let current = receipt() { return current }
+            guard available(session), generation == session.generation, !isRechecking,
+                  snapshot?.activeCorrection(conversationID) == offer else { throw CancellationError() }
+            throw error
+        }
+        guard available(session), !Task.isCancelled, response.workspaceID == workspaceID,
+              response.revision > edit.revision else { throw CancellationError() }
+        if generation == session.generation, response.revision >= session.minimumRevision,
+           response.revision > (snapshot?.revision ?? -1) {
+            _ = try accept(response, for: session)
+        } else if isRechecking || (snapshot?.revision ?? -1) < response.revision {
+            observe(response.revision)
+            await session.reading?.value
+        }
+        guard let current = receipt(), current.revision >= response.revision else { throw CancellationError() }
+        return current
+    }
+
     @discardableResult
     func perform(_ action: HomeAgentAction) async throws -> HomeAgentSnapshot {
         guard let session, available(session), action.workspaceID == session.workspaceID, action.action != .claim,
+              action.scopeEdit == nil,
               !isRechecking || action.action == .delivered || action.action == .failed else {
             throw CancellationError()
         }
@@ -318,6 +403,9 @@ final class HomeAgentClient {
             guard let id = conversation.itemID else { return conversation.itemVersion != nil }
             guard let version = conversation.itemVersion else { return true }
             return versions[id] != version
+        }
+        if let offers = next.scopeCorrections {
+            next.scopeCorrections = offers.filter { next.activeCorrection($0.key) != nil }
         }
         let changed = isRechecking || next.items != snapshot?.items || next.snoozed != snapshot?.snoozed ||
             next.settings != snapshot?.settings

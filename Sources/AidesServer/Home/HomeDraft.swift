@@ -113,6 +113,15 @@ extension HomeReplyPlan {
             return (chinese ? "我只能核实主页可见的任务状态，缺少各项结果的正文。请贴入要写进草稿的结果，或改为汇总任务状态。未生成或发送草稿。" :
                 "I can check task status in Home, but I don’t have the results to include. Paste those results or ask for a status summary. No draft was created or sent.", false)
         }
+        if writing == .none, requested.operation == .replies, page.focus == .detail,
+           page.issue == nil, page.rows.count == 1, let task = page.rows.first?.task,
+           task.status != .completed, page.replyCount == nil, !page.receiptOnly {
+            let status = chinese ? "这项任务尚未确认有助手回复。" : "I can’t confirm an assistant reply for this task. "
+            return (status + page.answer(chinese: chinese), false)
+        }
+        if let prompt = page.devicePrompt {
+            return (prompt.message(chinese: chinese, turn: conversation.turns.count), false)
+        }
         if page.focus == .choose, page.issue == nil, !page.receiptOnly, !page.unresolvedDevice {
             return (clarification, false)
         }

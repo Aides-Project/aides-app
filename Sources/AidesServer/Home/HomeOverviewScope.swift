@@ -242,6 +242,7 @@ struct HomeSearchRestrictions: Codable, Equatable, Sendable {
     let role: HomeOverviewQuery.DeviceRole?
     let device: UUID?
     let assignedTarget: UUID?
+    var exclusion: HomeExclusion?
 
     init(query: HomeOverviewQuery, selected: UUID?) {
         states = query.statuses.sorted { $0.rawValue < $1.rawValue }
@@ -249,6 +250,7 @@ struct HomeSearchRestrictions: Codable, Equatable, Sendable {
         role = query.deviceRole
         device = selected
         assignedTarget = query.assignedTarget
+        exclusion = query.exclusion
     }
 }
 
@@ -257,22 +259,33 @@ struct HomeOverviewCursor: Codable, Equatable, Sendable {
     var page: Int
     var shown: Int
     var exceptions: Bool
+    var targetFilter: Int?
     var originFilter: Int?
     var statusFilter: Int?
     var restrictions: HomeSearchRestrictions?
 }
 
 extension HomeAgentLedger.Conversation {
-    mutating func remember(_ page: HomeOverviewPage, question: String) {
+    mutating func remember(_ page: HomeOverviewPage, question: String, independentText: Bool = false) {
         let index = value.turns.count
-        pendingOrigin = page.pendingOrigin
-        pendingLookup = page.pendingOrigin == nil ? page.pendingLookup : nil
+        pendingOrigin = page.devicePrompt?.anchor
+        pendingLookup = page.devicePrompt?.index
+        if case .lookup(_, _, let restrictions, let subset) = page.devicePrompt {
+            pendingRestrictions = restrictions
+            pendingSubset = subset
+        } else {
+            pendingRestrictions = nil
+            pendingSubset = nil
+        }
         if page.unresolvedDevice || page.issue == .uncertainFilter {
             overviewCursor = nil
             overviewScope = nil
             previousList = nil
             return
         }
+        // A term in a definition or translation is not a new task
+        // selection. Keep the old scope for an explicit, rechecked return.
+        if independentText, page.focus == .general, !HomeReplyHistory.freshTopic(question) { return }
         let subject = HomeWorkspaceLanguage.subject(question)
         let single = subject.label != nil && !subject.ambiguous && page.totalMatches == 1 && page.issue == nil
         let choosing = page.namedLookup && page.issue == .ambiguous
@@ -305,12 +318,12 @@ extension HomeAgentLedger.Conversation {
             let original = page.refreshedSearch ?? index
             overviewScope = page.scope
             overviewCursor = page.scope.map { _ in
-                HomeOverviewCursor(search: original, page: index, shown: page.rows.count, exceptions: page.replyCount != nil, originFilter: page.originFilter, statusFilter: page.statusFilter, restrictions: page.restrictions)
+                HomeOverviewCursor(search: original, page: index, shown: page.rows.count, exceptions: page.replyCount != nil, targetFilter: page.targetFilter, originFilter: page.originFilter, statusFilter: page.statusFilter, restrictions: page.restrictions)
             }
         } else if page.replyCount != nil, page.issue == nil, let saved = page.coverageCursor ?? overviewCursor {
             overviewScope = page.scope
             previousList = nil
-            overviewCursor = HomeOverviewCursor(search: saved.search, page: index, shown: page.rows.count, exceptions: true, originFilter: saved.originFilter, statusFilter: saved.statusFilter, restrictions: page.restrictions)
+            overviewCursor = HomeOverviewCursor(search: saved.search, page: index, shown: page.rows.count, exceptions: true, targetFilter: saved.targetFilter, originFilter: saved.originFilter, statusFilter: saved.statusFilter, restrictions: page.restrictions)
         }
     }
 }

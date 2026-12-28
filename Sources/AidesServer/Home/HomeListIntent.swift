@@ -14,21 +14,16 @@ struct HomeListIntent {
 
     let assignedTarget: UUID?
     let invalidAssignment: Bool
+    let unfilledRole: HomeOverviewQuery.DeviceRole?
 
     init(_ question: String, devices: [(id: UUID, name: String)] = []) {
-        let parsed = HomeWorkspaceLanguage.subject(HomeReplyHistory.afterTopicBoundary(question) ?? question)
+        let input = HomeReplyHistory.afterTopicBoundary(question) ?? question
+        let remainder = HomeOriginClause.unfilledOperand(in: input)
+        unfilledRole = remainder?.role
+        let parsed = HomeWorkspaceLanguage.subject(remainder?.text ?? input)
         subject = parsed
         var raw = parsed.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-        // A return names the earlier list, without supplying a new title
-        // or changing its filters. Preserve the actual requested operation.
-        let revisit = /^(?:(?:go\s+)?back to (?:the |our )?(?:previous |earlier |last )?(?:task|job) list|回到(?:刚才|之前|上次|前面)?的?任务(?:清单|列表))[\s,，。.:：]+/
-        if !parsed.ambiguous, parsed.label == nil, let prefix = raw.firstMatch(of: revisit) {
-            let rest = String(raw[prefix.range.upperBound...])
-            let follow = HomeWorkspaceLanguage(rest)
-            if follow.asksForTotal || follow.continuation || follow.countOfSelection {
-                raw = rest
-            }
-        }
+        if !parsed.ambiguous, parsed.label == nil, let request = Self.returnedRequest(raw) { raw = request }
         if !parsed.ambiguous { raw = Self.scopedBody(raw) }
         let assignment = devices.isEmpty ? nil : HomeOriginClause.assignment(raw, devices: devices)
         switch assignment {
@@ -39,7 +34,7 @@ struct HomeListIntent {
         default:
             originClause = HomeOriginClause(raw, aliases: devices.map(\.name))
             assignedTarget = nil
-            invalidAssignment = assignment != nil
+            invalidAssignment = assignment != nil || (remainder != nil && unfilledRole == nil)
         }
         raw = originClause.predicate
         // The responder is not the task's originating device. Keep a
@@ -73,6 +68,24 @@ struct HomeListIntent {
         let inventory = parsed.label == nil ? HomeWorkspaceLanguage(raw).outputInventory : nil
         language = HomeWorkspaceLanguage(parsed.label == nil ? HomeWorkspaceLanguage.selection(inventory ?? raw) : raw)
         quoted = parsed.label != nil
+    }
+
+    /// Preserve the explicit return even when the remaining operation
+    /// has the same wording as a bare follow-up to an ordinary answer.
+    var resumesInventory: Bool {
+        guard !quoted, !subject.ambiguous else { return false }
+        return Self.returnedRequest(subject.body.lowercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))) != nil
+    }
+
+    private static func returnedRequest(_ text: String) -> String? {
+        let revisit = /^(?:(?:go\s+)?back to (?:the |our )?(?:previous |earlier |last )?(?:task |job )?list|回到(?:刚才|之前|上次|前面)?的?(?:任务)?(?:清单|列表))[\s,，。.:：]+/
+        guard let prefix = text.firstMatch(of: revisit) else { return nil }
+        let rest = String(text[prefix.range.upperBound...])
+        let follow = HomeWorkspaceLanguage(rest)
+        guard follow.asksForTotal || follow.continuation ||
+                HomeOverviewQuery.ordinals(in: rest, comparing: false)?.isEmpty == false else { return nil }
+        return rest
     }
 
     private func has(_ phrases: String...) -> Bool {
@@ -215,12 +228,23 @@ struct HomeListIntent {
 
     /// When asked for a device, a short nominal answer is an attempted
     /// lookup even if it is unknown. Keep it out of free-form inference.
-    var deviceAnswerOnly: Bool {
+    func bareDeviceAnswer(_ selection: HomeOverviewQuery.Participant?) -> Bool {
+        guard case .named(let key) = selection else { return false }
+        return HomeOverviewQuery.key(subject.label ?? language.text) == key
+    }
+
+    var deviceAnswerOnly: Bool { deviceFragment(whileWaiting: false) }
+
+    func deviceFragment(whileWaiting: Bool) -> Bool {
         if originCorrection != nil || clarifyingDevice != nil || localDevice { return true }
         let body = language.text
         if quoted { return body.isEmpty }
+        // A tentative name may end in a question mark, but a second
+        // sentence or a new question is not part of a device name.
+        let tentativeName = whileWaiting && !body.contains(/[.!?]\s/) &&
+            language.words.isDisjoint(with: ["who", "what", "why", "where", "when", "which", "how"])
         guard !language.workspace, language.states.isEmpty, !language.replyPredicate,
-              !endsInQuestion, !HomeReplyHistory.freshTopic(body), !independentReason,
+              !endsInQuestion || tentativeName, !HomeReplyHistory.freshTopic(body), !independentReason,
               HomeWriting(question: body) == .none else { return false }
         return !body.isEmpty && body.count <= 80 && body.split(whereSeparator: { $0.isWhitespace }).count <= 5 &&
             body.allSatisfy { $0.isLetter || $0.isNumber || $0.isWhitespace || "-_.'’".contains($0) }
@@ -327,8 +351,18 @@ extension ServerState {
     /// Match a short answer only when the caller has a pending question.
     /// Do not resolve partial aliases, a second filter or a changed topic.
     func homeDeviceAnswer(_ intent: HomeListIntent, caller: UUID) -> HomeOverviewQuery.Participant? {
-        guard !HomeReplyHistory.freshTopic(intent.language.text),
-              !intent.language.unsupportedFilter, !intent.language.continuation else { return nil }
+        guard !HomeReplyHistory.freshTopic(intent.language.text) else { return nil }
+        // While answering a device question, a complete paired alias
+        // takes precedence over interpreting any of its words as filters.
+        let raw = intent.subject.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !intent.quoted, !raw.isEmpty, !intent.subject.ambiguous {
+            let names = app.devices.filter { device in
+                (try? requirePairedDevice(device.id)) != nil &&
+                    homeOverviewDeviceName(device.id)?.localizedCaseInsensitiveCompare(raw) == .orderedSame
+            }
+            if names.count == 1 { return .named(HomeOverviewQuery.key(raw)) }
+        }
+        guard !intent.language.unsupportedFilter, !intent.language.continuation else { return nil }
         if intent.localDevice, intent.language.states.isEmpty, intent.language.text.wholeMatch(of: /(?:这台(?:设备|电脑)?|本机|this (?:mac|device|computer))/) != nil {
             return .caller
         }
@@ -355,7 +389,7 @@ extension ServerState {
               phrase.refersToList || query.countOnly || phrase.words.contains("ones") || phrase.words.contains("one") ||
                 phrase.words.contains("list") || phrase.words.contains("origin") ||
                 (query.deviceRole == .origin && phrase.words.contains("which")) else { return false }
-        if phrase.words.contains("device") || intent.localDevice { return true }
+        if intent.originClause.name != nil || phrase.words.contains("device") || intent.localDevice { return true }
         let line = " " + HomeOverviewQuery.key(phrase.text) + " "
         return app.devices.contains { row in
             guard let name = homeOverviewDeviceName(row.id) else { return false }
@@ -369,13 +403,14 @@ extension ServerState {
 
     func narrowingHomeSearch(_ prior: HomeOverviewQuery, by text: String, device: UUID,
                              answer: HomeOverviewQuery.Participant? = nil, parsed: HomeTurnIntent? = nil) -> HomeOverviewQuery? {
-        guard prior.focus == .progress, prior.assignedTarget == nil, prior.deviceRole == nil || prior.deviceRole == .origin else { return nil }
+        guard prior.focus == .progress, prior.deviceRole != .execution else { return nil }
         let turn = parsed ?? homeTurn(text, initial: false)
         var source = turn.query
         let intent = turn.request
         guard !intent.originClause.blocked else { return nil }
         let update = answer != nil && intent.deviceAnswerOnly ? HomeScopeUpdate.replaceOrigin : turn.update
         if update == .removeOrigin { return turn.removingOrigin(from: prior) }
+        guard source.assignedTarget == nil || source.assignedTarget == prior.assignedTarget else { return nil }
         if let answer { source.participant = answer }
         else if let name = intent.sourceArgument { source.participant = .named(name) }
         else if intent.localDevice { source.participant = .caller }
@@ -412,10 +447,11 @@ extension ServerState {
             guard matches.count == 1, let label = matches.first else { return nil }
             source.participant = .named(HomeOverviewQuery.key(label))
         }
-        guard let id = source.resolveDevice(in: self, caller: device),
-              prior.deviceRole == nil || prior.resolveDevice(in: self, caller: device) == id ||
-                update == .replaceOrigin else { return nil }
-        var result = prior
+        guard let id = source.resolveDevice(in: self, caller: device), let participant = source.participant,
+              prior.deviceRole != .origin || prior.resolveDevice(in: self, caller: device) == id ||
+                update == .replaceOrigin,
+              var result = HomeMissingDevice(role: .origin, base: prior).choosing(participant, in: self, caller: device)
+        else { return nil }
         // A device refinement can carry an independent state constraint.
         // Never report the full device count for the narrowed question.
         let states = source.replyCheck ? intent.replyStates : intent.language.states
@@ -424,9 +460,6 @@ extension ServerState {
             result = filtered
         }
         result.recent = result.recent || source.recent
-        result.deviceRole = .origin
-        result.assignedTarget = source.assignedTarget
-        result.participant = source.participant
         result.countOnly = source.countOnly && !source.replyCheck
         result.replyCheck = source.replyCheck
         return result
@@ -436,11 +469,11 @@ extension ServerState {
         guard conversation.turns.indices.contains(cursor.search) else { return nil }
         let initial = homeTurn(conversation.turns[cursor.search].question, initial: cursor.search == 0)
         var base = initial.query
-        guard base.focus == .review || base.focus == .progress else { return nil }
+        guard base.focus == .review || base.focus == .progress || (base.conflictingDeviceRoles && cursor.originFilter != nil) else { return nil }
         guard let restrictions = cursor.restrictions else {
             // A legacy cursor with successive amendments might have lost
             // a filter. A new explicit search is needed to disambiguate it.
-            guard cursor.originFilter == nil, cursor.statusFilter == nil, base.deviceRole == nil else { return nil }
+            guard cursor.targetFilter == nil, cursor.originFilter == nil, cursor.statusFilter == nil, base.deviceRole == nil else { return nil }
             return base
         }
         // Replay independent edits in their original order. Removing an
@@ -459,12 +492,22 @@ extension ServerState {
             guard conversation.turns.indices.contains(index) else { return nil }
             let amendment = conversation.turns[index].question
             let turn = homeTurn(amendment, initial: false)
-            let answer = homeDeviceAnswer(turn.request, caller: device)
-            if let answer, turn.request.topicClarification != nil, let role = restrictions.role {
-                guard role == .origin || role == .target else { return nil }
-                base.deviceRole = role
-                base.participant = answer
-            } else if let supplied = answer, let amended = initial.replacingOrigin(with: supplied) {
+            var answer = homeDeviceAnswer(turn.request, caller: device)
+            if turn.updatesTarget, let id = turn.request.assignedTarget, let name = homeOverviewDeviceName(id) {
+                answer = .named(HomeOverviewQuery.key(name))
+            }
+            if turn.releasedRole != nil {
+                guard let amended = turn.editing(.origin, of: base, in: self, caller: device) else { return nil }
+                base = amended
+            } else if let answer, turn.request.topicClarification != nil {
+                guard let amended = HomeMissingDevice(role: .origin, base: base).choosing(answer, in: self, caller: device)
+                else { return nil }
+                base = amended
+            } else if let supplied = answer, let slot = homeMissingDevice(in: initial, caller: device),
+                      let amended = slot.applying(supplied, reply: turn, in: self, caller: device) {
+                base = amended
+            } else if let answer, base.deviceRole == .target,
+                      let amended = HomeMissingDevice(role: .origin, base: base).applying(answer, reply: turn, in: self, caller: device) {
                 base = amended
             } else if let amended = narrowingHomeSearch(base, by: amendment, device: device,
                                                          answer: answer, parsed: turn) {
@@ -472,6 +515,28 @@ extension ServerState {
             } else { return nil }
         }
         if !statusFirst && !applyStatus() { return nil }
+        if let index = cursor.targetFilter {
+            guard conversation.turns.indices.contains(index) else { return nil }
+            let update = homeTurn(conversation.turns[index].question, initial: false)
+            let answer = homeDeviceAnswer(update.request, caller: device)
+            if update.releasedRole != nil {
+                guard let amended = update.editing(.target, of: base, in: self, caller: device) else { return nil }
+                base = amended
+            } else if update.request.topicClarification != nil ||
+                        (base.assignedTarget != nil && update.request.bareDeviceAnswer(answer)) {
+                guard let answer,
+                      let amended = HomeMissingDevice(role: .target, base: base).choosing(answer, in: self, caller: device)
+                else { return nil }
+                base = amended
+            } else if let amended = update.addingTarget(to: base) {
+                base = amended
+            } else {
+                guard let answer,
+                      let amended = HomeMissingDevice(role: .target, base: base).applying(answer, reply: update, in: self, caller: device)
+                else { return nil }
+                base = amended
+            }
+        }
         guard base.assignedTarget == restrictions.assignedTarget else { return nil }
         if let assigned = base.assignedTarget, (try? requirePairedDevice(assigned)) == nil { return nil }
         let states = Set(restrictions.states)
@@ -481,6 +546,8 @@ extension ServerState {
             guard base.deviceRole != nil, base.resolveDevice(in: self, caller: device) == selected,
                   (try? requirePairedDevice(selected)) != nil else { return nil }
         } else if base.deviceRole != nil { return nil }
+        if case .origin(let id) = restrictions.exclusion, (try? requirePairedDevice(id)) == nil { return nil }
+        base.exclusion = restrictions.exclusion
         base.statuses = states
         base.recent = restrictions.recent
         return base
@@ -534,7 +601,7 @@ extension HomeListIntent {
         // A requested verification of a third-party result cannot
         // come from generation history. A proposed handoff with a
         // recipient likewise cannot be promised by a task status.
-        let recipient = text.contains(/\breceive(?:d)?\b|(?:发|送|寄|递|交|转)(?:给|至)[^，。？！]+/)
+        let recipient = text.contains(/\breceive(?:d)?\b|收到|(?:发|送|寄|递|交|转)(?:给|至)[^，。？！]+/)
         if (check || endsInQuestion) && recipient && !language.workspace { return true }
         guard check || outcome && (endsInQuestion || text.contains(/了没|了吗|了么/)) else { return false }
         if outcome && !language.workspace { return true }
@@ -651,6 +718,13 @@ extension HomeOverviewQuery {
 enum HomeCoverageIntent {
     case replies, exceptions, receipt, clarify
 
+    /// A named drill-down does not change the subject of a later
+    /// question which explicitly asks about the original population.
+    static func hasGroupSubject(_ language: HomeWorkspaceLanguage) -> Bool {
+        !language.words.isDisjoint(with: ["group", "set", "batch", "collection", "selection", "everyone", "everything", "entries"]) ||
+            ["整批", "全部", "所有", "都", "每个", "每件", "每项", "每条", "清单", "列表", "各项", "那组", "这组"].contains(where: language.text.contains)
+    }
+
     static func resolve(_ intent: HomeListIntent, query: HomeOverviewQuery,
                         cursor: HomeOverviewCursor?) -> Self? {
         let language = intent.language
@@ -663,8 +737,7 @@ enum HomeCoverageIntent {
         func any(_ tokens: String...) -> Bool { !language.words.isDisjoint(with: tokens) }
         let priorInventory = intent.earlierPopulation
         let group = language.priorReplyGroup || priorInventory || (cursor != nil && contains("the tasks ", "the jobs ")) ||
-            any("group", "set", "batch", "collection", "selection", "everyone", "everything", "entries") ||
-            contains("整批", "全部", "所有", "都", "每个", "每件", "每项", "每条", "清单", "列表", "各项", "那组", "这组")
+            hasGroupSubject(language)
         let plural = group || any("each", "all", "every", "they", "them", "ones", "any") ||
             contains("几项", "哪些", "还有", "有没有", "是否全")
         let response = language.replyPredicate

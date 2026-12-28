@@ -37,6 +37,7 @@ struct HomeOverviewQuery {
     var participant: Participant?
     var conflictingDeviceRoles = false
     var assignedTarget: UUID?
+    var exclusion: HomeExclusion?
 
     init(_ question: String, initial: Bool = false, parsed: HomeListIntent? = nil) {
         let intent = parsed ?? HomeListIntent(question)
@@ -51,7 +52,7 @@ struct HomeOverviewQuery {
             terms = [name]
             exact = true
         }
-        if initial, intent.assignedTarget == nil, !exact, !subject.ambiguous, let base = intent.language.initialInventory {
+        if initial, intent.assignedTarget == nil, intent.originClause.name == nil, !exact, !subject.ambiguous, let base = intent.language.initialInventory {
             let selection = Self(base)
             if selection.focus == .progress && selection.statuses == intent.language.states && selection.terms.isEmpty {
                 self = selection
@@ -60,7 +61,7 @@ struct HomeOverviewQuery {
         }
         let text = intent.language.text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         func has(_ phrases: String...) -> Bool { phrases.contains { text.contains($0) } }
-        let language = HomeWorkspaceLanguage(text)
+        let language = text == intent.language.text ? intent.language : HomeWorkspaceLanguage(text)
         let writing = HomeWriting(question: text) == .compose
         let actor = language.awaitedActor
         if !exact, actor == .other, language.workspace || language.refersToList || language.replyPredicate {
@@ -89,10 +90,10 @@ struct HomeOverviewQuery {
         // A verified assignment has already been separated from the origin.
         // Reject unbound additional roles. Assignment cannot prove execution.
         let allSources = language.allDevices || has("from this workspace", "from the workspace", "from my workspace", "从这个工作区")
-        let origin = !allSources && (has("from ") || intent.originVerb || intent.sourceArgument != nil)
-        let target = has("目标设备", "指定设备", "target device", "targeting", "targeted at", "send to ", "sent to ", "assigned to run on") ||
+        let origin = intent.originClause.name != nil || !allSources && (has("from ") || intent.originVerb || intent.sourceArgument != nil)
+        let target = text.contains(HomeOriginClause.targetPrefix) || has("目标设备", "指定设备", "send to ") ||
             (has("指定") && has("执行", "运行"))
-        let execution = has("executed by", "running on ", "run on ", "executed on ", "assigned to ", "上执行", "上运行", "负责执行")
+        let execution = has("executed by", "running on ", "run on ", "executed on ", "上执行", "上运行", "负责执行")
         assignedTarget = intent.assignedTarget
         if origin && (target || execution) {
             conflictingDeviceRoles = true
@@ -147,6 +148,10 @@ struct HomeOverviewQuery {
                 statuses = language.inclusiveScope ? [] : language.states
                 focus = .progress
             }
+            return
+        }
+        if !exact && intent.pageOnly && language.continuation {
+            focus = .more
             return
         }
         if !exact && (intent.pageOnly || intent.lastOnPage) {
@@ -467,6 +472,7 @@ struct HomeOverviewPage: Sendable {
     var recent = false
     var continuation = false
     var refreshedSearch: Int?
+    var targetFilter: Int?
     var originFilter: Int?
     var statusFilter: Int?
     var restrictions: HomeSearchRestrictions?
@@ -494,9 +500,10 @@ struct HomeOverviewPage: Sendable {
     // Set only while scanning rows authorized for this caller, before a
     // coverage check omits the answered rows. Never echo a proposed alias.
     var verifiedOrigin: String?
-    var unresolvedDevice = false
-    var pendingOrigin: HomeOverviewAnchor?
-    var pendingLookup: Int?
+    var devicePrompt: HomeDevicePrompt?
+    var unresolvedDevice: Bool { devicePrompt != nil }
+    var pendingOrigin: HomeOverviewAnchor? { devicePrompt?.anchor }
+    var pendingLookup: Int? { devicePrompt?.index }
     var priorPositions: [Int] = []
 
     init(_ focus: Focus, rows: [HomeOverviewRow] = []) {
@@ -511,7 +518,10 @@ extension ServerState {
     func homeOverviewPage(question: String, snapshot: HomeAgentSnapshot, conversation: HomeAgentConversation,
                           device: UUID, now: Date, parsed: HomeTurnIntent? = nil) -> HomeOverviewPage {
         guard snapshot.workspaceID == workspaceID, (try? requirePairedDevice(device)) != nil else { return .init(.choose) }
+        let newTopic = HomeReplyHistory.freshTopic(question)
+        let record = newTopic ? nil : homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }
         let turn = parsed ?? homeTurn(question, initial: conversation.turns.isEmpty)
+            .resolvingFollowUp(in: conversation, question: question, prior: record)
         let intent = turn.request
         var query = turn.query
         let items = snapshot.items
@@ -533,14 +543,174 @@ extension ServerState {
             }
             return row
         }
-        if turn.operation == .explanation { return .init(.general) }
-        if intent.originClause.blocked || query.conflictingDeviceRoles ||
-            (intent.assignedTarget != nil && query.deviceRole != (intent.originClause.name == nil ? .target : .origin)) { return .init(.choose) }
         let bound = conversation.itemVersion
-        if turn.writing == .none, query.focus == .general, !HomeReplyHistory.freshTopic(question),
-           bound != nil || conversation.turns.last?.tasks?.isEmpty == false ||
-               conversation.turns.last?.itemVersions?.contains(where: { !$0.isEmpty }) == true,
-           intent.requiresIndependentProof { return .receiptGuidance() }
+        func matches(_ candidate: HomeOverviewRow, _ query: HomeOverviewQuery, _ selected: UUID?) -> Bool {
+            if let bound, candidate.item?.version != bound { return false }
+            if selected != nil {
+                guard let task = candidate.task,
+                      query.accepts(context.requests[task.reference.taskID], selected: selected) else { return false }
+            }
+            let task = candidate.task
+            switch query.exclusion {
+            case .task(let id):
+                guard let task, task.reference.taskID != id else { return false }
+            case .status(let state):
+                guard let task, task.status != state else { return false }
+            case .origin(let id):
+                guard let task, let request = context.requests[task.reference.taskID], request.deviceID != id else { return false }
+            case nil: break
+            }
+            let topic = [task?.title, task?.project, task?.area].compactMap { $0 }
+            if let match = candidate.connectionMatch {
+                return query.terms.isEmpty || match.count > 0
+            } else {
+                let names = (query.exact || selected != nil ? topic : task?.names ?? []) + (candidate.item?.sourceNames ?? [])
+                return query.matches(names, origin: task?.origin)
+            }
+        }
+        // Both the original and the narrowed population pass the same
+        // per-task authorization path and ordered membership check.
+        func projectTasks(_ query: HomeOverviewQuery,
+                          parent: (search: HomeOverviewQuery, scope: HomeOverviewScope)?,
+                          page initial: HomeOverviewPage, scan initialScan: HomeOverviewScan,
+                          previous: HomeOverviewScope? = nil, rechecking: Bool = false,
+                          excludingTitle: String? = nil) -> HomeOverviewPage {
+            var page = initial
+            var omitted: UUID?
+            var duplicate = false
+            var confirmed = false
+            var scan = initialScan
+            let selected = query.resolveDevice(in: self, caller: device)
+            // Filter inexpensive status and time fields before resolving a
+            // message. A run waiting for input must also have a visible Home
+            // source, never resurrect muted, dismissed, or snoozed reviews.
+            let earliest = now.addingTimeInterval(-86_400)
+            let index = HomeOverviewNames(in: self)
+            let visible = Set(items.compactMap(\.taskID))
+            let population = parent?.search ?? query
+            let origin = population.resolveDevice(in: self, caller: device)
+            if population.deviceRole != nil && origin == nil { return .init(.choose) }
+            var proof = HomeOverviewScan(absolute: nil, start: 0)
+            var original = HomeOverviewPage(.progress)
+            let offsets = runs.indices.filter { offset in
+                let run = runs[offset]
+                return (population.statuses.isEmpty || population.statuses.contains(run.status))
+                    && (!population.recent || (earliest...now).contains(run.updatedAt))
+                    && population.accepts(context.requests[run.id], selected: origin)
+                    && (run.status != .waiting || visible.contains(run.id))
+                    && (population.terms.isEmpty || index.mayMatch(population, run: run, in: self))
+            }.sorted { a, b in
+                runs[a].updatedAt == runs[b].updatedAt ? a > b : runs[a].updatedAt > runs[b].updatedAt
+            }
+            for offset in offsets {
+                let run = runs[offset]
+                let item = run.status == .waiting ? items.first(where: { $0.taskID == run.id }) : nil
+                guard (run.status != .waiting || item != nil),
+                      let chat = index.chats[run.chatID],
+                      let task = homeOverviewTask(at: offset, device: device, now: now, chatIndex: chat) else { continue }
+                let candidate = item.map { row($0, resolved: task) } ?? .init(item: nil, task: task)
+                if case .task(let id) = population.exclusion, id == run.id { confirmed = true }
+                if parent != nil {
+                    guard matches(candidate, population, origin) else { continue }
+                    proof.add(candidate, to: &original, in: self)
+                    if let excludingTitle, task.title?.localizedCaseInsensitiveCompare(excludingTitle) == .orderedSame {
+                        duplicate = omitted != nil
+                        omitted = run.id
+                        continue
+                    }
+                    guard query.statuses.isEmpty || query.statuses.contains(run.status),
+                          !query.recent || (earliest...now).contains(run.updatedAt) else { continue }
+                }
+                if matches(candidate, query, selected) { scan.add(candidate, to: &page, in: self) }
+            }
+            if let parent {
+                proof.finish(&original, previous: parent.scope, rechecking: true, exact: population.exact)
+                if original.scope != parent.scope {
+                    var changed = HomeOverviewPage(.choose)
+                    changed.issue = .changed
+                    return changed
+                }
+            }
+            if excludingTitle != nil {
+                guard let omitted, !duplicate else { return .unverifiedDevice() }
+                page.restrictions?.exclusion = .task(omitted)
+            }
+            if case .task = population.exclusion, !confirmed {
+                var changed = HomeOverviewPage(.choose)
+                changed.issue = .changed
+                return changed
+            }
+            scan.finish(&page, previous: previous, rechecking: rechecking, exact: query.exact)
+            return page
+        }
+
+        if turn.operation == .explanation { return .init(.general) }
+        let omission = turn.omission(in: question, previous: record?.overviewCursor?.restrictions?.exclusion)
+        if turn.releasedRole != nil || omission != nil {
+            guard bound == nil, let cursor = record?.overviewCursor, let scope = record?.overviewScope,
+                  !cursor.exceptions, record?.generalIndices?.isEmpty != false, (record?.generalTail ?? 0) == 0,
+                  let source = originalHomeSearch(cursor, in: conversation, device: device),
+                  source.focus == .progress, !source.replyCheck else { return .unverifiedDevice() }
+            var reduced = source
+            var title: String?
+            var refresh = false
+            var result = HomeOverviewPage(.progress)
+            result.refreshedSearch = cursor.search
+            result.originFilter = cursor.originFilter
+            result.targetFilter = cursor.targetFilter
+            result.statusFilter = cursor.statusFilter
+            switch omission {
+            case nil:
+                guard let release = turn.releasedRole else { return .unverifiedDevice() }
+                for field in [release, query.deviceRole].compactMap({ $0 }) {
+                    guard let changed = turn.editing(field, of: reduced, in: self, caller: device)
+                    else { return .unverifiedDevice() }
+                    reduced = changed
+                    if field == .origin { result.originFilter = conversation.turns.count }
+                    else { result.targetFilter = conversation.turns.count }
+                }
+                guard reduced.deviceRole != nil || !reduced.statuses.isEmpty || reduced.exact else { return .unverifiedDevice() }
+                // A wider population needs a fresh authorization pass.
+                refresh = true
+            case .unsupported: return .unverifiedDevice()
+            case .predicate(let subject, let predicate):
+                guard source.exclusion == nil,
+                      let omission = homeExclusion((subject, predicate), caller: device) else { return .unverifiedDevice() }
+                reduced.exclusion = omission
+            case .title(let label):
+                guard source.exclusion == nil, !source.exact,
+                      intent.language.states.isEmpty || intent.language.states == source.statuses else { return .unverifiedDevice() }
+                title = label
+            case .refresh:
+                guard source.exclusion != nil, intent.language.states.isEmpty || intent.language.states == source.statuses
+                else { return .unverifiedDevice() }
+                refresh = true
+            }
+            result.deviceRole = reduced.deviceRole
+            result.countOnly = intent.language.asksForTotal || query.countOnly || (refresh && intent.language.text.contains("数"))
+            result.namedLookup = source.exact
+            result.recent = source.recent
+            result.restrictions = HomeSearchRestrictions(query: reduced, selected: reduced.resolveDevice(in: self, caller: device))
+            return projectTasks(reduced, parent: refresh ? nil : (source, scope), page: result,
+                                scan: .init(absolute: nil, start: 0), excludingTitle: title)
+        }
+        // An unresolved target must stop both this projection and the
+        // reuse of a wider cursor, even when the quoted title is unique.
+        if intent.containsTargetRestriction && intent.assignedTarget == nil &&
+           (query.deviceRole != .target || query.participant == nil) {
+            if conversation.itemVersion == nil, let missing = homeMissingDevice(in: turn, caller: device) {
+                return missing.waiting(for: conversation.turns.count, in: self, caller: device)
+            }
+            return .unverifiedDevice()
+        }
+        if conversation.itemVersion == nil, query.conflictingDeviceRoles,
+           let missing = homeMissingDevice(in: turn, caller: device) {
+            return missing.waiting(for: conversation.turns.count, in: self, caller: device)
+        }
+        if intent.originClause.blocked || query.conflictingDeviceRoles ||
+            (intent.assignedTarget != nil && query.deviceRole != (intent.originClause.name == nil ? .target : .origin)) {
+            return .unverifiedDevice()
+        }
         if let bound {
             guard let source = items.first(where: { $0.version == bound }), !intent.subject.ambiguous else { return .init(.choose) }
             // The binding limits the candidate set. It cannot override a
@@ -557,18 +727,33 @@ extension ServerState {
                 return detail
             }
         }
-        let newTopic = HomeReplyHistory.freshTopic(question)
-        let record = newTopic ? nil : homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }
         // A successful ordinary answer may have its own numbered list.
         // Keep the verified cursor for an explicit return, never attach
         // that cursor to a bare ordinal in this other conversation.
         let general = (record?.generalTail ?? 0) > 0 || record?.generalIndices?.isEmpty == false
-        let scoped = intent.language.workspace || intent.quoted || intent.language.refersToList ||
-            intent.language.priorReplyGroup || intent.earlierPopulation
-        if general, !scoped, !query.positions.isEmpty || query.absolutePosition != nil {
+        if general, !intent.language.workspace, !intent.quoted, !intent.resumesInventory,
+           query.deviceRole == nil, !query.replyCheck, query.relation == nil,
+           !query.positions.isEmpty || query.absolutePosition != nil || query.countOnly ||
+               intent.language.asksForTotal || query.focus == .more {
             return .init(.general)
         }
         let saved = record?.overviewCursor
+        if intent.unfilledRole != nil {
+            guard bound == nil else { return .unverifiedDevice() }
+            if let missing = homeMissingDevice(in: turn, caller: device) {
+                return missing.waiting(for: conversation.turns.count, in: self, caller: device)
+            }
+            guard let cursor = saved, let scope = record?.overviewScope,
+                  let missing = homeSubsetDevice(in: turn, anchor: .init(scope: scope, cursor: cursor),
+                                                 conversation: conversation, caller: device)
+            else { return .unverifiedDevice() }
+            return missing.waiting(for: conversation.turns.count, in: self, caller: device)
+        }
+        let changeTarget = turn.updatesTarget && record?.pendingLookup == nil
+        if changeTarget {
+            guard saved != nil, bound == nil else { return .unverifiedDevice() }
+            query.focus = .progress
+        }
         let awaitingDevice = record?.pendingLookup != nil || record?.pendingOrigin != nil
         let fixedOrigin = turn.writing == .none && turn.operation == .progress ? intent.sameOriginStatus : nil
         let roleAnswer = record?.pendingOrigin?.awaitingRole == nil ? nil : intent.suppliedRole
@@ -576,9 +761,18 @@ extension ServerState {
         // A device may itself have a name that looks like a task state.
         // Accept the complete name as an answer only to a pending device
         // prompt. An unrelated prompt does not start a new search.
-        let directDevice = !newTopic && (awaitingDevice || intent.deviceAnswerOnly)
+        var directDevice = !newTopic && (awaitingDevice || intent.deviceAnswerOnly)
             ? homeDeviceAnswer(intent, caller: device) : nil
+        if !newTopic, record?.pendingLookup != nil, turn.updatesTarget, let id = intent.assignedTarget,
+           let name = homeOverviewDeviceName(id) {
+            directDevice = .named(HomeOverviewQuery.key(name))
+        }
         if awaitingDevice && directDevice != nil { query.focus = .general }
+        if !general, saved != nil, query.focus == .general, query.countOnly, query.deviceRole == nil,
+           !intent.quoted, intent.language.text.wholeMatch(of: /(?:一?共|总共|合计)有?(?:多少|几)(?:个|项|条)?/) != nil {
+            query.focus = .detail
+            query.requiresList = true
+        }
         if !awaitingDevice && directDevice != nil && query.focus == .general && saved == nil {
             return .init(.choose)
         }
@@ -594,6 +788,8 @@ extension ServerState {
            (conversation.turns.last?.tasks != nil && !HomeReplyHistory.freshTopic(question)) {
             return .init(.choose)
         }
+        var parent: (search: HomeOverviewQuery, scope: HomeOverviewScope)?
+        var targetFilter: Int?
         var baseSearch: Int?
         var addedFilter: Int?
         var statusFilter: Int?
@@ -603,37 +799,51 @@ extension ServerState {
         // An alias alone cannot distinguish the initiator from the
         // execution target. Preserve the cursor, but expose no rows until
         // a following message supplies the role and the search is rechecked.
-        if !newTopic, !awaitingDevice, query.focus == .general, intent.topicClarification != nil {
+        let dual = saved?.restrictions?.role == .origin && saved?.restrictions?.assignedTarget != nil
+        if !newTopic, !awaitingDevice, query.focus == .general,
+           intent.topicClarification != nil || (dual && intent.bareDeviceAnswer(directDevice)) {
             guard let cursor = saved, let scope = record?.overviewScope,
                   let selection = homeDeviceAnswer(intent, caller: device),
                   let source = originalHomeSearch(cursor, in: conversation, device: device),
-                  source.focus == .progress, !source.replyCheck, !cursor.exceptions else { return .init(.choose) }
+                  !cursor.exceptions,
+                  HomeMissingDevice(role: .origin, base: source).choosing(selection, in: self, caller: device) != nil,
+                  HomeMissingDevice(role: .target, base: source).choosing(selection, in: self, caller: device) != nil
+            else { return .unverifiedDevice() }
             query.participant = selection
             guard let id = query.resolveDevice(in: self, caller: device) else { return .init(.choose) }
             var waiting = HomeOverviewPage(.choose)
-            waiting.unresolvedDevice = true
-            waiting.pendingOrigin = HomeOverviewAnchor(scope: scope, cursor: cursor,
-                awaitingRole: .init(turn: conversation.turns.count, id: id))
+            waiting.devicePrompt = .previous(.init(scope: scope, cursor: cursor,
+                awaitingRole: .init(turn: conversation.turns.count, id: id)))
             return waiting
         }
         let answering = awaitingDevice || (saved != nil && intent.deviceAnswerOnly &&
             (query.focus == .general || intent.originCorrection != nil))
         let supplied = answering ? directDevice : nil
-        if let lookup = record?.pendingLookup,
-           supplied != nil || intent.deviceAnswerOnly || intent.language.exceptionsOnly ||
-           intent.language.continuation || intent.language.countOfSelection && !intent.language.workspace {
-            guard let supplied, conversation.turns.indices.contains(lookup),
-                  let completed = homeTurn(conversation.turns[lookup].question, initial: lookup == 0)
-                    .replacingOrigin(with: supplied) else {
-                var waiting = HomeOverviewPage(.choose)
-                waiting.unresolvedDevice = true
-                waiting.deviceRole = .origin
-                waiting.pendingLookup = lookup
-                return waiting
+        if let lookup = record?.pendingLookup, supplied != nil || turn.continuesPendingLookup {
+            guard conversation.turns.indices.contains(lookup) else { return .unverifiedDevice() }
+            let original = homeTurn(conversation.turns[lookup].question, initial: lookup == 0)
+            let slot: HomeMissingDevice?
+            if let subset = record?.pendingSubset {
+                slot = homeSubsetDevice(in: original, anchor: subset, conversation: conversation, caller: device)
+            } else {
+                slot = homeMissingDevice(in: original, caller: device)
+            }
+            guard let missing = slot, missing.matches(record?.pendingRestrictions, in: self, caller: device)
+            else { return .unverifiedDevice() }
+            guard let supplied, let completed = missing.applying(supplied, reply: turn, in: self, caller: device) else {
+                return missing.waiting(for: lookup, in: self, caller: device)
             }
             query = completed
-            baseSearch = lookup
-            addedFilter = conversation.turns.count
+            if let subset = missing.subset {
+                parent = (missing.base, subset.scope)
+                baseSearch = subset.cursor.search
+                addedFilter = missing.role == .origin ? conversation.turns.count : subset.cursor.originFilter
+                targetFilter = missing.role == .target ? conversation.turns.count : subset.cursor.targetFilter
+                statusFilter = subset.cursor.statusFilter
+            } else {
+                baseSearch = lookup
+                addedFilter = conversation.turns.count
+            }
         }
         if let fixedOrigin {
             guard baseSearch == nil, !awaitingDevice, let cursor = saved,
@@ -647,8 +857,8 @@ extension ServerState {
             addedFilter = cursor.originFilter
             statusFilter = conversation.turns.count
         }
-        if baseSearch == nil, turn.update == .removeOrigin,
-           intent.language.refersToList || !intent.language.workspace, let cursor = saved {
+        if baseSearch == nil, turn.update == .removeOrigin, let cursor = saved,
+           !general, cursor.restrictions?.role == .origin {
             guard !awaitingDevice, let source = originalHomeSearch(cursor, in: conversation, device: device),
                   source.focus == .progress, source.deviceRole == .origin, !cursor.exceptions,
                   let amended = turn.removingOrigin(from: source) else {
@@ -665,16 +875,14 @@ extension ServerState {
             let cursor = pending.cursor
             guard conversation.turns.indices.contains(selected.turn),
                   let source = originalHomeSearch(cursor, in: conversation, device: device),
-                  source.focus == .progress, !source.replyCheck, source.assignedTarget == nil,
-                  let name = homeDeviceAnswer(HomeListIntent(conversation.turns[selected.turn].question), caller: device) else {
-                return .init(.choose)
-            }
-            query = source
-            query.deviceRole = roleAnswer
-            query.participant = name
-            guard query.resolveDevice(in: self, caller: device) == selected.id else { return .init(.choose) }
+                  let name = homeDeviceAnswer(HomeListIntent(conversation.turns[selected.turn].question), caller: device),
+                  let amended = HomeMissingDevice(role: roleAnswer, base: source).choosing(name, in: self, caller: device),
+                  (roleAnswer == .target ? amended.assignedTarget : amended.resolveDevice(in: self, caller: device)) == selected.id
+            else { return .unverifiedDevice() }
+            query = amended
             baseSearch = cursor.search
-            addedFilter = selected.turn
+            addedFilter = roleAnswer == .origin ? selected.turn : cursor.originFilter
+            targetFilter = roleAnswer == .target ? selected.turn : cursor.targetFilter
             statusFilter = cursor.statusFilter
         }
         let replacesOrigin = supplied != nil || intent.originCorrection != nil || intent.amendsOrigin ||
@@ -684,11 +892,11 @@ extension ServerState {
            intent.deviceAnswerOnly || intent.language.exceptionsOnly || intent.language.countOfSelection || intent.language.continuation {
             var waiting = HomeOverviewPage(.choose)
             waiting.deviceRole = .origin
-            waiting.unresolvedDevice = true
-            waiting.pendingOrigin = pending
+            waiting.devicePrompt = .previous(pending)
             return waiting
         }
-        let coverage = turn.operation == .draft ? nil : HomeCoverageIntent.resolve(intent, query: query, cursor: correction?.cursor ?? record?.previousList?.cursor ?? saved)
+        let selectedReply = turn.target == .single && turn.operation == .replies && !query.replyCheck
+        let coverage = turn.operation == .draft || selectedReply ? nil : HomeCoverageIntent.resolve(intent, query: query, cursor: correction?.cursor ?? record?.previousList?.cursor ?? saved)
         if coverage == .clarify { return .init(.choose) }
         let askedCount = query.replyCheck || coverage == .replies ? intent.language.replyPopulation : nil
         if askedCount?.invalidCount == true { return .init(.choose) }
@@ -712,7 +920,20 @@ extension ServerState {
         }
         // A restriction on “those” must prove the original population
         // before publishing a subset. An explicit refresh is a new scan.
-        var parent: (search: HomeOverviewQuery, scope: HomeOverviewScope)?
+        if changeTarget {
+            guard baseSearch == nil, !awaitingDevice, coverage == nil,
+                  let scope = record?.overviewScope, let cursor = saved, !cursor.exceptions,
+                  let source = originalHomeSearch(cursor, in: conversation, device: device),
+                  let amended = turn.addingTarget(to: source) else { return .unverifiedDevice() }
+            if source.assignedTarget == nil || source.assignedTarget == amended.assignedTarget {
+                parent = (source, scope)
+            }
+            query = amended
+            baseSearch = cursor.search
+            targetFilter = conversation.turns.count
+            statusFilter = cursor.statusFilter
+            addedFilter = cursor.originFilter
+        }
         let explicitRole = query.deviceRole == .execution || query.deviceRole == .target
         let namedRefinement = query.deviceRole == .origin && intent.supplementsName && saved.map { cursor in
             conversation.turns.indices.contains(cursor.search) &&
@@ -742,13 +963,13 @@ extension ServerState {
                 // “only exceptions”. Retain an anchor for a single device
                 // correction only if no other new predicate would be lost.
                 var waiting = HomeOverviewPage(.choose)
-                waiting.unresolvedDevice = true
+                waiting.devicePrompt = .restart(.origin)
                 waiting.deviceRole = .origin
                 if !query.recent && intent.language.states.isEmpty && !intent.quoted &&
                    !intent.language.unsupportedFilter && askedCount?.count == nil && !intent.groupsByOrigin {
                     var savedFilter = cursor
                     savedFilter.exceptions = query.replyCheck || correction?.cursor.exceptions == true
-                    waiting.pendingOrigin = HomeOverviewAnchor(scope: scope, cursor: savedFilter)
+                    waiting.devicePrompt = .previous(.init(scope: scope, cursor: savedFilter))
                 }
                 return waiting
             }
@@ -801,7 +1022,14 @@ extension ServerState {
             (query.focus == .general && (intent.language.refersToList || query.countOnly || intent.language.words.contains("which")))) {
             return .init(.choose)
         }
-        let priorFocus = general ? nil : conversation.turns.last.map { homeTurn($0.question, initial: conversation.turns.count == 1).query.focus }
+        let prior = general || newTopic ? nil : conversation.turns.last.map { homeTurn($0.question, initial: conversation.turns.count == 1) }
+        // A failed device qualification is not a source. It may prevent
+        // guessing an answer, but it can never supply missing filters.
+        if query.focus == .general, saved == nil, let prior, prior.operation != .explanation,
+           prior.query.deviceRole != nil || prior.query.conflictingDeviceRoles ||
+                prior.request.unfilledRole != nil || prior.request.containsTargetRestriction,
+           turn.continuesPendingLookup { return .unverifiedDevice() }
+        let priorFocus = prior?.query.focus
         let fromList = priorFocus == .progress || priorFocus == .review || priorFocus == .more
         if query.focus == .general, fromList, query.implicitDraft {
             var result = HomeOverviewPage(.choose)
@@ -833,7 +1061,8 @@ extension ServerState {
             // A lone inbox item is not a selection. Only a bound action
             // or an actual reference in the conversation selects a source.
             guard !conversation.turns.isEmpty else { return .init(.choose) }
-            var detail = homeOverviewDetail(query, conversation: conversation, items: items, device: device, now: now)
+            var detail = homeOverviewDetail(query, conversation: conversation, items: items, device: device,
+                                            now: now, replySelection: turn.replySelection)
             guard intent.verifiesReference(detail) else { return .init(.choose) }
             detail.retryAdvice = retry
             if query.currentPage {
@@ -857,6 +1086,10 @@ extension ServerState {
                   conversation.turns.indices.contains(cursor.search), cursor.shown >= 0 else { return .init(.choose) }
             guard let search = originalHomeSearch(cursor, in: conversation, device: device) else { return .init(.choose) }
             if whole && requestedCount {
+                guard !intent.combinesDevices || search.deviceRole != .origin,
+                      query.deviceRole == nil || query.deviceRole == search.deviceRole &&
+                        query.resolveDevice(in: self, caller: device) == search.resolveDevice(in: self, caller: device)
+                else { return .unverifiedDevice() }
                 let predicate = intent.language.states
                 if !predicate.isEmpty && predicate != search.statuses { return .init(.choose) }
             }
@@ -878,6 +1111,7 @@ extension ServerState {
         }
         page.continuation = continuation
         page.refreshedSearch = refreshedSearch
+        page.targetFilter = targetFilter ?? (baseSearch != nil || rechecking || refresh ? saved?.targetFilter : nil)
         page.originFilter = addedFilter
         page.statusFilter = statusFilter
         if distribution {
@@ -899,30 +1133,16 @@ extension ServerState {
         if query.statuses.count == 1 { page.status = query.statuses.first }
         let selected = query.resolveDevice(in: self, caller: device)
         if query.deviceRole != nil && selected == nil {
-            page.unresolvedDevice = true
-            if !rechecking, parent == nil, baseSearch == nil, turn.replacingOrigin(with: .caller) != nil {
-                page.pendingLookup = conversation.turns.count
+            page.devicePrompt = .restart(query.deviceRole)
+            if !rechecking, parent == nil, baseSearch == nil, bound == nil,
+               let missing = homeMissingDevice(in: turn, caller: device) {
+                return missing.waiting(for: conversation.turns.count, in: self, caller: device)
             }
             return page
         }
         if exceptions { page.replyCount = 0 }
         page.restrictions = HomeSearchRestrictions(query: query, selected: selected)
         page.recent = query.recent
-        func matches(_ candidate: HomeOverviewRow, _ query: HomeOverviewQuery, _ selected: UUID?) -> Bool {
-            if let bound, candidate.item?.version != bound { return false }
-            if selected != nil {
-                guard let task = candidate.task,
-                      query.accepts(context.requests[task.reference.taskID], selected: selected) else { return false }
-            }
-            let task = candidate.task
-            let topic = [task?.title, task?.project, task?.area].compactMap { $0 }
-            if let match = candidate.connectionMatch {
-                return query.terms.isEmpty || match.count > 0
-            } else {
-                let names = (query.exact || selected != nil ? topic : task?.names ?? []) + (candidate.item?.sourceNames ?? [])
-                return query.matches(names, origin: task?.origin)
-            }
-        }
         func include(_ candidate: HomeOverviewRow) {
             if matches(candidate, query, selected) { scan.add(candidate, to: &page, in: self) }
         }
@@ -958,51 +1178,7 @@ extension ServerState {
             return page
         }
 
-        // Filter inexpensive status and time fields before resolving a
-        // message. A run waiting for input must also have a visible Home
-        // source, never resurrect muted, dismissed, or snoozed reviews.
-        let earliest = now.addingTimeInterval(-86_400)
-        let index = HomeOverviewNames(in: self)
-        let visible = Set(items.compactMap(\.taskID))
-        let population = parent?.search ?? query
-        let origin = population.resolveDevice(in: self, caller: device)
-        if population.deviceRole != nil && origin == nil { return .init(.choose) }
-        var proof = HomeOverviewScan(absolute: nil, start: 0)
-        var original = HomeOverviewPage(.progress)
-        let offsets = runs.indices.filter { offset in
-            let run = runs[offset]
-            return (population.statuses.isEmpty || population.statuses.contains(run.status))
-                && (!population.recent || (earliest...now).contains(run.updatedAt))
-                && population.accepts(context.requests[run.id], selected: origin)
-                && (run.status != .waiting || visible.contains(run.id))
-                && (population.terms.isEmpty || index.mayMatch(population, run: run, in: self))
-        }.sorted { a, b in
-            runs[a].updatedAt == runs[b].updatedAt ? a > b : runs[a].updatedAt > runs[b].updatedAt
-        }
-        for offset in offsets {
-            let run = runs[offset]
-            let item = run.status == .waiting ? items.first(where: { $0.taskID == run.id }) : nil
-            guard (run.status != .waiting || item != nil),
-                  let chat = index.chats[run.chatID],
-                  let task = homeOverviewTask(at: offset, device: device, now: now, chatIndex: chat) else { continue }
-            let candidate = item.map { row($0, resolved: task) } ?? .init(item: nil, task: task)
-            if parent != nil {
-                guard matches(candidate, population, origin) else { continue }
-                proof.add(candidate, to: &original, in: self)
-                guard query.statuses.isEmpty || query.statuses.contains(run.status),
-                      !query.recent || (earliest...now).contains(run.updatedAt) else { continue }
-            }
-            include(candidate)
-        }
-        if let parent {
-            proof.finish(&original, previous: parent.scope, rechecking: true, exact: population.exact)
-            if original.scope != parent.scope {
-                var changed = HomeOverviewPage(.choose)
-                changed.issue = .changed
-                return changed
-            }
-        }
-        scan.finish(&page, previous: previous, rechecking: rechecking, exact: query.exact)
+        page = projectTasks(query, parent: parent, page: page, scan: scan, previous: previous, rechecking: rechecking)
         if page.receiptOnly { return .receiptGuidance(changed: page.issue == .changed) }
         if let expected = askedCount?.count ?? query.expectedPopulation, page.issue == nil, page.totalMatches != expected {
             var uncertain = HomeOverviewPage(.choose)

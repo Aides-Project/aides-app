@@ -13,7 +13,7 @@ struct HomeOriginClause {
         let english = /\b(?:from|(?:start(?:ed)?|launch(?:ed)?|submit(?:ted)?|creat(?:ed|e)|initiat(?:ed|e)|sent|raised|originat(?:ed|ing))\s+(?:on|by|via|using))\s+(?:my\s+|the\s+)?$/
         let chinese = /(?:从|来自|由|在|发起(?:端|设备)(?:为|是))\s*$/
         let trailing = /^\s*上?\s*(?:发起|发出|提交|创建)/
-        let source = text.contains(/\b(?:from|submit(?:ted)?|start(?:ed)?|initiat(?:ed|e)|launch(?:ed)?|created|sent|originating)\b|来自|发起|提交|发出|创建/)
+        let source = text.contains(/\b(?:from|originated|submit(?:ted)?|start(?:ed)?|initiat(?:ed|e)|launch(?:ed)?|created|sent|originating)\b|来自|发起|提交|发出|创建/)
         var candidates: [(String, Range<String.Index>)] = []
         if source {
             for alias in aliases {
@@ -52,14 +52,12 @@ struct HomeOriginClause {
             predicate = text
             return
         }
-        // A shorter alias embedded in a longer one is not a second
-        // candidate unless the remainder itself forms a status predicate.
+        // Once a complete alias is bound, even a suffix that resembles
+        // a state belongs to that name. Equal aliases stay ambiguous.
         let complete = candidates.filter { candidate in
             !candidates.contains { other in
-                guard other.1 != candidate.1, other.1.lowerBound <= candidate.1.lowerBound,
-                      other.1.upperBound >= candidate.1.upperBound else { return false }
-                let difference = String(text[candidate.1.upperBound..<other.1.upperBound])
-                return HomeWorkspaceLanguage(difference).states.isEmpty
+                other.1 != candidate.1 && other.1.lowerBound <= candidate.1.lowerBound &&
+                    other.1.upperBound >= candidate.1.upperBound
             }
         }
         guard complete.count == 1, let (key, range) = complete.first else {
@@ -69,14 +67,37 @@ struct HomeOriginClause {
             return
         }
         let remaining = text.replacingCharacters(in: range, with: " ")
+        // Assignment has already consumed its operand. An exact title
+        // cannot erase another device whose role remains unresolved.
+        let unbound = aliases.contains { alias in
+            let literal = alias.lowercased()
+            guard !literal.isEmpty else { return false }
+            return remaining.ranges(of: literal).contains { range in
+                func attached(_ c: Character?) -> Bool {
+                    guard let c else { return false }
+                    return c.isASCII && (c.isLetter || c.isNumber || "-_".contains(c))
+                }
+                return !attached(remaining[..<range.lowerBound].last) && !attached(remaining[range.upperBound...].first)
+            }
+        }
         // A postposition can govern several names. The last complete
         // name is not the only subject in that case.
         let joint = text[..<range.lowerBound].contains(/(?:和|与|及|、|或者|还是|\b(?:or|nor|and)\b)\s*$/) &&
             text[range.upperBound...].contains(trailing)
-        blocked = joint || remaining.contains(/\b(?:or|nor)\s+[\p{L}-]+\s*(?:\?|$)|(?:来自|发起|提交)[^，。！？]{0,20}(?:还是|或者)/) &&
+        // Do not resolve a second alias as an ordinary search term
+        // after consuming the first one, even with a separate state filter.
+        let next = text[range.upperBound...]
+        let alternate = next.contains(/^\s*(?:\b(?:or|nor)\b|或者|还是)/) ||
+            (next.contains(/^\s*(?:\band\b|和|与|及|、)/) && aliases.contains { candidate in
+                let other = candidate.lowercased()
+                return !other.isEmpty && next.contains(other)
+            })
+        blocked = joint || alternate || unbound || remaining.contains(/\b(?:or|nor)\s+[\p{L}-]+\s*(?:\?|$)|(?:来自|发起|提交)[^，。！？]{0,20}(?:还是|或者)/) &&
             HomeWorkspaceLanguage(remaining).states.isEmpty
         name = key
-        predicate = HomeWorkspaceLanguage(key).states.isEmpty ? text : remaining
+        // An exact device name is a noun, never a time or status
+        // predicate. Keep the key for ID resolution on every replay.
+        predicate = remaining
     }
 }
 
@@ -90,33 +111,109 @@ extension HomeOriginClause {
         case resolved(HomeOriginClause, UUID)
     }
 
-    static func assignment(_ text: String, devices: [(id: UUID, name: String)]) -> Assignment? {
-        let prefix = /\b(?:targeted at|assigned to(?: run on)?|targeting|target device(?: is| was)?|to run on|sent to)\s+(?:the\s+)?|(?:目标(?:设备|端)?(?:为|是)|目标设备|指定设备|分配给|指定|交给)\s*(?:为|是)?\s*/
-        let location = /在\s*(?=[^，。！？、；,;]{1,64}?\s*上?(?:执行|运行))/
-        let marks = text.matches(of: prefix) + text.matches(of: location)
-        guard !marks.isEmpty else { return nil }
-        guard marks.count == 1, let marker = marks.first else { return .invalid }
-        let tail = text[marker.range.upperBound...]
-        let isLocation = marker.output.first == "在"
-        // Do not interpret “currently running” or a writing request as a
-        // device. An actual target must be a complete authorized alias.
-        let hits = devices.compactMap { device -> (UUID, String.Index)? in
-            let name = device.name.lowercased()
-            guard !name.isEmpty, tail.hasPrefix(name) else { return nil }
-            var end = tail.index(tail.startIndex, offsetBy: name.count)
-            let predicate = tail[end...].prefixMatch(of: /^\s*上?(?:执行|运行)/)
-            if isLocation && predicate == nil { return nil }
-            if let predicate { end = predicate.range.upperBound }
-            let remaining = tail[end...].trimmingCharacters(in: .whitespaces)
-            guard remaining.isEmpty ||
-                remaining.contains(/^(?:[,;，、；的吗呢]|并|且|和|由|从|(?:from|submitted|started|created|launched|and|that|which|but|are|were|is|was)\b)/) else { return nil }
-            return (device.id, end)
+    /// Use the very same marker for a known assignment and for a
+    /// missing argument. "To run on" is part of the operator, never
+    /// part of the user's proposed device name.
+    static var targetPrefix: Regex<Substring> {
+        /\b(?:targeted at|assigned to(?: run on)?|targeting|target(?: device)?(?: is| was)?|(?:scheduled )?to run on|sent to)\s+(?:the\s+)?|(?:执行(?:目标|设备)|目标(?:设备|端)?|指定设备|分配给|指定|交给)\s*(?:为|是|在|也是)?\s*/
+    }
+
+    static var targetAscription: Regex<Substring> {
+        /\bas\s+(?:(?:the|their|its)\s+)?(?:execution\s+)?target(?: device)?\b/
+    }
+
+    /// A state such as 正在运行 has no device operand. Locate only
+    /// the nearest site phrase, not the 在 of 现在 across a whole clause.
+    static func sites(in text: String) -> [Regex<Substring>.Match] {
+        guard text.contains("执行") || text.contains("运行") else { return [] }
+        let marker = /(?:安排在|要到|在|到)\s*(?=\s*[^在到，。！？、；,;]{1,64}?\s*上?(?:执行|运行))/
+        return text.matches(of: marker).filter { match in
+            let prefix = text[..<match.range.lowerBound]
+            if match.output.first == "在", prefix.last == "现" || prefix.last == "正" { return false }
+            let suffix = text[match.range.upperBound...]
+            guard let verb = suffix.firstMatch(of: /上?(?:执行|运行)/) else { return false }
+            return !suffix[..<verb.range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
-        let hasOrigin = text.contains(/\b(?:from|submitted|started|launched|originated|originating)\b|发起|提交|来自/)
-        guard hits.count == 1, let (id, end) = hits.first else { return hasOrigin ? .invalid : nil }
-        let remainder = text.replacingCharacters(in: marker.range.lowerBound..<end, with: " ")
+    }
+
+    struct Argument {
+        let role: HomeOverviewQuery.DeviceRole
+        let range: Range<String.Index>
+        let value: String
+    }
+
+    static func arguments(_ body: String) -> [Argument] {
+        var result: [Argument] = []
+        if let cue = body.firstMatch(of: targetPrefix) {
+            let tail = body[cue.range.upperBound...]
+            let noun = tail.prefixMatch(of: /^\s*[我你他她它]们?的/)?.range.upperBound ?? tail.startIndex
+            let boundary = tail[noun...].firstMatch(of: /\s+(?:and|that|which|were|was|is|are|have|has|from)\b|[,;.?!，。；、！？]|的/)
+            let end = boundary?.range.lowerBound ?? body.endIndex
+            let argument = String(tail[..<end])
+            if (1...64).contains(argument.count) {
+                result.append(.init(role: .target, range: cue.range.lowerBound..<end, value: argument))
+            }
+        }
+        let initiator = /\b(?:(?:started|initiated|start|submitted|created|originated)\s+(?:on|by|from)|from)\s+(.{1,64}?)(?=\s+(?:(?:and|that|which|were|was|is|are|have|has|assigned|targeted|with)\b)|[,;.?!]|$)|(?:由|从|来自|只看|只查|^)\s*([^、，,。！？；;]{1,48}?)\s*(?:上?(?:发起|提交|创建)(?:的|[，,、]|$))|(?:来自|发起(?:端|设备)(?:为|是))\s*((?:[我你他她它]们?的)?[^、，,。！？；;]{1,48}?)的/
+        if let cue = body.firstMatch(of: initiator), let term = cue.1 ?? cue.2 ?? cue.3 {
+            result.append(.init(role: .origin, range: cue.range, value: String(term)))
+        }
+        return result
+    }
+
+    /// Bind a target on either side of its name. A shared subject
+    /// ("X as origin and target") contributes two independent constraints.
+    /// Strip only the governed clause. Unconsumed names and unsupported
+    /// modifiers must not fall back to matching the union of display names.
+    static func assignment(_ text: String, devices: [(id: UUID, name: String)]) -> Assignment? {
+        let targetCue = text.contains(/\b(?:target(?:ed|ing)?|assigned to|(?:scheduled )?to run on|sent to|both roles)\b|目标|指定|分配给|交给|执行设备/)
+        let sites = Self.sites(in: text)
+        guard targetCue || !sites.isEmpty else { return nil }
+        let hasOrigin = text.contains(/\b(?:from|submitted|started|launched|origin(?:ated|ating)?)\b|发起|提交|来自/)
+        let prefix = Self.targetPrefix
+        let suffix = /^\s*(?:(?:is|was)\s+(?:(?:the|their|its)\s+)?target(?: device)?\b|(?:是|为)(?:执行)?目标(?:设备)?)/
+        let shared = /^\s*(?:(?:as|is|was)\s+(?:both\s+)?(?:the\s+)?(?:origin and (?:the )?target|target and (?:the )?origin)\b|in both roles\b|(?:既是|同时是|是)(?:发起端|发起设备)(?:也是|和|又是)(?:执行目标|目标设备))/
+        let markers = text.matches(of: prefix) + sites
+        var candidates: [(UUID, Range<String.Index>, Bool)] = []
+        for device in devices {
+            let name = device.name.lowercased()
+            guard !name.isEmpty else { continue }
+            for nameRange in text.ranges(of: name) {
+                let before = text[..<nameRange.lowerBound]
+                let after = text[nameRange.upperBound...]
+                if let marker = markers.first(where: { $0.range.upperBound == nameRange.lowerBound }) {
+                    let predicate = after.prefixMatch(of: /^\s*上?(?:执行|运行)/)
+                    if !targetCue, predicate == nil { continue }
+                    let recipient = marker.output.contains("交给") ? after.prefixMatch(of: /^\s*处理/) : nil
+                    let end = predicate?.range.upperBound ?? recipient?.range.upperBound ?? nameRange.upperBound
+                    let remaining = text[end...].trimmingCharacters(in: .whitespaces)
+                    guard remaining.isEmpty ||
+                        remaining.contains(/^(?:[,;，、；的吗呢]|并|且|和|由|从|(?:from|submitted|started|created|launched|and|that|which|but|are|were|is|was|instead)\b)/) else { continue }
+                    candidates.append((device.id, marker.range.lowerBound..<end, false))
+                } else {
+                    if let c = before.last, c.isASCII && (c.isLetter || c.isNumber || "-_".contains(c)) { continue }
+                    let pair = after.prefixMatch(of: shared)
+                    let ascribed = after.drop(while: \.isWhitespace).prefixMatch(of: Self.targetAscription)
+                    guard let end = pair?.range.upperBound ?? ascribed?.range.upperBound ??
+                        after.prefixMatch(of: suffix)?.range.upperBound else { continue }
+                    let start = before.firstMatch(of: /以\s*$/)?.range.lowerBound ?? nameRange.lowerBound
+                    candidates.append((device.id, start..<end, pair != nil))
+                }
+            }
+        }
+        guard candidates.count == 1, let (id, range, same) = candidates.first else {
+            return hasOrigin || !candidates.isEmpty || text.contains(/\bboth roles\b/) ||
+                (markers.isEmpty && text.contains(/\bas (?:the |their )?target\b|(?:执行)?目标(?:为|是|设备|端)/)) ? .invalid : nil
+        }
+        var remainder = text.replacingCharacters(in: range, with: " ")
+        guard !remainder.contains(/\b(?:target|assigned to|not|nor|neither|either|or|excluding|except)\b|目标|不含|排除|不(?:是|要|由)|并非|(?:或|还是)/) else { return .invalid }
+        if same {
+            guard let named = devices.first(where: { $0.id == id }),
+                  !remainder.contains(/\b(?:from|origin)\b|发起/) else { return .invalid }
+            remainder += " from " + named.name.lowercased()
+        }
         let source = Self(remainder, aliases: devices.map(\.name))
-        guard !source.blocked, !remainder.contains(/\b(?:not|nor|neither|either|or|excluding|except)\b|不含|排除|不(?:是|要|由)|并非|(?:或|还是)/) else { return .invalid }
+        guard !source.blocked else { return .invalid }
         var predicate = remainder
         if let name = source.name {
             let origins = devices.filter { HomeOverviewQuery.key($0.name) == name }
@@ -124,8 +221,8 @@ extension HomeOriginClause {
                   let range = remainder.range(of: sender.name.lowercased(), options: .literal) else { return .invalid }
             predicate.replaceSubrange(range, with: " ")
         } else if hasOrigin { return .invalid }
-        predicate = predicate.replacing(/^(?:check\s+|核对|查一下|查看)/, with: " ")
-            .replacing(/并且|且/, with: " ")
+        predicate = predicate.replacing(/^(?:check\s+|核对|查一下|查看|改(?:查|看|为))|\binstead\b/, with: " ")
+            .replacing(/并且|且|其中|任务里|那一项|这一项|哪一项|反过来|重新|安排/, with: " ")
         guard HomeListIntent.containsOnlyPredicates(predicate) else { return .invalid }
         return .resolved(source, id)
     }
@@ -133,7 +230,7 @@ extension HomeOriginClause {
 
 extension ServerState {
     func homeTurn(_ text: String, initial: Bool) -> HomeTurnIntent {
-        guard text.lowercased().contains(/\b(?:from|start(?:ed)?|launch(?:ed)?|submit(?:ted)?|initiate(?:d)?|created|sent|originating|assigned|target(?:ed|ing)?|to run on)\b|来自|发起|提交|发出|创建|目标|指定|执行|运行|分配给|交给/) else {
+        guard text.lowercased().contains(/\b(?:from|start(?:ed)?|launch(?:ed)?|submit(?:ted)?|initiate(?:d)?|created|sent|originating|assigned|both roles|target(?:ed|ing)?|to run on)\b|来自|发起|提交|发出|创建|目标|指定|执行|运行|分配给|交给/) else {
             return HomeTurnIntent(text, initial: initial)
         }
         let paired = app.devices.compactMap { row -> (id: UUID, name: String)? in
