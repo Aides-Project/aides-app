@@ -566,7 +566,7 @@ extension ServerState {
         guard (try? requirePairedDevice(caller)) != nil else { return nil }
         let subject = HomeWorkspaceLanguage(parts.subject)
         guard subject.states.isEmpty, !subject.negatesStatus, !subject.allDevices,
-              !subject.text.contains(/(?:not|never|don['’]t)|不(?:要|用|必)|别|勿/),
+              !subject.text.contains(/\b(?:not|never|don['’]t)\b|不(?:要|用|必)|别|勿/),
               HomeListIntent.containsOnlyPredicates(subject.withoutListReferences),
               !parts.predicate.isEmpty, !HomeWorkspaceLanguage(parts.predicate).unsupportedFilter else { return nil }
         let devices = app.devices.compactMap { row -> (id: UUID, name: String)? in
