@@ -109,6 +109,31 @@ struct HomeFilterContinuityTests {
         try check(steps[6], ["Laurel"], "replace only origin")
     }
 
+    @Test(arguments: ["其中目标是 Studio 的。", "其中目标是 Studio 的任务。", "改看目标是 Studio 的。"])
+    func anExplicitRetargetAloneCanLeaveTheOriginalSet(_ edit: String) async throws {
+        // Studio -> MacBook has one failure. MacBook -> MacBook has
+        // none. Both senders have a different failed task on Studio.
+        for (sender, prior, replacement) in [("Studio", ["Orchid"], "Jasper"), ("MacBook", [], "Laurel")] {
+            let initial = "List failed tasks from \(sender) assigned to MacBook"
+            let steps = try await story([initial, edit, "", "How many in total?", "Show the next page"])
+            try check(steps[0], prior, initial)
+            if edit.hasPrefix("改看") {
+                try check(steps[1], [replacement], edit)
+                #expect(steps[3].plan?.totalMatches == 1 && steps[4].plan?.shown == 0)
+            } else {
+                try zero(steps, at: [1, 3, 4], for: initial + edit)
+            }
+        }
+    }
+
+    @Test(arguments: ["排除从 Studio 发起的。", "别看从 Studio 发起的。"])
+    func anOmittedOriginDoesNotBecomeAnAffirmativeSource(_ omit: String) async throws {
+        let steps = try await story(["List failed tasks", omit, "", "How many in total?", "Remove the exclusion."])
+        try check(steps[1], ["Laurel"], omit)
+        #expect(steps[3].plan?.totalMatches == 1)
+        try check(steps[4], ["Orchid", "Jasper", "Laurel"], "remove exclusion after \(omit)")
+    }
+
     @Test(arguments: [false, true])
     func changeOneConditionAtATimeAfterTheLastPage(_ chinese: Bool) async throws {
         let steps = try await story(["List failed tasks from Studio assigned to Studio", "Show the next page", "",
