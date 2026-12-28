@@ -111,7 +111,7 @@ extension HomeOverviewPage {
                     "The previous search had no verified matches. Check the task name or try a different filter."]
             }
             if continuation { return lines + [zh ? "没有更多可核实的匹配项。" : "There are no more verified matches."] }
-            if namedLookup && totalMatches == 0 {
+            if namedLookup && !countOnly && totalMatches == 0 {
                 return [zh ? "主页这次查不到符合条件的同名任务。可修改条件，或到原对话核对。" :
                     "I couldn’t verify a task with that title and these filters. Try different filters or check the original chat."]
             }
