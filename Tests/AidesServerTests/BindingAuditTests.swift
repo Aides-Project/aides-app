@@ -981,3 +981,70 @@ extension BindingAuditTests {
         #expect(try !turn.plan(.reply, model: f.model).input.reviewableText().contains("record-loans-1"))
     }
 }
+
+extension BindingAuditTests {
+    enum Address: CaseIterable {
+        case explicitID, idInSource, chineseID, firstPage, total, title, inList, sibling, display
+        var question: String {
+            switch self {
+            case .explicitID: "Find ID record-loans-3 in Cedar desk."
+            case .idInSource: "Check the record in Cedar desk with ID = record-loans-3."
+            case .chineseID: "查 Cedar desk 里编号为 record-loans-3 的记录。"
+            case .firstPage: "Read the first two records from Cedar desk. Include the record ID, then the title."
+            case .total: "Check Cedar desk. Read at most two rows in total. Show the record ID for each."
+            case .title: "Look up the entry whose title is Wild Fern in Cedar desk."
+            case .inList: "Check the record in Cedar desk with title Wild Fern."
+            case .sibling: "Check the record titled Wild Fern in Cedar desk · Shelf loans."
+            case .display: "在 Cedar desk 中看前两条记录，返回每条记录的编号和标题。"
+            }
+        }
+        var row: Int? {
+            switch self {
+            case .explicitID, .idInSource, .chineseID: 3
+            case .title, .inList, .sibling: 2
+            default: nil
+            }
+        }
+    }
+
+    @Test(arguments: Address.allCases)
+    func literalSelectionIsNotAColumnList(_ item: Address) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, claim) = try await prepare(f, item.question, siblings: item == .sibling,
+                                              reversed: true, titles: true, selectors: true)
+        let store = f.service.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        var turn = seed
+        _ = try turn.prepareLookup(model: f.model)
+        let offered = turn.offers.filter { $0.op == "read_operation" }
+        let op = try #require(offered.first)
+        try #require(offered.count == 1 && op.name.contains("Shelf loans"))
+        func action(_ extra: String, size: Int = 2) -> String {
+            #"{"requests":[{"op":"read_operation","handle":"\#(op.handle)","input":{"limit":\#(size)\#(extra)}}]}"#
+        }
+        var wrong = turn
+        await #expect(throws: LookupFailure.self) {
+            try await wrong.evaluate(action("", size: item.row == nil ? 3 : 2), latest: latest)
+        }
+        try #require((await latest()).agentReceipts(claim.run.id).isEmpty)
+        let field: String
+        switch item.row {
+        case 3: field = #","ids":["record-loans-3"]"#
+        case 2: field = #","filter":{"title":"Wild Fern"}"#
+        default: field = ""
+        }
+        _ = try await turn.evaluate(action(field), latest: latest)
+        var restored = seed
+        try await restored.restore(try turn.evidence(), latest: latest)
+        for var replay in [turn,restored] {
+            let body = try replay.plan(.reply, model: f.model).input.reviewableText()
+            for i in 1...5 {
+                let expected = item.row.map { $0 == i } ?? (i <= 2)
+                #expect(body.contains("record-loans-\(i)") == expected)
+                #expect(!body.contains("record-holds-\(i)"))
+            }
+        }
+        #expect((await latest()).agentReceipts(claim.run.id).count == 1)
+    }
+}
