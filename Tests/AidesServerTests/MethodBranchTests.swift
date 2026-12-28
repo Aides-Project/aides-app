@@ -160,3 +160,69 @@ extension AgentScaleTests {
         #expect(receipts.first?.1["preview"]?.text.contains("Display up to eight") == true)
     }
 }
+
+extension AgentScaleTests {
+    // A sibling outside the user's target cannot create a new step.
+    @Test(arguments: [
+        (1, 5, "", true), (2, 5, "", true), (2, 1, "", true),
+        (2, 0, "", false), (2, 5, " Then verify another record.", false)
+    ])
+    func scopedMethodStop(_ accounts: Int, _ total: Int, _ next: String, _ closed: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(accounts, enabled: accounts, perPackage: 1, on: f,
+                          guidance: "For the late run read 3 rows. For the early run read 5 rows.", paged: true)
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        let live: @Sendable () async -> ServerState = { await store.snapshot() }
+        let (source, method) = try await store.update { state in
+            let guide = try #require(state.bindings?.first { $0.kind == .skill })
+            let binding = try #require(state.bindings?.first { $0.kind == .connector && $0.component == guide.component })
+            let data = try #require(state.components.settings[binding.id]?["dataset"]?.uuid)
+            state.components.datasets[data]?.records["rows"] = (0..<total).map { .object(["id": .string("tide-\($0)")]) }
+            state.revise()
+            return (binding.id, guide.id)
+        }
+        try await chat.reply("Use the late run.", answer: "I suggest the early run instead.")
+        var choice = TurnSelection(revision: await live().contextRevision ?? 0)
+        choice.skill = method
+        choice.modelID = f.model.id
+        let claim = try await chat.submit("Use the selected method for the agreed run. Check Catalog 0." + next,
+                                         peer: true, selection: choice)
+        let state = await live()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+             registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        _ = try turn.prepareLookup(model: f.model)
+        let actions = turn.offers.filter { $0.op == "read_operation" }
+        let offered = try #require(actions.first { $0.name.contains("Catalog 0") })
+        #expect(actions.count == 1)
+        let batch = #"{"requests":[{"op":"read_operation","handle":"\#(offered.handle)","input":{"limit":3}}]}"#
+        _ = try await turn.evaluate(batch, latest: live)
+        let n = turn.completedPageCount
+        print("SCOPED_STOP accounts=\(accounts) rows=\(total) more=\(!next.isEmpty) complete=\(n != nil) verified=\(turn.verifiedCount) missing=\(turn.missingCount) next=\(turn.needsLookup)")
+        #expect(n == (closed ? min(3, total) : nil))
+        if total == 0 { #expect(turn.confirmedEmpty && turn.missingCount > 0) }
+        if closed {
+            #expect(!turn.needsLookup)
+            let final = try turn.plan(.reply, model: f.model)
+            #expect(try final.input.reviewableText().contains("tide-0"))
+        }
+        let evidence = try turn.evidence()
+        var restored = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, recovering: true, componentStore: store, componentHost: f.service.host)
+        var withdrawn = restored
+        try await restored.restore(evidence, latest: live)
+        #expect(restored.completedPageCount == n)
+        var changed = await live()
+        changed.components.settings[source] = nil
+        await #expect(throws: (any Error).self) { try await withdrawn.restore(evidence, latest: fixedState(changed)) }
+        try await f.sendFollowUp(to: claim, mode: .steer, "Do not use Catalog 0.")
+        _ = try turn.syncSteering(in: await live())
+        #expect(turn.completedPageCount == nil)
+        let latest = try turn.plan(.reply, model: f.model)
+        #expect(try !latest.input.reviewableText().contains("tide-0"))
+        #expect((await live()).agentReceipts(claim.run.id).count == 1)
+    }
+}
