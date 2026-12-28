@@ -259,10 +259,21 @@ struct LookupIntent {
                   fact.1 == check.1, fact.2 == check.2 else { return nil }
             return Self.literalTitle(command, needsCommand:true)
         }
-        if let en = test.wholeMatch(of:/(?i:(?:the |its )?file ?name (starts|begins|ends) with )([\p{L}\p{N}._-]{1,64})/) {
-            nameTest = (en.1.lowercased() != "ends", String(en.2))
-        } else if let zh = test.wholeMatch(of:/(?:该)?文件名以\s*([\p{L}\p{N}._-]{1,64})\s*(开头|结尾)/) {
-            nameTest = (zh.2 == "开头", String(zh.1))
+        // The literal filename may be the subject of the predicate, with
+        // only a demonstrative in the read command. Require the whole pair.
+        let subject: Substring?
+        if let en = test.wholeMatch(of:/(?i:(?:the |its )?file ?name(?: ([\p{L}\p{N}._-]+))? (starts|begins|ends) with (?:the letter )?)([\p{L}\p{N}._-]{1,64})/) {
+            subject = en.1
+            nameTest = (en.2.lowercased() != "ends", String(en.3))
+        } else if let zh = test.wholeMatch(of:/(?:([\p{L}\p{N}._-]+)\s*的|该)?文件名以(?:字母)?\s*([\p{L}\p{N}._-]{1,64})\s*(开头|结尾)/) {
+            subject = zh.1
+            nameTest = (zh.3 == "开头", String(zh.2))
+        } else { subject = nil }
+        if let subject {
+            guard let file = Self.literalTitle(subject.lowercased(), needsCommand:false),
+                  command.range(of:"^" + Self.lead + #"(?:\#(Self.read)|\#(Self.examine))(?: (?:it|(?:this|that|the) file)(?: for me)?|(?:一下)?(?:这[个份]|该)?文件|它)[?？]?$"#,
+                                options:.regularExpression) != nil else { return nil }
+            return file
         }
         if nameTest != nil { return Self.literalTitle(command, needsCommand:true) }
         let predicate = test.lowercased()
