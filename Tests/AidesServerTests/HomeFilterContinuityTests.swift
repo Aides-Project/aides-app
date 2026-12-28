@@ -98,6 +98,17 @@ struct HomeFilterContinuityTests {
         }
     }
 
+    @Test(arguments: ["Only tasks from Studio.", "只看由 Studio 发起的任务。"])
+    func originDifferenceAlsoKeepsTheTargetAndState(_ only: String) async throws {
+        let steps = try await story(["List failed tasks assigned to Studio", "Exclude tasks from Studio.",
+                                     only, "", "How many in total?", "Remove the exclusion.", "The origin is MacBook."])
+        try check(steps[0], ["Jasper", "Laurel"], "original")
+        try check(steps[1], ["Laurel"], "difference")
+        try zero(steps, at: [2, 4], for: only)
+        try check(steps[5], ["Jasper"], "release exception after \(only)")
+        try check(steps[6], ["Laurel"], "replace only origin")
+    }
+
     @Test(arguments: [false, true])
     func changeOneConditionAtATimeAfterTheLastPage(_ chinese: Bool) async throws {
         let steps = try await story(["List failed tasks from Studio assigned to Studio", "Show the next page", "",
