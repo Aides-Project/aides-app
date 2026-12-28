@@ -449,7 +449,7 @@ extension ServerState {
         guard let restrictions = cursor.restrictions else {
             // A legacy cursor with successive amendments might have lost
             // a filter. A new explicit search is needed to disambiguate it.
-            guard cursor.originFilter == nil, cursor.statusFilter == nil, base.deviceRole == nil else { return nil }
+            guard cursor.targetFilter == nil, cursor.originFilter == nil, cursor.statusFilter == nil, base.deviceRole == nil else { return nil }
             return base
         }
         // Replay independent edits in their original order. Removing an
@@ -482,6 +482,12 @@ extension ServerState {
             } else { return nil }
         }
         if !statusFirst && !applyStatus() { return nil }
+        if let index = cursor.targetFilter {
+            guard conversation.turns.indices.contains(index),
+                  let updated = homeTurn(conversation.turns[index].question, initial: false)
+                    .addingTarget(to: base) else { return nil }
+            base = updated
+        }
         guard base.assignedTarget == restrictions.assignedTarget else { return nil }
         if let assigned = base.assignedTarget, (try? requirePairedDevice(assigned)) == nil { return nil }
         let states = Set(restrictions.states)

@@ -467,6 +467,7 @@ struct HomeOverviewPage: Sendable {
     var recent = false
     var continuation = false
     var refreshedSearch: Int?
+    var targetFilter: Int?
     var originFilter: Int?
     var statusFilter: Int?
     var restrictions: HomeSearchRestrictions?
@@ -534,12 +535,23 @@ extension ServerState {
             return row
         }
         if turn.operation == .explanation { return .init(.general) }
+        // An unresolved target must stop both this projection and the
+        // reuse of a wider cursor, even when the quoted title is unique.
+        if intent.containsTargetRestriction && intent.assignedTarget == nil &&
+           (query.deviceRole != .target || query.participant == nil) {
+            if conversation.itemVersion == nil, let missing = homeMissingDevice(in: turn, caller: device) {
+                return missing.waiting(for: conversation.turns.count, in: self, caller: device)
+            }
+            return .unverifiedDevice()
+        }
         if conversation.itemVersion == nil, query.conflictingDeviceRoles,
            let missing = homeMissingDevice(in: turn, caller: device) {
             return missing.waiting(for: conversation.turns.count, in: self, caller: device)
         }
         if intent.originClause.blocked || query.conflictingDeviceRoles ||
-            (intent.assignedTarget != nil && query.deviceRole != (intent.originClause.name == nil ? .target : .origin)) { return .init(.choose) }
+            (intent.assignedTarget != nil && query.deviceRole != (intent.originClause.name == nil ? .target : .origin)) {
+            return .unverifiedDevice()
+        }
         let bound = conversation.itemVersion
         if turn.writing == .none, query.focus == .general, !HomeReplyHistory.freshTopic(question),
            bound != nil || conversation.turns.last?.tasks?.isEmpty == false ||
@@ -574,6 +586,10 @@ extension ServerState {
             return .init(.general)
         }
         let saved = record?.overviewCursor
+        if turn.updatesTarget {
+            guard saved != nil, bound == nil else { return .unverifiedDevice() }
+            query.focus = .progress
+        }
         let awaitingDevice = record?.pendingLookup != nil || record?.pendingOrigin != nil
         let fixedOrigin = turn.writing == .none && turn.operation == .progress ? intent.sameOriginStatus : nil
         let roleAnswer = record?.pendingOrigin?.awaitingRole == nil ? nil : intent.suppliedRole
@@ -599,6 +615,7 @@ extension ServerState {
            (conversation.turns.last?.tasks != nil && !HomeReplyHistory.freshTopic(question)) {
             return .init(.choose)
         }
+        var targetFilter: Int?
         var baseSearch: Int?
         var addedFilter: Int?
         var statusFilter: Int?
@@ -715,6 +732,20 @@ extension ServerState {
         // A restriction on “those” must prove the original population
         // before publishing a subset. An explicit refresh is a new scan.
         var parent: (search: HomeOverviewQuery, scope: HomeOverviewScope)?
+        if turn.updatesTarget {
+            guard baseSearch == nil, !awaitingDevice, coverage == nil,
+                  let scope = record?.overviewScope, let cursor = saved, !cursor.exceptions,
+                  let source = originalHomeSearch(cursor, in: conversation, device: device),
+                  let amended = turn.addingTarget(to: source) else { return .unverifiedDevice() }
+            if source.assignedTarget == nil || source.assignedTarget == amended.assignedTarget {
+                parent = (source, scope)
+            }
+            query = amended
+            baseSearch = cursor.search
+            targetFilter = conversation.turns.count
+            statusFilter = cursor.statusFilter
+            addedFilter = cursor.originFilter
+        }
         let explicitRole = query.deviceRole == .execution || query.deviceRole == .target
         let namedRefinement = query.deviceRole == .origin && intent.supplementsName && saved.map { cursor in
             conversation.turns.indices.contains(cursor.search) &&
@@ -880,6 +911,7 @@ extension ServerState {
         }
         page.continuation = continuation
         page.refreshedSearch = refreshedSearch
+        page.targetFilter = targetFilter ?? (baseSearch != nil || rechecking || refresh ? saved?.targetFilter : nil)
         page.originFilter = addedFilter
         page.statusFilter = statusFilter
         if distribution {

@@ -13,7 +13,7 @@ struct HomeOriginClause {
         let english = /\b(?:from|(?:start(?:ed)?|launch(?:ed)?|submit(?:ted)?|creat(?:ed|e)|initiat(?:ed|e)|sent|raised|originat(?:ed|ing))\s+(?:on|by|via|using))\s+(?:my\s+|the\s+)?$/
         let chinese = /(?:从|来自|由|在|发起(?:端|设备)(?:为|是))\s*$/
         let trailing = /^\s*上?\s*(?:发起|发出|提交|创建)/
-        let source = text.contains(/\b(?:from|submit(?:ted)?|start(?:ed)?|initiat(?:ed|e)|launch(?:ed)?|created|sent|originating)\b|来自|发起|提交|发出|创建/)
+        let source = text.contains(/\b(?:from|originated|submit(?:ted)?|start(?:ed)?|initiat(?:ed|e)|launch(?:ed)?|created|sent|originating)\b|来自|发起|提交|发出|创建/)
         var candidates: [(String, Range<String.Index>)] = []
         if source {
             for alias in aliases {
@@ -129,7 +129,8 @@ extension HomeOriginClause {
             }
         }
         guard candidates.count == 1, let (id, range, same) = candidates.first else {
-            return hasOrigin || !candidates.isEmpty || text.contains(/\bboth roles\b/) ? .invalid : nil
+            return hasOrigin || !candidates.isEmpty || text.contains(/\bboth roles\b/) ||
+                (markers.isEmpty && text.contains(/\bas (?:the |their )?target\b|(?:执行)?目标(?:为|是|设备|端)/)) ? .invalid : nil
         }
         var remainder = text.replacingCharacters(in: range, with: " ")
         guard !remainder.contains(/\b(?:target|assigned to|not|nor|neither|either|or|excluding|except)\b|目标|不含|排除|不(?:是|要|由)|并非|(?:或|还是)/) else { return .invalid }
@@ -148,7 +149,7 @@ extension HomeOriginClause {
             predicate.replaceSubrange(range, with: " ")
         } else if hasOrigin { return .invalid }
         predicate = predicate.replacing(/^(?:check\s+|核对|查一下|查看)/, with: " ")
-            .replacing(/并且|且/, with: " ")
+            .replacing(/并且|且|其中|任务里|那一项|这一项|哪一项|反过来|重新|安排/, with: " ")
         guard HomeListIntent.containsOnlyPredicates(predicate) else { return .invalid }
         return .resolved(source, id)
     }

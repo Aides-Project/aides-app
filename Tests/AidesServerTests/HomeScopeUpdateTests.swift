@@ -5,6 +5,58 @@ import Testing
 @testable import AidesServer
 
 struct HomeScopeUpdateTests {
+    @Test func completingOneMissingRoleMatchesAFullFreshSearch() async throws {
+        for (start, complete) in [
+            ("What is the status of the Orchid task from the portable computer?", "What is the status of the Orchid task from MacBook?"),
+            ("由那台电脑发起的“Orchid”进展怎样？", "由 MacBook 发起的“Orchid”进展怎样？"),
+            ("Which queued tasks were assigned to the portable computer?", "Which queued tasks were assigned to MacBook?"),
+            ("目标设备是那台电脑的排队任务有哪些？", "目标设备是 MacBook 的排队任务有哪些？"),
+            ("Which queued tasks from Studio were assigned to my other computer?", "Which queued tasks from Studio were assigned to MacBook?"),
+            ("从那台电脑发起，目标设备是 Studio 的排队任务有哪些？", "从 MacBook 发起，目标设备是 Studio 的排队任务有哪些？")
+        ] {
+            let story = """
+            {"id":"single-gap","fixture":"tasks","tasks":[
+              {"id":"a","title":"Orchid","device":"owner","target":"peer"},
+              {"id":"b","title":"Orchid","device":"peer","target":"owner"},
+              {"id":"c","title":"Iris","device":"peer","target":"peer"}],"events":[
+              {"op":"ask","conversation":"p","text":"\(start)","inspectPlan":true},
+              {"op":"restart"},
+              {"op":"ask","conversation":"p","text":"MacBook","inspectPlan":true},
+              {"op":"ask","conversation":"r","text":"\(complete)","inspectPlan":true}
+            ]}
+            """
+            let steps = try await HomeReplay.run(Data(story.utf8)).steps
+            #expect(steps[0].plan?.pendingDevice == true && steps[0].plan?.shown == 0, "\(start)")
+            let repaired = try #require(steps[2].plan)
+            let fresh = try #require(steps[3].plan)
+            #expect(!repaired.permitsGeneration && repaired.totalMatches == fresh.totalMatches && fresh.shown > 0, "\(start)")
+            let after = steps[2].snapshot?.conversations.first?.turns.last?.tasks
+            #expect(after != nil && after == steps[3].snapshot?.conversations.first?.turns.last?.tasks, "\(start)")
+        }
+    }
+
+    @Test func targetSupplementDoesNotReturnToTheWiderNamesakeList() async throws {
+        for target in ["Target device Studio", "目标设备为 Studio", "Assigned to Studio Southwest"] {
+            let story = """
+            {"id":"target","fixture":"tasks","tasks":[
+              {"id":"a","title":"Painting","device":"peer","target":"peer"},
+              {"id":"b","title":"Painting","device":"peer","target":"owner"},
+              {"id":"c","title":"Painting","device":"owner","target":"owner"}],"events":[
+              {"op":"ask","conversation":"q","text":"List tasks named “Painting” from MacBook","inspectPlan":true},
+              {"op":"restart"},
+              {"op":"ask","conversation":"q","text":"\(target)","inspectPlan":true},
+              {"op":"ask","conversation":"q","text":"How many in total?","inspectPlan":true}
+            ]}
+            """
+            let steps = try await HomeReplay.run(Data(story.utf8)).steps
+            #expect(steps[0].plan?.totalMatches == 2)
+            for i in [2, 3] {
+                let plan = try #require(steps[i].plan)
+                #expect(!plan.permitsGeneration && plan.totalMatches == (target.hasSuffix("Southwest") ? nil : 1), "\(target) \(i)")
+            }
+        }
+    }
+
     @Test func aSingleNameGoverningTwoRolesRequiresBothOnOneRecord() async throws {
         for includeJoint in [true, false] {
             let joint = includeJoint ? #",{"id":"c","title":"Both","device":"peer","target":"peer"}"# : ""

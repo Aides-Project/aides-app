@@ -108,3 +108,42 @@ extension ServerState {
         return nil
     }
 }
+
+extension HomeOverviewPage {
+    /// Never let a failed attempt to add a device fall through to an old,
+    /// broader selection on the next count, page or reply check.
+    static func unverifiedDevice() -> Self {
+        var page = Self(.choose)
+        page.issue = .uncertainFilter
+        return page
+    }
+}
+
+extension HomeTurnIntent {
+    var updatesTarget: Bool {
+        guard !request.quoted, !request.subject.ambiguous, !request.wholeWorkspace,
+              !request.language.workspace || request.language.refersToList,
+              operation == .progress, !query.replyCheck,
+              request.language.states.isEmpty else { return false }
+        return request.assignedTarget != nil && request.originClause.name == nil
+    }
+
+    func addingTarget(to previous: HomeOverviewQuery) -> HomeOverviewQuery? {
+        guard updatesTarget, let id = request.assignedTarget, previous.focus == .progress,
+              !previous.replyCheck, !previous.retryAdvice, !query.recent,
+              previous.deviceRole != .execution, query.positions.isEmpty,
+              query.absolutePosition == nil, !query.currentPage, !query.compare else { return nil }
+        var amended = previous
+        amended.assignedTarget = id
+        if previous.deviceRole == nil { amended.deviceRole = .target }
+        amended.countOnly = query.countOnly
+        return amended
+    }
+}
+
+extension HomeListIntent {
+    var containsTargetRestriction: Bool {
+        let body = subject.body.lowercased()
+        return body.contains(/\b(?:assigned to|target(?:ed at| device)|as (?:the |their )?target|to run on)\b|(?:设备|执行)?目标(?:设备|端|是|为|[:：])|指定(?:设备|给)|分配给/)
+    }
+}

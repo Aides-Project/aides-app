@@ -257,6 +257,7 @@ struct HomeOverviewCursor: Codable, Equatable, Sendable {
     var page: Int
     var shown: Int
     var exceptions: Bool
+    var targetFilter: Int?
     var originFilter: Int?
     var statusFilter: Int?
     var restrictions: HomeSearchRestrictions?
@@ -309,12 +310,12 @@ extension HomeAgentLedger.Conversation {
             let original = page.refreshedSearch ?? index
             overviewScope = page.scope
             overviewCursor = page.scope.map { _ in
-                HomeOverviewCursor(search: original, page: index, shown: page.rows.count, exceptions: page.replyCount != nil, originFilter: page.originFilter, statusFilter: page.statusFilter, restrictions: page.restrictions)
+                HomeOverviewCursor(search: original, page: index, shown: page.rows.count, exceptions: page.replyCount != nil, targetFilter: page.targetFilter, originFilter: page.originFilter, statusFilter: page.statusFilter, restrictions: page.restrictions)
             }
         } else if page.replyCount != nil, page.issue == nil, let saved = page.coverageCursor ?? overviewCursor {
             overviewScope = page.scope
             previousList = nil
-            overviewCursor = HomeOverviewCursor(search: saved.search, page: index, shown: page.rows.count, exceptions: true, originFilter: saved.originFilter, statusFilter: saved.statusFilter, restrictions: page.restrictions)
+            overviewCursor = HomeOverviewCursor(search: saved.search, page: index, shown: page.rows.count, exceptions: true, targetFilter: saved.targetFilter, originFilter: saved.originFilter, statusFilter: saved.statusFilter, restrictions: page.restrictions)
         }
     }
 }
