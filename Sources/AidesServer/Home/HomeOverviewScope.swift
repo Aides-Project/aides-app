@@ -42,6 +42,7 @@ extension HomeOverviewQuery {
         for suffix in line.components(separatedBy: "第").dropFirst() {
             let token = suffix.drop(while: \.isWhitespace)
             let digits = token.prefix(while: \.isNumber)
+            if !digits.isEmpty, token.dropFirst(digits.count).first == "次" { continue }
             guard !digits.isEmpty, digits.count <= 12,
                   token.dropFirst(digits.count).first.map({ !".、,/-~至到".contains($0) }) != false else { return nil }
             if let value = Int(digits), value > 0 {

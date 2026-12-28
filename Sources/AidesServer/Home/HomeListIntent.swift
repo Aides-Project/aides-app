@@ -150,6 +150,19 @@ struct HomeListIntent {
         return HomeOverviewQuery.key(String(value.1))
     }
 
+    /// When asked for a device, a short nominal answer is an attempted
+    /// lookup even if it is unknown. Keep it out of free-form inference.
+    var deviceAnswerOnly: Bool {
+        if originCorrection != nil || clarifyingDevice != nil || localDevice { return true }
+        let body = language.text
+        if quoted { return body.isEmpty }
+        guard !language.workspace, language.states.isEmpty, !language.replyPredicate,
+              !endsInQuestion, !HomeReplyHistory.freshTopic(body), !independentReason,
+              HomeWriting(question: body) == .none else { return false }
+        return !body.isEmpty && body.count <= 80 && body.split(whereSeparator: { $0.isWhitespace }).count <= 5 &&
+            body.allSatisfy { $0.isLetter || $0.isNumber || $0.isWhitespace || "-_.'’".contains($0) }
+    }
+
     var amendsOrigin: Bool {
         guard !quoted, !groupsByOrigin, !language.allDevices, !language.continuation else { return false }
         let cue = originVerb || has("from ", "这台") || localDevice
@@ -251,9 +264,14 @@ extension ServerState {
     /// Match a short answer only when the caller has a pending question.
     /// Do not resolve partial aliases, a second filter or a changed topic.
     func homeDeviceAnswer(_ intent: HomeListIntent, caller: UUID) -> HomeOverviewQuery.Participant? {
-        guard !intent.quoted, !HomeReplyHistory.freshTopic(intent.language.text),
+        guard !HomeReplyHistory.freshTopic(intent.language.text),
               !intent.language.unsupportedFilter, !intent.language.continuation else { return nil }
-        let answer = intent.clarifyingDevice ?? intent.originCorrection ?? HomeOverviewQuery.key(intent.language.text)
+        if intent.localDevice, intent.language.states.isEmpty, intent.language.text.wholeMatch(of: /(?:这台(?:设备|电脑)?|本机|this (?:mac|device|computer))/) != nil {
+            return .caller
+        }
+        guard !intent.quoted || intent.language.text.isEmpty else { return nil }
+        let answer = intent.clarifyingDevice ?? intent.originCorrection ??
+            HomeOverviewQuery.key(intent.subject.label ?? intent.language.text)
         guard !answer.isEmpty else { return nil }
         let matches = app.devices.filter { homeOverviewDeviceName($0.id).map(HomeOverviewQuery.key) == answer }
         guard matches.count == 1, let chosen = matches.first, (try? requirePairedDevice(caller)) != nil,
@@ -285,11 +303,24 @@ extension ServerState {
     private static let homeOriginSyntax = (HomeOverviewQuery.chineseGrammar +
         ["其中", "清单", "列表", "里", "这组", "那组", "那些", "这些", "是不是", "刚才", "仅看"]).sorted { $0.count > $1.count }
 
-    func narrowingHomeSearch(_ prior: HomeOverviewQuery, by text: String, device: UUID) -> HomeOverviewQuery? {
+    func narrowingHomeSearch(_ prior: HomeOverviewQuery, by text: String, device: UUID, answer: HomeOverviewQuery.Participant? = nil) -> HomeOverviewQuery? {
         guard prior.focus == .progress, prior.deviceRole == nil || prior.deviceRole == .origin else { return nil }
         var source = HomeOverviewQuery(text)
         let intent = HomeListIntent(text)
-        if intent.localDevice { source.participant = .caller }
+        let update = HomeScopeUpdate(intent, query: source)
+        if update == .removeOrigin {
+            guard intent.language.states.count <= 1, source.terms.isEmpty, !intent.language.unsupportedFilter,
+                  !intent.language.negatesStatus, !intent.groupsByOrigin, !intent.quoted else { return nil }
+            var result = prior
+            result.deviceRole = nil
+            result.participant = nil
+            if !intent.language.states.isEmpty { result.statuses = intent.language.states }
+            result.countOnly = source.countOnly
+            return result
+        }
+        if let answer { source.participant = answer }
+        else if let name = intent.sourceArgument { source.participant = .named(name) }
+        else if intent.localDevice { source.participant = .caller }
         else if let label = intent.originCorrection, intent.clarifyingDevice == nil, source.resolveDevice(in: self, caller: device) == nil {
             source.participant = .named(label)
         } else if prior.exact, source.resolveDevice(in: self, caller: device) == nil,
@@ -324,7 +355,8 @@ extension ServerState {
             source.participant = .named(HomeOverviewQuery.key(label))
         }
         guard let id = source.resolveDevice(in: self, caller: device),
-              prior.deviceRole == nil || prior.resolveDevice(in: self, caller: device) == id else { return nil }
+              prior.deviceRole == nil || prior.resolveDevice(in: self, caller: device) == id ||
+                update == .replaceOrigin else { return nil }
         var result = prior
         // A device refinement can carry an independent state constraint.
         // Never report the full device count for the narrowed question.
@@ -358,7 +390,8 @@ extension ServerState {
                let amended = HomeOverviewQuery.completing(conversation.turns[cursor.search].question,
                                                           initial: cursor.search == 0, with: supplied) {
                 base = amended
-            } else if let amended = narrowingHomeSearch(base, by: amendment, device: device) {
+            } else if let amended = narrowingHomeSearch(base, by: amendment, device: device,
+                                                          answer: homeDeviceAnswer(HomeListIntent(amendment), caller: device)) {
                 base = amended
             } else { return nil }
         }
@@ -408,7 +441,15 @@ extension HomeListIntent {
         let text = language.text
         let check = text.contains(/^(?:please\s+)?(?:did|was|were|have|has|is|are|check|verify|confirm|(?:can|could|would) you (?:check|confirm|verify))\b/) ||
             text.contains(/是否|有没|确认|核实|办[好妥]|了[吗没么]|了没有|没有$/)
-        guard check, !language.replyPredicate, !language.refersToList || asksForExternalProof else { return false }
+        guard !language.replyPredicate, !explainsProcess, !independentReason,
+              !text.contains(/^(?:how|why|what is|what are)\b|怎么|为什么|如何|是什么/),
+              !text.contains(/(?:正在|还在|仍在|在)执行(?:中|着)?$/) else { return false }
+        // A verification can refer to an entire prior list. The referent
+        // cannot itself prove execution, even if every task has replied.
+        let outcome = text.contains(/\b(?:execute[d]?|deliver(?:ed)?|go through|went through|take effect|took effect|in effect|carried out|processed|get sent|gone through)\b/) ||
+            text.contains(/生效|交付|执行|落实|办成|办到|办好|办完|送达|到[账帐]/)
+        guard check || outcome && (endsInQuestion || text.contains(/了没|了吗|了么/)) else { return false }
+        if outcome && !language.workspace { return true }
         return asksForExternalProof ||
             text.contains(/\b(?:sent|send|submit|submitted|deliver|book|booked|paid|pay|applied|published|shipped|go through|went through)\b/) ||
             text.contains(/发送|发出|发了|订[上好]|送到|寄出|提交|发布|付款|支付|到账|收到|预订|下单/)
@@ -525,7 +566,7 @@ enum HomeCoverageIntent {
         let plural = group || any("each", "all", "every", "they", "them", "ones", "any") ||
             contains("几项", "哪些", "还有", "有没有", "是否全")
         let response = language.replyPredicate
-        let proof = intent.asksForExternalProof
+        let proof = intent.asksForExternalProof || intent.verifiesExternalOutcome
         // Separate an inference about the meaning of a reply from a
         // second question following a request for the actual counts.
         let first = intent.firstClause

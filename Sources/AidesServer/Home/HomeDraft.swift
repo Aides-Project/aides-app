@@ -16,6 +16,11 @@ enum HomeWriting: Sendable {
             self = .none
             return
         }
+        // “The draft” is an object, not an instruction to compose.
+        if text.contains(/^(?:did|was|is|has|have|were)\b.*\b(?:the|a|my|our|that|this) draft\b/) {
+            self = .none
+            return
+        }
         let edits = [
             "shorter", "shorten it", "more concise", "make it clearer", "more formal", "less formal",
             "more polite", "rephrase it", "rewrite it", "translate it", "make it warmer", "make that",
@@ -23,7 +28,7 @@ enum HomeWriting: Sendable {
             "更正式", "口语一点", "换个说法", "换种说法", "改成英文", "改成中文", "语气柔和", "把它改成"
         ]
         let requests = [
-            "draft ", "write ", "compose ", "help me write", "帮我写", "拟一", "写一", "起草", "写个", "草拟", "写段", "写一段", "拟个", "拟份", "拟一段"
+            "draft ", "write ", "compose ", "help me write", "帮我写", "拟一", "写一", "起草", "写个", "草拟", "写段", "写一段", "拟个", "拟份", "拟一段", "写成", "写进"
         ]
         if requests.contains(where: text.contains) { self = .compose }
         else if edits.contains(where: text.contains) { self = .revise }
