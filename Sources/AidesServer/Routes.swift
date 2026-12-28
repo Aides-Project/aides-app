@@ -145,6 +145,7 @@ func configureRoutes(_ app: Application, service: AidesService) {
     registerComponentRoutes(api, service: service)
     registerTurnRoutes(api, service: service)
     registerMemoryRoutes(api, service: service)
+    registerAboutMeRoutes(api, service: service)
     registerAreaRoutes(api, service: service)
     registerProjectOperations(api, service: service)
     registerFileLocationRoutes(api, service: service)
