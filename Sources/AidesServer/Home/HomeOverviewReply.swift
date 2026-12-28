@@ -25,7 +25,15 @@ extension HomeOverviewPage {
     /// Keep source order and wording under host control even when the model
     /// omits or reorders an item. The model has no authority to change a pin.
     func answer(chinese zh: Bool, interpretation: String? = nil) -> String {
-        let facts = lines(chinese: zh, forModel: false).joined(separator: "\n")
+        var sections = lines(chinese: zh, forModel: false)
+        if focus == .progress, !continuation, issue == nil, totalMatches != nil,
+           rows.isEmpty || countOnly || hasMore || (rows.count > 1 && status == nil && deviceRole == nil) {
+            // Same guidance for every inventory, regardless of whether
+            // there is anything beyond the caller's authorized scope.
+            sections.append(zh ? "这里只列主页能核实的任务。可查阅原对话，或到所属领域的“活动”核对处理结果。" :
+                "Home lists only tasks it can verify. Check the original chat or the Area’s Activity for results.")
+        }
+        let facts = sections.joined(separator: "\n")
         guard completeForModel, let extra = interpretation?.trimmingCharacters(in: .whitespacesAndNewlines),
               !extra.isEmpty else { return facts }
         if focus == .general { return extra }
@@ -40,6 +48,10 @@ extension HomeOverviewPage {
         if issue == .changed {
             return [zh ? "上次列表的范围或内容有变化。请重新查询，再选择要看的事项。" :
                 "The earlier list changed or can no longer be verified. Run the search again before choosing an item."]
+        }
+        if receiptOnly {
+            return [zh ? "仅凭回复状态无法确认操作是否已执行或送达。请到原任务核对操作回执。" :
+                "Reply status does not prove execution or delivery. Check the action receipts in the original tasks."]
         }
         if issue == .uncertainFilter {
             return [zh ? "我无法确认筛选范围。请用引号标出任务名，或只指定状态和设备。" :
@@ -62,14 +74,22 @@ extension HomeOverviewPage {
                 : "Choose an item or tell me its task name. To confirm or change anything, open the original task or approval."]
         }
         var lines: [String] = []
+        if replyCount != nil && totalMatches == 0 {
+            return [zh ? "本次可核实的范围内没有任务，无法确认回复或执行情况。" :
+                "There are no tasks in the verified scope. I can’t confirm replies or actions."]
+        }
         if let replyCount, let total = totalMatches, total > 0 {
             let missing = total - replyCount
             if missing == 0 {
+                if total == 1 {
+                    return [zh ? "提问时能核实的这项任务已生成回复。请到原任务核对外部操作回执。" :
+                        "The one verified task had a reply at query time. Check the original receipt for any external action."]
+                }
                 return [zh ? "提问时可核实的 \(total) 项任务都已生成回复。外部操作是否完成，请查看原任务回执。" :
                     "At query time, all \(total) verified tasks had replies. Check the original receipts for external actions."]
             }
-            lines.append(zh ? "提问时可核实的 \(total) 项任务中，\(replyCount) 项已生成回复，\(missing) 项还没有。以下仅列未生成回复的任务。" :
-                "Of \(total) tasks verified at query time, \(replyCount) have replies and \(missing) do not. Only tasks without a reply are listed below.")
+            lines.append(zh ? "提问时可核实的 \(total) 项任务中，\(replyCount) 项已生成回复，\(missing) 项还没有。外部操作请核对原任务回执。以下仅列未生成回复的任务。" :
+                "Of \(total) tasks verified at query time, \(replyCount) have replies and \(missing) do not. Verify external actions in the original receipts. Only tasks without a reply are listed below.")
         }
         if rows.isEmpty {
             if continuation && totalMatches == 0 {
@@ -97,7 +117,7 @@ extension HomeOverviewPage {
             case nil: break
             }
             if focus == .review {
-                return [zh ? "当前有 0 项匹配的待办。" : "There are 0 matching items waiting for your input."]
+                return [zh ? "主页可核实的待办中有 0 项匹配。" : "Home can verify 0 matching items waiting for your input."]
             }
             if let status {
                 let what: String
@@ -121,10 +141,10 @@ extension HomeOverviewPage {
         if !forModel, replyCount == nil, relation != .advancedEvent, let total = totalMatches, countOnly || hasMore || continuation || issue != nil {
             if hasMore || continuation {
                 lines.append(zh ? "提问时可核实的匹配项共 \(total) 项，本页显示 \(rows.count) 项。" :
-                    "There are \(total) verified matches at query time. This page shows \(rows.count).")
+                    "There are \(total) verified matches as of your question. This page shows \(rows.count).")
             } else {
                 lines.append(zh ? "提问时可核实的匹配项共 \(total) 项。" :
-                    (total == 1 ? "There is 1 verified match at query time." : "There are \(total) verified matches at query time."))
+                    (total == 1 ? "There is 1 verified match as of your question." : "There are \(total) verified matches as of your question."))
             }
         }
         if let origins, !origins.isEmpty {

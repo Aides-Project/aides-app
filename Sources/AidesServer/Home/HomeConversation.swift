@@ -15,9 +15,10 @@ struct HomeReplyPlan: Sendable {
     let sourceEpochs: [ContextScope: UUID]
     let model: ModelProfile?
     let chinese: Bool
+    let promptBody: String
     let writing: HomeWriting
     let draft: HomeAgentConversation.Turn?
-    let generalTail: Int
+    let generalIndices: [Int]
 
     init(_ action: HomeAgentAction, in state: ServerState, device: UUID, now: Date) throws {
         let ledger = try state.homeLedger(action, device: device)
@@ -31,7 +32,6 @@ struct HomeReplyPlan: Sendable {
         model = HomeInference.profile(ledger.settings.modelID, in: state.app)
         let snapshot = try state.homeSnapshot(for: device, now: now, conversationID: id)
         let prior = ledger.conversations.first(where: { $0.value.id == id })
-        generalTail = min(6, max(0, prior?.generalTail ?? 0))
         if let prior {
             guard prior.owner == device, !prior.value.archived, prior.value.itemID == action.itemID,
                   prior.value.itemVersion == action.version,
@@ -47,20 +47,31 @@ struct HomeReplyPlan: Sendable {
             draft.itemVersion = action.version
             conversation = draft
         }
+        let indices = conversation.turns.indices
+        if let saved = prior?.generalIndices {
+            // A malformed sparse list must not silently broaden the scope.
+            generalIndices = saved.count <= 6 && saved.last == indices.last &&
+                saved == Set(saved).sorted() && saved.allSatisfy(indices.contains) ? saved : []
+        } else {
+            generalIndices = Array(indices.suffix(min(6, max(0, prior?.generalTail ?? 0))))
+        }
         if let itemID = action.itemID {
             guard snapshot.items.contains(where: { $0.id == itemID && $0.version == action.version }) else {
                 throw Abort(.conflict)
             }
         }
+        let intent = HomeListIntent(question)
+        promptBody = intent.subject.body
         let candidate = state.homeOverviewPage(question: question, snapshot: snapshot, conversation: conversation,
-                                               device: device, now: now)
-        writing = candidate.focus == .change ? .none : HomeWriting(question: question)
+                                               device: device, now: now, parsed: intent)
+        writing = candidate.focus == .change || intent.subject.ambiguous ? .none : HomeWriting(question: promptBody)
         var source = candidate
         var material: HomeAgentConversation.Turn?
-        if writing == .revise, prior?.lastWasDraft == true, let last = conversation.turns.last,
+        if writing == .revise, !HomeReplyHistory.freshTopic(question), prior?.lastWasDraft == true, let last = conversation.turns.last,
            last.updatedTaskIDs?.isEmpty != false {
             // Do not carry a draft over to a different task or a changed fact.
-            if action.itemID == nil && (last.itemVersions != nil || last.tasks != nil) {
+            if action.itemID == nil, !intent.quoted, candidate.focus == .general,
+               last.itemVersions != nil || last.tasks != nil {
                 let selection = max(last.itemVersions?.count ?? 0, last.tasks?.count ?? 0) > 1 ? "Compare them" : "That one"
                 source = state.homeOverviewPage(question: selection, snapshot: snapshot,
                                                 conversation: conversation, device: device, now: now)
@@ -89,7 +100,7 @@ struct HomeReplyPlan: Sendable {
     func check(_ state: ServerState, now: Date) throws {
         let current = try Self(action, in: state, device: device, now: now)
         guard current.settingsVersion == settingsVersion, current.sourceEpochs == sourceEpochs,
-              current.draft == draft, current.generalTail == generalTail, current.conversation == conversation,
+              current.draft == draft, current.generalIndices == generalIndices, current.conversation == conversation,
               current.model?.id == model?.id, current.model?.model == model?.model,
               current.page.focus == page.focus, current.page.hasMore == page.hasMore,
               current.page.scope == page.scope, current.page.issue == page.issue,
@@ -117,6 +128,7 @@ struct HomeReplyPlan: Sendable {
                 group.addTask {
                     let response = try await inference.reply(model: model, question: question,
                         evidence: page.lines(chinese: chinese, forModel: true), history: modelHistory,
+                        historyIndices: writing == .none ? modelHistoryIndices : nil,
                         language: action.language ?? "en", drafting: writing != .none) {
                         try await check(store.snapshot(), now: .now)
                     }
@@ -159,8 +171,17 @@ struct HomeReplyPlan: Sendable {
         record.remember(page, question: question)
         record.lastWasDraft = isDraft ? true : nil
         record.generalTail = nil
+        record.generalIndices = nil
         if page.focus == .general, writing == .none, let generated, generated.text.trimmingCharacters(in: .whitespacesAndNewlines) == answer {
-            record.generalTail = min(6, generated.retained + 1)
+            let offered = modelHistoryIndices
+            let used = generated.retainedIndices
+            guard used.count == generated.retained, used == Set(used).sorted(),
+                  used.allSatisfy(offered.indices.contains) else { throw Abort(.conflict) }
+            let current = record.value.turns.count
+            let kept = Array((used.map { offered[$0] } + [current]).suffix(6))
+            let suffix = kept.reversed().enumerated().prefix { $0.element == current - $0.offset }.count
+            record.generalTail = suffix
+            if kept.count > suffix { record.generalIndices = kept }
             turn.omittedHistory = generated.omitted > 0 ? true : nil
         }
         record.value.turns.append(turn)

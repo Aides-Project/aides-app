@@ -177,6 +177,26 @@ def exercise(server, installed=None, answers=False, history=None):
     a.post("/home/action", dict(check, task=dict(ref, version="obsolete")), status=409)
     follow = action(a, "ask", question="What about the first one?", language="en", conversationID=status_id)
     require(follow["conversations"][0]["turns"][-1].get("tasks") == [ref], "Follow-up lost its source")
+    def ask_same(text):
+        value = action(a, "ask", question=text, language="en", conversationID=status_id)
+        thread = next(row for row in value["conversations"] if row["id"].lower() == status_id.lower())
+        return thread["turns"][-1]
+
+    mine = ask_same("Are any jobs waiting for me to respond?")
+    require("0 matching items waiting for your input" in mine["answer"], "Wrong user review count")
+    theirs = ask_same("Are any jobs waiting for you to respond?")
+    require("one verified task had a reply" in theirs["answer"] and not theirs.get("tasks"),
+            "An assistant reply was mistaken for a request for user input")
+    proof = ask_same("Can a reply prove an external action was completed?")
+    require("does not prove execution" in proof["answer"] and not proof.get("tasks"),
+            "A reply was treated as an external action receipt")
+    server.stop()
+    server.start()
+    gaps = ask_same("Only the exceptions")
+    require("one verified task had a reply" in gaps["answer"] and not gaps.get("tasks"),
+            "Lost the coverage scope or fabricated an exception on restart")
+    require(not b.request("GET", "/home")["conversations"], "Coverage answers crossed devices")
+    print("PASS paired Home distinguishes waiting roles, replies and execution, with restart and no model")
     action(a, "delete", conversationID=conversation)
     require(len(a.state()["threads"][0]["messages"]) == 2, "Deleting a Home reply mutated regular chat")
     expected_history = a.request("GET", "/home")["conversations"]

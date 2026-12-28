@@ -73,6 +73,46 @@ struct HomeOverviewFilterTests {
         #expect(byID.tasks?.map(\.chatID) == [mine])
     }
 
+    @Test func identicalTargetsCannotProveThatTheInitiatingDevicesMatch() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await f.service.store.update { state in
+            var board = state.devices ?? DeviceBoard()
+            board.host = f.owner
+            board.aliases = [DeviceAlias(f.owner, value: "Tower"), DeviceAlias(f.peer, value: "Tablet")]
+            state.devices = board
+            state.revise()
+        }
+        let a = try await submit("Draw", in: f, by: f.owner, target: f.peer)
+        let b = try await submit("Print", in: f, by: f.peer, target: f.peer)
+        let id = UUID()
+        let first = try await ask("Which queued tasks are targeted at Tablet?", on: f.service, as: f.owner, conversation: id)
+        #expect(Set(first.tasks?.map(\.chatID) ?? []) == [a, b])
+        let next = try await ask("Which tasks did I launch on Tablet that are still queued?", on: f.service, as: f.owner, conversation: id)
+        #expect(next.tasks?.map(\.chatID) == [b])
+        let local = try await ask("How many tasks did I start on this computer that are still in the queue?",
+                                  on: f.service, as: f.owner, conversation: id)
+        #expect(local.tasks?.map(\.chatID) == [a])
+        let named = UUID()
+        _ = try await ask("Show task “Draw”", on: f.service, as: f.owner, conversation: named)
+        let across = try await ask("Has every entry from Tablet received an assistant reply?",
+                                   on: f.service, as: f.owner, conversation: named)
+        #expect(across.tasks?.map(\.chatID) == [b] && across.answer.contains("have replies"))
+        let nextGap = try await ask("Only the exceptions", on: f.service, as: f.owner, conversation: named)
+        #expect(nextGap.tasks?.map(\.chatID) == [b])
+        let thread = UUID()
+        _ = try await ask("List all tasks", on: f.service, as: f.owner, conversation: thread)
+        let subset = try await ask("Which of those from Tablet are waiting for an assistant reply?",
+                                   on: f.service, as: f.owner, conversation: thread)
+        #expect(subset.tasks?.map(\.chatID) == [b] && subset.answer.contains("have replies"))
+        let author = try await ask("Did each entry receive an answer from the assistant?",
+                                   on: f.service, as: f.owner, conversation: thread)
+        #expect(author.tasks?.map(\.chatID) == [b] && author.answer.contains("have replies"))
+        let other = try await ask("Have those from Tablet South received replies?",
+                                  on: f.service, as: f.owner, conversation: thread)
+        #expect(other.tasks?.isEmpty != false && !other.answer.contains("have replies"))
+    }
+
     @Test func verifiedCalendarLinkHasBothInstantsAndElapsedTimeOnlyForItsAudience() async throws {
         let f = try await HomeLinksTests.Fixture(localOnly: true)
         defer { f.approval.base.cleanup() }

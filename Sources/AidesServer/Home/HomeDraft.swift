@@ -8,6 +8,14 @@ enum HomeWriting: Sendable {
 
     init(question: String) {
         let text = question.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        // Reporting who should write back is a status question. Keep
+        // explicit imperative drafting requests intact.
+        if text.contains("write"), HomeWorkspaceLanguage(text).awaitedActor != nil,
+           text.contains(/\b(?:to|will|can|could|should) write back\b/),
+           !text.hasPrefix("write ") {
+            self = .none
+            return
+        }
         let edits = [
             "shorter", "shorten it", "more concise", "make it clearer", "more formal", "less formal",
             "more polite", "rephrase it", "rewrite it", "translate it", "make it warmer", "make that",
@@ -27,31 +35,40 @@ extension HomeReplyPlan {
     var supportsGeneration: Bool {
         guard page.completeForModel && !missingPrior else { return false }
         switch writing {
-        case .none: return page.canAskModel(for: question)
+        case .none: return page.canAskModel(for: promptBody)
         case .compose: return true
         case .revise: return draft != nil
         }
     }
 
-    var modelHistory: [(question: String, answer: String)] {
-        if let draft { return [(draft.question, draft.answer)] }
+    var modelHistoryIndices: [Int] {
         guard page.focus == .general, writing == .none, !HomeReplyHistory.freshTopic(question) else { return [] }
-        var history: [(String, String)] = []
-        for turn in conversation.turns.suffix(generalTail).reversed() {
+        var history: [Int] = []
+        for index in generalIndices.reversed() {
+            let turn = conversation.turns[index]
             guard turn.tasks == nil, turn.itemVersions == nil,
-                  HomeWriting(question: turn.question) == .none,
+                  HomeWriting(question: HomeListIntent(turn.question).subject.body) == .none,
                   HomeOverviewQuery(turn.question).focus == .general else { break }
-            history.insert((turn.question, turn.answer), at: 0)
+            history.insert(index, at: 0)
         }
         return history
     }
 
+    var modelHistory: [(question: String, answer: String)] {
+        if let draft { return [(draft.question, draft.answer)] }
+        return modelHistoryIndices.map { index in
+            let turn = conversation.turns[index]
+            return (turn.question, turn.answer)
+        }
+    }
+
     var missingPrior: Bool {
         guard page.focus == .general, writing != .revise else { return false }
-        if HomeReplyHistory.requiresPriorEvenIfEmpty(question) && modelHistory.isEmpty { return true }
-        guard writing == .none, !conversation.turns.isEmpty, HomeReplyHistory.dependsOnEarlierTurns(question) else { return false }
-        return modelHistory.isEmpty || (generalTail < conversation.turns.count &&
-            HomeReplyHistory.needsWholeThread(question))
+        if writing != .none { return HomeReplyHistory.requiresPriorEvenIfEmpty(question) && modelHistory.isEmpty }
+        let indices = modelHistoryIndices
+        let users = indices.map { conversation.turns[$0].question }
+        return HomeReplyHistory.required(question, users: users, positions: indices,
+                                         incomplete: users.count < conversation.turns.count) == nil
     }
 
     func answer(interpretation: String?, capacityExceeded: Bool = false) -> (text: String, isDraft: Bool) {
@@ -60,6 +77,10 @@ extension HomeReplyPlan {
                 "I can’t verify the earlier context you mean. Please include the relevant condition or wording here.", false)
         }
         if capacityExceeded {
+            if page.focus == .general, !modelHistory.isEmpty, writing == .none {
+                return (chinese ? "本地模型无法完整容纳所需前文。请把相关原话和后续更正一起贴到本轮。" :
+                    "The local model can’t fit the required context. Please include the original wording and any corrections here.", false)
+            }
             let facts = page.rows.isEmpty ? "" : page.answer(chinese: chinese) + "\n\n"
             let reason = chinese ? "本地模型无法完整容纳所需资料。请缩小范围或选定一项后重试。" :
                 "The local model can’t fit all required facts. Please narrow the request or select one item."

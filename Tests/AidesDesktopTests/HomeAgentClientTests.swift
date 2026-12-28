@@ -2,6 +2,7 @@ import AidesCore
 import AppKit
 import Foundation
 import Testing
+import UserNotifications
 @testable import AidesDesktop
 
 /// No real URL, macOS notification center, settings, or device pairing.
@@ -757,3 +758,138 @@ extension HomeAgentClientTests {
         if change == "revoked" || change == "delete" { #expect(home.snapshot?.conversations.isEmpty == true) }
     }
 }
+
+#if DEBUG
+@MainActor
+private final class HomeNoticeWindow {
+    let reader = HomeAgentReading()
+    var navigation = WorkspaceNavigation()
+    var activations = 0
+    var opened = 0
+
+    func receive(_ item: HomeAgentItem, in workspace: Workspace) {
+        if navigation.openHomeNotice(item, home: workspace.home, workspace: workspace.currentWorkspaceID,
+                                     reader: reader, ready: workspace.connectionError == nil) { opened += 1 }
+    }
+}
+
+extension HomeAgentClientTests {
+    /// No URLSession is started. The preview peer only supplies the routing
+    /// lease. Both device projections use the same in-memory source.
+    @Test(arguments: ["withdrawn", "revised", "unchanged", "otherDevice", "otherWorkspace", "signedOut"])
+    func notificationTappedDuringInterruptionOnlyOpensTheSameLiveSource(change: String) async throws {
+        let peer = HomePeer(), window = HomeNoticeWindow()
+        func desktop(_ peer: HomePeer) throws -> Workspace {
+            let workspace = Workspace(preview: true)
+            let identity = ServerClient(endpoint: try ServerEndpoint("http://127.0.0.1:53127"),
+                credential: .init(token: "synthetic", deviceID: peer.device), requests: ConnectionRequests(revoked: {}))
+            let id = peer.state.workspaceID
+            workspace.previewPeer(identity, cursor: .init(workspaceID: id, generation: UUID(), position: 0))
+            try #require(workspace.currentWorkspaceID == id && workspace.deviceID == peer.device)
+            return workspace
+        }
+        let b = try desktop(peer)
+        let id = peer.state.workspaceID
+        let delegate = RecordNotifications { window.activations += 1 }
+        let key = UUID().uuidString
+        var item = HomeAgentItem(id: key, version: "first", kind: .meeting)
+        item.eligible = true
+        peer.state.items = [item]
+        peer.delivered = ["record.keep"]
+        window.navigation.show(.compose(.home))
+        window.reader.draft = "My unsent draft"
+        let token = NotificationCenter.default.addObserver(forName: HomeAgentClient.selected, object: nil,
+                                                            queue: .main) { note in
+            guard let target = note.object as? HomeAgentItem, target.id == key else { return }
+            MainActor.assumeIsolated { window.receive(target, in: b) }
+        }
+        let a = HomeAgentClient(events: NotificationCenter())
+        defer {
+            NotificationCenter.default.removeObserver(token)
+            a.disconnect()
+            b.home.disconnect()
+        }
+        peer.attach(b.home)
+        delegate.homeConnected(b)
+        try await waitFor { peer.actions == [.delivered] }
+        let banner = try #require(peer.posts.first)
+        #expect(peer.delivered.contains(banner))
+        let reads = peer.reads
+        b.connectionError = "Simulated interruption"
+        #expect(peer.delivered == ["record.keep"] && b.home.snapshot == nil)
+
+        func projectionA() -> HomeAgentSnapshot {
+            var next = peer.state
+            next.settings.notifications = false
+            if !next.items.isEmpty { next.items[0].notificationClaimedHere = false }
+            return next
+        }
+        a.connect(workspaceID: id, deviceID: UUID(), revision: peer.state.revision,
+                  api: .init(fetch: { projectionA() }, action: { request in
+            try #require(request.action == .dismiss && request.itemID == key && request.version == item.version)
+            peer.state.items = []
+            peer.advance()
+            return projectionA()
+        }, claim: { _ in throw CancellationError() }), notices: .disabled)
+        try await waitFor { a.snapshot == projectionA() }
+        if change == "withdrawn" {
+            try await a.perform(.init(workspaceID: id, action: .dismiss, item: item))
+        } else if change == "revised" {
+            peer.state.items = [.init(id: key, version: "replacement", kind: .meeting)]
+            peer.advance()
+            a.observe(peer.state.revision)
+            try await waitFor { a.snapshot == projectionA() }
+        } else if change == "signedOut" {
+            b.isConnected = false
+        }
+
+        // A queued OS response may arrive after withdrawal. Neither a tap
+        // nor a repeated delivery can consult the disconnected projection.
+        for _ in 0..<2 {
+            #expect(delegate.receiveHomeResponse(banner, action: UNNotificationDefaultActionIdentifier))
+            await b.home.resumeSelection()
+        }
+        #expect(b.home.snapshot == nil && b.home.pendingSelection == nil && !b.home.canPresent(banner))
+        #expect(window.activations == 0 && window.opened == 0 && peer.reads == reads)
+        #expect(peer.actions == [.delivered] && window.reader.draft == "My unsent draft")
+        if change == "otherDevice" || change == "otherWorkspace" {
+            let other = HomePeer()
+            if change == "otherDevice" { other.state = peer.state }
+            other.state.settings.notifications = false
+            let next = try desktop(other)
+            other.attach(next.home)
+            defer { next.home.disconnect() }
+            delegate.homeConnected(next)
+            try await waitFor { next.home.snapshot == other.state }
+            #expect(next.home.pendingSelection == nil && window.activations == 0 && other.actions.isEmpty)
+            return
+        }
+        b.isConnected = true
+        b.connectionError = nil
+        peer.delivered.insert(banner)
+        peer.attach(b.home)
+        delegate.homeConnected(b)
+        if change == "signedOut" {
+            #expect(b.home.pendingSelection == nil && window.activations == 0)
+            return
+        }
+        try await waitFor { b.home.snapshot == peer.state }
+        await b.home.resumeSelection()
+        let live = change == "unchanged"
+        #expect(window.opened == (live ? 1 : 0))
+        if live {
+            #expect(window.navigation.page == .homeAgent && window.reader.expanded?.matches(item) == true)
+            window.reader.overview()
+            window.navigation.show(.compose(.home))
+        }
+        try await waitFor { peer.delivered == ["record.keep"] }
+        #expect(delegate.receiveHomeResponse(banner, action: UNNotificationDefaultActionIdentifier))
+        await b.home.resumeSelection()
+        #expect(window.navigation.page == .compose(.home) && window.reader.draft == "My unsent draft")
+        #expect(b.home.pendingSelection == nil && window.opened == (live ? 1 : 0))
+        let expected: [HomeAgentAction.Action] = live ? [.delivered, .open] : [.delivered]
+        #expect(peer.actions == expected)
+        #expect(peer.posts == [banner] && peer.claims == 1 && peer.prompts == 0)
+    }
+}
+#endif

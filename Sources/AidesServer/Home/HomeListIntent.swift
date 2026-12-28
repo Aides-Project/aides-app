@@ -5,11 +5,26 @@ import Foundation
 /// title search. An explicit quote, in contrast, is always a literal label.
 struct HomeListIntent {
     let language: HomeWorkspaceLanguage
+    let subject: (body: String, label: String?, ambiguous: Bool)
     let quoted: Bool
+    private let endsInQuestion: Bool
 
     init(_ question: String) {
-        let parsed = HomeWorkspaceLanguage.subject(question)
-        language = HomeWorkspaceLanguage(parsed.body.lowercased())
+        let parsed = HomeWorkspaceLanguage.subject(HomeReplyHistory.afterTopicBoundary(question) ?? question)
+        subject = parsed
+        var raw = parsed.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        // The responder is not the task's originating device. Keep a
+        // separate device qualifier if the sentence contains both.
+        if parsed.label == nil && HomeWorkspaceLanguage(raw).replyPredicate {
+            raw = HomeReplyPopulation.normalizingInitiator(in: raw)
+            let author = #"\bfrom (?:(?:the |an? |my )?assistant|you)\b"#
+            let remainder = raw.replacingOccurrences(of: author, with: " ", options: .regularExpression)
+            raw = HomeWorkspaceLanguage(remainder).replyPredicate ? remainder :
+                raw.replacingOccurrences(of: author, with: "assistant", options: .regularExpression)
+        }
+        endsInQuestion = parsed.body.trimmingCharacters(in: .whitespacesAndNewlines).last.map { "？?".contains($0) } ?? false
+        let inventory = parsed.label == nil ? HomeWorkspaceLanguage(raw).outputInventory : nil
+        language = HomeWorkspaceLanguage(parsed.label == nil ? HomeWorkspaceLanguage.selection(inventory ?? raw) : raw)
         quoted = parsed.label != nil
     }
 
@@ -40,18 +55,57 @@ struct HomeListIntent {
     var originVerb: Bool {
         !language.words.isDisjoint(with: ["initiate", "initiated", "submit", "submitted", "launched", "originate",
             "originated", "originating", "created", "raised", "requested"]) ||
-            has("started by", "started on", "sent by", "来自", "发起", "提交", "创建", "发出")
+            has("started by", "started on", "sent by", "来自", "发起", "提交", "创建", "发出", "发来")
     }
 
     var localDevice: Bool {
-        has("本机", "这台设备", "这台电脑", "当前设备", "this computer", "this mac", "this device")
+        has("本机", "这台设备", "这台电脑", "当前设备", "this computer", "this mac", "this device", "current device") ||
+            (language.words.contains("here") && (originVerb || language.words.contains("started")))
+    }
+
+    /// The prior inventory is identified by its subject, not merely by
+    /// an article before "tasks". Keep the source qualifier independent.
+    var earlierPopulation: Bool {
+        if language.words.contains("workspace") || has("工作区") { return false }
+        if language.priorReplyGroup { return true }
+        let words = language.words
+        return !words.isDisjoint(with: ["list", "tasks", "jobs"]) &&
+            (!words.isDisjoint(with: ["whole", "entire", "previous", "earlier", "original", "above"]) ||
+             (!words.isDisjoint(with: ["we", "you", "i"]) && !words.isDisjoint(with: ["looked", "saw", "listed", "displayed", "showed"])))
+    }
+
+    var devicePopulation: Bool {
+        guard !quoted, !singleReference, language.checksReplies, !language.waitingForUser,
+              originVerb || localDevice || has("from "), !groupsByOrigin,
+              !has("from the list", "from that list", "from this list", "from the group") else { return false }
+        // A quantified subject introduced by the device owns its
+        // scope. A device supplied inside an earlier set refines that set.
+        if !has("其中", "刚才", "上一", "原清单") &&
+            language.text.range(of: #"(?:发起|提交|来自|创建)[^，。！？]{0,16}的(?:这|那)?一?(?:组|批|些|全部任务|所有任务)"#,
+                                options: .regularExpression) != nil { return true }
+        if language.refersToList || has("其中", "刚才", "上一", "原清单", "those", "these", "of them", "this group", "in that list") {
+            return false
+        }
+        return language.workspace || !language.words.isDisjoint(with: ["all", "every", "each", "entries", "items", "group"]) ||
+            has("组", "批", "全部", "每项", "都")
+    }
+
+    /// In a clarification the title is already bound. Read the entire
+    /// subject of the origin verb; a longer device label, negation or
+    /// conjunction must not collapse into a known shorter device name.
+    var clarifyingDevice: String? {
+        guard !quoted, originVerb, language.states.isEmpty, !language.checksReplies else { return nil }
+        let line = language.text
+        let clause = /^(?:我?(?:指|说|要|问)(?:的)?(?:是)?\s*)?(?:由|从|在)?\s*(.+?)\s*(?:发起|提交|创建|发出)(?:的)?(?:[那这]?一?[个项条件份]?)?(?:任务)?$/
+        guard let match = line.wholeMatch(of: clause) else { return nil }
+        return HomeOverviewQuery.key(String(match.1))
     }
 
     var amendsOrigin: Bool {
         guard !quoted, !groupsByOrigin, !language.allDevices, !language.continuation else { return false }
         let cue = originVerb || has("from ", "这台") || localDevice
         guard cue else { return false }
-        let reference = language.refersToList || has("其中", "只看", "仅看", "只要", "我指", "是指", "我要的是", "那台",
+        let reference = language.priorReplyGroup || has("其中", "只看", "仅看", "只要", "我指", "是指", "我要的是", "那台",
             "i mean", "the one", "the ones", "those from", "of them", "of these", "within", "among", "of the two",
             "which one", "the entry", "that entry", "the item", "this list", "that list")
         if reference { return true }
@@ -94,16 +148,40 @@ struct HomeListIntent {
             "already started", "started yet", "is it running")
     }
 
+    /// A demonstrative with a singular classifier refers to one visible
+    /// object. A plural page is not a substitute for that object.
+    var pointsToEarlierObject: Bool {
+        guard !quoted, !language.refersToList, !language.wantsComparison else { return false }
+        return language.text.range(of: #"(?:刚才?|先前|前面|上面|之前|方才|上回|上次)[^，。？！,?!]{0,10}(?:这|那|该)一?[件项条笔单张个份次](?![些们])"#,
+                                   options: .regularExpression) != nil
+    }
+
     var singleReference: Bool {
-        language.refersToObject || asksAboutStart || has("this item", "this entry", "that one", "for it", "for this one",
-            "about it", "for that one", "它开始", "它已经", "这项", "那项", "这一件", "那一条", "该项", "为它", "给它", "围绕它")
+        language.refersToObject || pointsToEarlierObject || asksAboutStart ||
+            language.text.range(of: #"\b(?:this (?:item|entry)|that one|(?:for|about) it|for (?:this|that) one)\b"#,
+                                options: .regularExpression) != nil || has("它开始", "它已经", "这项", "那项", "这一件", "那一条", "该项", "为它", "给它", "围绕它")
+    }
+
+    /// A bare "why?" depends on the chosen item. A causal question
+    /// with its own subject need not import old task references.
+    var independentReason: Bool {
+        let line = language.text
+        guard !quoted, !language.workspace, !language.refersToList, !singleReference, !language.replyPredicate,
+              !HomeReplyHistory.dependsOnEarlierTurns(line), !unresolvedProgress,
+              !has("它", "这", "那", "该", "刚", "原", "我", "问你", "审批", "设备", "执行", "消息", "结果", "设置", "操作", "没有", "没能", "未能"),
+              language.words.isDisjoint(with: ["they", "he", "she", "this", "my", "our", "device", "message", "result", "action"]) else { return false }
+        if let why = line.range(of: "为什么") {
+            return line[..<why.lowerBound].filter(\.isLetter).count >= 2 && !line[why.upperBound...].isEmpty
+        }
+        return line.range(of: #"^why (?:do|does|are|is) (?:an? |the )?\p{L}+ \p{L}+"#, options: .regularExpression) != nil
     }
 
     var independentScenario: Bool {
         guard !quoted, !language.workspace, !language.refersToList, !singleReference,
-              !has("刚才", "之前的", "previous", "above", "先前", "上次", "上页", "审批", "发起", "设备", "device", "order by"),
-              let question = language.text.firstIndex(where: { $0 == "?" || $0 == "？" }) else { return false }
-        let statement = language.text[..<question]
+              !has("刚才", "之前的", "previous", "above", "先前", "上次", "上页", "审批", "发起", "设备", "device", "order by") else { return false }
+        let question = language.text.firstIndex(where: { $0 == "?" || $0 == "？" })
+        guard endsInQuestion || question != nil else { return false }
+        let statement = language.text[..<(question ?? language.text.endIndex)]
         return statement.contains("。") || statement.contains(". ") || statement.contains("\n")
     }
 }
@@ -111,23 +189,57 @@ struct HomeListIntent {
 extension ServerState {
     /// Re-resolve an explicit source refinement on every page. The saved
     /// input is an index into a private turn, never a cached device grant.
+    func referringToHomeOrigin(_ intent: HomeListIntent, query: HomeOverviewQuery) -> Bool {
+        let phrase = intent.language
+        let deviceSubject = query.deviceRole == nil && query.countOnly && !phrase.states.isEmpty &&
+            phrase.words.contains("did") && !phrase.words.isDisjoint(with: ["start", "put", "queue", "enqueue", "send"])
+        guard !intent.quoted, !intent.groupsByOrigin, !phrase.allDevices,
+              !phrase.continuation, !HomeReplyHistory.freshTopic(phrase.text),
+              phrase.refersToList || !phrase.workspace || deviceSubject,
+              phrase.refersToList || query.countOnly || phrase.words.contains("ones") || phrase.words.contains("one") ||
+                phrase.words.contains("list") || phrase.words.contains("origin") ||
+                (query.deviceRole == .origin && phrase.words.contains("which")) else { return false }
+        if phrase.words.contains("device") || intent.localDevice { return true }
+        let line = " " + HomeOverviewQuery.key(phrase.text) + " "
+        return app.devices.contains { row in
+            guard let name = homeOverviewDeviceName(row.id) else { return false }
+            let alias = HomeOverviewQuery.key(name)
+            return !alias.isEmpty && line.contains(" " + alias + " ")
+        }
+    }
+
+    private static let homeOriginSyntax = (HomeOverviewQuery.chineseGrammar +
+        ["其中", "清单", "列表", "里", "这组", "那组", "那些", "这些", "是不是", "刚才", "仅看"]).sorted { $0.count > $1.count }
+
     func narrowingHomeSearch(_ prior: HomeOverviewQuery, by text: String, device: UUID) -> HomeOverviewQuery? {
         guard prior.focus == .progress, prior.deviceRole == nil || prior.deviceRole == .origin else { return nil }
         var source = HomeOverviewQuery(text)
         let intent = HomeListIntent(text)
         if intent.localDevice { source.participant = .caller }
+        else if prior.exact, let label = intent.clarifyingDevice {
+            source.participant = .named(label)
+            guard source.resolveDevice(in: self, caller: device) != nil else { return nil }
+        }
         if source.resolveDevice(in: self, caller: device) == nil {
-            let phrase = HomeWorkspaceLanguage.subject(text).body.lowercased()
+            let phrase = intent.language.checksReplies ? intent.language.replyPopulation.text : HomeWorkspaceLanguage.subject(text).body.lowercased()
             let matches = app.devices.compactMap { row -> String? in
                 guard let name = homeOverviewDeviceName(row.id), !name.isEmpty,
                       let range = phrase.range(of: name.lowercased()) else { return nil }
                 // A known short alias cannot stand in for a longer
                 // unknown alias, e.g. "Studio" inside "Studio West".
-                let rest = phrase.replacingCharacters(in: range, with: " ")
-                let words = rest.split(whereSeparator: { !$0.isASCII || !$0.isLetter && !$0.isNumber })
+                var rest = phrase.replacingCharacters(in: range, with: " ")
+                // A qualifier in another script is still part of the
+                // selector. Only discard actual query grammar.
+                if rest.contains(where: { !$0.isASCII }) {
+                    for token in Self.homeOriginSyntax {
+                        rest = rest.replacingOccurrences(of: token, with: " ")
+                    }
+                }
+                let words = rest.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
                 let syntax = HomeWorkspaceLanguage.scopeTokens.union(HomeOverviewQuery.grammar).union([
-                    "mean", "meant", "m", "asking", "two", "within", "among", "them", "entry", "launch", "initiate",
-                    "raised", "requested", "originated", "start", "whose", "specifically", "subset", "filter"])
+                    "mean", "meant", "m", "asking", "two", "within", "among", "them", "entry", "group", "launch", "initiate",
+                    "raised", "requested", "originated", "start", "whose", "specifically", "subset", "filter",
+                    "narrow", "create", "we", "entries", "originally", "belong", "submissions", "mac", "put", "enqueue"])
                 guard words.allSatisfy({ syntax.contains(String($0)) }) else { return nil }
                 return name
             }
@@ -137,18 +249,235 @@ extension ServerState {
         guard let id = source.resolveDevice(in: self, caller: device),
               prior.deviceRole == nil || prior.resolveDevice(in: self, caller: device) == id else { return nil }
         var result = prior
+        // A device refinement can carry an independent state constraint.
+        // Never report the full device count for the narrowed question.
+        let states = source.replyCheck ? intent.replyStates : intent.language.states
+        if !intent.allStates && !states.isEmpty {
+            guard let filtered = result.filtering(by: states) else { return nil }
+            result = filtered
+        }
+        result.recent = result.recent || source.recent
         result.deviceRole = .origin
         result.participant = source.participant
-        result.countOnly = source.countOnly
+        result.countOnly = source.countOnly && !source.replyCheck
+        result.replyCheck = source.replyCheck
         return result
     }
 
     func originalHomeSearch(_ cursor: HomeOverviewCursor, in conversation: HomeAgentConversation, device: UUID) -> HomeOverviewQuery? {
         guard conversation.turns.indices.contains(cursor.search) else { return nil }
-        let base = HomeOverviewQuery(conversation.turns[cursor.search].question)
+        var base = HomeOverviewQuery(conversation.turns[cursor.search].question, initial: cursor.search == 0)
         guard base.focus == .review || base.focus == .progress else { return nil }
-        guard let index = cursor.originFilter else { return base }
-        guard conversation.turns.indices.contains(index) else { return nil }
-        return narrowingHomeSearch(base, by: conversation.turns[index].question, device: device)
+        guard let restrictions = cursor.restrictions else {
+            // A legacy cursor with successive amendments might have lost
+            // a filter. A new explicit search is needed to disambiguate it.
+            guard cursor.originFilter == nil, cursor.statusFilter == nil, base.deviceRole == nil else { return nil }
+            return base
+        }
+        if let index = cursor.originFilter {
+            guard conversation.turns.indices.contains(index),
+                  let amended = narrowingHomeSearch(base, by: conversation.turns[index].question, device: device) else { return nil }
+            base = amended
+        }
+        let states = Set(restrictions.states)
+        guard base.statuses.isEmpty || !states.isEmpty && states.isSubset(of: base.statuses),
+              !base.recent || restrictions.recent, base.deviceRole == restrictions.role else { return nil }
+        if let selected = restrictions.device {
+            guard base.deviceRole != nil, base.resolveDevice(in: self, caller: device) == selected,
+                  (try? requirePairedDevice(selected)) != nil else { return nil }
+        } else if base.deviceRole != nil { return nil }
+        base.statuses = states
+        base.recent = restrictions.recent
+        return base
+    }
+}
+
+extension HomeListIntent {
+    /// Apply state constraints to the population, not to the answer
+    /// noun ("completed responses") or a separate question about delivery.
+    /// A generic quantifier by itself cannot turn another subject
+    /// (e.g. projects or customers) into the previous task list.
+    var unresolvedPopulation: Bool {
+        guard language.checksReplies, !language.waitingForReply, !language.exceptionsOnly else { return false }
+        // A quantifier cannot acquire a noun from the next sentence.
+        // Requests to explain an external receipt have their own subject.
+        let predicate = HomeWorkspaceLanguage(firstClause).replyPopulation.text
+        let tokens = predicate.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        let known = HomeOverviewQuery.grammar.union(HomeWorkspaceLanguage.scopeTokens).union([
+            "entries", "entry", "set", "group", "batch", "those", "them", "each", "above", "previous",
+            "earlier", "original", "selection", "everyone", "collection", "everybody", "anything",
+            "something", "everything", "single", "already", "there", "yet", "only", "now"])
+        var quantified = false
+        for token in tokens {
+            if ["all", "every", "each", "both", "those", "these"].contains(token) {
+                quantified = true
+            } else if quantified {
+                if !known.contains(token) { return true }
+                if !["of", "the", "single", "our", "my", "your", "their"].contains(token) { quantified = false }
+            }
+        }
+        return false
+    }
+
+    var replyStates: Set<WorkStatus> { replyClause.states }
+
+    var firstClause: String { String(language.text.prefix { !"?!.;。！？；".contains($0) }) }
+
+    var replyClause: HomeWorkspaceLanguage {
+        let predicate = firstClause.replacingOccurrences(
+            of: #"\b(?:completed|finished|done)\s+(?:responses?|repl(?:y|ies)|answers?|actions?)\b|(?:完成|结束)(?:了|的)?(?:回复|答复|回答)"#,
+            with: " ", options: .regularExpression)
+        return HomeWorkspaceLanguage(predicate)
+    }
+
+    /// Reusing an earlier group is permitted only if this clause can
+    /// be accounted for in full. Never lose a project or a name while
+    /// converting the state predicate to a filter on a saved search.
+    var closedStateClause: Bool {
+        // The implicit verb branch of statusFollowUp already consumes
+        // the entire sentence. It never returns a partial parse.
+        if language.states.isEmpty { return true }
+        var rest = language.text
+        if rest.contains(where: { !$0.isASCII }) {
+            for token in ["刚才", "上述", "其中", "这批", "那批", "这组", "那组", "这些", "那些", "它们", "上一份", "上面", "清单", "列表", "里面", "里", "中", "谁", "那"] + HomeOverviewQuery.chineseGrammar {
+                rest = rest.replacingOccurrences(of: token, with: " ")
+            }
+        }
+        let syntax = HomeWorkspaceLanguage.scopeTokens.union(HomeOverviewQuery.grammar).union(
+            ["them", "those", "that", "these", "above", "previous", "group", "set", "among", "only", "earlier"])
+        return rest.split { !$0.isLetter && !$0.isNumber }.allSatisfy { syntax.contains(String($0)) }
+    }
+
+    /// Only a closed, subject-free predicate can modify the saved list.
+    /// A title, a different subject or a change of topic takes its own path.
+    var statusFollowUp: WorkStatus? {
+        guard !quoted, !language.checksReplies, !language.asksAboutRetry,
+              !HomeReplyHistory.freshTopic(language.text), HomeWriting(question: language.text) == .none,
+              !language.unsupportedFilter, !independentScenario, !language.continuation else { return nil }
+        let words = language.words
+        let requested = language.states
+        if language.refersToList && requested.count == 1 &&
+            !language.inclusiveScope && !language.refersToObject {
+            return requested.first
+        }
+        if !words.isDisjoint(with: ["ones", "those", "them"]) && requested.count == 1 &&
+            !language.workspace && !language.wantsComparison {
+            return requested.first
+        }
+        // Omitted Chinese subjects commonly use an aspect marker and
+        // verb. Do not interpret “not finished” as “running”: queued and
+        // interrupted tasks also lack a finished reply.
+        guard !language.workspace, !language.refersToObject,
+              language.text.contains(where: { !$0.isASCII }),
+              let action = language.text.range(of: #"(?:正在|还在|仍在|在)(?:执行|运行|处理|进行|干活|做|跑)|运行中?|进行中|在跑"#,
+                                                options: .regularExpression) else { return nil }
+        let residual = language.text.replacingCharacters(in: action, with: "")
+            .replacingOccurrences(of: #"(?:其中|现在|目前|当前|哪(?:几|一)?[些个项条件]|几[个项条件]|多少|谁|什么|一[下个项]|是|有|着|那|还|仍|的|请|列|看|呢|吗|[，, ])"#,
+                                  with: "", options: .regularExpression)
+        return residual.isEmpty ? .running : nil
+    }
+
+    var unresolvedProgress: Bool {
+        guard !quoted, !independentScenario, !HomeReplyHistory.freshTopic(language.text),
+              HomeWriting(question: language.text) == .none else { return false }
+        return has("还在", "仍在", "正在", "在执行", "还没", "刚才那", "执行过", "已经执行", "送达", "delivered", "actually run", "executed") ||
+            (!language.words.isDisjoint(with: ["count", "many", "which"]) &&
+             (!language.words.isDisjoint(with: ["ones", "list", "entries"]) || has("of these", "of those", "of them")))
+    }
+}
+
+extension HomeOverviewQuery {
+    func filtering(by requested: Set<WorkStatus>) -> HomeOverviewQuery? {
+        guard focus == .progress else { return nil }
+        let common = statuses.isEmpty ? requested : statuses.intersection(requested)
+        guard !common.isEmpty else { return nil }
+        var selection = self
+        selection.statuses = common
+        return selection
+    }
+}
+
+/// Coverage is a question about an authorized population. A reply is
+/// evidence of generation only. A request for proof of execution cannot
+/// be satisfied by testing for a message or by asking the language model.
+enum HomeCoverageIntent {
+    case replies, exceptions, receipt, clarify
+
+    static func resolve(_ intent: HomeListIntent, query: HomeOverviewQuery,
+                        cursor: HomeOverviewCursor?) -> Self? {
+        let language = intent.language
+        let t = language.text
+        guard !intent.quoted, !HomeReplyHistory.freshTopic(t), !language.waitingForUser,
+              HomeWriting(question: t) == .none, !query.retryAdvice, query.focus != .change,
+              query.positions.isEmpty, query.absolutePosition == nil, !query.currentPage,
+              !language.continuation, !intent.groupsByOrigin else { return nil }
+        func contains(_ strings: String...) -> Bool { strings.contains { t.contains($0) } }
+        func any(_ tokens: String...) -> Bool { !language.words.isDisjoint(with: tokens) }
+        let priorInventory = intent.earlierPopulation
+        let group = language.priorReplyGroup || priorInventory || (cursor != nil && contains("the tasks ", "the jobs ")) ||
+            any("group", "set", "batch", "collection", "selection", "everyone", "everything", "entries") ||
+            contains("整批", "全部", "所有", "都", "每个", "每件", "每项", "每条", "清单", "列表", "各项", "那组", "这组")
+        let plural = group || any("each", "all", "every", "they", "them", "ones", "any") ||
+            contains("几项", "哪些", "还有", "有没有", "是否全")
+        let response = language.replyPredicate
+        let confirmation = any("actually", "really", "proof", "prove", "external", "outside", "confirm") ||
+            contains("实际", "真的", "证明", "确认", "外部")
+        let proof = contains("executed", "delivered", "办妥", "执行成功", "执行过", "送达", "办完", "办结", "外部操作") ||
+            confirmation && (any("done", "complete", "completed", "finished", "delivery", "execution", "run", "performed") ||
+                             contains("执行", "完成", "做完", "送出"))
+        // Separate an inference about the meaning of a reply from a
+        // second question following a request for the actual counts.
+        let first = intent.firstClause
+        if response && (cursor != nil || language.workspace) &&
+            ["count as", "prove", "mean ", "意味着", "能证明", "是否等同", "是否就算"].contains(where: first.contains) &&
+            ["action", "delivery", "execut", "sent", "delivered", "done", "external", "completed", "操作", "已经完成", "送达", "执行"].contains(where: first.contains) {
+            return .receipt
+        }
+        let gap = language.exceptionsOnly || any("exception", "exceptions", "missing", "gaps", "outliers", "lacking", "without") ||
+            contains("例外", "缺", "遗漏", "漏回", "没有", "没收到", "没回", "还没", "未回", "未答", "n't", "n’t", "nothing back")
+        let request = any("just", "only", "list", "show", "give", "which", "where", "any", "who", "filter") ||
+            contains("只", "列", "哪", "有没", "给我", "单独")
+        let narrow = request && !response && gap &&
+            (language.priorReplyGroup || language.exceptionsOnly ||
+             ((cursor?.exceptions == true || any("exceptions", "outliers", "gaps") || contains("例外")) && language.omittedReplySubject))
+        guard language.exceptionsOnly || narrow || (response && (plural || language.waitingForReply)) ||
+            (proof && cursor != nil && (group || !language.workspace)) else { return nil }
+
+        // “Are unanswered tasks running?” asks for the inverse of
+        // response coverage within a status. Do not swap the predicates.
+        if response && !intent.replyStates.isEmpty &&
+            t.range(of: #"\b(?:without (?:an? )?(?:reply|answer|response)|unanswered|no (?:reply|answer|response))\b[^?.!]*\b(?:running|in progress|queued|failed|finished|completed)\b|(?:未|没有|没)(?:回复|答复|回答)[^，。？！]*(?:运行|进行中|排队|失败|完成)"#,
+                    options: .regularExpression) != nil { return .clarify }
+
+        // A new explicit search must go through normal status, source,
+        // title and time resolution. Do not erase qualifiers to reuse a list.
+        guard cursor != nil else {
+            if language.exceptionsOnly || narrow || language.priorReplyGroup || priorInventory { return .clarify }
+            return nil
+        }
+        if intent.singleReference && !group || query.distribution || query.relation != nil ||
+            query.deviceRole == .execution || query.deviceRole == .target || intent.localDevice ||
+            intent.originVerb { return nil }
+        if query.recent || intent.replyClause.negatesStatus || intent.unresolvedPopulation ||
+            any("project", "projects", "area", "areas", "yesterday", "today", "since", "between", "except", "excluding", "named", "titled") ||
+            contains("项目", "领域", "昨天", "今天", "最近", "排除", "除了", "名为", "标题") { return .clarify }
+        if query.deviceRole == .origin || t.contains("from ") {
+            // “From” may qualify the answer's author or previous list.
+            // No other unidentified source is safe to drop.
+            let residual = t.replacingOccurrences(
+                of: #"\bfrom\s+(?:(?:the|this|that|last|original|earlier|prior|previous|your|our|an?)\s+)*(?:assistant|list|set|group|selection|batch)\b"#,
+                with: "", options: .regularExpression)
+            if residual.contains("from ") { return nil }
+        }
+        if language.exceptionsOnly || narrow {
+            return cursor?.exceptions == true ? .exceptions : .clarify
+        }
+        if proof && !response { return .receipt }
+        // An explicit workspace or independent population replaces the
+        // earlier list. Without an object, a plural follow-up refers to
+        // the selected scope, never the last displayed row.
+        if language.workspace && (!group || any("workspace") || contains("工作区")) { return nil }
+        guard intent.replyStates.count <= 1 else { return .clarify }
+        return .replies
     }
 }

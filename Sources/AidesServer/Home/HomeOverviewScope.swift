@@ -116,7 +116,7 @@ extension HomeOverviewPage {
     enum ScopeIssue: Sendable, Equatable { case changed, ambiguous, narrow, unavailable, uncertainFilter }
 
     var completeForModel: Bool {
-        guard issue == nil, replyCount == nil, !retryAdvice, !hasMore, !continuation, !unresolvedDevice,
+        guard issue == nil, !receiptOnly, replyCount == nil, !retryAdvice, !hasMore, !continuation, !unresolvedDevice,
               !countOnly, !wantsPriority, relation == nil,
               !rows.contains(where: { $0.connectionMatch != nil }) else { return false }
         return focus == .general || ((focus == .detail || focus == .review || focus == .progress) && !rows.isEmpty)
@@ -218,19 +218,52 @@ extension HomeAgentItem {
 /// Indexes into the device's own committed turns. This cannot authorize a
 /// read. The host reconstructs the exact search and verifies the complete
 /// ordered scope before treating an offset as a continuation.
+struct HomeOverviewAnchor: Codable, Equatable, Sendable {
+    let scope: HomeOverviewScope
+    let cursor: HomeOverviewCursor
+}
+
+/// Final restrictions of the search, not a history of partially parsed
+/// amendments. The original turn still supplies the title and operation.
+/// A stored device is a constraint, never a substitute for a live grant.
+struct HomeSearchRestrictions: Codable, Equatable, Sendable {
+    let states: [WorkStatus]
+    let recent: Bool
+    let role: HomeOverviewQuery.DeviceRole?
+    let device: UUID?
+
+    init(query: HomeOverviewQuery, selected: UUID?) {
+        states = query.statuses.sorted { $0.rawValue < $1.rawValue }
+        recent = query.recent
+        role = query.deviceRole
+        device = selected
+    }
+}
+
 struct HomeOverviewCursor: Codable, Equatable, Sendable {
     let search: Int
     var page: Int
     var shown: Int
     var exceptions: Bool
     var originFilter: Int?
+    var statusFilter: Int?
+    var restrictions: HomeSearchRestrictions?
 }
 
 extension HomeAgentLedger.Conversation {
     mutating func remember(_ page: HomeOverviewPage, question: String) {
         let index = value.turns.count
         let subject = HomeWorkspaceLanguage.subject(question)
-        if !page.continuation && (subject.ambiguous || subject.label != nil) {
+        let single = subject.label != nil && !subject.ambiguous && page.totalMatches == 1 && page.issue == nil
+        if HomeReplyHistory.freshTopic(question) || subject.ambiguous || (subject.label != nil && !single) {
+            previousList = nil
+        } else if !page.continuation && single, let scope = overviewScope, let cursor = overviewCursor,
+                  cursor.shown > 1 || scope.partial {
+            previousList = HomeOverviewAnchor(scope: scope, cursor: cursor)
+        } else if !page.continuation && !single && (page.focus == .progress || page.focus == .review) {
+            previousList = nil
+        }
+        if HomeReplyHistory.freshTopic(question) || (!page.continuation && (subject.ambiguous || subject.label != nil)) {
             // Explicitly switching subjects ends the old selection, even
             // when a missing or ambiguous name cannot start a new search.
             overviewCursor = nil
@@ -245,10 +278,12 @@ extension HomeAgentLedger.Conversation {
             let original = page.refreshedSearch ?? index
             overviewScope = page.scope
             overviewCursor = page.scope.map { _ in
-                HomeOverviewCursor(search: original, page: index, shown: page.rows.count, exceptions: page.replyCount != nil, originFilter: page.originFilter)
+                HomeOverviewCursor(search: original, page: index, shown: page.rows.count, exceptions: page.replyCount != nil, originFilter: page.originFilter, statusFilter: page.statusFilter, restrictions: page.restrictions)
             }
-        } else if page.replyCount != nil, page.issue == nil, let saved = overviewCursor {
-            overviewCursor = HomeOverviewCursor(search: saved.search, page: index, shown: page.rows.count, exceptions: true, originFilter: saved.originFilter)
+        } else if page.replyCount != nil, page.issue == nil, let saved = page.coverageCursor ?? overviewCursor {
+            overviewScope = page.scope
+            previousList = nil
+            overviewCursor = HomeOverviewCursor(search: saved.search, page: index, shown: page.rows.count, exceptions: true, originFilter: saved.originFilter, statusFilter: saved.statusFilter, restrictions: page.restrictions)
         }
     }
 }

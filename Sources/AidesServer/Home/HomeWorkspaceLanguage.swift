@@ -59,15 +59,140 @@ struct HomeWorkspaceLanguage {
     }
 
     var refersToList: Bool {
-        mentions("these tasks", "those tasks", "of those", "of these", "this list", "that list", "the list above",
+        mentions("these tasks", "those tasks", "of those", "of these", "of them", "this list", "that list", "the list above",
                  "these items", "those items", "above tasks", "above items", "these results", "those results",
                  "这个清单", "整个清单", "原清单", "刚才那份", "这批", "这些", "那些", "刚才的清单", "上一份", "那一批", "这一组", "它们", "前面那些", "这份清单", "这个列表", "上述", "上面的", "刚列出", "刚才列")
     }
 
+    /// An inventory of finished outputs has a positive, independently
+    /// verifiable predicate. "Do the tasks all have replies?" instead
+    /// needs the original population, including tasks with no reply.
+    /// Keep qualifiers intact for normal device, name and scope checks.
+    var outputInventory: String? {
+        guard mentions("回复", "答复", "回应", "repl", "response", "answer"),
+              !priorReplyGroup, !refersToObject, !unsupportedFilter,
+              !mentions("任务", "待办", "例外", "还没", "未", "不", "没有", "缺", "之前", "刚才", "上次", "改写", "翻译", "原文"),
+              words.isDisjoint(with: ["tasks", "task", "job", "jobs", "not", "t", "never", "no", "missing",
+                  "exceptions", "previous", "above", "those", "these", "them", "first", "last", "external"]),
+              HomeWriting(question: text) == .none else { return nil }
+
+        if mentions("回复", "答复", "回应") {
+            // Quantifying a noun ("所有已生成的回复") selects records.
+            // A universal predicate ("是否都已生成回复") checks coverage.
+            guard !mentions("都", "是否", "是不是", "吗", "了没", "整组", "一组", "如果", "哪些没"),
+                  mentions("列", "显示", "查看", "所有", "全部", "每条", "有哪些", "多少", "几条") else { return nil }
+            let pattern = #"(?:已经|已)?(?:生成|完成|结束)(?:了)?的?(?:回复|答复|回应)"#
+            guard text.range(of: pattern, options: .regularExpression) != nil else { return nil }
+            return text.replacingOccurrences(of: pattern, with: "已完成任务", options: .regularExpression)
+                .replacingOccurrences(of: "多少条", with: "多少项")
+                .replacingOccurrences(of: "几条", with: "几项")
+                .replacingOccurrences(of: "这里", with: "")
+        }
+        let inventory = !words.isDisjoint(with: ["list", "show", "which", "what", "many", "count", "display"])
+        guard !words.isDisjoint(with: ["reply", "replies", "response", "responses", "answer", "answers"]),
+              inventory || (!words.isDisjoint(with: ["every", "all", "each"]) &&
+                  words.isDisjoint(with: ["are", "is", "were", "was", "do", "did", "does", "have", "has"])) else { return nil }
+        let noun = #"(?:repl(?:y|ies)|responses?|answers?)"#
+        let status = #"(?:completed?|finished|ready|generated|done)"#
+        let pattern = #"\b(?:"# + status + #"\s+"# + noun + "|" + noun +
+            #"\s+(?:(?:which|that|are|were|have|has|been|already|now)\s+)*"# + status + #")\b"#
+        guard text.range(of: pattern, options: .regularExpression) != nil else { return nil }
+        return text.replacingOccurrences(of: pattern, with: "completed tasks", options: .regularExpression)
+    }
+
+    var priorReplyGroup: Bool {
+        refersToList || mentions("这组", "那组", "整组", "其中", "这份", "刚才列", "前面列", "这一批",
+                                 "列表里", "清单里", "那一组", "这一批", "前面列", "这份", "每一条", "每一项",
+                                 "in the list", "on the list", "of the list", "the group", "the set", "the whole set", "the entire group", "previous list",
+                                 "this group", "that group", "those entries", "this set", "that set", "the entire list")
+    }
+
+    /// "Only the exceptions" can continue a verified coverage check.
+    /// Arbitrary exceptions (e.g. a programming question) cannot do so.
+    var exceptionsOnly: Bool {
+        guard mentions("例外", "还没有的", "缺少的", "exception", "missing ones", "without one") else { return false }
+        let rest = text.replacingOccurrences(
+            of: #"(?:例外项?|还没有的|缺少的|其中|哪几?[个项条]|请|只|要|需|给我|列出|列|看|把|来|那些|这次|的|就好|即可|[，。！？、])"#,
+            with: "", options: .regularExpression)
+        let allowed: Set<String> = ["please", "just", "the", "exceptions", "exception", "which", "ones", "are",
+                                    "any", "show", "me", "only", "list", "missing", "those", "without", "one",
+                                    "give", "tell", "us", "display", "filter", "out", "them", "of", "if", "there", "were"]
+        return rest.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).allSatisfy { allowed.contains(String($0)) }
+    }
+
+    /// A bare exception request may omit the subject. If a new subject
+    /// appears (for example, exceptions in a program), do not import the
+    /// workspace list. This grammar applies only after a coverage check.
+    var omittedReplySubject: Bool {
+        let residual = text.replacingOccurrences(
+            of: #"(?:请|只|需|给我|列出|列|说|看|要|的|把|例外|还没|没有|缺|遗漏|漏回|收到|有|没|那些|哪些|情况|单独|其他|其余|不必|不用|重复|已经|就行|即可|单)"#,
+            with: " ", options: .regularExpression)
+        let grammar = Self.scopeTokens.union(HomeOverviewQuery.grammar).union([
+            "there", "them", "filter", "where", "down", "which", "us", "that", "exceptions", "exception",
+            "outliers", "gaps", "lacking", "missing", "nothing", "back", "might", "be", "hasn", "haven", "if"])
+        return residual.split { !$0.isLetter && !$0.isNumber }.allSatisfy { grammar.contains(String($0)) }
+    }
+
+    enum AwaitedActor { case user, assistant, other }
+
+    /// Identify the person being waited on. A first-person subject and
+    /// a first-person object have opposite roles. A possessive alone
+    /// ("my …") cannot distinguish the user from a third party.
+    var awaitedActor: AwaitedActor? {
+        guard mentions("wait", "等", "need") else { return nil }
+        if text.contains(/\b(?:waiting (?:for|on)|awaiting)\s+(?:(?:an?|the|my|our) )?(?:assistant|aides|you)(?:['’]s)?\b|等(?:待)?(?:(?:我的?|你的?)?(?:助手|aides)|你的?(?:回复|答复|回答))/) {
+            return .assistant
+        }
+        if text.contains(/\b(?:waiting (?:for|on)|awaiting|needs?)\s+(?:me|the user|(?:my|your) (?:input|approval|response|reply|answer|decision))\b|等(?:待)?(?:用户|我(?:的)?(?:回复|答复|回答|审批|确认|处理|输入|操作|决定|来|一下|[，？。 ]|$))/) {
+            return .user
+        }
+        if text.contains(/\b(?:waiting (?:for|on)|awaiting)\s+(?:(?:an?|the|any) )?(?:response|repl(?:y|ies)|answer)s?\b/) {
+            if text.contains(/\b(?:reply|response|answer)\s+from\s+(?!(?:(?:the|an?) )?(?:assistant|aides|you)\b)/) { return .other }
+            return .assistant
+        }
+        if text.contains(/等(?:待)?(?:到)?(?:了)?(?:回复|答复|回答)|\bwaiting to hear back\b/) { return .assistant }
+        if text.contains(/\b(?:waiting (?:for|on)|awaiting)\s+(?!approval\b|input\b)|等(?:待)?(?:我|他|她|[^\s，。？!]{1,12}(?:回复|答复|回答))/) {
+            return .other
+        }
+        return nil
+    }
+
+    var waitingForUser: Bool { awaitedActor == .user }
+
+    /// The actor matters: a task waiting for a person is an inbox item.
+    /// Waiting for the assistant calls for a check of reply records.
+    var replyPredicate: Bool {
+        // An independent request for a definition or an answer to a
+        // new question does not ask about the generation of task replies.
+        if !workspace && !priorReplyGroup && !mentions("助手", "assistant") &&
+            (mentions("answer to ", "answers to ", "response to ", "responses to ") ||
+             (text.range(of: #"^what (?:is|are)\b.+\b(?:answer|response|reply)\s+\p{L}+"#, options: .regularExpression) != nil &&
+              words.isDisjoint(with: ["them", "they", "those", "these", "ones", "received", "missing", "without", "awaiting"]))) {
+            return false
+        }
+        if awaitedActor == .assistant { return true }
+        if mentions("回复", "答复", "回应", "回答", "作答", "回音") ||
+            !words.isDisjoint(with: ["replied", "reply", "replies", "response", "responses", "answered",
+                                     "answer", "answers", "respond", "responded", "unanswered"]) { return true }
+        guard words.contains("assistant") || mentions("助手") else { return false }
+        return mentions("消息", "回信", "回了", "等", "message", "written back", "wrote back", "await", "waiting")
+    }
+
+    var waitingForReply: Bool {
+        guard !waitingForUser, replyPredicate else { return false }
+        if awaitedActor == .assistant { return true }
+        return mentions("等", "未", "没", "缺", "await", "waiting", "pending", "missing", "without") ||
+            !words.isDisjoint(with: ["unanswered", "no"])
+    }
+
     var checksReplies: Bool {
-        guard mentions("回复", "答复", "回应", "replied", "reply", "replies", "response", "answered") else { return false }
-        return mentions("每个", "全部", "都", "一组", "例外", "哪些还", "哪些没", "all ", "every ", "exceptions",
-                        "which ones", "any missing", "any without", "still missing")
+        if exceptionsOnly { return true }
+        guard !waitingForUser, replyPredicate else { return false }
+        return priorReplyGroup || waitingForReply ||
+            (words.contains("assistant") && !words.isDisjoint(with: ["which", "who", "entries", "items", "ones"])) ||
+            !words.isDisjoint(with: ["all", "every", "each", "exceptions", "missing", "without", "unanswered"]) ||
+            mentions("每个", "全部", "都", "一组", "例外", "还没", "哪些没", "未生成", "哪些未",
+                     "which ones", "no reply", "no response", "no replies", "how many", "多少", "几项")
     }
 
     var asksAboutRetry: Bool {
@@ -90,7 +215,22 @@ struct HomeWorkspaceLanguage {
             mentions("清单", "列表", "上次", "刚才", "原来", "之前", "previous", "same", "this list", "the list")
     }
 
+    /// A count with no named object can only refer to a verified
+    /// selection. Independent arithmetic or a new noun fails this
+    /// closed grammar and cannot borrow the last page.
+    var countOfSelection: Bool {
+        guard words.contains("many") || words.contains("count") || words.contains("total"),
+              !words.isDisjoint(with: ["list", "set", "group", "there", "overall", "altogether", "total", "them"]) else {
+            return false
+        }
+        let grammar: Set<String> = ["how", "many", "what", "s", "is", "are", "were", "there", "in", "on", "of", "the",
+            "whole", "entire", "original", "previous", "earlier", "current", "that", "this", "above", "list", "set", "group",
+            "all", "them", "overall", "altogether", "total", "count", "please", "items", "entries", "across", "pages"]
+        return words.isSubset(of: grammar)
+    }
+
     var asksForTotal: Bool {
+        if countOfSelection { return true }
         guard !workspace && !mentions("of the ", "minutes", "hours") else { return false }
         return mentions("总共", "总数", "一共有", "一共几", "共多少", "合计", "加起来", "the total", "in total", "altogether") &&
             (refersToList || mentions("多少", "几项", "几条", "几个", "总数", "the total", "how many"))
@@ -134,6 +274,16 @@ struct HomeWorkspaceLanguage {
         let prefix = HomeWorkspaceLanguage(String(text[..<split]))
         let explicitAll = mentions("全部", "所有", "整个", "全量", "每个", "all ", "every ")
         return (prefix.workspace || explicitAll) && prefix.states.isEmpty
+    }
+
+    /// The selector currently supports positive states and inclusive
+    /// inventories. It cannot implement a complement as a positive filter.
+    var negatesStatus: Bool {
+        guard !states.isEmpty, !inclusiveScope else { return false }
+        let english = #"\b(?:not|never|no longer|[a-z]+n['’]t|non[- ])(?:\s+(?:yet|been|currently|already|still|in|the|as|marked))*[\s-]*(?:run(?:ning)?|in progress|underway|active|queue[d]?|done|completed?|finished|failed|scheduled|cancell?ed)\b"#
+        let chinese = #"(?:不|没|未|并非|排除)(?:是|有|在|处于|正在|已经|已|了|进入|被|的|\s)*(?:排队|队列|运行|执行中|进行中|完成|做完|结束|失败|取消|安排)"#
+        return text.range(of: english, options: .regularExpression) != nil ||
+            text.range(of: chinese, options: .regularExpression) != nil
     }
 
     var states: Set<WorkStatus> {
@@ -184,7 +334,7 @@ struct HomeWorkspaceLanguage {
         "更多", "哪些", "什么", "任务", "结果", "事项", "一页", "再", "列", "请", "的", "吗", "呢", "看", "有", "项"
     ] + scopeWords).sorted { $0.count > $1.count }
     private static let pageTokens = Set("""
-        from there did i those after that this list of next above prior previous finish showing listing go carry further remaining more else page batch another any others rest continue remaining left results items tasks what which
+        from there did i those after that this list of next above prior previous finish showing listing go carry further remaining more else page batch another any anything others rest continue remaining left results items tasks what which
         keep going show please the and are there me a of in can do we us is it on
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 

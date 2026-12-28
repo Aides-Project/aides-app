@@ -4,6 +4,31 @@ import Testing
 @testable import AidesServer
 
 struct HomeDraftTests {
+    @Test func unrelatedQuestionsDoNotSelectTheOnlyPendingAction() async throws {
+        let f = try await ActionFixture(cloud: false)
+        defer { f.base.cleanup() }
+        try await f.proposeChange()
+        var snapshot = try await f.service.homeSnapshot(f.base.owner)
+        let item = try #require(snapshot.items.first)
+        let state = await f.latest()
+        for count in 0...2 {
+            snapshot.items = Array(repeating: item, count: count)
+            for question in ["玄武岩为什么有气孔？", "Why do stars twinkle?"] {
+                let page = state.homeOverviewPage(question: question, snapshot: snapshot,
+                    conversation: .init(id: UUID()), device: f.base.owner, now: .now)
+                #expect(page.focus == .general && page.rows.isEmpty)
+            }
+        }
+        var action = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .ask)
+        action.conversationID = UUID()
+        action.question = "叶片为什么呈绿色？"
+        let free = try HomeReplyPlan(action, in: state, device: f.base.owner, now: .now)
+        #expect(free.items.isEmpty && free.tasks.isEmpty && free.modelHistory.isEmpty)
+        action.question = "Why?"
+        let clarify = try HomeReplyPlan(action, in: state, device: f.base.owner, now: .now)
+        #expect(clarify.page.focus == .choose && clarify.items.isEmpty)
+    }
+
     @Test func editOnlyTheLastDraftFromTheSameAuthorizedConversation() async throws {
         let f = try await ActionFixture(cloud: false)
         defer { f.base.cleanup() }

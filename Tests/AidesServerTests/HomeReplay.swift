@@ -106,16 +106,24 @@ enum HomeReplay {
         let operation: String
         let resultScope: String
         let statusFilterCount: Int
+        let replyCount: Int?
+        let unresolvedDevice: Bool
+        let checksEarlierList: Bool
+        let receiptOnly: Bool
         let hasTitle: Bool
         let hasTerms: Bool
         let role: String?
         let issue: String?
 
         init(_ reply: HomeReplyPlan) {
-            let query = HomeOverviewQuery(reply.question)
+            let query = HomeOverviewQuery(reply.question, initial: reply.conversation.turns.isEmpty)
             operation = String(describing: query.focus)
             resultScope = String(describing: reply.page.focus)
             statusFilterCount = query.statuses.count
+            unresolvedDevice = reply.page.unresolvedDevice
+            replyCount = reply.page.issue == nil && reply.page.totalMatches != nil ? reply.page.replyCount : nil
+            checksEarlierList = reply.page.coverageCursor != nil
+            receiptOnly = reply.page.receiptOnly
             hasTitle = HomeWorkspaceLanguage.subject(reply.question).label != nil
             hasTerms = !query.terms.isEmpty
             role = (reply.page.deviceRole ?? query.deviceRole).map { String(describing: $0) }

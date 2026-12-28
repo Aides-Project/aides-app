@@ -26,8 +26,38 @@ struct HomeWorkspaceLanguageTests {
             #expect(query.focus == .progress && query.terms.isEmpty, "\(question) \(query.terms)")
             #expect(query.statuses == expected, "\(question)")
         }
-        for phrase in ["接着往下列。", "请显示下一页", "剩下的呢？", "Could you show me the next page?", "Continue the list", "Show the rest, please"] {
+        for phrase in ["Anything else?", "Is there anything more?", "接着往下列。", "请显示下一页", "剩下的呢？", "Could you show me the next page?", "Continue the list", "Show the rest, please"] {
             #expect(HomeOverviewQuery(phrase).focus == .more, "\(phrase)")
+        }
+    }
+
+    @Test func finishedOutputInventoryHasADifferentSubjectFromAMissingReplyCheck() {
+        for question in ["List every finished reply.", "Show me the list of all completed replies.", "What responses are ready?", "Show each generated answer.",
+                         "How many replies have been completed?", "请问已经生成的回复有哪些？", "列出全部已完成的答复。"] {
+            let q = HomeOverviewQuery(question)
+            #expect(q.focus == .progress && q.statuses == [.completed] && !q.replyCheck && q.terms.isEmpty, "\(question)")
+        }
+        let narrowed = HomeOverviewQuery("All finished responses from this computer")
+        #expect(narrowed.deviceRole == .origin && narrowed.statuses == [.completed])
+        for question in ["Have all tasks got a reply?", "Are all the replies ready?", "Do all of them have replies?", "Does every task have a reply?", "刚才的任务都已生成回复吗？"] {
+            #expect(HomeOverviewQuery(question).replyCheck, "\(question)")
+        }
+        for question in ["Draft a completed reply", "All of these replies are ready?", "列出没有生成的回复",
+                         "All replies that aren't finished", "Show every message that was delivered",
+                         "List unanswered replies", "给我改写所有已生成的回复"] {
+            #expect(HomeWorkspaceLanguage(question.lowercased()).outputInventory == nil, "\(question)")
+        }
+        let exact = HomeOverviewQuery("Show tasks called ‘Finished responses’")
+        #expect(exact.statuses.isEmpty && exact.terms == ["Finished responses"])
+        #expect(HomeOverviewQuery("新图书馆有两项验收。照明尚未通过。现在能开馆吗？").focus == .general)
+    }
+
+    @Test func aspectAndClassifierDoNotImplyAGeneralQuestion() {
+        for question in ["现在在执行的是哪几个？", "还在做的有几件？", "目前正在进行的是哪一项？"] {
+            #expect(HomeListIntent(question).statusFollowUp == .running, "\(question)")
+        }
+        for question in ["还没有跑完的是什么？", "换个话题，什么是进行时？", "帮我写一份执行报告。"] {
+            #expect(HomeListIntent(question).statusFollowUp == nil)
         }
     }
 

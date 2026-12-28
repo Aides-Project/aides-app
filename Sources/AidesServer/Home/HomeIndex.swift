@@ -32,14 +32,19 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         // Unknown legacy responses, status rows and local fallbacks cannot
         // become active model history by reopening this conversation.
         var generalTail: Int?
+        // Up to six actual turn positions when a fit skipped a middle pair.
+        // Older hosts may use only the uninterrupted suffix above.
+        var generalIndices: [Int]?
         // Server-only authorization fingerprints keyed by the version shown
         // when the answer was saved. No historical source bodies are copied.
         var taskAccess: [String: String]?
         // The cursor holds no labels, text or permission to read. Separate
         // membership checks invalidate aggregate-only conclusions.
-        var totals: [String: HomeAggregate]?
+        var totals: [String: HomeAggregate]? = [:]
         var overviewScope: HomeOverviewScope?
         var overviewCursor: HomeOverviewCursor?
+        // One group preceding a named drill-down. No task data or grants.
+        var previousList: HomeOverviewAnchor?
     }
 
     /// The workspace's ISO-8601 date format omits fractional seconds. Losing a
@@ -73,7 +78,7 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
     var entries: [String: Entry] = [:]
     var following: [String: Date] = [:]
     @ClaimTimes var claims: [Date] = []
-    var conversations: [Conversation] = []
+    @HomeConversationStorage var conversations: [Conversation] = []
     var nextCheck: Date?
 
     func active(_ now: Date) -> Bool {

@@ -49,10 +49,7 @@ final class RecordNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let identifier = response.notification.request.identifier
-        if identifier.hasPrefix(HomeAgentNotices.prefix) {
-            if response.actionIdentifier == UNNotificationDefaultActionIdentifier { await openHome(identifier) }
-            return
-        }
+        if await receiveHomeResponse(identifier, action: response.actionIdentifier) { return }
         if identifier.hasPrefix(AccountReminderSession.prefix) {
             await MainActor.run { NSApp.activate(ignoringOtherApps: true) }
             await openAccountReminder(identifier)
@@ -89,17 +86,38 @@ final class RecordNotifications: NSObject, UNUserNotificationCenterDelegate {
     private weak var activeWorkspace: Workspace?
 
     private var homeTaps = HomeAgentTapQueue()
+    private var homeLease: WorkspaceRouteLease?
+    private let activateHome: @MainActor () -> Void
 
-    func homeConnected(_ workspace: Workspace) {
-        activeWorkspace = workspace
-        if homeTaps.attach(workspace.home) { NSApp.activate(ignoringOtherApps: true) }
+    init(activateHome: @escaping @MainActor () -> Void = { NSApp.activate(ignoringOtherApps: true) }) {
+        self.activateHome = activateHome
     }
 
-    private func openHome(_ identifier: String) {
-        if homeTaps.receive(identifier, home: activeWorkspace?.home,
-                            restoring: activeWorkspace?.finishedInitialRestore != true) {
-            NSApp.activate(ignoringOtherApps: true)
+    func homeConnected(_ workspace: Workspace) {
+        let current = WorkspaceRouteLease(workspace)
+        if let homeLease, homeLease != current || activeWorkspace !== workspace {
+            homeTaps = HomeAgentTapQueue()
         }
+        homeLease = current
+        activeWorkspace = workspace
+        if homeTaps.attach(workspace.home) { activateHome() }
+    }
+
+    /// The system delegate supplies only these two strings. During a
+    /// transient subscription outage keep an opaque tap for the same lease.
+    /// Reconnection still requires the host to confirm the exact version.
+    func receiveHomeResponse(_ identifier: String, action: String) -> Bool {
+        guard identifier.hasPrefix(HomeAgentNotices.prefix) else { return false }
+        guard action == UNNotificationDefaultActionIdentifier else { return true }
+        let restoring = homeLease == nil && activeWorkspace?.finishedInitialRestore != true
+        let interrupted = activeWorkspace.map {
+            $0.isConnected && !$0.hasPendingTransition && $0.connectionError != nil &&
+                $0.currentWorkspaceID != nil && $0.deviceID != nil && homeLease == WorkspaceRouteLease($0)
+        } ?? false
+        if homeTaps.receive(identifier, home: activeWorkspace?.home, restoring: restoring || interrupted) {
+            activateHome()
+        }
+        return true
     }
 
     private func openAccountReminder(_ identifier: String) async {
